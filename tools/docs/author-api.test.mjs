@@ -218,10 +218,15 @@ describe('author API documentation', () => {
       'parameters',
     );
     const concrete = generateBlueprintJson(bound.resolvedCircuit.ir).blueprint;
-    expect(concrete.entities[0]).toMatchObject({
-      control_behavior: { arithmetic_conditions: { first_constant: 9, second_constant: 105 } },
-    });
     expect(concrete.entities[1]).toMatchObject({
+      control_behavior: {
+        arithmetic_conditions: {
+          first_signal: { name: 'signal-A' },
+          second_constant: 105,
+        },
+      },
+    });
+    expect(concrete.entities[2]).toMatchObject({
       control_behavior: {
         decider_conditions: {
           conditions: [{ constant: 9 }, { constant: 18 }],
@@ -450,6 +455,15 @@ tick(); expectSignal(output, A).toBe(15);`,
         .control_behavior.arithmetic_conditions,
     ).toMatchObject({ second_constant: 20 });
     expect(generateBlueprintJson(session.bind([]).resolvedCircuit.ir)).toEqual(original);
+    const native = exportSourceCompilationNativeBlueprint(compilation, {
+      label: 'Documented operator Arithmetic formula',
+      maxDeciderConditionRows: 1024,
+    });
+    expect(native.parameters).toEqual([
+      { type: 'number', number: '5', name: 'Amount', variable: 'x' },
+      { type: 'number', number: '12', formula: '((x + 1) * 2)', dependent: true },
+    ]);
+    expect(native.entities).toHaveLength(2);
   });
 
   test('executes and binds the Constant example while rejecting its symbolic multiplier', async () => {
@@ -743,7 +757,7 @@ expectSignal(network('output'), Signal('virtual', 'signal-B')).toBe(111);`,
     expect(count?.native.control_behavior.count_signal).toEqual({ name: 'parameter-1' });
   });
 
-  test.each(['amount % 1;', '5 * result;', 'input + amount;', 'amount.defaultValue;'])(
+  test.each(['amount % 1;', '5 * result;', 'amount.defaultValue;'])(
     'does not give opaque source parameters unsupported ordinary-value APIs: %s',
     async (suffix) => {
       const compilation = result(`${blocks('parameters')[0]}\n${suffix}`, await bundled);

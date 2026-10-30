@@ -34,7 +34,7 @@ async function sourceFile(contents: string): Promise<string> {
 }
 
 async function parameterHost() {
-  const families = ['constant-combinator', 'decider-combinator'] as const;
+  const families = ['constant-combinator', 'arithmetic-combinator', 'decider-combinator'] as const;
   const database = syntheticPrototypeDatabase() as {
     entities: Array<Record<string, unknown>>;
     virtualSignals: Array<Record<string, unknown>>;
@@ -374,6 +374,81 @@ output += Constant({ sections: [{ filters: [
         { name: 'signal-A', count: 3 },
         { name: 'signal-B', count: 2 },
       ]);
+      expect(globals[key]).toBe(4);
+      expect(error).not.toHaveBeenCalled();
+    } finally {
+      if (previous === undefined) delete globals[key];
+      else globals[key] = previous;
+    }
+  });
+
+  test('exports operator Arithmetic formulas and isolates invalid overrides from retry and reset', async () => {
+    const { environment } = await parameterHost();
+    const key = '__comblang_cli_operator_arithmetic_runs';
+    const globals = globalThis as Record<string, unknown>;
+    const previous = globals[key];
+    globals[key] = 0;
+    const path = await sourceFile(`globalThis.${key} = Number(globalThis.${key} ?? 0) + 1;
+const A = Signal('virtual', 'signal-A');
+const amount = Param.number('Gain', 2, { variable: 'x' });
+const input = new Network();
+const output = new Network();
+output += input[A] * (amount + 1);`);
+    const invalidPath = await temporaryFile('operator-invalid.json', '[{"id":0,"value":2.5}]');
+    const overridePath = await temporaryFile('operator-override.json', '[{"id":0,"value":5}]');
+    const resetPath = await temporaryFile('operator-reset.json', '[]');
+    const log = vi.spyOn(console, 'log').mockImplementation(() => undefined);
+    const error = vi.spyOn(console, 'error').mockImplementation(() => undefined);
+    try {
+      expect(await run(['blueprint', 'export', '--parameters', '--json', path], environment)).toBe(
+        0,
+      );
+      const template = JSON.parse(String(log.mock.calls[0]?.[0])).document.blueprint;
+      expect(template.parameters).toEqual([
+        { type: 'number', number: '2', name: 'Gain', variable: 'x' },
+        { type: 'number', number: '3', formula: '(x + 1)', dependent: true },
+      ]);
+      expect(template.entities[0]!.control_behavior.arithmetic_conditions).toMatchObject({
+        first_signal: { type: 'virtual', name: 'signal-A' },
+        second_constant: 3,
+        operation: '*',
+      });
+      expect(globals[key]).toBe(1);
+
+      log.mockClear();
+      expect(
+        await run(['blueprint', 'export', '--json', '--overrides', invalidPath, path], environment),
+      ).toBe(2);
+      expect(JSON.parse(String(log.mock.calls[0]?.[0]))).toMatchObject({
+        ok: false,
+        error: { code: 'CP1000', span: expect.any(Object) },
+      });
+      expect(globals[key]).toBe(2);
+
+      log.mockClear();
+      expect(
+        await run(
+          ['blueprint', 'export', '--json', '--overrides', overridePath, path],
+          environment,
+        ),
+      ).toBe(0);
+      const overridden = JSON.parse(String(log.mock.calls[0]?.[0])).document.blueprint;
+      expect(overridden.entities[0]!.control_behavior.arithmetic_conditions).toMatchObject({
+        first_signal: { type: 'virtual', name: 'signal-A' },
+        second_constant: 6,
+        operation: '*',
+      });
+      expect(overridden).not.toHaveProperty('parameters');
+      expect(globals[key]).toBe(3);
+
+      log.mockClear();
+      expect(
+        await run(['blueprint', 'export', '--json', '--overrides', resetPath, path], environment),
+      ).toBe(0);
+      const reset = JSON.parse(String(log.mock.calls[0]?.[0])).document.blueprint;
+      expect(reset.entities[0]!.control_behavior.arithmetic_conditions).toMatchObject({
+        second_constant: 3,
+      });
       expect(globals[key]).toBe(4);
       expect(error).not.toHaveBeenCalled();
     } finally {

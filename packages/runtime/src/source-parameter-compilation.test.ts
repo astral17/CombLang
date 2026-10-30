@@ -15,6 +15,7 @@ import {
   bindSourceCompilationCircuit,
   bindSourceCompilationParameters,
   compileSourceProgram,
+  exportSourceCompilationNativeBlueprint,
   listSourceCompilationParameters,
   sourceCompilationArtifact,
 } from './source-compilation.js';
@@ -127,6 +128,359 @@ function expectConcreteDataTree(value: unknown, active = new WeakSet<object>()):
 }
 
 describe('ordinary source parameter declarations', () => {
+  test('preserves ownership diagnostics for parameterized Arithmetic reads', () => {
+    const compile = (operand: string) => {
+      const text = `const amount = Param.number('Amount', 2);
+const input = new Network();
+const destination = new Network();
+destination.take(input);
+const result = input * ${operand};`;
+      return compileSourceProgram({ path: 'moved-operator.factorio.ts', text }, parameterHost())
+        .pipelineDiagnostics;
+    };
+    const ordinary = compile('2');
+    const parameterized = compile('amount');
+    expect(ordinary).toHaveLength(1);
+    expect(parameterized).toHaveLength(1);
+    expect(parameterized[0]).toMatchObject({
+      code: ordinary[0]!.code,
+      related: ordinary[0]!.related,
+    });
+  });
+
+  test('does not interpret ordinary parameter-shaped JavaScript data as a number handle', () => {
+    const compilation = compileSourceProgram(
+      {
+        path: 'ordinary-shaped-data.factorio.ts',
+        text: `const amount = Param.number('Amount', 2);
+const data = { kind: 'number', label: 'ordinary', defaultValue: 4 };
+if (data + 1 !== '[object Object]1') throw new Error('ordinary JavaScript changed');`,
+      },
+      parameterHost(),
+    );
+    expect(compilation.pipelineDiagnostics).toEqual([]);
+  });
+
+  test('binds operator Arithmetic beside independent exact templates and projects formulas', () => {
+    const text = `const A = Signal('virtual', 'signal-A');
+const amount = Param.number('Amount', 4, { variable: 'x' });
+const input = new Network();
+const operatorLeft = new Network();
+const exactLeft = new Network();
+const operatorRight = new Network();
+const exactRight = new Network();
+operatorLeft += amount - input[A];
+exactLeft += Arithmetic({ left: amount, operation: 'subtract', right: input[A], output: A });
+operatorRight += input[A] * (amount + 1);
+exactRight += Arithmetic({ left: input[A], operation: 'multiply', right: amount + 1, output: A });`;
+    let sourceExecutions = 0;
+    const compilation = compileSourceProgram(
+      { path: 'operator-arithmetic-number-parameters.factorio.ts', text },
+      parameterHost(),
+      [],
+      (stage) => {
+        if (stage === 'execute') sourceExecutions += 1;
+      },
+    );
+    expect(compilation.pipelineDiagnostics).toEqual([]);
+    expect(compilation.plan?.producers).toMatchObject([
+      { kind: 'arithmetic', operation: 'subtract', left: { kind: 'constant', value: 4 } },
+      { kind: 'arithmetic', operation: 'subtract', left: { kind: 'constant', value: 4 } },
+      { kind: 'arithmetic', operation: 'multiply', right: { kind: 'constant', value: 5 } },
+      { kind: 'arithmetic', operation: 'multiply', right: { kind: 'constant', value: 5 } },
+    ]);
+    expect(compilation.plan?.entities).toHaveLength(4);
+
+    const amount = listSourceCompilationParameters(compilation)[0]!.parameter;
+    const defaults = bindSourceCompilationCircuit(compilation);
+    const overridden = bindSourceCompilationCircuit(compilation, [{ parameter: amount, value: 7 }]);
+    const reset = bindSourceCompilationCircuit(compilation, []);
+    expect(overridden.resolvedCircuit.ir.producers.map(({ id }) => id)).toEqual(
+      defaults.resolvedCircuit.ir.producers.map(({ id }) => id),
+    );
+    expect(overridden.resolvedCircuit.ir.entities.map(({ id }) => id)).toEqual(
+      defaults.resolvedCircuit.ir.entities.map(({ id }) => id),
+    );
+    const results = (pair: ReturnType<typeof bindSourceCompilationCircuit>) => {
+      const replay = executeResolvedDirectPlan(pair.plan, pair.resolvedCircuit);
+      const snapshot = replay.circuit
+        .createSimulation([
+          {
+            network: replay.network('input'),
+            values: new SparseBus([[signal('virtual', 'signal-A'), 3]]),
+          },
+        ])
+        .step();
+      return ['operatorLeft', 'exactLeft', 'operatorRight', 'exactRight'].map((name) =>
+        snapshot.read(replay.network(name).id).get(signal('virtual', 'signal-A')),
+      );
+    };
+    for (const [pair, expected] of [
+      [defaults, [1, 1, 15, 15]],
+      [overridden, [4, 4, 24, 24]],
+      [reset, [1, 1, 15, 15]],
+    ] as const) {
+      expect(results(pair)).toEqual(expected);
+    }
+
+    const native = exportSourceCompilationNativeBlueprint(compilation, {
+      label: 'Operator Arithmetic numeric parameters',
+      maxDeciderConditionRows: 1024,
+    });
+    expect(native.parameters).toEqual([
+      { type: 'number', number: '4', name: 'Amount', variable: 'x' },
+      { type: 'number', number: '5', formula: '(x + 1)', dependent: true },
+    ]);
+    expect(native.entities).toHaveLength(4);
+    expect(sourceExecutions).toBe(1);
+  });
+
+  test('allocates, overrides and resets automatic numeric defaults in operator Arithmetic', () => {
+    let sourceExecutions = 0;
+    const compilation = compileSourceProgram(
+      {
+        path: 'automatic-operator-arithmetic.factorio.ts',
+        text: `const A = Signal('virtual', 'signal-A');
+const B = Signal('virtual', 'signal-B');
+const amount = Param.number('Gain');
+const input = new Network();
+const selectedOutput = new Network();
+const eachOutput = new Network();
+selectedOutput[B] += input[A] * amount;
+eachOutput += (Each(input) + amount).as(EACH);`,
+      },
+      parameterHost(),
+      [],
+      (stage) => {
+        if (stage === 'execute') sourceExecutions += 1;
+      },
+    );
+    expect(compilation.pipelineDiagnostics).toEqual([]);
+    expect(compilation.plan?.producers.filter(({ kind }) => kind === 'arithmetic')).toHaveLength(2);
+    expect(compilation.plan?.entities).toHaveLength(2);
+    const declaration = listSourceCompilationParameters(compilation)[0]!;
+    expect(declaration).toMatchObject({ kind: 'number', label: 'Gain' });
+    expect(Number.isSafeInteger(declaration.defaultValue)).toBe(true);
+
+    const defaults = bindSourceCompilationCircuit(compilation);
+    const overridden = bindSourceCompilationCircuit(compilation, [
+      { parameter: declaration.parameter, value: 4 },
+    ]);
+    const reset = bindSourceCompilationCircuit(compilation, []);
+    const topology = (pair: typeof defaults) => ({
+      producers: pair.resolvedCircuit.ir.producers.map(({ id, entityId }) => ({ id, entityId })),
+      entities: pair.resolvedCircuit.ir.entities.map(({ id, placement }) => ({ id, placement })),
+      networks: pair.resolvedCircuit.ir.networks,
+    });
+    expect(topology(overridden)).toEqual(topology(defaults));
+    expect(reset.plan).toEqual(defaults.plan);
+    const simulate = (pair: typeof defaults) => {
+      const replay = executeResolvedDirectPlan(pair.plan, pair.resolvedCircuit);
+      const snapshot = replay.circuit
+        .createSimulation([
+          {
+            network: replay.network('input'),
+            values: new SparseBus([
+              [signal('virtual', 'signal-A'), 3],
+              [signal('virtual', 'signal-B'), 2],
+            ]),
+          },
+        ])
+        .step();
+      return {
+        selected: snapshot
+          .read(replay.network('selectedOutput').id)
+          .get(signal('virtual', 'signal-B')),
+        eachA: snapshot.read(replay.network('eachOutput').id).get(signal('virtual', 'signal-A')),
+        eachB: snapshot.read(replay.network('eachOutput').id).get(signal('virtual', 'signal-B')),
+      };
+    };
+    const automatic = declaration.defaultValue as number;
+    expect(simulate(defaults)).toEqual({
+      selected: 3 * automatic,
+      eachA: 3 + automatic,
+      eachB: 2 + automatic,
+    });
+    expect(simulate(overridden)).toEqual({ selected: 12, eachA: 7, eachB: 6 });
+    expect(simulate(reset)).toEqual(simulate(defaults));
+    const beforeFailure = structuredClone(overridden);
+    expect(() =>
+      bindSourceCompilationCircuit(compilation, [
+        { parameter: declaration.parameter, value: Infinity },
+      ]),
+    ).toThrowError(expect.objectContaining({ code: 'CP1000', span: declaration.source }));
+    expect(overridden).toEqual(beforeFailure);
+    const retry = bindSourceCompilationCircuit(compilation, [
+      { parameter: declaration.parameter, value: 6 },
+    ]);
+    expect(topology(retry)).toEqual(topology(defaults));
+    expect(simulate(retry)).toEqual({ selected: 18, eachA: 9, eachB: 8 });
+    expect(overridden).toEqual(beforeFailure);
+    expect(sourceExecutions).toBe(1);
+  });
+
+  test('binds operator captures after fractional expression intermediates and locates invalid finals', () => {
+    const text = `const A = Signal('virtual', 'signal-A');
+const amount = Param.number('Amount', 5, { variable: 'x' });
+const input = new Network();
+const output = new Network();
+output += input[A] * (amount * 0.5 * 2);`;
+    let sourceExecutions = 0;
+    const compilation = compileSourceProgram(
+      { path: 'operator-arithmetic-fractional-intermediate.factorio.ts', text },
+      parameterHost(),
+      [],
+      (stage) => {
+        if (stage === 'execute') sourceExecutions += 1;
+      },
+    );
+    expect(compilation.pipelineDiagnostics).toEqual([]);
+    expect(compilation.plan?.producers).toMatchObject([
+      {
+        kind: 'arithmetic',
+        operation: 'multiply',
+        right: { kind: 'constant', value: 5 },
+      },
+    ]);
+    const amount = listSourceCompilationParameters(compilation)[0]!.parameter;
+    const defaults = bindSourceCompilationCircuit(compilation);
+    const overridden = bindSourceCompilationCircuit(compilation, [{ parameter: amount, value: 9 }]);
+    const reset = bindSourceCompilationCircuit(compilation, []);
+    const results = (pair: ReturnType<typeof bindSourceCompilationCircuit>) => {
+      const replay = executeResolvedDirectPlan(pair.plan, pair.resolvedCircuit);
+      const snapshot = replay.circuit
+        .createSimulation([
+          {
+            network: replay.network('input'),
+            values: new SparseBus([[signal('virtual', 'signal-A'), 3]]),
+          },
+        ])
+        .step();
+      return snapshot.read(replay.network('output').id).get(signal('virtual', 'signal-A'));
+    };
+    expect(results(defaults)).toBe(15);
+    expect(results(overridden)).toBe(27);
+    expect(results(reset)).toBe(15);
+    expect(overridden.resolvedCircuit.ir.producers.map(({ id }) => id)).toEqual(
+      defaults.resolvedCircuit.ir.producers.map(({ id }) => id),
+    );
+    expect(sourceExecutions).toBe(1);
+
+    const fractionalText = `const A = Signal('virtual', 'signal-A');
+const amount = Param.number('Amount', 5);
+const input = new Network();
+const output = new Network();
+output += input[A] * (amount * 0.5);`;
+    const fractional = compileSourceProgram(
+      { path: 'operator-arithmetic-fractional-final.factorio.ts', text: fractionalText },
+      parameterHost(),
+    );
+    const operatorStart = fractionalText.indexOf('input[A] *');
+    expect(fractional.pipelineDiagnostics).toHaveLength(1);
+    expect(fractional.pipelineDiagnostics[0]).toMatchObject({
+      severity: 'error',
+      span: {
+        fileId: fractional.fileId,
+        start: operatorStart,
+        end: fractionalText.lastIndexOf(';'),
+      },
+    });
+    expect(fractional.plan).toBeUndefined();
+  });
+
+  test('retains operator output casts, placement and stage latency through rebinding', () => {
+    const text = `const A = Signal('virtual', 'signal-A');
+const B = Signal('virtual', 'signal-B');
+const amount = Param.number('Gain', 2);
+const input = new Network();
+const output = new Network();
+const first = (input[A] * amount).as(B).at(4, 5, 2);
+const alias = first;
+const second = alias[B] + amount;
+output += second;`;
+    const compilation = compileSourceProgram(
+      { path: 'operator-arithmetic-stages.factorio.ts', text },
+      parameterHost(),
+    );
+    expect(compilation.pipelineDiagnostics).toEqual([]);
+    expect(compilation.plan?.producers).toMatchObject([
+      {
+        kind: 'arithmetic',
+        operation: 'multiply',
+        right: { kind: 'constant', value: 2 },
+        output: { kind: 'signal', signal: { name: 'signal-B' } },
+      },
+      {
+        kind: 'arithmetic',
+        operation: 'add',
+        left: { kind: 'signal', signal: { name: 'signal-B' } },
+        right: { kind: 'constant', value: 2 },
+        output: { kind: 'signal', signal: { name: 'signal-B' } },
+      },
+    ]);
+    const amount = listSourceCompilationParameters(compilation)[0]!.parameter;
+    const defaults = bindSourceCompilationCircuit(compilation);
+    const overridden = bindSourceCompilationCircuit(compilation, [{ parameter: amount, value: 3 }]);
+    const topology = (pair: typeof defaults) => ({
+      producers: pair.resolvedCircuit.ir.producers.map(({ id, destinations, placement }) => ({
+        id,
+        destinations,
+        placement,
+      })),
+      entities: pair.resolvedCircuit.ir.entities.map(({ id, placement }) => ({ id, placement })),
+      networks: pair.resolvedCircuit.ir.networks,
+      wires: generateBlueprintJson(pair.resolvedCircuit.ir).blueprint.wires,
+    });
+    expect(topology(overridden)).toEqual(topology(defaults));
+    expect(defaults.resolvedCircuit.ir.entities[0]).toMatchObject({
+      placement: { x: 4, y: 5, direction: 2 },
+    });
+    const traceFor = (pair: typeof defaults) => {
+      const replay = executeResolvedDirectPlan(pair.plan, pair.resolvedCircuit);
+      const simulation = replay.circuit.createSimulation([
+        {
+          network: replay.network('input'),
+          values: new SparseBus([[signal('virtual', 'signal-A'), 4]]),
+        },
+      ]);
+      return [1, 2, 3].map(() =>
+        simulation.step().read(replay.network('output').id).get(signal('virtual', 'signal-B')),
+      );
+    };
+    expect(traceFor(defaults)).toEqual([2, 10, 2]);
+    expect(traceFor(overridden)).toEqual([3, 15, 3]);
+    expect(traceFor(bindSourceCompilationCircuit(compilation, []))).toEqual([2, 10, 2]);
+
+    const incompatibleEachText = `const A = Signal('virtual', 'signal-A');
+const amount = Param.number('Gain', 2);
+const input = new Network();
+const output = new Network();
+output += (input[A] * amount).as(EACH);`;
+    const incompatibleEach = compileSourceProgram(
+      { path: 'operator-arithmetic-incompatible-each.factorio.ts', text: incompatibleEachText },
+      parameterHost(),
+    );
+    expect(incompatibleEach.pipelineDiagnostics).toMatchObject([
+      { severity: 'error', span: expect.any(Object) },
+    ]);
+    expect(incompatibleEach.plan).toBeUndefined();
+
+    const conflictText = `const A = Signal('virtual', 'signal-A');
+const B = Signal('virtual', 'signal-B');
+const amount = Param.number('Gain', 2);
+const input = new Network();
+const output = new Network();
+output[A] += (input[A] * amount).as(B);`;
+    const conflict = compileSourceProgram(
+      { path: 'operator-arithmetic-explicit-output-conflict.factorio.ts', text: conflictText },
+      parameterHost(),
+    );
+    expect(conflict.pipelineDiagnostics).toMatchObject([
+      { severity: 'error', span: expect.any(Object) },
+    ]);
+    expect(conflict.plan).toBeUndefined();
+  });
+
   test('executes the documented Constant multiplier source/binding and preserves non-unit simulator boundaries', () => {
     const page = readFileSync(
       new URL('../../../docs/native-objects-deciders-and-parameters.md', import.meta.url),
@@ -2027,13 +2381,6 @@ const result = channel * 2;`,
         anchor: 'channel * 2',
       },
       {
-        name: 'Network selection operand',
-        text: `const amount = Param.number('Amount', 5);
-const input = new Network();
-const result = amount * input[Signal('virtual', 'signal-A')];`,
-        anchor: 'amount * input',
-      },
-      {
         name: 'unsupported modulo operator',
         text: `const amount = Param.number('Amount', 5);
 const result = amount % 1;`,
@@ -2085,15 +2432,6 @@ result.value;`,
 const output = new Network();
 output += Constant({ sections: [{ active: amount + 1 }] });`,
         anchor: 'active: amount + 1',
-      },
-      {
-        name: 'compact arithmetic input',
-        text: `const A = Signal('virtual', 'signal-A');
-const amount = Param.number('Amount', 5);
-const input = new Network(), output = new Network();
-const result = amount + 1;
-output += input + result;`,
-        anchor: 'input + result',
       },
     ];
     for (const [index, item] of cases.entries()) {

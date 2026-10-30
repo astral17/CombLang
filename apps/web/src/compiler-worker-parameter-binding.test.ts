@@ -2368,6 +2368,110 @@ output += Arithmetic({ left: amount * 2, operation: 'add', right: 1, output: A }
     expect(response.parameterBinding).toMatchObject({ ok: true, token: expect.any(String) });
   });
 
+  test('binds and retries operator Arithmetic overrides after exporting its numeric formula', async () => {
+    const key = '__worker_operator_arithmetic_runs';
+    const globals = globalThis as Record<string, unknown>;
+    const previous = globals[key];
+    globals[key] = 0;
+    try {
+      const runtime = parameterRuntime();
+      const parsed = structuredClone(
+        await runtime.handle(
+          parseRequest(56, {
+            file: {
+              path: 'worker-operator-arithmetic-parameter.factorio.ts',
+              text: `globalThis.${key} = Number(globalThis.${key} ?? 0) + 1;
+const A = Signal('virtual', 'signal-A');
+const amount = Param.number('Gain', 2, { variable: 'x' });
+const input = new Network();
+const output = new Network();
+output += input[A] * (amount + 1);`,
+            },
+            parameterBinding: true,
+            blueprintExport: { parameters: true },
+          }),
+        ),
+      );
+      expect(globals[key]).toBe(1);
+      expect(parsed.result.pipelineDiagnostics).toEqual([]);
+      expect(parsed.result.blueprintExport).toMatchObject({ ok: true });
+      if (
+        parsed.parameterBinding?.ok !== true ||
+        parsed.parameterBinding.token === undefined ||
+        parsed.result.blueprintExport?.ok !== true ||
+        parsed.result.plan === undefined ||
+        parsed.result.resolvedCircuit === undefined
+      ) {
+        throw new Error(
+          'Expected operator Arithmetic native export and a retained binding session.',
+        );
+      }
+      const { token, parameters } = parsed.parameterBinding;
+      expect(parameters).toMatchObject([{ id: 0, kind: 'number', label: 'Gain', defaultValue: 2 }]);
+      const template = parsed.result.blueprintExport.document.blueprint;
+      expect(template.parameters).toEqual([
+        { type: 'number', number: '2', name: 'Gain', variable: 'x' },
+        { type: 'number', number: '3', formula: '(x + 1)', dependent: true },
+      ]);
+      expect(template.entities[0]!.control_behavior).toMatchObject({
+        arithmetic_conditions: {
+          first_signal: { type: 'virtual', name: 'signal-A' },
+          second_constant: 3,
+          operation: '*',
+        },
+      });
+
+      let revision = parsed.revision;
+      const bind = (value?: number): CompilerWorkerBoundResponse =>
+        structuredClone(
+          runtime.handleBinding({
+            kind: 'bind-parameters',
+            revision: ++revision,
+            sourceRevision: parsed.revision,
+            token,
+            overrides: value === undefined ? [] : [{ id: 0, value }],
+          }),
+        );
+      const invalid = bind(2.5);
+      expect(invalid.result).toMatchObject({
+        ok: false,
+        diagnostics: [{ code: 'CP1000', span: parameters[0]!.source }],
+      });
+      const overridden = bind(5);
+      const reset = bind();
+      if (!overridden.result.ok || !reset.result.ok) {
+        throw new Error('Expected valid operator Arithmetic retry and reset bindings.');
+      }
+      const overriddenArtifact = createSourceCircuitArtifact(
+        overridden.result.plan,
+        overridden.result.resolvedCircuit,
+      );
+      const resetArtifact = createSourceCircuitArtifact(
+        reset.result.plan,
+        reset.result.resolvedCircuit,
+      );
+      expect(overridden.result.plan.producers).toMatchObject([
+        { kind: 'arithmetic', right: { kind: 'constant', value: 6 } },
+      ]);
+      expect(overriddenArtifact.blueprint.blueprint.entities[0]!.control_behavior).toMatchObject({
+        arithmetic_conditions: { second_constant: 6 },
+      });
+      expect(resetArtifact.blueprint.blueprint.entities[0]!.control_behavior).toMatchObject({
+        arithmetic_conditions: { second_constant: 3 },
+      });
+      expect(overridden.result.resolvedCircuit.ir.producers.map(({ id }) => id)).toEqual(
+        reset.result.resolvedCircuit.ir.producers.map(({ id }) => id),
+      );
+      expect(parsed.result.blueprintExport.document.blueprint.parameters).toEqual(
+        template.parameters,
+      );
+      expect(globals[key]).toBe(1);
+    } finally {
+      if (previous === undefined) delete globals[key];
+      else globals[key] = previous;
+    }
+  });
+
   test('exports an output-only Arithmetic Signal parameter with a numeric formula operand', async () => {
     const runtime = parameterRuntime();
     const parsed = structuredClone(

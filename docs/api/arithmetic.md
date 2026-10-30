@@ -52,15 +52,29 @@ participate in the existing wildcard compatibility checks; they are not arbitrar
 JavaScript numeric values. Safe-integer constants are normalized to signed int32.
 
 An exact numeric constant operand may also be a local expression formed from
-owning number parameters and finite numbers with `+`, `-`, `*`, or unary `-`.
+owning number parameters and finite numbers with `+`, `-`, `*`, `/`, `**`, unary
+`-`, and the registered Math functions listed in [Param](parameters.md).
 The existing registered numeric DAG evaluates its default and each binding; the
-result must be a safe integer before the existing int32 normalization. In this
-constructor, the expression is consumed only in exact `Arithmetic.left`/`right`:
-it creates no hardware, does not become a Factorio formula, and does not widen
-compact arithmetic. The same limited expression form is also accepted in direct
-Constant filter-count and multiplier slots, not other fields; see
-[Param](parameters.md). Parameter-free JavaScript operators retain their normal
-behavior.
+result must be a safe integer before the existing int32 normalization.
+
+Source operators also accept one readable circuit operand and one direct number
+parameter or registered numeric expression, in either input position. For
+example, `input[A] * gain` and `(gain + 1) * input[A]` each create one physical
+Arithmetic device; the numeric expression is resolved as its constant input
+and adds no device. Two numeric parameter values still form a local numeric
+expression without hardware. A bare Signal, wildcard token, output row,
+Condition or Section is not a readable circuit operand. The physical operator
+set above applies here, including modulo, shifts and bitwise operations; their
+device semantics remain distinct from the smaller local numeric DAG operator
+set.
+
+The same local numeric expressions are accepted in exact `Arithmetic.left` and
+`right`, direct Constant filter-count and multiplier slots, and the other fields
+listed in [Param](parameters.md). Captured expressions in exact or operator
+Arithmetic constant operands can also produce bounded native formula metadata
+when their numeric dependencies have valid explicit variables. This projection
+is structural export, not evidence of Factorio formula evaluation. Parameter-free
+JavaScript operators retain their normal behavior.
 
 For an operator expression, an explicit output selection takes priority. This
 includes `.as(SIGNAL)` and a concrete destination binding such as
@@ -106,10 +120,11 @@ Complete source; no imports or prototype prerequisites:
 ```ts
 const A = Signal('virtual', 'signal-A');
 const B = Signal('virtual', 'signal-B');
+const gain = Param.number('Gain', 2);
 const input = new Network();
 const output = new Network();
 input += CC(5 * A);
-const doubled = input[A] * 2;
+const doubled = input[A] * gain;
 output[B] += doubled[A] + 3;
 ```
 

@@ -23,6 +23,7 @@ import {
   ElaborationExecutionError,
   executeElaborationProgram,
   executeElaborationProgramWithParameters,
+  type ElaborationExecutionOptions,
 } from './elaboration-program.js';
 
 const sourceFile = sourceFileId('canonical-arithmetic-source-coverage.ts');
@@ -135,6 +136,7 @@ function executeWithParameter(
   text: string,
   declaration: (runtimeParameter: string) => string = (runtimeParameter) =>
     `const amount = ${runtimeParameter}.declareBlueprintNumberParameter('amount', 4, undefined, { start: 0, end: 1 });`,
+  environment: ElaborationExecutionOptions = exactEnvironment(),
 ) {
   const parsed = parseFile({ path: sourceFile, text });
   const transformed = transformElaborationModule(parsed);
@@ -143,7 +145,7 @@ function executeWithParameter(
       ...transformed,
       code: `${declaration(transformed.runtimeParameter)}\n${transformed.code}`,
     },
-    exactEnvironment(),
+    environment,
   );
 }
 
@@ -591,14 +593,301 @@ const dut = t.instantiate(Add);`,
     );
   });
 
-  test('does not substitute source number handles into operator sugar or JavaScript control flow', () => {
-    expect(() =>
-      executeWithParameter(`
+  test.each([
+    [
+      'number parameter on the right',
+      'input[A] * amount',
+      {
+        left: { kind: 'signal', signal: { type: 'virtual', name: 'signal-A' } },
+        right: { kind: 'constant', value: 4 },
+      },
+    ],
+    [
+      'number parameter on the left',
+      'amount - input[A]',
+      {
+        left: { kind: 'constant', value: 4 },
+        right: { kind: 'signal', signal: { type: 'virtual', name: 'signal-A' } },
+      },
+    ],
+    [
+      'derived number expression on the right',
+      'input[A] * (amount + 1)',
+      {
+        left: { kind: 'signal', signal: { type: 'virtual', name: 'signal-A' } },
+        right: { kind: 'constant', value: 5 },
+      },
+    ],
+    [
+      'derived number expression on the left',
+      '(amount + 1) - input[A]',
+      {
+        left: { kind: 'constant', value: 5 },
+        right: { kind: 'signal', signal: { type: 'virtual', name: 'signal-A' } },
+      },
+    ],
+  ])('captures %s in profile-free operator Arithmetic', (_name, expression, operands) => {
+    const execution = executeWithParameter(
+      `
+const A = Signal('virtual', 'signal-A');
 const input = new Network();
 const output = new Network();
-output += input + amount;`),
-    ).toThrow('Circuit arithmetic currently requires a Network or numeric operand.');
+output += ${expression};`,
+      undefined,
+      {},
+    );
 
+    expect(execution.plan.producers).toHaveLength(1);
+    expect(execution.plan.producers[0]).toMatchObject({
+      kind: 'arithmetic',
+      ...operands,
+      output: { kind: 'signal', signal: { type: 'virtual', name: 'signal-A' } },
+    });
+    expect(execution.plan.entities).toHaveLength(0);
+    expect(execution.arithmeticTemplates).toHaveLength(1);
+  });
+
+  test('infers an Each output for a bare Network plus a derived numeric expression', () => {
+    const execution = executeWithParameter(
+      `const input = new Network();
+const output = new Network();
+output += input + (amount + 1);`,
+      undefined,
+      {},
+    );
+
+    expect(execution.plan.producers).toMatchObject([
+      {
+        kind: 'arithmetic',
+        left: { kind: 'each', refKind: 'single', network: 'input' },
+        right: { kind: 'constant', value: 5 },
+        output: { kind: 'each' },
+      },
+    ]);
+    expect(execution.plan.entities).toHaveLength(0);
+  });
+
+  test('captures Pair and primary physical facet operands with a number parameter', () => {
+    const pairExecution = executeWithParameter(
+      `const red: Network<R> = new Network<R>();
+const green: Network<G> = new Network<G>();
+const output = new Network();
+output += pair(red, green) + amount;`,
+      undefined,
+      {},
+    );
+    expect(pairExecution.plan.producers).toMatchObject([
+      {
+        kind: 'arithmetic',
+        left: { kind: 'each', refKind: 'pair', networks: ['red', 'green'] },
+        right: { kind: 'constant', value: 4 },
+        output: { kind: 'each' },
+      },
+    ]);
+    expect(pairExecution.plan.entities).toHaveLength(0);
+
+    const facetExecution = executeWithParameter(
+      `const A = Signal('virtual', 'signal-A');
+const source = CC(2 * A);
+const output = new Network();
+output += source + amount;`,
+      undefined,
+      {},
+    );
+    expect(facetExecution.plan.producers.filter(({ kind }) => kind === 'arithmetic')).toMatchObject(
+      [
+        {
+          left: { kind: 'each', refKind: 'single', network: '$combinator:1:primary' },
+          right: { kind: 'constant', value: 4 },
+          output: { kind: 'each' },
+        },
+      ],
+    );
+    expect(facetExecution.plan.entities).toHaveLength(0);
+    expect(facetExecution.arithmeticTemplates).toHaveLength(1);
+  });
+
+  test.each([
+    [
+      'wrong-kind parameter',
+      (
+        runtimeParameter: string,
+      ) => `const source = ${runtimeParameter}.signal('virtual', 'signal-parameter', { start: 0, end: 1 });
+const invalidAmount = ${runtimeParameter}.declareBlueprintSignalParameter('signal slot', source, undefined, { start: 0, end: 1 });`,
+    ],
+    [
+      'foreign parameter',
+      () =>
+        `const invalidAmount = globalThis[Symbol.for('comblang.test.foreign-operator-number')];`,
+    ],
+    [
+      'forged parameter',
+      () => `const invalidAmount = globalThis[Symbol.for('comblang.test.forged-operator-number')];`,
+    ],
+  ] as const)(
+    'reports a %s at its operator use and rolls the failed capture back',
+    (_name, invalidDeclaration) => {
+      const foreignKey = Symbol.for('comblang.test.foreign-operator-number');
+      const forgedKey = Symbol.for('comblang.test.forged-operator-number');
+      const failureKey = Symbol.for('comblang.test.operator-arithmetic-failure');
+      const globals = globalThis as Record<PropertyKey, unknown>;
+      const saved = [foreignKey, forgedKey, failureKey].map((key) => ({
+        key,
+        had: Object.hasOwn(globals, key),
+        value: globals[key],
+      }));
+      globals[foreignKey] = createBlueprintParameterSession().number('foreign', {
+        defaultValue: 4,
+      });
+      globals[forgedKey] = { kind: 'number', label: 'forged', defaultValue: 4 };
+      try {
+        const text = `const A = Signal('virtual', 'signal-A');
+const input = new Network();
+const output = new Network();
+try { output += input[A] * invalidAmount; } catch (error) {
+  globalThis[Symbol.for('comblang.test.operator-arithmetic-failure')] = error;
+}
+output += input[A] * amount;`;
+        const parsed = parseFile({ path: sourceFile, text });
+        const failedUse = 'input[A] * invalidAmount';
+        const failedStart = text.indexOf(failedUse);
+        const execution = executeWithParameter(
+          text,
+          (runtimeParameter) => `${invalidDeclaration(runtimeParameter)}
+const amount = ${runtimeParameter}.declareBlueprintNumberParameter('amount', 4, undefined, { start: 0, end: 1 });`,
+        );
+        expect(globals[failureKey]).toMatchObject({
+          code: 'RT2027',
+          span: {
+            fileId: parsed.id,
+            start: failedStart,
+            end: failedStart + failedUse.length,
+          },
+        });
+        expect(execution.plan.producers).toHaveLength(1);
+        expect(execution.plan.producers[0]).toMatchObject({
+          kind: 'arithmetic',
+          operation: 'multiply',
+          left: { kind: 'signal', signal: { type: 'virtual', name: 'signal-A' } },
+          right: { kind: 'constant', value: 4 },
+        });
+        expect(execution.plan.entities).toHaveLength(1);
+        expect(execution.arithmeticTemplates).toHaveLength(1);
+      } finally {
+        for (const { key, had, value } of saved) {
+          if (had) globals[key] = value;
+          else delete globals[key];
+        }
+      }
+    },
+  );
+
+  test.each([
+    ['add', 'input[A] + amount', 13, 16],
+    ['subtract circuit left', 'input[A] - amount', 13, 10],
+    ['subtract parameter left', 'amount - input[A]', 13, -10],
+    ['multiply', 'input[A] * amount', 13, 39],
+    ['divide circuit left', 'input[A] / amount', 13, 4],
+    ['divide parameter left', 'amount / input[A]', 13, 0],
+    ['modulo circuit left', 'input[A] % amount', 13, 1],
+    ['modulo parameter left', 'amount % input[A]', 13, 3],
+    ['power circuit left', 'input[A] ** amount', 13, 2197],
+    ['power parameter left', 'amount ** input[A]', 13, 1594323],
+    ['left shift circuit left', 'input[A] << amount', 13, 104],
+    ['left shift parameter left', 'amount << input[A]', 13, 24576],
+    ['right shift circuit left', 'input[A] >> amount', 13, 1],
+    ['right shift parameter left', 'amount >> input[A]', 13, 0],
+    ['bit and', 'input[A] & amount', 13, 1],
+    ['bit or', 'input[A] | amount', 13, 15],
+    ['bit xor', 'input[A] ^ amount', 13, 14],
+  ])(
+    'evaluates parameterized physical %s with circuit int32 semantics',
+    (_name, expression, inputValue, expected) => {
+      const environment = exactEnvironment();
+      const execution = executeWithParameter(
+        `const A = Signal('virtual', 'signal-A');
+const input = new Network();
+const output = new Network();
+output += ${expression};`,
+        (runtimeParameter) =>
+          `const amount = ${runtimeParameter}.declareBlueprintNumberParameter('amount', 3, undefined, { start: 0, end: 1 });`,
+        environment,
+      );
+      const lowered = tryElaborateDirectPlan(execution.plan, environment.context);
+      expect(lowered.diagnostics).toEqual([]);
+      expect(execution.plan.producers).toHaveLength(1);
+      expect(execution.plan.entities).toHaveLength(1);
+      const simulation = createSimulationFromNativeCircuitIr(lowered.resolvedCircuit!.ir, [
+        {
+          network: lowered.execution!.network('input').id,
+          values: new SparseBus([[signal('virtual', 'signal-A'), inputValue]]),
+        },
+      ]);
+      expect(
+        simulation
+          .step()
+          .read(lowered.execution!.network('output').id)
+          .get(signal('virtual', 'signal-A')),
+      ).toBe(expected);
+    },
+  );
+
+  test('keeps a circuit zero divisor in physical Arithmetic and wraps int32 results', () => {
+    const environment = exactEnvironment();
+    const division = executeWithParameter(
+      `const A = Signal('virtual', 'signal-A');
+const input = new Network();
+const output = new Network();
+output += amount / input[A];`,
+      (runtimeParameter) =>
+        `const amount = ${runtimeParameter}.declareBlueprintNumberParameter('amount', 5, undefined, { start: 0, end: 1 });`,
+      environment,
+    );
+    expect(division.plan.producers).toMatchObject([
+      { kind: 'arithmetic', operation: 'divide', right: { kind: 'signal' } },
+    ]);
+    const loweredDivision = tryElaborateDirectPlan(division.plan, environment.context);
+    expect(loweredDivision.diagnostics).toEqual([]);
+    expect(
+      createSimulationFromNativeCircuitIr(loweredDivision.resolvedCircuit!.ir, [
+        {
+          network: loweredDivision.execution!.network('input').id,
+          values: new SparseBus([[signal('virtual', 'signal-A'), 0]]),
+        },
+      ])
+        .step()
+        .read(loweredDivision.execution!.network('output').id)
+        .get(signal('virtual', 'signal-A')),
+    ).toBe(0);
+
+    const wrapping = executeWithParameter(
+      `const A = Signal('virtual', 'signal-A');
+const input = new Network();
+const output = new Network();
+output += input[A] + amount;`,
+      (runtimeParameter) =>
+        `const amount = ${runtimeParameter}.declareBlueprintNumberParameter('amount', 2147483647, undefined, { start: 0, end: 1 });`,
+      environment,
+    );
+    expect(wrapping.plan.producers).toMatchObject([
+      { kind: 'arithmetic', right: { kind: 'constant', value: 2147483647 } },
+    ]);
+    const loweredWrapping = tryElaborateDirectPlan(wrapping.plan, environment.context);
+    expect(loweredWrapping.diagnostics).toEqual([]);
+    expect(
+      createSimulationFromNativeCircuitIr(loweredWrapping.resolvedCircuit!.ir, [
+        {
+          network: loweredWrapping.execution!.network('input').id,
+          values: new SparseBus([[signal('virtual', 'signal-A'), 1]]),
+        },
+      ])
+        .step()
+        .read(loweredWrapping.execution!.network('output').id)
+        .get(signal('virtual', 'signal-A')),
+    ).toBe(-2147483648);
+  });
+
+  test('does not substitute source number handles into JavaScript control flow', () => {
     expect(() => executeWithParameter('if (amount) {}')).toThrow(
       'cannot be used as a JavaScript control-flow value',
     );

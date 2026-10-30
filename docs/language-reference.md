@@ -268,16 +268,20 @@ undefined, accessors, symbols, wrong types and unknown fields report `CP1000`.
 metadata properties or reflection; the owning host can list numeric `metadata`.
 
 Owning number parameters may also form opaque local expressions with finite
-numbers via binary `+`, `-`, `*` and unary `-`. A derived expression is consumed
-only by an exact Arithmetic numeric `left` or `right` slot, a direct Constant
-filter count, a Constant section multiplier, the right-hand numeric threshold
-of an exact Decider, `when`, or `IF` condition (including nested AND/OR
-conditions), or a constant Decider output count paired with a concrete Signal
-or unqualified `Each`, `Anything`, or `Everything` token. It is evaluated by the registered host DAG during default
-compilation and binding. Direct parameter slots and direct-number circuit
-comparisons are also supported in those threshold forms. This is circuit
-configuration, not an ordinary JavaScript comparison: derived expressions do
-not produce booleans, circuit Conditions or native formula strings. Negated
+numbers via binary `+`, `-`, `*`, `/`, `**`, unary `-`, and the registered Math
+functions listed in the [Param API](api/parameters.md). A derived expression is consumed
+by an exact Arithmetic numeric `left` or `right` slot, as the numeric operand of
+a physical source Arithmetic operator paired with one readable circuit operand,
+a direct Constant filter count, a Constant section multiplier, the right-hand
+numeric threshold of an exact Decider, `when`, or `IF` condition (including
+nested AND/OR conditions), or a constant Decider output count paired with a
+concrete Signal or unqualified `Each`, `Anything`, or `Everything` token. It is
+evaluated by the registered host DAG during default compilation and binding;
+the physical operator then receives that value as its constant input and adds
+one device. Direct parameter slots and direct-number circuit comparisons are
+also supported in those threshold forms. This is circuit configuration, not an
+ordinary JavaScript comparison: derived expressions do not produce booleans,
+circuit Conditions or native formula strings. Negated
 parameterized conditions remain unsupported; materialized parameterized `when`
 and `IF` require trusted canonical Decider authority, while parameter-free
 forms remain profile-free. See the [Param API](api/parameters.md#supported-fields)
@@ -511,6 +515,16 @@ modulo, power, shifts, and bitwise AND/OR/XOR. Parentheses and left-associative
 grouping are preserved. Each circuit operation creates one arithmetic
 combinator; parameter-free compile-time subexpressions retain ordinary
 JavaScript folding.
+
+A direct number parameter or registered numeric expression may occupy either
+constant side when the other operand is a readable circuit Network, selection,
+pair, or primary physical facet. The complete circuit operator set applies,
+including modulo, shifts and bitwise operations, with physical int32 semantics.
+The numeric-only subexpression remains a local DAG and creates no extra device;
+two numeric parameters still compose that DAG without hardware. Raw Signal,
+wildcard tokens, output rows, Conditions and Sections do not count as readable
+circuit operands. Multiplication of a count by a Signal or unqualified wildcard
+continues to use the existing output-row rules.
 
 The transformed module dispatches operators from their executed values. When neither operand is a circuit DSL value, JavaScript coercion, loose/strict equality, relational comparison, and lazy `&&`/`||` short-circuit behavior are preserved. When operands are Networks, selections, combinators, or circuit Conditions, the same syntax records physical arithmetic or native decider condition groups.
 

@@ -612,7 +612,7 @@ type PendingCombinatorInstallation =
   | {
       readonly kind: 'arithmetic';
       readonly producer: CombinatorValue;
-      readonly entity: EntityValue;
+      readonly entity?: EntityValue;
       readonly configuration?: ExactArithmeticConfiguration;
       readonly template?: ArithmeticConfigurationTemplate;
     }
@@ -1304,49 +1304,7 @@ class ElaborationRecorder {
             'RT2027',
           );
         }
-        let descriptor: CombinatorDescriptor;
-        let pendingConfiguration: PendingCombinatorConfiguration | undefined;
-        if (normalized.prepared.hasParameterSlots && 'template' in normalized.prepared) {
-          const template = normalized.prepared.template;
-          if (template.operation !== (normalized.configuration?.operation ?? template.operation)) {
-            throw new Error('Prepared Arithmetic template changed its operation before capture.');
-          }
-          descriptor = {
-            kind: 'arithmetic',
-            left:
-              normalized.configuration === undefined
-                ? this.#pendingArithmeticTemplateOperand(template.left)
-                : pendingArithmeticOperand(normalized.configuration.left),
-            operation: template.operation,
-            right:
-              normalized.configuration === undefined
-                ? this.#pendingArithmeticTemplateOperand(template.right)
-                : pendingArithmeticOperand(normalized.configuration.right),
-            pendingConfiguration: template,
-            source: this.#span(rawSpan),
-            instancePath: this.#path(),
-          };
-          pendingConfiguration =
-            normalized.configuration === undefined
-              ? { kind: 'arithmetic', template }
-              : { kind: 'arithmetic', configuration: normalized.configuration };
-        } else {
-          if (normalized.configuration === undefined) {
-            throw new Error('A concrete Arithmetic configuration was not prepared.');
-          }
-          descriptor = {
-            kind: 'arithmetic',
-            ...normalized.configuration,
-            source: this.#span(rawSpan),
-            instancePath: this.#path(),
-          };
-        }
-        const producer = this.#createCombinator(descriptor, rawSpan, pendingConfiguration);
-        if (normalized.prepared.hasParameterSlots && 'template' in normalized.prepared) {
-          const { captureId } = this.#combinators.capture(producer);
-          this.#captureArithmeticTemplate(producer, captureId, normalized.prepared.template);
-        }
-        return producer;
+        return this.#createArithmeticProducer(normalized, rawSpan);
       }),
     deciderOverload: (arguments_: readonly CallArgument[], rawSpan: RawSpan): CombinatorValue =>
       this.#withTopologyTransaction(rawSpan, () => {
@@ -2979,9 +2937,17 @@ class ElaborationRecorder {
       const leftExpression = findSourceNumericExpressionView(left);
       const rightExpression = findSourceNumericExpressionView(right);
       const leftParameterLike =
-        leftExpression === undefined && findBlueprintParameterHandle(left) !== undefined;
+        leftExpression === undefined &&
+        (findBlueprintParameterHandle(left) !== undefined ||
+          (this.#parameterCapture !== undefined &&
+            this.#isCircuitDslValue(right) &&
+            isBlueprintParameterShaped(left)));
       const rightParameterLike =
-        rightExpression === undefined && findBlueprintParameterHandle(right) !== undefined;
+        rightExpression === undefined &&
+        (findBlueprintParameterHandle(right) !== undefined ||
+          (this.#parameterCapture !== undefined &&
+            this.#isCircuitDslValue(left) &&
+            isBlueprintParameterShaped(right)));
       if (
         leftExpression === undefined &&
         rightExpression === undefined &&
@@ -2990,6 +2956,80 @@ class ElaborationRecorder {
       ) {
         return this.#withEntityReadOperandsTransaction(left, right, rawSpan, () =>
           operators.dispatchBinary(operator, left, right, rawSpan, this.#operatorContext),
+        );
+      }
+      const arithmeticOperation = operators.arithmetic(operator);
+      const leftSymbolic = leftExpression !== undefined || leftParameterLike;
+      const rightSymbolic = rightExpression !== undefined || rightParameterLike;
+      if (
+        arithmeticOperation !== undefined &&
+        leftSymbolic !== rightSymbolic &&
+        ((leftSymbolic && this.#isCircuitDslValue(right)) ||
+          (rightSymbolic && this.#isCircuitDslValue(left)))
+      ) {
+        return this.#withEntityReadOperandsTransaction(left, right, rawSpan, () =>
+          this.#withTopologyTransaction(rawSpan, () => {
+            this.#recordDslCall();
+            try {
+              const session = this.#parameterCapture?.session;
+              if (session === undefined) {
+                throw new Error(
+                  'Operator Arithmetic parameters require an owning parameter session.',
+                );
+              }
+              const circuitValue = leftSymbolic ? right : left;
+              const numericValue = leftSymbolic ? left : right;
+              const circuitOperand = this.#canonicalArithmeticOperand(
+                this.#arithmeticOperand(circuitValue as DslValue, rawSpan),
+              );
+              const expressionView = findSourceNumericExpressionView(numericValue);
+              if (expressionView !== undefined && expressionView.session !== session) {
+                throw new Error(
+                  'Source numeric expression belongs to a different parameter session.',
+                );
+              }
+              const constant = {
+                kind: 'constant' as const,
+                value: expressionView?.expression ?? numericValue,
+              };
+              const leftOperand = leftSymbolic ? constant : circuitOperand;
+              const rightOperand = rightSymbolic ? constant : circuitOperand;
+              const output =
+                circuitOperand.kind === 'each'
+                  ? { kind: 'each' as const }
+                  : circuitOperand.kind === 'signal'
+                    ? { kind: 'signal' as const, signal: circuitOperand.signal }
+                    : (() => {
+                        throw new Error('Operator Arithmetic requires a readable circuit operand.');
+                      })();
+              const template = createArithmeticConfigurationTemplate(session, {
+                left: leftOperand,
+                operation: arithmeticOperation,
+                right: rightOperand,
+                output,
+              });
+              return this.#createArithmeticProducer(
+                this.#prepareArithmeticTemplate(template),
+                rawSpan,
+              );
+            } catch (error) {
+              if (
+                error instanceof ElaborationExecutionError ||
+                error instanceof ElaborationOperationLimitError
+              ) {
+                throw error;
+              }
+              throw new ElaborationExecutionError(
+                error instanceof Error
+                  ? error.message
+                  : 'Invalid parameterized operator Arithmetic.',
+                this.#span(rawSpan),
+                'RT2027',
+                undefined,
+                { cause: error },
+              );
+            }
+          }),
         );
       }
       try {
@@ -4249,11 +4289,18 @@ class ElaborationRecorder {
       }
 
       if (pending.kind === 'arithmetic') {
-        if (current?.kind !== 'pending-arithmetic' || current.entity !== pending.entity) {
+        if (pending.entity === undefined) {
+          if (current !== undefined || index >= 0) {
+            throw new Error(
+              'Profile-free Arithmetic unexpectedly has a linked Entity association.',
+            );
+          }
+        } else if (
+          current?.kind !== 'pending-arithmetic' ||
+          current.entity !== pending.entity ||
+          index < 0
+        ) {
           throw new Error('Pending Arithmetic installation lost its linked Entity association.');
-        }
-        if (index < 0) {
-          throw new Error('Pending Arithmetic installation lost its registration order entry.');
         }
         const arithmeticConfiguration =
           pending.configuration ??
@@ -4280,6 +4327,7 @@ class ElaborationRecorder {
         if (installed.kind !== 'arithmetic' || 'pendingConfiguration' in installed) {
           throw new Error('Pending Arithmetic installation did not produce a concrete descriptor.');
         }
+        if (pending.entity === undefined) continue;
         const configuration: EntityArithmeticConfiguration = {
           mode: 'arithmetic',
           left: this.#canonicalArithmeticOperand(installed.left),
@@ -4868,18 +4916,15 @@ class ElaborationRecorder {
     if (descriptor.kind === 'arithmetic' && 'pendingConfiguration' in descriptor) {
       if (
         pendingConfiguration?.kind !== 'arithmetic' ||
-        linkedArithmeticEntity === undefined ||
         (pendingConfiguration.configuration === undefined &&
           pendingConfiguration.template === undefined)
       ) {
-        throw new Error(
-          'Pending Arithmetic construction did not retain its bound configuration and Entity.',
-        );
+        throw new Error('Pending Arithmetic construction did not retain its bound configuration.');
       }
       this.#pendingCombinatorInstallations.push({
         kind: 'arithmetic',
         producer: value,
-        entity: linkedArithmeticEntity,
+        ...(linkedArithmeticEntity === undefined ? {} : { entity: linkedArithmeticEntity }),
         ...(pendingConfiguration.configuration === undefined
           ? { template: pendingConfiguration.template! }
           : { configuration: pendingConfiguration.configuration }),
@@ -6337,14 +6382,11 @@ class ElaborationRecorder {
         this.#parameterCapture?.session,
         source,
       );
-      const deferConfiguration =
-        (this.#hasAutomaticNumberDefaults() || this.#hasDefaultFreeSignalParameters()) &&
-        prepared.hasParameterSlots &&
-        'template' in prepared;
+      if (prepared.hasParameterSlots && 'template' in prepared) {
+        return this.#prepareArithmeticTemplate(prepared.template);
+      }
       return {
-        ...(deferConfiguration
-          ? {}
-          : { configuration: bindPreparedArithmeticConfigurationSource(prepared) }),
+        configuration: bindPreparedArithmeticConfigurationSource(prepared),
         prepared,
       };
     } catch (error) {
@@ -6366,6 +6408,73 @@ class ElaborationRecorder {
         { cause: error },
       );
     }
+  }
+
+  #prepareArithmeticTemplate(
+    template: ArithmeticConfigurationTemplate,
+  ): BoundArithmeticConfigurationSource {
+    const prepared: PreparedArithmeticConfigurationSource = {
+      template,
+      hasParameterSlots: true,
+    };
+    const deferConfiguration =
+      (this.#hasAutomaticNumberDefaults() || this.#hasDefaultFreeSignalParameters()) &&
+      prepared.hasParameterSlots;
+    return {
+      ...(deferConfiguration
+        ? {}
+        : { configuration: bindPreparedArithmeticConfigurationSource(prepared) }),
+      prepared,
+    };
+  }
+
+  #createArithmeticProducer(
+    normalized: BoundArithmeticConfigurationSource,
+    rawSpan: RawSpan,
+  ): CombinatorValue {
+    let descriptor: CombinatorDescriptor;
+    let pendingConfiguration: PendingCombinatorConfiguration | undefined;
+    if (normalized.prepared.hasParameterSlots && 'template' in normalized.prepared) {
+      const template = normalized.prepared.template;
+      if (template.operation !== (normalized.configuration?.operation ?? template.operation)) {
+        throw new Error('Prepared Arithmetic template changed its operation before capture.');
+      }
+      descriptor = {
+        kind: 'arithmetic',
+        left:
+          normalized.configuration === undefined
+            ? this.#pendingArithmeticTemplateOperand(template.left)
+            : pendingArithmeticOperand(normalized.configuration.left),
+        operation: template.operation,
+        right:
+          normalized.configuration === undefined
+            ? this.#pendingArithmeticTemplateOperand(template.right)
+            : pendingArithmeticOperand(normalized.configuration.right),
+        pendingConfiguration: template,
+        source: this.#span(rawSpan),
+        instancePath: this.#path(),
+      };
+      pendingConfiguration =
+        normalized.configuration === undefined
+          ? { kind: 'arithmetic', template }
+          : { kind: 'arithmetic', configuration: normalized.configuration };
+    } else {
+      if (normalized.configuration === undefined) {
+        throw new Error('A concrete Arithmetic configuration was not prepared.');
+      }
+      descriptor = {
+        kind: 'arithmetic',
+        ...normalized.configuration,
+        source: this.#span(rawSpan),
+        instancePath: this.#path(),
+      };
+    }
+    const producer = this.#createCombinator(descriptor, rawSpan, pendingConfiguration);
+    if (normalized.prepared.hasParameterSlots && 'template' in normalized.prepared) {
+      const { captureId } = this.#combinators.capture(producer);
+      this.#captureArithmeticTemplate(producer, captureId, normalized.prepared.template);
+    }
+    return producer;
   }
 
   #defaultSignalForTemplate(value: SignalId | BlueprintSignalParameterHandle): SignalId {

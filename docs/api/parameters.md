@@ -36,13 +36,15 @@ CLI, browser controls or the embedding API instead.
 
 ## Supported fields
 
-Use parameters in these exact configurations. Arithmetic operands, Constant
-numeric slots, Decider thresholds, and Selector select indices also accept the
-limited derived source expressions described below:
+Use parameters in these exact configurations and in the source operator form
+listed below. Exact Arithmetic operands, Constant numeric slots, Decider
+thresholds, and Selector select indices also accept the limited derived source
+expressions described below:
 
 | Constructor                           | Field                                                                                                       | Accepted source value                      |
 | ------------------------------------- | ----------------------------------------------------------------------------------------------------------- | ------------------------------------------ |
 | `Arithmetic`                          | `left`, `right` as constant operands                                                                        | Number or local numeric expression         |
+| Source Arithmetic operator            | One operand opposite a readable circuit operand                                                             | Number or local numeric expression         |
 | `Arithmetic`                          | `output`                                                                                                    | Signal                                     |
 | `Constant`                            | `sections[].filters[].value`                                                                                | Number or local numeric expression         |
 | `Constant`                            | `sections[].filters[].signal`                                                                               | Signal                                     |
@@ -52,8 +54,8 @@ limited derived source expressions described below:
 | `Selector` with `operation: 'select'` | `index`                                                                                                     | Number, Signal or local numeric expression |
 | `Selector` with `operation: 'count'`  | `output`                                                                                                    | Signal                                     |
 
-For native typed-formula export, a registered expression in an exact Arithmetic
-constant `left`/`right` operand, Constant filter `value`, constant-right
+For native typed-formula export, a registered expression in an exact or source
+operator Arithmetic constant operand, Constant filter `value`, constant-right
 threshold of an exact Decider/`when`/`IF`, numeric `index` of a Selector
 `select`, or Decider constant output count can produce a formula row. Constant
 section multipliers remain local binding only. A direct number parameter in a
@@ -256,7 +258,7 @@ This slot uses the same required-Signal snapshot and shared native placeholder
 pool as Constant and Selector. CLI, Worker, and source-aware host tests accept
 explicit per-case bindings; native metadata export remains distinct from
 concrete export. A placeholder is never a default. `.as(parameter)`, symbolic
-Arithmetic operands, and Decider Signal slots remain unsupported.
+Arithmetic Signal operands, and Decider Signal slots remain unsupported.
 
 This nominal Signal slot matrix does not add Decider condition or output slots.
 However, once a Signal handle is authenticated in one of the supported slots,
@@ -280,17 +282,20 @@ overflow produce a non-finite result and a located `CP1000` error; JavaScript
 `0 ** 0` is 1. Fractions are allowed at intermediate nodes, while
 the final destination still applies the integer or finite-double rule above. The
 opaque result is evaluated by the registered numeric DAG only when it occupies
-an exact Arithmetic `left` or `right` constant slot, a direct Constant filter
-count, a Constant section multiplier, the right-hand numeric threshold of an
-exact Decider, `when(...).then(...).else(...)`, or `IF(condition, then, else)`
-condition (including nested AND/OR conditions), or a Selector `select` index.
-It creates no device and does not re-execute source during binding. Count,
-threshold and Selector-index results must be finite safe integers before existing signed-int32
-normalization; multipliers remain finite doubles. Parameter-free JavaScript
-arithmetic remains ordinary JavaScript. `%` and bitwise operators remain
-unsupported for symbolic expressions; TypeScript `^` remains bitwise XOR, not
-power. Derived expressions are not booleans, circuit Conditions or native
-formula strings.
+an exact Arithmetic `left` or `right` constant slot, the numeric side of a
+source Arithmetic operator with one readable circuit operand, a direct Constant
+filter count, a Constant section multiplier, the right-hand numeric threshold
+of an exact Decider, `when(...).then(...).else(...)`, or
+`IF(condition, then, else)` condition (including nested AND/OR conditions), or a
+Selector `select` index. The operator form creates one physical Arithmetic
+device; the numeric DAG itself adds no hardware. It does not re-execute source
+during binding. Count, threshold and Selector-index results must be finite safe
+integers before existing signed-int32 normalization; multipliers remain finite
+doubles. Parameter-free JavaScript arithmetic remains ordinary JavaScript.
+Modulo, shifts and bitwise operations are available to physical source operators
+when paired with a readable circuit operand; they remain unsupported in a pure
+numeric DAG. TypeScript `^` remains bitwise XOR, not power. Derived expressions
+are not booleans, circuit Conditions or native formula strings.
 
 ### Registered Math functions
 
@@ -515,8 +520,8 @@ Native-template export supports number declarations used directly as Constant
 filter counts, Arithmetic constants, Decider right-hand thresholds, Decider
 constant output counts or numeric Selector select indices. Numeric originals must fit signed int32 and remain
 present in the exported fields. Registered numeric expressions can additionally
-produce bounded formula rows from exact Arithmetic `left`/`right` constant
-operands, direct Constant filter counts, constant-right Decider thresholds,
+produce bounded formula rows from exact or source operator Arithmetic
+`left`/`right` constant operands, direct Constant filter counts, constant-right Decider thresholds,
 Decider constant output counts and numeric Selector select indices, as described below. Signal declarations in
 Constant filter `signal`, exact Arithmetic `output`, Selector select-index
 Signal, and Selector count-output slots follow the separate bounded contract
@@ -545,7 +550,7 @@ placement.
 
 ### Bounded typed native numeric formulas
 
-A registered local numeric expression in an exact Arithmetic constant operand,
+A registered local numeric expression in an exact or source operator Arithmetic constant operand,
 Constant filter count, constant-right Decider condition threshold, Decider
 constant output count, or Selector `select` index can produce a derived native formula row. This is a
 narrow structural export, not general formula parsing or native validation.
@@ -556,20 +561,17 @@ device is added. The native Signal gate accepts linked Constant, Arithmetic,
 Selector and Decider producers; Signal handles use the exact fields described in the
 bounded Signal section. Selector formula
 projection has no Factorio placement evidence. In the example, `Amount` also
-appears in direct Arithmetic and Decider slots; the formula slots are separate:
+appears in Decider conditions and output counts; the operator Arithmetic formula
+occupies its separate numeric constant slot:
 
 ```javascript
 const A = Signal('virtual', 'signal-A');
 const B = Signal('virtual', 'signal-B');
 const amount = Param.number('Amount', 5, { variable: 'x' });
-const output = new Network();
-output += Arithmetic({
-  left: amount,
-  operation: 'add',
-  right: (amount * 2 + 3) * 5,
-  output: A,
-});
 const input = new Network();
+input += CC(1 * A);
+const output = new Network();
+output += input[A] * ((amount * 2 + 3) * 5);
 const gate = when(input[A] > amount && input[A] < amount * 2).then(input[A]);
 output += gate;
 gate.then(2 * A);
@@ -578,12 +580,13 @@ gate.else(amount * 3 * B);
 ```
 
 The source executes once and declares only `Amount`. Native-template export
-keeps the physical Arithmetic defaults `first_constant: 5` and
-`second_constant: 65`, the final Decider thresholds 5 and 10, and output counts
-2, 6 and 15. It appends Decider formula rows for 6, 15 and 10, then the
-Arithmetic row for 65. Local binding to 9 reevaluates the same physical slots
-as 9/18 and 9/105, with Decider output counts 2, 10 and 27 and no parameter
-metadata in concrete JSON; it does not rerun source or create another device.
+keeps the operator Arithmetic's `first_signal: A` and `second_constant: 65`,
+the final Decider thresholds 5 and 10, and output counts 2, 6 and 15. It appends
+Decider formula rows for 6, 15 and 10, then the Arithmetic row for 65. Local
+binding to 9 reevaluates that Arithmetic constant to 105 and the final Decider
+thresholds to 9 and 18, with output counts 2, 10 and 27 and no parameter metadata
+in concrete JSON; it does not rerun source or create another device. The Constant
+input, Arithmetic and Decider are three separate physical devices.
 
 In typed-formula mode, every supplied numeric `metadata.variable` must be valid
 and unique. Each dependency must be an owned number declaration with an
@@ -619,7 +622,7 @@ Generated rows are derived exporter metadata, not source declarations or new
 local handles; they have no fabricated `name` or variable. Physical counts and
 placement remain unchanged. Factorio may replace ordinary numeric literals
 matching a parameter original as well, unlike local nominal binding. Only typed
-local expressions in exact Arithmetic constant operands, direct Constant count
+local expressions in exact or source operator Arithmetic constant operands, direct Constant count
 slots, constant-right Decider thresholds and Selector numeric select indices
 receive this treatment; symbolic multipliers and derived expressions in other
 slots remain unsupported. Native formula projection maps source `**` to native
@@ -975,15 +978,16 @@ types, accessors and custom inherited records are rejected.
 Parameter handles and derived expressions are opaque configuration values, not
 JavaScript numbers, booleans, Signal handles or loop bounds. Derived values may
 be retained in locals, arrays, objects and return values, but may only be
-consumed in exact Arithmetic numeric constant slots, direct Constant filter
-count/multiplier slots, or as the right numeric threshold in an exact Decider,
-fluent `when`, or `IF` condition, or a Selector `select` numeric index described above.
-Do not use derived expressions for
-modulo/bitwise operations, ordinary JavaScript comparisons,
-truthiness, coercion, property access, parameter keys, compact arithmetic, other
-Constant fields, Decider outputs, other Selector fields, negated conditions, or
-Section scaling. Direct number-parameter circuit comparisons remain supported
-where listed above.
+consumed in exact Arithmetic numeric constant slots, as the numeric operand of a
+source Arithmetic operator with one readable circuit operand, direct Constant
+filter count/multiplier slots, as the right numeric threshold in an exact
+Decider, fluent `when`, or `IF` condition, or a Selector `select` numeric index
+described above. Do not use derived expressions for pure numeric modulo, shifts
+or bitwise operations, ordinary JavaScript comparisons, truthiness, coercion,
+property access, parameter keys, other Constant fields, qualified wildcard
+output products, other
+Selector fields, negated conditions, or Section scaling. Direct number-parameter
+circuit comparisons remain supported where listed above.
 Internal host numeric-expression APIs and opaque native formula metadata are
 separate from locally evaluated source expressions.
 
@@ -1159,29 +1163,26 @@ metadata. Its bounded projection is structural evidence, not proof of Factorio
 formula evaluation or placement.
 
 This complete example uses only two physical devices. The derived value is
-evaluated locally into the exact Arithmetic constant slot; it is not emitted as
-a Factorio formula and allocates no expression hardware:
+evaluated locally into the source operator's Arithmetic constant input; it adds
+no expression hardware. With its explicit variable, the existing bounded native
+formula exporter can also project this captured slot as metadata. That projection
+does not establish Factorio formula evaluation:
 
 ```ts
 const A = Signal('virtual', 'signal-A');
-const amount = Param.number('Amount', 5);
+const amount = Param.number('Amount', 5, { variable: 'x' });
 const input = new Network();
 const output = new Network();
 input += CC(3 * A);
 const scaled = (amount + 1) * 2;
-output += Arithmetic({
-  left: input[A],
-  operation: 'add',
-  right: scaled,
-  output: A,
-});
+output += input[A] + scaled;
 ```
 
 At T0 the output is 0; with the default 5 it is 12 at T1 and 15 at T2. Binding
 Amount to 9 gives 0, 20 and 23 at those ticks. Reset restores the original
-default snapshot. Native numeric-template export rejects this derived expression
-with located `CP1002`; direct number parameters in supported native slots remain
-a separate feature.
+default snapshot. Native formula projection for this operator capture is
+structural metadata only; local binding continues to use the registered numeric
+DAG and never evaluates native formula strings.
 
 This complete source example also uses one physical Constant. The count
 expression is evaluated locally, while a bound non-unit multiplier remains a

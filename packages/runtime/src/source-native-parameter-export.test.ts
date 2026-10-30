@@ -3419,8 +3419,16 @@ output += Constant({ sections: [{ filters: [
       { type: 'number', number: '10', formula: '(x * 2)', dependent: true },
       { type: 'number', number: '65', formula: '(((x * 2) + 3) * 5)', dependent: true },
     ]);
-    expect(emitNativeBlueprintJson(native).blueprint.entities[0]!.control_behavior).toMatchObject({
-      arithmetic_conditions: { first_constant: 5, second_constant: 65 },
+    const entities = emitNativeBlueprintJson(native).blueprint.entities;
+    expect(entities).toHaveLength(3);
+    const arithmetic = entities.find(({ name }) => name === 'arithmetic-combinator');
+    expect(arithmetic?.control_behavior).toMatchObject({
+      arithmetic_conditions: {
+        first_signal: { type: 'virtual', name: 'signal-A' },
+        second_constant: 65,
+        output_signal: { type: 'virtual', name: 'signal-A' },
+        operation: '*',
+      },
     });
   });
 
