@@ -270,9 +270,10 @@ metadata properties or reflection; the owning host can list numeric `metadata`.
 Owning number parameters may also form opaque local expressions with finite
 numbers via binary `+`, `-`, `*` and unary `-`. A derived expression is consumed
 only by an exact Arithmetic numeric `left` or `right` slot, a direct Constant
-filter count, a Constant section multiplier, or the right-hand numeric
-threshold of an exact Decider, `when`, or `IF` condition (including nested
-AND/OR conditions). It is evaluated by the registered host DAG during default
+filter count, a Constant section multiplier, the right-hand numeric threshold
+of an exact Decider, `when`, or `IF` condition (including nested AND/OR
+conditions), or a constant Decider output count paired with a concrete Signal
+or unqualified `Each`, `Anything`, or `Everything` token. It is evaluated by the registered host DAG during default
 compilation and binding. Direct parameter slots and direct-number circuit
 comparisons are also supported in those threshold forms. This is circuit
 configuration, not an ordinary JavaScript comparison: derived expressions do
@@ -621,9 +622,12 @@ fails atomically before a producer or Entity is allocated.
 
 Constant-count wildcard rows are written `count * ANYTHING` or
 `count * EVERYTHING` and read the default red and green input wires.
-The count may be a direct `Param.number` handle; `ANY` and `ALL` are aliases.
-Derived parameter expressions remain unsupported in output-count slots, while
-ordinary compile-time numeric expressions remain legal.
+The count may be a direct `Param.number` handle or a registered local numeric
+expression; `ANY` and `ALL` are aliases. Expression counts use the same
+safe-integer-to-int32 boundary. Bounded native typed-formula export can record
+them in existing formula parameter metadata when dependencies meet the Param
+requirements. Qualified Anything/Everything selections remain explicit
+copied-count rows and cannot be multiplied by a count in either order.
 `Anything(input)` and `Everything(input)` remain copied-count rows with their
 explicit selected input. `count * Anything(input)`, `Anything(input) * count`,
 `count * Everything(input)`, and `Everything(input) * count` are rejected:

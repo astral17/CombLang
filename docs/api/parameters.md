@@ -48,18 +48,16 @@ limited derived source expressions described below:
 | `Constant`                            | `sections[].filters[].signal`                                                                               | Signal                                     |
 | `Constant`                            | `sections[].multiplier`                                                                                     | Number or local numeric expression         |
 | `Decider`, `when`, or `IF`            | Right-hand numeric comparison threshold in `condition`, including nested conditions                         | Number or local numeric expression         |
-| `Decider`, `when`, or `IF`            | Constant output row written as `number * Signal`, `EACH`, `ANYTHING`, or `EVERYTHING` (`ANY`/`ALL` aliases) | Direct number parameter or finite number   |
+| `Decider`, `when`, or `IF`            | Constant output row written as `number * Signal`, `EACH`, `ANYTHING`, or `EVERYTHING` (`ANY`/`ALL` aliases) | Number or local numeric expression         |
 | `Selector` with `operation: 'select'` | `index`                                                                                                     | Number, Signal or local numeric expression |
 | `Selector` with `operation: 'count'`  | `output`                                                                                                    | Signal                                     |
 
 For native typed-formula export, a registered expression in an exact Arithmetic
 constant `left`/`right` operand, Constant filter `value`, constant-right
-threshold of an exact Decider/`when`/`IF`, or numeric `index` of a Selector
-`select` can produce a formula row. Constant section multipliers remain local
-binding only; derived Decider output-count expressions are not accepted by the
-source compiler. A direct number
-parameter in a Decider constant output is exported as its native original
-count, not as a formula. Native Signal placeholders are a separate bounded feature
+threshold of an exact Decider/`when`/`IF`, numeric `index` of a Selector
+`select`, or Decider constant output count can produce a formula row. Constant
+section multipliers remain local binding only. A direct number parameter in a
+Decider constant output is exported as its native original count. Native Signal placeholders are a separate bounded feature
 for Constant filter `signal`, exact Arithmetic `output`, Selector Signal
 `select.index`, and Selector `count.output` slots. In `select`, that Signal
 provides the numeric index from the input network; it does not name the selected
@@ -396,9 +394,11 @@ Direct Decider constant output rows (`amount * A`, `amount * EACH`,
 `amount * ANYTHING`, or `amount * EVERYTHING`; with `ANY`/`ALL` aliases) also
 participate in automatic numeric allocation and local binding. A direct number
 parameter is retained in native parameter metadata and projected to the exact
-normal or else output row using its effective original count. This is a numeric
-original, not a native formula slot. Derived output-count expressions and
-qualified selections such as `amount * Anything(input)` or
+normal or else output row using its effective original count. Owning derived
+expressions such as `(amount + 1) * A` and `(amount * 2) * ANYTHING` bind locally
+with the same count validation. In bounded typed-formula mode, an expression in
+these exact output slots also produces a formula row in native parameter
+metadata. Qualified selections such as `amount * Anything(input)` or
 `Anything(input) * amount` are not accepted in either operand order. Anything
 output counts remain compatible with Each conditions; Everything output counts
 do not.
@@ -512,12 +512,12 @@ Concrete overrides and native-template export cannot be combined. The workbench
 disables Apply/Reset while **Include parameters** is checked.
 
 Native-template export supports number declarations used directly as Constant
-filter counts, Arithmetic constants, Decider right-hand thresholds or numeric
-Selector select indices. Numeric originals must fit signed int32 and remain
+filter counts, Arithmetic constants, Decider right-hand thresholds, Decider
+constant output counts or numeric Selector select indices. Numeric originals must fit signed int32 and remain
 present in the exported fields. Registered numeric expressions can additionally
 produce bounded formula rows from exact Arithmetic `left`/`right` constant
-operands, direct Constant filter counts, constant-right Decider thresholds and
-numeric Selector select indices, as described below. Signal declarations in
+operands, direct Constant filter counts, constant-right Decider thresholds,
+Decider constant output counts and numeric Selector select indices, as described below. Signal declarations in
 Constant filter `signal`, exact Arithmetic `output`, Selector select-index
 Signal, and Selector count-output slots follow the separate bounded contract
 below.
@@ -546,8 +546,8 @@ placement.
 ### Bounded typed native numeric formulas
 
 A registered local numeric expression in an exact Arithmetic constant operand,
-Constant filter count, constant-right Decider condition threshold, or
-Selector `select` index can produce a derived native formula row. This is a
+Constant filter count, constant-right Decider condition threshold, Decider
+constant output count, or Selector `select` index can produce a derived native formula row. This is a
 narrow structural export, not general formula parsing or native validation.
 Each dependency must be an owned number declaration with an explicit valid
 variable and no formula/dependent metadata. Its declared original is retained
@@ -560,6 +560,7 @@ appears in direct Arithmetic and Decider slots; the formula slots are separate:
 
 ```javascript
 const A = Signal('virtual', 'signal-A');
+const B = Signal('virtual', 'signal-B');
 const amount = Param.number('Amount', 5, { variable: 'x' });
 const output = new Network();
 output += Arithmetic({
@@ -572,16 +573,17 @@ const input = new Network();
 const gate = when(input[A] > amount && input[A] < amount * 2).then(input[A]);
 output += gate;
 gate.then(2 * A);
+gate.then((amount + 1) * A);
+gate.else(amount * 3 * B);
 ```
 
 The source executes once and declares only `Amount`. Native-template export
 keeps the physical Arithmetic defaults `first_constant: 5` and
-`second_constant: 65`, and the final Decider thresholds 5 and 10. After the real
-declaration it appends the Decider formula row `{ type: 'number', number: '10',
-formula: '(x * 2)', dependent: true }`, then the Arithmetic row for 65. Local
-binding to 9 reevaluates the same physical slots as 9/18 and 9/105, with no
-parameter metadata in concrete JSON; it does not rerun source or create another
-device.
+`second_constant: 65`, the final Decider thresholds 5 and 10, and output counts
+2, 6 and 15. It appends Decider formula rows for 6, 15 and 10, then the
+Arithmetic row for 65. Local binding to 9 reevaluates the same physical slots
+as 9/18 and 9/105, with Decider output counts 2, 10 and 27 and no parameter
+metadata in concrete JSON; it does not rerun source or create another device.
 
 In typed-formula mode, every supplied numeric `metadata.variable` must be valid
 and unique. Each dependency must be an owned number declaration with an
@@ -1130,9 +1132,31 @@ the retained source execution and does not rerun this code. The equivalent
 `IF(condition, then, else)` and exact `Decider` forms accept the same right-hand
 threshold. Parameterized materialized forms require trusted canonical Decider
 authority. Direct number parameters keep the existing native export rules
-across these forms. Native numeric-template export rejects this derived
-threshold with located `CP1002`; it remains a concrete local binding, not a
-Factorio formula.
+across these forms. Native numeric-template export can retain bounded formula
+metadata for derived Decider output-count rows when the dependency rules below
+are met. This is structural export, not Factorio evaluation evidence.
+
+### Local Decider output-count expression
+
+This complete source uses nested output containers, a concrete Signal, and an
+unqualified wildcard. Each expression is captured once and reevaluated from the
+retained source execution on bind:
+
+```typescript
+const A = Signal('virtual', 'signal-A');
+const amount = Param.number('Count', 2, { variable: 'x' });
+const next = amount + 1;
+const input = new Network();
+const output = new Network();
+output += IF(input[A] > 0, [next * A, amount * 2 * ANYTHING], {
+  fallback: next * EVERYTHING,
+});
+```
+
+The defaults are 3, 4 and 3; binding Count to 5 produces 6, 10 and 6. The
+native typed-formula exporter records these expressions in existing parameter
+metadata. Its bounded projection is structural evidence, not proof of Factorio
+formula evaluation or placement.
 
 This complete example uses only two physical devices. The derived value is
 evaluated locally into the exact Arithmetic constant slot; it is not emitted as

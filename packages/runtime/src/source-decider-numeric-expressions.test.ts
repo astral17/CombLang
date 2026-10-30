@@ -87,6 +87,36 @@ describe('source numeric expressions in exact Decider thresholds', () => {
     });
   });
 
+  test('runs the documented Decider output-count expression example locally', () => {
+    const documentation = readFileSync(
+      new URL('../../../docs/api/parameters.md', import.meta.url),
+      'utf8',
+    );
+    const example = documentation.match(
+      /^### Local Decider output-count expression\r?\n[\s\S]*?```typescript\r?\n([\s\S]*?)```/m,
+    )?.[1];
+    if (example === undefined) throw new Error('Expected the complete Decider output example.');
+    const compilation = compile(example);
+    const amount = listSourceCompilationParameters(compilation)[0]!.parameter;
+    const defaults = bindSourceCompilationCircuit(compilation);
+    const overridden = bindSourceCompilationCircuit(compilation, [{ parameter: amount, value: 5 }]);
+
+    expect(defaults.plan.producers.find(({ kind }) => kind === 'decider')).toMatchObject({
+      outputs: [
+        { kind: 'signal-constant', value: 3 },
+        { kind: 'wildcard-constant', wildcard: 'anything', value: 4 },
+      ],
+      elseOutputs: [{ kind: 'wildcard-constant', wildcard: 'everything', value: 3 }],
+    });
+    expect(overridden.plan.producers.find(({ kind }) => kind === 'decider')).toMatchObject({
+      outputs: [
+        { kind: 'signal-constant', value: 6 },
+        { kind: 'wildcard-constant', wildcard: 'anything', value: 10 },
+      ],
+      elseOutputs: [{ kind: 'wildcard-constant', wildcard: 'everything', value: 6 }],
+    });
+  });
+
   test('accepts safe integer thresholds outside int32 range before wrapping', () => {
     const compilation = compile(`const A = Signal('virtual', 'signal-A');
 const amount = Param.number('Amount', 2147483648);
@@ -379,5 +409,237 @@ output += Decider({ condition: input[A] > threshold, outputs: [input[A]] });`;
     });
     expect(defaults).toEqual(defaultSnapshot);
     expect(compilation.plan?.producers).not.toEqual(retried.plan.producers);
+  });
+
+  test.each([
+    [
+      'exact Decider with nested concrete rows',
+      `output += Decider({ condition: input[A] > 0, outputs: [[plusOne * A], { duplicate: A * doubled }, A * plusOne] });`,
+      [
+        { kind: 'signal-constant', signal: { type: 'virtual', name: 'signal-A' }, value: 3 },
+        { kind: 'signal-constant', signal: { type: 'virtual', name: 'signal-A' }, value: 4 },
+        { kind: 'signal-constant', signal: { type: 'virtual', name: 'signal-A' }, value: 3 },
+      ],
+      undefined,
+      [
+        { kind: 'signal-constant', signal: { type: 'virtual', name: 'signal-A' }, value: 6 },
+        { kind: 'signal-constant', signal: { type: 'virtual', name: 'signal-A' }, value: 10 },
+        { kind: 'signal-constant', signal: { type: 'virtual', name: 'signal-A' }, value: 6 },
+      ],
+      undefined,
+    ],
+    [
+      'fluent Each rows appended through an alias',
+      `const gate = when(input[EACH] > 0).then(plusOne * EACH); output += gate; const alias = gate; alias.then(EACH * doubled); alias.else(ANY * plusThree);`,
+      [
+        { kind: 'each-constant', value: 3 },
+        { kind: 'each-constant', value: 4 },
+      ],
+      [{ kind: 'wildcard-constant', wildcard: 'anything', value: 5 }],
+      [
+        { kind: 'each-constant', value: 6 },
+        { kind: 'each-constant', value: 10 },
+      ],
+      [{ kind: 'wildcard-constant', wildcard: 'anything', value: 8 }],
+    ],
+    [
+      'IF Everything rows and an else Signal row',
+      `output += IF(input[A] > 0, [[plusOne * EVERYTHING], { duplicate: ALL * doubled }], { fallback: A * plusThree });`,
+      [
+        { kind: 'wildcard-constant', wildcard: 'everything', value: 3 },
+        { kind: 'wildcard-constant', wildcard: 'everything', value: 4 },
+      ],
+      [{ kind: 'signal-constant', signal: { type: 'virtual', name: 'signal-A' }, value: 5 }],
+      [
+        { kind: 'wildcard-constant', wildcard: 'everything', value: 6 },
+        { kind: 'wildcard-constant', wildcard: 'everything', value: 10 },
+      ],
+      [{ kind: 'signal-constant', signal: { type: 'virtual', name: 'signal-A' }, value: 8 }],
+    ],
+  ] as const)(
+    'constructs owned numeric expressions as Decider output counts in %s',
+    (_form, body, defaultOutputs, defaultElse, overriddenOutputs, overriddenElse) => {
+      const compilation = compileSourceProgram(
+        {
+          path: 'source-decider-derived-output-count.factorio.ts',
+          text: `const A = Signal('virtual', 'signal-A');\nconst amount = Param.number('Amount', 2);\nconst plusOne = amount + 1;\nconst doubled = (amount + 1) * 2 - 2;\nconst plusThree = plusOne + 2;\nconst input = new Network();\nconst output = new Network();\n${body}`,
+        },
+        parameterHost(),
+      );
+      expect(compilation.pipelineDiagnostics).toEqual([]);
+      const parameter = listSourceCompilationParameters(compilation)[0]!.parameter;
+      const defaults = bindSourceCompilationCircuit(compilation);
+      const overridden = bindSourceCompilationCircuit(compilation, [{ parameter, value: 5 }]);
+      const reset = bindSourceCompilationCircuit(compilation, []);
+      const producer = (pair: typeof defaults) =>
+        pair.plan.producers.find(({ kind }) => kind === 'decider');
+
+      expect(producer(defaults)).toMatchObject({
+        kind: 'decider',
+        outputs: defaultOutputs,
+        ...(defaultElse === undefined ? {} : { elseOutputs: defaultElse }),
+      });
+      expect(producer(overridden)).toMatchObject({
+        kind: 'decider',
+        outputs: overriddenOutputs,
+        ...(overriddenElse === undefined ? {} : { elseOutputs: overriddenElse }),
+      });
+      expect(reset.plan).toEqual(defaults.plan);
+      const planTopology = (pair: typeof defaults) =>
+        pair.plan.entities.map(({ id, placement }) => ({ id, placement }));
+      const circuitTopology = (pair: typeof defaults) =>
+        pair.resolvedCircuit.ir.entities.map(({ id, placement }) => ({ id, placement }));
+      expect(planTopology(overridden)).toEqual(planTopology(defaults));
+      expect(circuitTopology(overridden)).toEqual(circuitTopology(defaults));
+      expect(overridden.plan.producers.filter(({ kind }) => kind === 'decider')).toHaveLength(1);
+    },
+  );
+
+  test('binds an invalid derived output atomically and normalizes int32 boundaries', () => {
+    let sourceExecutions = 0;
+    const fractional = compileSourceProgram(
+      {
+        path: 'fractional-decider-output-count.factorio.ts',
+        text: `const A = Signal('virtual', 'signal-A');
+const amount = Param.number('Amount', 4);
+const half = amount / 2;
+const input = new Network();
+const output = new Network();
+output += IF(input[A] > 0, half * A);`,
+      },
+      parameterHost(),
+      [],
+      (stage) => {
+        if (stage === 'execute') sourceExecutions += 1;
+      },
+    );
+    expect(fractional.pipelineDiagnostics).toEqual([]);
+    const amount = listSourceCompilationParameters(fractional)[0]!.parameter;
+    const originalArtifact = structuredClone(sourceCompilationArtifact(fractional));
+    const defaults = bindSourceCompilationCircuit(fractional);
+    const originalSnapshot = structuredClone(defaults);
+
+    let failure: unknown;
+    try {
+      bindSourceCompilationCircuit(fractional, [{ parameter: amount, value: 3 }]);
+    } catch (error) {
+      failure = error;
+    }
+    expect(failure).toMatchObject({
+      code: 'CP1000',
+      path: expect.stringContaining('outputs[0].value'),
+      span: expect.objectContaining({ fileId: fractional.fileId }),
+    });
+    const retried = bindSourceCompilationCircuit(fractional, [{ parameter: amount, value: 6 }]);
+    const retryProducer = retried.plan.producers.find(({ kind }) => kind === 'decider');
+    expect(retryProducer).toMatchObject({ outputs: [{ kind: 'signal-constant', value: 3 }] });
+    expect(defaults).toEqual(originalSnapshot);
+    expect(sourceCompilationArtifact(fractional)).toEqual(originalArtifact);
+    expect(sourceExecutions).toBe(1);
+
+    const boundary = compile(`const A = Signal('virtual', 'signal-A');
+const amount = Param.number('Amount', 2147483647);
+const next = amount + 1;
+const input = new Network();
+const output = new Network();
+output += IF(input[A] > 0, next * A);`);
+    const boundaryParameter = listSourceCompilationParameters(boundary)[0]!.parameter;
+    expect(bindSourceCompilationCircuit(boundary).plan.producers).toMatchObject([
+      { kind: 'decider', outputs: [{ kind: 'signal-constant', value: -2147483648 }] },
+    ]);
+    expect(
+      bindSourceCompilationCircuit(boundary, [{ parameter: boundaryParameter, value: 2147483648 }])
+        .plan.producers,
+    ).toMatchObject([
+      { kind: 'decider', outputs: [{ kind: 'signal-constant', value: -2147483647 }] },
+    ]);
+  });
+
+  test('rejects an Everything expression output with Each even when its count defaults to zero', () => {
+    const text = `const A = Signal('virtual', 'signal-A');
+const amount = Param.number('Amount', 2);
+const zero = amount - 2;
+const input = new Network();
+const output = new Network();
+output += IF(input[EACH] > 0, [zero * EVERYTHING, 1 * EACH]);`;
+    const compilation = compileSourceProgram(
+      { path: 'zero-everything-expression-with-each.factorio.ts', text },
+      parameterHost(),
+    );
+
+    expect(compilation.pipelineDiagnostics).toContainEqual(
+      expect.objectContaining({ code: 'RT2027', severity: 'error' }),
+    );
+    expect(compilation.resolvedCircuit).toBeUndefined();
+  });
+
+  test('rejects foreign and forged numeric expressions in output-count slots', () => {
+    const key = '__comblang_foreign_decider_output_expression';
+    const globals = globalThis as Record<string, unknown>;
+    const had = Object.hasOwn(globals, key);
+    const previous = globals[key];
+    try {
+      compile(`const amount = Param.number('Amount', 2);
+const expression = amount + 1;
+globalThis.${key} = expression;
+const input = new Network();
+const output = new Network();
+output += IF(input[Signal('virtual', 'signal-A')] > 0, expression * Signal('virtual', 'signal-A'));`);
+
+      const foreignText = `const A = Signal('virtual', 'signal-A');
+const input = new Network();
+const output = new Network();
+output += IF(input[A] > 0, globalThis.${key} * A);`;
+      const foreign = compileSourceProgram(
+        { path: 'foreign-decider-output-expression.factorio.ts', text: foreignText },
+        parameterHost(),
+      );
+      expect(foreign.pipelineDiagnostics).toContainEqual(
+        expect.objectContaining({
+          code: 'RT2027',
+          severity: 'error',
+        }),
+      );
+      expect(foreign.resolvedCircuit).toBeUndefined();
+
+      const lookalikeText = `const A = Signal('virtual', 'signal-A');
+const input = new Network();
+const output = new Network();
+const fake = { kind: 'binary', operator: 'add', left: { kind: 'literal', value: 2 }, right: { kind: 'literal', value: 1 } };
+output += IF(input[A] > 0, fake * A);`;
+      const lookalike = compileSourceProgram(
+        { path: 'lookalike-decider-output-expression.factorio.ts', text: lookalikeText },
+        parameterHost(),
+      );
+      expect(lookalike.pipelineDiagnostics).toContainEqual(
+        expect.objectContaining({ code: 'EX1001', severity: 'error' }),
+      );
+      expect(lookalike.resolvedCircuit).toBeUndefined();
+    } finally {
+      if (had) globals[key] = previous;
+      else delete globals[key];
+    }
+  });
+
+  test.each([
+    ['selected Signal', 'input[A]'],
+    ['Each(input)', 'Each(input)'],
+    ['qualified Anything', 'Anything(input)'],
+    ['qualified Everything', 'Everything(input)'],
+  ])('does not turn expression multiplied by %s into a constant row', (_label, selection) => {
+    const text = `const A = Signal('virtual', 'signal-A');\nconst amount = Param.number('Amount', 2);\nconst input = new Network();\nconst output = new Network();\noutput += IF(input[A] > 0, (amount + 1) * ${selection});`;
+    const compilation = compileSourceProgram(
+      { path: 'decider-expression-circuit-multiply.factorio.ts', text },
+      parameterHost(),
+    );
+
+    expect(compilation.pipelineDiagnostics).toMatchObject([
+      {
+        code: 'RT2027',
+        severity: 'error',
+        span: expect.objectContaining({ fileId: compilation.fileId }),
+      },
+    ]);
+    expect(compilation.resolvedCircuit).toBeUndefined();
   });
 });

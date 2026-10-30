@@ -3414,6 +3414,8 @@ output += Constant({ sections: [{ filters: [
     const native = sourceApi.exportSourceCompilationNativeBlueprint(compilation, options);
     expect(native.parameters).toEqual([
       { type: 'number', number: '5', name: 'Amount', variable: 'x' },
+      { type: 'number', number: '6', formula: '(x + 1)', dependent: true },
+      { type: 'number', number: '15', formula: '(x * 3)', dependent: true },
       { type: 'number', number: '10', formula: '(x * 2)', dependent: true },
       { type: 'number', number: '65', formula: '(((x * 2) + 3) * 5)', dependent: true },
     ]);
@@ -4653,21 +4655,149 @@ output += Decider({ condition: input[A] > 0, outputs: [amount * A] });`);
     });
   });
 
-  test('keeps derived Decider output-count expressions unsupported', () => {
-    const compilation = sourceApi.compileSourceProgram(
-      {
-        path: 'derived-decider-output-count.factorio.ts',
-        text: `const A = Signal('virtual', 'signal-A');
-const amount = Param.number('Count', 5);
-const derived = amount + 1;
+  test('exports reused and distinct Decider output-count formulas on both branches', () => {
+    const compilation = compile(`const A = Signal('virtual', 'signal-A');
+const B = Signal('virtual', 'signal-B');
+const amount = Param.number('Count', 5, { variable: 'x' });
+const plusOne = amount + 1;
+const doubled = amount * 2;
 const input = new Network();
 const output = new Network();
-output += Decider({ condition: input[A] > 0, outputs: [derived * A] });`,
+output += Decider({
+  condition: input[A] > 0,
+  outputs: [plusOne * A, (amount + 1) * A, doubled * ANYTHING],
+  elseOutputs: [doubled * EVERYTHING, (amount + 3) * B],
+});`);
+    const native = sourceApi.exportSourceCompilationNativeBlueprint(compilation, options);
+    expect(native.parameters).toEqual([
+      { type: 'number', number: '5', name: 'Count', variable: 'x' },
+      { type: 'number', number: '6', formula: '(x + 1)', dependent: true },
+      { type: 'number', number: '10', formula: '(x * 2)', dependent: true },
+      { type: 'number', number: '8', formula: '(x + 3)', dependent: true },
+    ]);
+    const behavior = emitNativeBlueprintJson(native).blueprint.entities[0]!.control_behavior as {
+      decider_conditions: {
+        outputs: { signal: { name: string }; constant: number; copy_count_from_input: boolean }[];
+        else_outputs: {
+          signal: { name: string };
+          constant: number;
+          copy_count_from_input: boolean;
+        }[];
+      };
+    };
+    expect(behavior.decider_conditions.outputs).toEqual([
+      { signal: { type: 'virtual', name: 'signal-A' }, constant: 6, copy_count_from_input: false },
+      { signal: { type: 'virtual', name: 'signal-A' }, constant: 6, copy_count_from_input: false },
+      {
+        signal: { type: 'virtual', name: 'signal-anything' },
+        constant: 10,
+        copy_count_from_input: false,
       },
-      parameterHost(),
+    ]);
+    expect(behavior.decider_conditions.else_outputs).toEqual([
+      {
+        signal: { type: 'virtual', name: 'signal-everything' },
+        constant: 10,
+        copy_count_from_input: false,
+      },
+      { signal: { type: 'virtual', name: 'signal-B' }, constant: 8, copy_count_from_input: false },
+    ]);
+    expect(native.entities).toEqual(
+      buildNativeBlueprintFcir(compilation.resolvedCircuit!.ir, options).entities,
     );
-    expect(compilation.pipelineDiagnostics).toMatchObject([{ code: 'RT2027', severity: 'error' }]);
-    expect(compilation.resolvedCircuit).toBeUndefined();
+  });
+
+  test('composes Decider formulas with automatic originals and literal output counts', () => {
+    const compilation = compile(`const A = Signal('virtual', 'signal-A');
+const B = Signal('virtual', 'signal-B');
+const amount = Param.number('Base', 3, { variable: 'x' });
+const automatic = Param.number('Automatic');
+const next = amount + 1;
+const input = new Network();
+const output = new Network();
+output += Decider({ condition: input[EACH] > 0, outputs: [next * A, 1 * B, automatic * EACH] });`);
+    expect(sourceApi.listSourceCompilationParameters(compilation)).toMatchObject([
+      { label: 'Base', defaultValue: 3 },
+      { label: 'Automatic', defaultValue: 2 },
+    ]);
+    const native = sourceApi.exportSourceCompilationNativeBlueprint(compilation, options);
+    expect(native.parameters).toEqual([
+      { type: 'number', number: '3', name: 'Base', variable: 'x' },
+      { type: 'number', number: '2', name: 'Automatic' },
+      { type: 'number', number: '4', formula: '(x + 1)', dependent: true },
+    ]);
+    expect(emitNativeBlueprintJson(native).blueprint.entities[0]!.control_behavior).toMatchObject({
+      decider_conditions: {
+        outputs: [
+          { signal: { name: 'signal-A' }, constant: 4 },
+          { signal: { name: 'signal-B' }, constant: 1 },
+          { signal: { name: 'signal-each' }, constant: 2 },
+        ],
+      },
+    });
+  });
+
+  test.each([
+    {
+      name: 'missing explicit variable',
+      declaration: "const amount = Param.number('Count', 5);",
+      expression: 'amount + 1',
+      expectedPath: '$.parameters[0].metadata.variable',
+      expectedMessage: 'require an explicit variable name',
+    },
+    {
+      name: 'evaluated default outside signed int32',
+      declaration: "const amount = Param.number('Count', 2147483647, { variable: 'x' });",
+      expression: 'amount + 1',
+      expectedPath: '$.deciderTemplates[0].outputs[0].value',
+      expectedMessage: 'signed int32 integers',
+    },
+  ])(
+    'rejects Decider output-count formula: $name',
+    ({ declaration, expression, expectedPath, expectedMessage }) => {
+      const compilation = compile(`const A = Signal('virtual', 'signal-A');
+${declaration}
+const count = ${expression};
+const input = new Network();
+const output = new Network();
+output += Decider({ condition: input[A] > 0, outputs: [count * A] });`);
+      const original = structuredClone(sourceApi.sourceCompilationArtifact(compilation));
+      const error = exportFailure(compilation);
+      expect(error).toMatchObject({ code: 'CP1002', path: expectedPath });
+      expect(error.message).toContain(expectedMessage);
+      expect(sourceApi.sourceCompilationArtifact(compilation)).toEqual(original);
+    },
+  );
+
+  test('rejects Decider output formula originals that collide with declarations or other formulas', () => {
+    const declaredCollision = compile(`const A = Signal('virtual', 'signal-A');
+const amount = Param.number('Amount', 5, { variable: 'x' });
+const input = new Network();
+const output = new Network();
+output += Decider({ condition: input[A] > 0, outputs: [(amount * 0 + 5) * A] });`);
+    const declaredArtifact = structuredClone(
+      sourceApi.sourceCompilationArtifact(declaredCollision),
+    );
+    expect(exportFailure(declaredCollision)).toMatchObject({
+      code: 'CP1002',
+      path: '$.deciderTemplates[0].outputs[0].value',
+      message: expect.stringContaining('collides with a declared number original'),
+    });
+    expect(sourceApi.sourceCompilationArtifact(declaredCollision)).toEqual(declaredArtifact);
+
+    const formulaCollision = compile(`const A = Signal('virtual', 'signal-A');
+const B = Signal('virtual', 'signal-B');
+const amount = Param.number('Amount', 5, { variable: 'x' });
+const input = new Network();
+const output = new Network();
+output += Decider({ condition: input[A] > 0, outputs: [(amount * 2) * A, (amount + 5) * B] });`);
+    const formulaArtifact = structuredClone(sourceApi.sourceCompilationArtifact(formulaCollision));
+    expect(exportFailure(formulaCollision)).toMatchObject({
+      code: 'CP1002',
+      path: '$.deciderTemplates[0].outputs[1].value',
+      message: expect.stringContaining('already used by a different formula'),
+    });
+    expect(sourceApi.sourceCompilationArtifact(formulaCollision)).toEqual(formulaArtifact);
   });
 
   test('keeps output-only bindings and concrete export intact after duplicate originals reject native export', () => {

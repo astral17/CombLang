@@ -4080,8 +4080,6 @@ ${outputSource}`,
     ['qualified Everything selection', 'amount * Everything(input)'],
     ['reversed qualified Anything selection', 'Anything(input) * amount'],
     ['reversed qualified Everything selection', 'Everything(input) * amount'],
-    ['derived numeric expression', '(amount + 1) * EACH'],
-    ['derived wildcard numeric expression', '(amount + 1) * ANYTHING'],
     ['Signal parameter', 'channel * EACH'],
   ])('does not accept %s as a parameterized Decider count output', (_kind, expression) => {
     const text = `const amount = Param.number('Count', 5);
@@ -4162,6 +4160,62 @@ output += laterReservation;`,
     expect(overridden.plan.entities.map(({ id }) => id)).toEqual(
       original.plan.entities.map(({ id }) => id),
     );
+    expect(sourceExecutions).toBe(1);
+  });
+
+  test('reserves derived and literal Decider output counts before automatic defaults', () => {
+    let sourceExecutions = 0;
+    const compilation = compileSourceProgram(
+      {
+        path: 'automatic-default-derived-decider-output.factorio.ts',
+        text: `const A = Signal('virtual', 'signal-A');
+const B = Signal('virtual', 'signal-B');
+const amount = Param.number('Base', 0);
+const automatic = Param.number('Automatic');
+const next = amount + 1;
+const input = new Network();
+const output = new Network();
+output += Decider({ condition: input[EACH] > 0, outputs: [next * A, 1 * B, automatic * EACH] });`,
+      },
+      parameterHost(),
+      [],
+      (stage) => {
+        if (stage === 'execute') sourceExecutions += 1;
+      },
+    );
+    expect(compilation.pipelineDiagnostics).toEqual([]);
+    const parameters = listSourceCompilationParameters(compilation);
+    expect(parameters.map(({ defaultValue }) => defaultValue)).toEqual([0, 2]);
+    const base = parameters[0]!.parameter;
+    const automatic = parameters[1]!.parameter;
+    const defaults = bindSourceCompilationCircuit(compilation);
+    const overridden = bindSourceCompilationCircuit(compilation, [
+      { parameter: base, value: 4 },
+      { parameter: automatic, value: 8 },
+    ]);
+    const reset = bindSourceCompilationCircuit(compilation, []);
+
+    expect(defaults.plan.producers).toMatchObject([
+      {
+        kind: 'decider',
+        outputs: [
+          { kind: 'signal-constant', value: 1 },
+          { kind: 'signal-constant', value: 1 },
+          { kind: 'each-constant', value: 2 },
+        ],
+      },
+    ]);
+    expect(overridden.plan.producers).toMatchObject([
+      {
+        kind: 'decider',
+        outputs: [
+          { kind: 'signal-constant', value: 5 },
+          { kind: 'signal-constant', value: 1 },
+          { kind: 'each-constant', value: 8 },
+        ],
+      },
+    ]);
+    expect(reset.plan).toEqual(defaults.plan);
     expect(sourceExecutions).toBe(1);
   });
 

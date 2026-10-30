@@ -708,8 +708,12 @@ const gate = when(input[A] > amount && input[A] < amount * 3).at(4, 5, 2).then(i
 output += gate;
 gate.else(2 * B);
 gate.then(3 * B);
-gate.else(4 * B);`;
+gate.else(4 * B);
+gate.then((amount + 1) * B);
+gate.else((amount * 2) * ANYTHING);`;
     await writeFile(path, formulaSource);
+    const overridePath = join(directory, 'formula-overrides.json');
+    await writeFile(overridePath, JSON.stringify([{ id: 0, value: 9 }]));
     const log = vi.spyOn(console, 'log').mockImplementation(() => undefined);
     const error = vi.spyOn(console, 'error').mockImplementation(() => undefined);
     expect(await run(['blueprint', 'export', '--json', '--parameters', path], environment)).toBe(0);
@@ -725,6 +729,7 @@ gate.else(4 * B);`;
       revision: 80,
       file: { path, text: formulaSource },
       entityReplayContext: entityReplayContextTransport(environment.trustedEntityReplayContext),
+      parameterBinding: true,
     };
     const workerNative = await runtime.handle({
       ...request,
@@ -735,9 +740,10 @@ gate.else(4 * B);`;
     if (!workerNative.result.blueprintExport?.ok) throw new Error('Worker formula export failed.');
     expect(workerNative.result.blueprintExport.document.blueprint.parameters).toEqual([
       { type: 'number', number: '5', name: 'Amount', variable: 'x' },
+      { type: 'number', number: '6', formula: '(x + 1)', dependent: true },
+      { type: 'number', number: '10', formula: '(x * 2)', dependent: true },
       { type: 'number', number: '15', formula: '(x * 3)', dependent: true },
       { type: 'number', number: '65', formula: '(((x * 2) + 3) * 5)', dependent: true },
-      { type: 'number', number: '10', formula: '(x * 2)', dependent: true },
     ]);
     expect(
       workerNative.result.blueprintExport.document.blueprint.entities[1]!.control_behavior,
@@ -753,14 +759,51 @@ gate.else(4 * B);`;
           outputs: [
             { copy_count_from_input: true, signal: { name: 'signal-A' } },
             { constant: 3, signal: { name: 'signal-B' } },
+            { constant: 6, signal: { name: 'signal-B' } },
           ],
           else_outputs: [
             { constant: 2, signal: { name: 'signal-B' } },
             { constant: 4, signal: { name: 'signal-B' } },
+            { constant: 10, signal: { name: 'signal-anything' } },
           ],
         },
       },
     });
+
+    const parameterToken = workerNative.parameterBinding?.ok
+      ? workerNative.parameterBinding.token
+      : undefined;
+    if (parameterToken === undefined) throw new Error('Worker did not retain parameter binding.');
+    const workerBound = runtime.handleBinding({
+      kind: 'bind-parameters',
+      revision: 82,
+      sourceRevision: 80,
+      token: parameterToken,
+      overrides: [{ id: 0, value: 9 }],
+    });
+    if (workerBound.kind !== 'bound' || !workerBound.result.ok) {
+      throw new Error('Worker failed to bind Decider output formulas.');
+    }
+    expect(workerBound.result.plan.producers[2]).toMatchObject({
+      kind: 'decider',
+      outputs: [
+        { kind: 'signal' },
+        { kind: 'signal-constant', value: 3 },
+        { kind: 'signal-constant', value: 10 },
+      ],
+      elseOutputs: [
+        { kind: 'signal-constant', value: 2 },
+        { kind: 'signal-constant', value: 4 },
+        { kind: 'wildcard-constant', wildcard: 'anything', value: 18 },
+      ],
+    });
+    log.mockClear();
+    expect(
+      await run(['blueprint', 'export', '--json', '--overrides', overridePath, path], environment),
+    ).toBe(0);
+    const cliBound = JSON.parse(String(log.mock.calls.at(-1)?.[0])).document;
+    const workerBoundDocument = generateBlueprintJson(workerBound.result.resolvedCircuit.ir);
+    expect(workerBoundDocument.blueprint.entities).toEqual(cliBound.blueprint.entities);
 
     log.mockClear();
     expect(await run(['blueprint', 'export', '--json', path], environment)).toBe(0);
@@ -796,10 +839,12 @@ gate.else(4 * B);`;
         outputs: [
           { copy_count_from_input: true, signal: { name: 'signal-A' } },
           { constant: 3, signal: { name: 'signal-B' } },
+          { constant: 6, signal: { name: 'signal-B' } },
         ],
         else_outputs: [
           { constant: 2, signal: { name: 'signal-B' } },
           { constant: 4, signal: { name: 'signal-B' } },
+          { constant: 10, signal: { name: 'signal-anything' } },
         ],
       },
     });

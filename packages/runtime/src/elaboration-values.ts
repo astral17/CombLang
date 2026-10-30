@@ -18,6 +18,7 @@ import type { ArithmeticConfigurationTemplate } from '../../compiler/src/arithme
 import type { SelectorConfigurationTemplate } from '../../compiler/src/selector-configuration-template.js';
 import type { DeciderConfigurationTemplate } from '../../compiler/src/decider-configuration-template.js';
 import type { BlueprintNumberParameterHandle } from '../../compiler/src/blueprint-parameters.js';
+import type { BlueprintNumericExpression } from '../../compiler/src/blueprint-numeric-expression.js';
 
 export type RuntimeNetworkCapability = 'owned' | 'readonly' | 'ref' | 'move';
 
@@ -85,7 +86,7 @@ export type ParameterDeciderOutputSelection =
 export interface ParameterSignalValue {
   readonly kind: 'parameter-signal-value';
   readonly selection: ParameterDeciderOutputSelection;
-  readonly parameter: BlueprintNumberParameterHandle;
+  readonly value: BlueprintNumberParameterHandle | BlueprintNumericExpression;
 }
 
 /** Session-nominal Constant configuration fragment; it is not a Producer or Network. */
@@ -296,7 +297,7 @@ type PendingDeciderDescriptor = Omit<
 export type PendingDeciderOutput = {
   readonly kind: 'parameter-signal-constant';
   readonly selection: ParameterDeciderOutputSelection;
-  readonly parameter: BlueprintNumberParameterHandle;
+  readonly value: BlueprintNumberParameterHandle | BlueprintNumericExpression;
 };
 type RuntimeDeciderOutput = CompleteDeciderDescriptor['output'] | PendingDeciderOutput;
 

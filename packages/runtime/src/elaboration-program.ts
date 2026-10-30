@@ -2908,12 +2908,48 @@ class ElaborationRecorder {
               Object.freeze({
                 kind: 'parameter-signal-value',
                 selection,
-                parameter: slot.handle as BlueprintNumberParameterHandle,
+                value: slot.handle as BlueprintNumberParameterHandle,
               }),
             );
           } catch (error) {
             throw new ElaborationExecutionError(
               error instanceof Error ? error.message : 'Invalid parameterized Decider output.',
+              this.#span(rawSpan),
+              'RT2027',
+              undefined,
+              { cause: error },
+            );
+          }
+        }
+      }
+      if (operator === '*' && this.#parameterCapture !== undefined) {
+        const leftExpression = findSourceNumericExpressionView(left);
+        const rightExpression = findSourceNumericExpressionView(right);
+        const expression = leftExpression ?? rightExpression;
+        const selection =
+          leftExpression !== undefined
+            ? this.#parameterDeciderOutputSelection(right)
+            : rightExpression !== undefined
+              ? this.#parameterDeciderOutputSelection(left)
+              : undefined;
+        if (expression !== undefined && selection !== undefined) {
+          try {
+            if (expression.session !== this.#parameterCapture.session) {
+              throw new Error(
+                'Source numeric expression belongs to a different parameter session.',
+              );
+            }
+            this.#recordDslCall();
+            return this.#runtimeValue<ParameterSignalValue>(
+              Object.freeze({
+                kind: 'parameter-signal-value',
+                selection,
+                value: expression.expression,
+              }),
+            );
+          } catch (error) {
+            throw new ElaborationExecutionError(
+              error instanceof Error ? error.message : 'Invalid Decider output expression.',
               this.#span(rawSpan),
               'RT2027',
               undefined,
@@ -6685,7 +6721,7 @@ class ElaborationRecorder {
           output.selection.kind === 'signal'
             ? { kind: 'signal', signal: this.#signalSnapshot(output.selection.signal) }
             : { kind: 'wildcard', value: output.selection.kind },
-        value: output.parameter,
+        value: output.value,
       };
     }
     const input =
@@ -8315,7 +8351,7 @@ class ElaborationRecorder {
       return {
         kind: 'parameter-signal-constant',
         selection: output.selection,
-        parameter: output.parameter,
+        value: output.value,
       };
     }
     if (this.#isSignalValue(output)) {

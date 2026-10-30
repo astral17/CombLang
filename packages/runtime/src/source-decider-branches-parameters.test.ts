@@ -147,7 +147,7 @@ output += IF(input[A] > 0, amount * ${wildcard});`;
   );
 
   test.each(['ANYTHING', 'EVERYTHING'])(
-    'keeps derived parameter expressions outside the %s constant output slot',
+    'binds derived expression counts in the %s constant output slot',
     (wildcard) => {
       const text = `const A = Signal('virtual', 'signal-A');
 const amount = Param.number('Count', 2);
@@ -156,19 +156,24 @@ const input = new Network();
 const output = new Network();
 output += IF(input[A] > 0, derived * ${wildcard});`;
       const compilation = compile(text);
-      const countStart = text.indexOf(`derived * ${wildcard}`);
+      expect(compilation.pipelineDiagnostics).toEqual([]);
+      const parameter = listSourceCompilationParameters(compilation)[0]!.parameter;
+      const defaults = bindSourceCompilationCircuit(compilation);
+      const overridden = bindSourceCompilationCircuit(compilation, [{ parameter, value: 9 }]);
+      const normalizedWildcard = wildcard.toLowerCase() as 'anything' | 'everything';
 
-      expect(compilation.pipelineDiagnostics).toEqual([
-        expect.objectContaining({
-          code: 'RT2027',
-          span: {
-            fileId: compilation.fileId,
-            start: countStart,
-            end: countStart + `derived * ${wildcard}`.length,
-          },
-        }),
+      expect(defaults.plan.producers).toMatchObject([
+        {
+          kind: 'decider',
+          outputs: [{ kind: 'wildcard-constant', wildcard: normalizedWildcard, value: 3 }],
+        },
       ]);
-      expect(compilation.resolvedCircuit).toBeUndefined();
+      expect(overridden.plan.producers).toMatchObject([
+        {
+          kind: 'decider',
+          outputs: [{ kind: 'wildcard-constant', wildcard: normalizedWildcard, value: 10 }],
+        },
+      ]);
     },
   );
 

@@ -116,12 +116,12 @@ Signal or the unqualified `EACH`, `ANYTHING`, and `EVERYTHING` tokens; `ANY` and
 `ALL` are aliases for the latter two. This works in exact, fluent, and `IF`
 configurations, including nested output containers and rows appended after a
 fluent builder is attached. Native parameter templates retain the declaration
-and project its effective original count into each exact output row. These are
-numeric original slots, not formula slots, and do not establish Factorio
-placement or evaluation. An omitted numeric default uses the source-wide
-automatic allocator; see the [Param API](parameters.md) for supported families.
-Derived numeric output-count expressions are rejected by the source compiler.
-Qualified selections such as `amount * Anything(input)` and
+and project its effective original count into each exact output row. An omitted
+numeric default uses the source-wide automatic allocator; see the [Param
+API](parameters.md) for supported families. Derived numeric output-count
+expressions can bind locally and, in bounded typed-formula mode, produce native
+formula metadata in those same slots. This does not establish Factorio formula
+evaluation or placement. Qualified selections such as `amount * Anything(input)` and
 `Anything(input) * amount` are rejected in either operand order; ordinary
 compile-time counts may still use computed expressions.
 
@@ -143,6 +143,35 @@ output += Decider({ condition: input[EACH] > 0, outputs: [amount * EACH] });
 
 Native-template export keeps the original count `2` and number metadata;
 local binding can override it and Reset restores `2` without rerunning source.
+
+## Derived output-count expressions
+
+An owning number parameter can feed a registered numeric expression into the
+same concrete or unqualified wildcard output slots. Expressions are evaluated
+locally on bind and Reset restores the original output values. With bounded
+typed-formula export enabled, these exact rows can also produce native formula
+metadata when every dependency has an explicit valid variable and direct-leaf
+metadata. That is structural template output; Factorio evaluation and placement
+remain unverified.
+
+Complete source; requires trusted canonical Decider authority:
+
+```ts
+const A = Signal('virtual', 'signal-A');
+const amount = Param.number('Count', 2, { variable: 'x' });
+const next = amount + 1;
+const input = new Network();
+const output = new Network();
+output += IF(input[A] > 0, [next * A, amount * 2 * ANYTHING], {
+  fallback: next * EVERYTHING,
+});
+```
+
+The default counts are 3, 4 and 3. Binding Count to 5 changes them to 6, 10
+and 6. Derived expressions retain the existing safe-integer-to-int32 boundary.
+Qualified selections such as `Anything(input)` and `Everything(input)` remain
+invalid operands in either order; expression times `Each(input)` or
+`input[A]` remains arithmetic or a located refusal, never an output row.
 
 ## Parameterized Anything and Everything output counts
 

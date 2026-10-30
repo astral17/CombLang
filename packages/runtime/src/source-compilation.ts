@@ -605,6 +605,17 @@ export function exportSourceCompilationNativeBlueprint(
         readonly session: ReturnType<typeof inspectConstantConfigurationTemplate>['session'];
       }
     | {
+        readonly kind: 'decider-output-count-expression';
+        readonly captureId: string;
+        readonly branch: 'outputs' | 'elseOutputs';
+        readonly outputIndex: number;
+        readonly expression: unknown;
+        readonly dependencies: readonly BlueprintParameterHandle[];
+        readonly path: string;
+        readonly source: SourceSpan;
+        readonly session: ReturnType<typeof inspectConstantConfigurationTemplate>['session'];
+      }
+    | {
         readonly kind: 'arithmetic-operand-expression';
         readonly captureId: string;
         readonly side: 'first' | 'second';
@@ -776,6 +787,12 @@ export function exportSourceCompilationNativeBlueprint(
         outputIndex: number;
         parameter: BlueprintParameterHandle;
       }
+    | {
+        kind: 'decider-output-count-expression';
+        branch: 'outputs' | 'elseOutputs';
+        outputIndex: number;
+        measured: MeasuredNativeNumericFormula;
+      }
     | { kind: 'selector-index-signal'; parameter: BlueprintParameterHandle }
     | { kind: 'selector-count-output'; parameter: BlueprintParameterHandle }
   ))[] = [];
@@ -913,10 +930,61 @@ export function exportSourceCompilationNativeBlueprint(
           );
         }
         if (output.mode !== 'constant' || typeof output.value === 'number') return;
+        const valuePath = `${outputPath}.value`;
+        if (isRegisteredBlueprintNumericExpression(output.value)) {
+          let inspection;
+          try {
+            inspection = inspectRegisteredBlueprintNumericExpression(
+              registration.session,
+              output.value,
+              valuePath,
+            );
+          } catch (error) {
+            if (error instanceof BlueprintParameterError) {
+              reject(
+                valuePath,
+                'native numeric formula export requires an authenticated expression owned by this compilation.',
+                capture.source,
+              );
+            }
+            throw error;
+          }
+          if (inspection.dependencies.length === 0) {
+            reject(
+              valuePath,
+              'native numeric formulas require at least one number parameter dependency.',
+              inspection.source ?? capture.source,
+            );
+          }
+          if (formulaSession !== undefined && formulaSession !== registration.session) {
+            reject(
+              valuePath,
+              'native numeric formulas must belong to one compilation parameter session.',
+              capture.source,
+            );
+          }
+          formulaSession = registration.session;
+          for (const dependency of inspection.dependencies) {
+            accepted.add(dependency);
+            used.add(dependency);
+          }
+          pendingNativeNumericFormulas.push({
+            kind: 'decider-output-count-expression',
+            captureId: capture.captureId,
+            branch: key,
+            outputIndex: index,
+            expression: output.value,
+            dependencies: inspection.dependencies,
+            path: valuePath,
+            source: inspection.source ?? capture.source,
+            session: registration.session,
+          });
+          return;
+        }
         const parameter = canonicalBlueprintParameterHandle(output.value);
         if (parameter === undefined || parameter.kind !== 'number') {
           reject(
-            `${outputPath}.value`,
+            valuePath,
             'native source export supports only direct number parameters in Decider constant output values.',
             capture.source,
           );
@@ -1426,6 +1494,16 @@ export function exportSourceCompilationNativeBlueprint(
           kind: formula.kind,
           captureId: formula.captureId,
           conditionPath: formula.conditionPath,
+          measured,
+          path: formula.path,
+          source: formula.source,
+        });
+      } else if (formula.kind === 'decider-output-count-expression') {
+        occurrences.push({
+          kind: formula.kind,
+          captureId: formula.captureId,
+          branch: formula.branch,
+          outputIndex: formula.outputIndex,
           measured,
           path: formula.path,
           source: formula.source,
@@ -1999,7 +2077,10 @@ export function exportSourceCompilationNativeBlueprint(
       }
       continue;
     }
-    if (occurrence.kind === 'decider-output-count') {
+    if (
+      occurrence.kind === 'decider-output-count' ||
+      occurrence.kind === 'decider-output-count-expression'
+    ) {
       const producer = replacement.circuit.producers[relation.producerIndex];
       if (producer?.kind !== 'decider' || entity === undefined) {
         reject(occurrence.path, 'marked Decider producer is unavailable.', occurrence.source);
@@ -2007,7 +2088,10 @@ export function exportSourceCompilationNativeBlueprint(
       const sourceRows =
         occurrence.branch === 'outputs' ? producer.config.outputs : producer.config.elseOutputs;
       const sourceOutput = sourceRows?.[occurrence.outputIndex];
-      const expected = defaults.get(occurrence.parameter);
+      const expected =
+        occurrence.kind === 'decider-output-count-expression'
+          ? occurrence.measured.defaultValue
+          : defaults.get(occurrence.parameter);
       const expectedSignalKey =
         sourceOutput?.signal.kind === 'signal'
           ? signalKey(sourceOutput.signal.signal as SignalId)
@@ -2042,7 +2126,9 @@ export function exportSourceCompilationNativeBlueprint(
       ) {
         reject(
           occurrence.path,
-          'marked Decider output count did not survive authenticated branch/row projection unchanged.',
+          occurrence.kind === 'decider-output-count-expression'
+            ? 'marked Decider output-count expression did not survive authenticated branch/row projection at its evaluated default.'
+            : 'marked Decider output count did not survive authenticated branch/row projection unchanged.',
           occurrence.source,
         );
       }

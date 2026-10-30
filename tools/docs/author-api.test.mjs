@@ -222,7 +222,13 @@ describe('author API documentation', () => {
       control_behavior: { arithmetic_conditions: { first_constant: 9, second_constant: 105 } },
     });
     expect(concrete.entities[1]).toMatchObject({
-      control_behavior: { decider_conditions: { conditions: [{ constant: 9 }, { constant: 18 }] } },
+      control_behavior: {
+        decider_conditions: {
+          conditions: [{ constant: 9 }, { constant: 18 }],
+          outputs: [{ copy_count_from_input: true }, { constant: 2 }, { constant: 10 }],
+          else_outputs: [{ constant: 27 }],
+        },
+      },
     });
     const native = exportSourceCompilationNativeBlueprint(compilation, {
       label: 'Documented typed formula',
@@ -230,6 +236,8 @@ describe('author API documentation', () => {
     });
     expect(native.parameters).toEqual([
       { type: 'number', number: '5', name: 'Amount', variable: 'x' },
+      { type: 'number', number: '6', formula: '(x + 1)', dependent: true },
+      { type: 'number', number: '15', formula: '(x * 3)', dependent: true },
       { type: 'number', number: '10', formula: '(x * 2)', dependent: true },
       { type: 'number', number: '65', formula: '(((x * 2) + 3) * 5)', dependent: true },
     ]);

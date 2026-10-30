@@ -272,8 +272,8 @@ source expressions may occupy exact Arithmetic constant operands, direct
 Constant filter-count/multiplier slots and Selector numeric select indices. The
 narrow native formula export described in the Param reference supports
 registered expressions in exact Arithmetic constant operands, direct Constant
-filter counts, constant-right Decider thresholds and Selector numeric select
-indices. A formula-mode circuit is limited to linked
+filter counts, constant-right Decider thresholds, Decider constant output
+counts and Selector numeric select indices. A formula-mode circuit is limited to linked
 Constant/Arithmetic/Decider/Selector producers; derived multiplier formulas
 remain unsupported. Formula-only dependencies keep their declaration/original
 rows without allocating physical fields, subject to explicit valid variables
@@ -287,8 +287,9 @@ Explicit native parameter metadata export rejects symbolic multipliers with
 located `CP1002`, even at default 1 or when the same handle is a supported filter
 count. A direct number parameter in a Decider constant output row is retained in
 native metadata and projected to that exact normal/else row using its effective
-original count; it is not a formula. Derived Decider output-count expressions
-are not accepted by the source compiler. A derived Constant count can be exported with
+original count. A derived Decider output-count expression can be exported with
+bounded typed-formula metadata when its dependencies meet the existing variable
+and direct-leaf rules. A derived Constant count can be exported with
 formula-only dependencies that have valid explicit variables and direct-leaf
 metadata; derived multiplier expressions remain unsupported with `CP1002`. A fractional declaration can fail the existing native original-int32 check
 first. Ordinary concrete CLI/Worker export retains the default multiplier;
