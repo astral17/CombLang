@@ -200,11 +200,8 @@ survivingOutput.take(output);`);
     }
   });
 
-  test('wires production preview to summary and its single live controller, not legacy demo inference', () => {
+  test('wires production preview to summary and its single live controller', () => {
     const main = readFileSync(new URL('./main.ts', import.meta.url), 'utf8');
-    expect(main).not.toContain('runSourceCircuitDemo');
-    expect(main).not.toContain('currentDemo.outputNetwork');
-    expect(main).not.toContain('demo.inputNetwork');
     expect(main.match(/new SourceSimulationController\(/g)).toHaveLength(1);
     expect(main).toContain('...sourceCircuitSummary(artifact), timeline: controller.timeline');
     expect(main).toContain('`T${selectedSimulationTick} selected`');

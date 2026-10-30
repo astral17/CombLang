@@ -11,10 +11,6 @@ export interface CircuitInput {
   readonly green: SparseBus;
 }
 
-export function emptyCircuitInput(): CircuitInput {
-  return { red: new SparseBus(), green: new SparseBus() };
-}
-
 export function singleWireInput(values: SparseBus, color: 'red' | 'green' = 'red'): CircuitInput {
   return color === 'red'
     ? { red: values, green: new SparseBus() }

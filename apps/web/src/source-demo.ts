@@ -1,13 +1,9 @@
-import type {
-  DirectElaborationPlan,
-  PlanDeciderCondition,
-  PlanNetworkRef,
-} from '@comblang/compiler/direct-plan-schema';
+import type { DirectElaborationPlan } from '@comblang/compiler/direct-plan-schema';
 import {
   analyzeCircuitGraph,
   type CircuitGraphMetrics,
 } from '@comblang/compiler/circuit-graph-metrics';
-import { sameSignal, signal, SparseBus, type SignalId } from '@comblang/factorio';
+import { sameSignal, SparseBus, type SignalId } from '@comblang/factorio';
 import type { NetworkId } from '@comblang/shared';
 import type { SimulationSnapshot } from '@comblang/simulator';
 
@@ -34,19 +30,6 @@ export interface SourceCircuitSummary {
   readonly stages: number;
   readonly graphMetrics: CircuitGraphMetrics;
   readonly colors: readonly { readonly name: string; readonly color: 'red' | 'green' }[];
-}
-
-export interface SourcePlanDemo extends SourceCircuitSummary {
-  readonly inputNetwork?: string;
-  readonly outputNetwork?: string;
-  readonly inputValue?: number;
-  readonly outputValue?: number;
-  readonly waveform: readonly {
-    readonly tick: number;
-    readonly input: number;
-    readonly output: number;
-  }[];
-  readonly timeline: readonly CircuitTimelineSample[];
 }
 
 function isLegacyUnboundOutput(name: string | undefined): boolean {
@@ -234,131 +217,4 @@ function isSourceCircuitArtifact(
   source: DirectElaborationPlan | SourceCircuitArtifact,
 ): source is SourceCircuitArtifact {
   return 'execution' in source;
-}
-
-function networkRefNames(reference: PlanNetworkRef): readonly string[] {
-  return reference.refKind === 'single' ? [reference.network] : reference.networks;
-}
-
-function firstConditionNetwork(condition: PlanDeciderCondition): string | undefined {
-  if (
-    condition.kind === 'compare-each' ||
-    condition.kind === 'compare-signal' ||
-    condition.kind === 'compare-wildcard'
-  ) {
-    return networkRefNames(condition)[0];
-  }
-  if (condition.kind === 'compare-signals' || condition.kind === 'compare-wildcard-signal')
-    return networkRefNames(condition.left)[0];
-  for (const child of condition.conditions) {
-    const network = firstConditionNetwork(child);
-    if (network !== undefined) return network;
-  }
-  return undefined;
-}
-
-export function runSourceCircuitDemo(
-  artifact: SourceCircuitArtifact,
-  inputValue = 7,
-  tickCount?: number,
-): SourcePlanDemo {
-  const { plan, execution: executed } = artifact;
-  const summary = sourceCircuitSummary(artifact);
-  const firstProducer = plan.producers[0];
-  const lastProducer = plan.producers.at(-1);
-  if (firstProducer === undefined || lastProducer === undefined) {
-    const simulation = executed.circuit.createSimulation();
-    return {
-      ...summary,
-      waveform: [],
-      timeline: [captureTimeline(simulation.snapshot, executed.circuit.ir.networks)],
-    };
-  }
-  const inputNetworkName =
-    firstProducer.kind === 'decider'
-      ? firstConditionNetwork(firstProducer.condition)
-      : firstProducer.kind === 'arithmetic'
-        ? firstProducer.left.kind === 'each' || firstProducer.left.kind === 'signal'
-          ? networkRefNames(firstProducer.left)[0]
-          : firstProducer.right.kind === 'each' || firstProducer.right.kind === 'signal'
-            ? networkRefNames(firstProducer.right)[0]
-            : undefined
-        : undefined;
-  const outputName = lastProducer.destinations[0]?.network;
-  if (
-    (inputNetworkName === undefined && firstProducer.kind !== 'constant') ||
-    outputName === undefined
-  ) {
-    throw new Error('The first source producer does not expose an input and output Network.');
-  }
-
-  // Producer descriptors retain pre-take names. The direct execution has the
-  // original debug mapping; a hydrated resolved circuit only lists survivors.
-  const physicalNames = new Map(executed.circuit.ir.networks.map(({ id, name }) => [id, name]));
-  const survivingNames = new Map(
-    executed.debug.scopes
-      .flatMap((scope) => scope.networks)
-      .map(({ planName, id }) => [planName, physicalNames.get(id)] as const),
-  );
-  const transferredTo = new Map(
-    (plan.networkTransfers ?? []).map(({ source, destination }) => [source, destination]),
-  );
-  const survivor = (name: string): string => {
-    const mapped = survivingNames.get(name);
-    if (mapped !== undefined) return mapped;
-    const visited = new Set<string>();
-    let current = name;
-    while (transferredTo.has(current)) {
-      if (visited.has(current)) throw new Error(`Cyclic Network transfer: ${current}.`);
-      visited.add(current);
-      current = transferredTo.get(current)!;
-    }
-    return survivingNames.get(current) ?? current;
-  };
-  const inputName = inputNetworkName === undefined ? undefined : survivor(inputNetworkName);
-  const survivingOutputName = survivor(outputName);
-  const input = inputName === undefined ? undefined : executed.network(inputName);
-  const output = executed.network(survivingOutputName);
-  const A = signal('virtual', 'signal-A');
-  const simulation = executed.circuit.createSimulation(
-    input === undefined ? [] : [{ network: input, values: new SparseBus([[A, inputValue]]) }],
-  );
-  const waveform = [
-    {
-      tick: 0,
-      input: input === undefined ? 0 : simulation.snapshot.read(input.id).get(A),
-      output: simulation.snapshot.read(output.id).get(A),
-    },
-  ];
-  const timeline = [captureTimeline(simulation.snapshot, executed.circuit.ir.networks)];
-  const stages = summary.stages;
-  const ticks = tickCount ?? stages;
-  let snapshot = simulation.snapshot;
-  for (let tick = 1; tick <= ticks; tick += 1) {
-    snapshot = simulation.step();
-    waveform.push({
-      tick: snapshot.tick,
-      input: input === undefined ? 0 : snapshot.read(input.id).get(A),
-      output: snapshot.read(output.id).get(A),
-    });
-    timeline.push(captureTimeline(snapshot, executed.circuit.ir.networks));
-  }
-
-  return {
-    ...summary,
-    ...(inputName === undefined ? {} : { inputNetwork: inputName, inputValue }),
-    outputNetwork: survivingOutputName,
-    outputValue: snapshot.read(output.id).get(A),
-    waveform,
-    timeline,
-  };
-}
-
-/** Compatibility entry point for callers that do not already own an artifact. */
-export function runSourcePlanDemo(
-  plan: DirectElaborationPlan,
-  inputValue = 7,
-  tickCount?: number,
-): SourcePlanDemo {
-  return runSourceCircuitDemo(createSourceCircuitArtifact(plan), inputValue, tickCount);
 }

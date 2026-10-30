@@ -19,24 +19,6 @@ async function run() { await Promise.resolve(); }`,
     expect(analysis.containsUnsupportedAsync).toBe(true);
   });
 
-  test('collects declared and destructured Signal/Network bindings', () => {
-    const file = parseFile({
-      path: 'analysis-bindings.factorio.ts',
-      text: `const A = Signal("virtual", "signal-A");
-const input = new Network();
-const constants = CC(1 * A);
-const [left, { nested: right }] = [input, { nested: input }];
-function read(values: Readonly<Network>[]) { return values[0]; }`,
-    });
-
-    const analysis = analyzeElaborationTransform(file);
-
-    expect(analysis.signalNames).toEqual(new Set(['A']));
-    expect(analysis.networkNames).toEqual(
-      new Set(['input', 'constants', 'values', 'left', 'right']),
-    );
-  });
-
   test('resolves the nearest typed Producer slot for assignments and properties', () => {
     const file = parseFile({
       path: 'analysis-producer-slots.factorio.ts',

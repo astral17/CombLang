@@ -1,13 +1,11 @@
-import { compileDirectPlan } from '@comblang/compiler/direct-plan';
 import type { EntityProfile } from '@comblang/compiler/entity';
 import { syntheticZeroPortEntityProfile } from '@comblang/compiler/entity-fixtures';
 import { createTrustedEntityReplayContext } from '@comblang/compiler/entity-replay-context';
-import { parseFile } from '@comblang/language';
 import type { EntityPrototype } from '@comblang/prototypes';
 import type { EntityPrototypeResolver } from '@comblang/runtime/entity-registry';
 import { describe, expect, test } from 'vitest';
 
-import { blueprintJsonForArtifact, blueprintJsonForPlan } from './blueprint-demo.js';
+import { blueprintJsonForArtifact } from './blueprint-demo.js';
 import { compileSource } from './compile-source.js';
 import { createSourceCircuitArtifact } from './source-circuit-artifact.js';
 
@@ -63,7 +61,8 @@ const result = when((red[A] > 0 && green[A] > 0) || (red[B] > 0 && green[B] > 0)
         expect.objectContaining({ code: 'CL2001', severity: 'warning' }),
       ),
     );
-    const entities = blueprintJsonForPlan(result.plan!).blueprint.entities;
+    const artifact = createSourceCircuitArtifact(result.plan!, result.resolvedCircuit);
+    const entities = blueprintJsonForArtifact(artifact).blueprint.entities;
     const arithmetic = entities.find(({ name }) => name === 'arithmetic-combinator')!;
     expect(arithmetic).toMatchObject({
       control_behavior: {
@@ -91,16 +90,18 @@ const result = when((red[A] > 0 && green[A] > 0) || (red[B] > 0 && green[B] > 0)
   });
 
   test('converts source through lowering, color solving, and JSON generation', () => {
-    const parsed = parseFile({
+    const compiled = compileSource({
       path: 'blueprint.factorio.ts',
       text: `const A = Signal("virtual", "signal-A");
 const constants: Network = CC(5 * A);
 const output: Network = constants * 2;`,
     });
-    const compiled = compileDirectPlan(parsed);
-    const generated = blueprintJsonForPlan(compiled.plan!);
+    expect(compiled.compilerDiagnostics).toEqual([
+      expect.objectContaining({ code: 'CL2001', severity: 'warning' }),
+    ]);
+    const artifact = createSourceCircuitArtifact(compiled.plan!, compiled.resolvedCircuit);
+    const generated = blueprintJsonForArtifact(artifact);
 
-    expect(compiled.diagnostics).toEqual([]);
     expect(generated.blueprint.entities.map((entity) => entity.name)).toEqual([
       'constant-combinator',
       'arithmetic-combinator',

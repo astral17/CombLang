@@ -8,10 +8,3 @@ export function ok<Value>(value: Value): Result<Value, never> {
 export function err<ErrorValue>(error: ErrorValue): Result<never, ErrorValue> {
   return { ok: false, error };
 }
-
-export function mapResult<Value, NextValue, ErrorValue>(
-  result: Result<Value, ErrorValue>,
-  map: (value: Value) => NextValue,
-): Result<NextValue, ErrorValue> {
-  return result.ok ? ok(map(result.value)) : result;
-}

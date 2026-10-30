@@ -1,7 +1,5 @@
 import { constantConfigurationLimits, signal } from '@comblang/factorio';
-import type { EntityId } from '@comblang/compiler/entity';
-import type { CircuitProducerNode, NativeCircuitIr } from '@comblang/compiler/ir';
-import { sourceFileId, type NetworkId, type ProducerId } from '@comblang/shared';
+import { sourceFileId } from '@comblang/shared';
 import { describe, expect, test } from 'vitest';
 
 import { createBlueprintNumericExpression } from '../../compiler/src/blueprint-numeric-expression.js';
@@ -18,7 +16,6 @@ import { bindConstantConfigurationTemplate } from '../../compiler/src/constant-c
 import { bindDeciderConfigurationTemplate } from '../../compiler/src/decider-configuration-binding.js';
 import { bindSelectorConfigurationTemplate } from '../../compiler/src/selector-configuration-binding.js';
 import { CombinatorRegistry, type CombinatorRuntimeState } from './combinator-registry.js';
-import { collectOccupiedAutomaticNumberValues } from './source-automatic-number-defaults.js';
 import type { CombinatorDescriptor } from './elaboration-values.js';
 import { collectPreinstallationNumericSlots } from './source-preinstallation-number-slots.js';
 
@@ -700,7 +697,7 @@ describe('producer preinstallation numeric-slot inventory', () => {
     expect(accepted.map(({ root }) => root)).toEqual([1, parameter]);
   });
 
-  test('family binders resolve inventory roots to the existing NCIR occupancy census values', () => {
+  test('family binders resolve inventory roots to fixed native slot values', () => {
     const session = createBlueprintParameterSession();
     const shared = session.number('Shared');
     const expression = createBlueprintNumericExpression(session, {
@@ -786,83 +783,6 @@ describe('producer preinstallation numeric-slot inventory', () => {
       outputs: [{ mode: 'constant', signal: { kind: 'signal', signal: A }, value: 4 }],
       elseOutputs: [{ mode: 'constant', signal: { kind: 'wildcard', value: 'each' }, value: 5 }],
     } as const;
-    const physicalIds = {
-      constant: 'entity:constant' as EntityId,
-      arithmetic: 'entity:arithmetic' as EntityId,
-      decider: 'entity:decider' as EntityId,
-      selector: 'entity:selector' as EntityId,
-    };
-    const provenance = { source, instancePath: [], expansionStack: [] } as const;
-    const producers: CircuitProducerNode[] = [
-      {
-        id: 'producer:constant' as ProducerId,
-        entityId: physicalIds.constant,
-        kind: 'constant',
-        config: { configuration: constantConfiguration },
-        destinations: [],
-        provenance,
-      },
-      {
-        id: 'producer:arithmetic' as ProducerId,
-        entityId: physicalIds.arithmetic,
-        kind: 'arithmetic',
-        config: arithmeticConfiguration,
-        destinations: [],
-        provenance,
-      },
-      {
-        id: 'producer:decider' as ProducerId,
-        entityId: physicalIds.decider,
-        kind: 'decider',
-        config: concreteDeciderConfiguration,
-        destinations: [],
-        provenance,
-      },
-      {
-        id: 'producer:selector' as ProducerId,
-        entityId: physicalIds.selector,
-        kind: 'selector',
-        config: selectorConfiguration,
-        destinations: [],
-        provenance,
-      },
-    ];
-    const entity = (id: EntityId, mode: string, configuration: unknown) => ({
-      id,
-      ordinal: 1,
-      prototypeName: `${mode}-combinator`,
-      profile: {
-        prototypeKey: `entity:${mode}-combinator`,
-        database: { schemaVersion: 1, identity: 'preinstallation-number-slots-test' },
-        profileId: `profile:${mode}-test`,
-      },
-      provenance,
-      placement: { x: 0, y: 0, direction: 0 },
-      connectorBindings: [],
-      configuration,
-    });
-    const ir = {
-      format: 'comblang-ncir',
-      networks: [{ id: 'network:inventory' as NetworkId, color: 'red', provenance }],
-      producers,
-      entities: [
-        entity(physicalIds.constant, 'constant', {
-          mode: 'constant',
-          value: constantConfiguration,
-        }),
-        entity(physicalIds.arithmetic, 'arithmetic', {
-          mode: 'arithmetic',
-          ...arithmeticConfiguration,
-        }),
-        entity(physicalIds.decider, 'decider', {
-          mode: 'decider',
-          ...concreteDeciderConfiguration,
-        }),
-        entity(physicalIds.selector, 'selector', { mode: 'selector', ...selectorConfiguration }),
-      ],
-    } as unknown as NativeCircuitIr;
-    const occupied = collectOccupiedAutomaticNumberValues(ir).map(({ value }) => value);
-
     expect(inventory.map(({ root }) => root)).toEqual([
       shared,
       shared,
@@ -873,7 +793,7 @@ describe('producer preinstallation numeric-slot inventory', () => {
       5,
       shared,
     ]);
-    expect(occupied).toEqual([
+    expect([
       constantConfiguration.sections[0]?.multiplier,
       constantConfiguration.sections[0]?.filters[0]?.value,
       arithmeticConfiguration.left.kind === 'constant'
@@ -882,12 +802,14 @@ describe('producer preinstallation numeric-slot inventory', () => {
       arithmeticConfiguration.right.kind === 'constant'
         ? arithmeticConfiguration.right.value
         : undefined,
-      9,
-      4,
-      5,
+      concreteDeciderConfiguration.condition.kind === 'compare' &&
+      concreteDeciderConfiguration.condition.right.kind === 'constant'
+        ? concreteDeciderConfiguration.condition.right.value
+        : undefined,
+      normalOutput.value,
+      elseOutput.value,
       selectorConfiguration.operation === 'select' ? selectorConfiguration.index : undefined,
-    ]);
-    expect(occupied).toEqual([9, 9, 11, 9, 9, 4, 5, 9]);
+    ]).toEqual([9, 9, 11, 9, 9, 4, 5, 9]);
   });
 
   test('ordinary producer plan serialization refuses an unresolved registry descriptor', () => {

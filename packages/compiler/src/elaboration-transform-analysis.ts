@@ -17,8 +17,6 @@ export interface ElaborationTransformAnalysis {
   readonly runtimeParameter: string;
   readonly containsUnsupportedAsync: boolean;
   readonly containsBlueprintParameterDeclarations: boolean;
-  readonly signalNames: ReadonlySet<string>;
-  readonly networkNames: ReadonlySet<string>;
   producerTypeForAssignment(
     target: ts.Expression,
     assignment: ts.BinaryExpression,
@@ -74,72 +72,6 @@ export function analyzeElaborationTransform(file: ParsedSourceFile): Elaboration
   for (let ordinal = 1; sourceIdentifiers.has(runtimeParameter); ordinal += 1) {
     runtimeParameter = `__dsl_${ordinal}`;
   }
-
-  const signalNames = new Set<string>();
-  const networkNames = new Set<string>();
-  const collectDslBindings = (node: ts.Node): void => {
-    if (ts.isVariableDeclaration(node) && ts.isIdentifier(node.name)) {
-      const initializer = node.initializer;
-      if (
-        initializer !== undefined &&
-        ts.isCallExpression(initializer) &&
-        ts.isIdentifier(initializer.expression)
-      ) {
-        if (initializer.expression.text === 'Signal') signalNames.add(node.name.text);
-        if (initializer.expression.text === 'CC') networkNames.add(node.name.text);
-      }
-      if (
-        initializer !== undefined &&
-        ts.isNewExpression(initializer) &&
-        ts.isIdentifier(initializer.expression) &&
-        initializer.expression.text === 'Network'
-      ) {
-        networkNames.add(node.name.text);
-      }
-      if (parseDslTypeAnnotation(node.type, file.ast)?.kind === 'network') {
-        networkNames.add(node.name.text);
-      }
-    }
-    if (ts.isParameter(node) && ts.isIdentifier(node.name)) {
-      const type = parseDslTypeAnnotation(node.type, file.ast);
-      if (type?.kind === 'network' || (type?.kind === 'array' && type.element.kind === 'network')) {
-        networkNames.add(node.name.text);
-      }
-    }
-    node.forEachChild(collectDslBindings);
-  };
-  collectDslBindings(file.ast);
-
-  const containsNamed = (node: ts.Node, names: ReadonlySet<string>): boolean => {
-    if (ts.isIdentifier(node) && names.has(node.text)) return true;
-    let found = false;
-    node.forEachChild((child) => {
-      if (!found && containsNamed(child, names)) found = true;
-    });
-    return found;
-  };
-  const addBindingNames = (name: ts.BindingName): void => {
-    if (ts.isIdentifier(name)) {
-      networkNames.add(name.text);
-      return;
-    }
-    for (const element of name.elements) {
-      if (!ts.isOmittedExpression(element)) addBindingNames(element.name);
-    }
-  };
-  const collectRuntimeNetworkBindings = (node: ts.Node): void => {
-    if (
-      ts.isVariableDeclaration(node) &&
-      !ts.isIdentifier(node.name) &&
-      node.initializer !== undefined &&
-      (node.type?.getText(file.ast).includes('Network') === true ||
-        containsNamed(node.initializer, networkNames))
-    ) {
-      addBindingNames(node.name);
-    }
-    node.forEachChild(collectRuntimeNetworkBindings);
-  };
-  collectRuntimeNetworkBindings(file.ast);
 
   const producerSlots: ProducerSlotDeclaration[] = [];
   const slotScope = (node: ts.Node): ts.Node => {
@@ -241,8 +173,6 @@ export function analyzeElaborationTransform(file: ParsedSourceFile): Elaboration
     runtimeParameter,
     containsUnsupportedAsync,
     containsBlueprintParameterDeclarations,
-    signalNames,
-    networkNames,
     producerTypeForAssignment,
   };
 }

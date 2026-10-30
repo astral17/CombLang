@@ -49,21 +49,6 @@ import {
   type SourceSpan,
 } from '@comblang/shared';
 
-export interface ExecutionLimits {
-  readonly timeoutMs: number;
-  readonly operationBudget?: number;
-}
-
-export interface ElaborationBundle {
-  readonly code: string;
-  readonly sourceMap?: string;
-}
-
-export interface ElaborationResult {
-  readonly ir?: NativeCircuitIr;
-  readonly diagnostics: readonly Diagnostic[];
-}
-
 export class RuntimeDiagnosticError extends Error {
   readonly diagnostic: Diagnostic;
 
@@ -116,10 +101,6 @@ function validateDeciderOutputModes(config: DeciderProducerConfig, span?: Source
       );
     }
   }
-}
-
-export interface ElaborationExecutor {
-  execute(bundle: ElaborationBundle, limits: ExecutionLimits): Promise<ElaborationResult>;
 }
 
 export interface RuntimeNetworkOptions {

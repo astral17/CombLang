@@ -125,14 +125,6 @@ export function networkTypeFromAnnotation(
   return syntax?.kind === 'network' ? syntax : undefined;
 }
 
-export function networkSignalTypeFromAnnotation(
-  node: ts.TypeNode | undefined,
-  sourceFile?: ts.SourceFile,
-): Extract<DslTypeSyntax, { readonly kind: 'network-signal' }> | undefined {
-  const syntax = parseDslTypeAnnotation(node, sourceFile);
-  return syntax?.kind === 'network-signal' ? syntax : undefined;
-}
-
 function parameterContractForNode(
   node: ts.TypeNode,
   sourceFile?: ts.SourceFile,

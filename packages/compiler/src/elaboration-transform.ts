@@ -62,8 +62,6 @@ export function transformElaborationModule(
     runtimeParameter,
     containsUnsupportedAsync,
     containsBlueprintParameterDeclarations,
-    signalNames,
-    networkNames,
     producerTypeForAssignment,
   } = analyzeElaborationTransform(file);
   const dslCall = (factory: ts.NodeFactory, name: string, args: readonly ts.Expression[]) =>
