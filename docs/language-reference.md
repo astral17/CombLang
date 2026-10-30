@@ -514,16 +514,26 @@ JavaScript folding.
 
 The transformed module dispatches operators from their executed values. When neither operand is a circuit DSL value, JavaScript coercion, loose/strict equality, relational comparison, and lazy `&&`/`||` short-circuit behavior are preserved. When operands are Networks, selections, combinators, or circuit Conditions, the same syntax records physical arithmetic or native decider condition groups.
 
-Without an explicit destination signal, arithmetic uses the first concrete input signal from left to right when one exists, otherwise native `Each` output.
+An explicit output selection has priority, including `.as(SIGNAL)`, `.as(EACH)`,
+or a concrete destination binding. For automatic output inference, if either
+normalized operand selects `Each`, the output is `Each`. Otherwise the left
+nonnumeric concrete Signal wins; if the left operand is numeric, the right
+concrete Signal wins. A bare Network, pair, or whole primary combinator output
+acts as an `Each` operand. Numeric parameters and registered numeric expressions
+remain numeric operands; the compiler does not recover an earlier device's
+concrete output label through its primary Network.
 
 Output Signal binding normally belongs to the attachment: use `out[SIGNAL] += expression`,
 `to(out)[SIGNAL] += expression`, or `expression.to(out, SIGNAL)`. A physical
-`ArithmeticCombinator` additionally supports `.as(SIGNAL)` to bind its existing
-output and return the same handle, including in an intermediate expression such
-as `(a + b).as(C) * 2 + d`. It creates no hardware or tick. `.as` is not available
-on other physical families, `Network`, `Entity`, or pair values; known invalid
-families report `CL1043`, and a runtime-only invalid receiver reports `RT2021`.
-Unknown generic receivers are checked at runtime rather than rejected statically.
+`ArithmeticCombinator` additionally supports `.as(SIGNAL)` and `.as(EACH)` to
+bind its existing output and return the same handle, including in an intermediate
+expression such as `(a + b).as(C) * 2 + d`. `.as(EACH)` requires an Each input
+operand. These bindings create no hardware or tick, and conflicting explicit
+bindings are reported. Anything/Everything are not `.as` output selections;
+`destination[EACH]` remains unsupported. `.as` is not available on other physical
+families, `Network`, `Entity`, or pair values; known invalid families report
+`CL1043`, and a runtime-only invalid receiver reports `RT2021`. Unknown generic
+receivers are checked at runtime rather than rejected statically.
 
 ## Decider combinators
 

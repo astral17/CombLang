@@ -41,7 +41,7 @@ async function parameterHost() {
     virtualSignals: Array<Record<string, unknown>>;
   };
   database.virtualSignals.push(
-    ...['signal-B', 'signal-C'].map((name) => ({ key: `virtual:${name}`, name })),
+    ...['signal-B', 'signal-C', 'signal-D'].map((name) => ({ key: `virtual:${name}`, name })),
   );
   database.entities.push(
     ...families.map((family) => ({
@@ -710,13 +710,35 @@ gate.else(2 * B);
 gate.then(3 * B);
 gate.else(4 * B);
 gate.then((amount + 1) * B);
-gate.else((amount * 2) * ANYTHING);`;
+gate.else((amount * 2) * ANYTHING);
+const C = Signal('virtual', 'signal-C');
+const D = Signal('virtual', 'signal-D');
+const numerator = new Network();
+const divisors = new Network();
+const quotient = new Network();
+numerator += CC(12 * A);
+divisors += CC(3 * C, 4 * D);
+quotient += numerator[A] / Each(divisors);
+const rom = new Network();
+const digits = new Network();
+const pixels = new Network();
+rom += CC(1 * A, 2 * C);
+digits += CC(1 * B);
+pixels += (Each(rom) << digits[B]).as(EACH);`;
     await writeFile(path, formulaSource);
     const overridePath = join(directory, 'formula-overrides.json');
     await writeFile(overridePath, JSON.stringify([{ id: 0, value: 9 }]));
     const log = vi.spyOn(console, 'log').mockImplementation(() => undefined);
     const error = vi.spyOn(console, 'error').mockImplementation(() => undefined);
-    expect(await run(['blueprint', 'export', '--json', '--parameters', path], environment)).toBe(0);
+    const cliExit = await run(['blueprint', 'export', '--json', '--parameters', path], environment);
+    if (cliExit !== 0) {
+      throw new Error(
+        `CLI export failed with exit ${cliExit}: ${[
+          ...error.mock.calls.map((call) => call.map(String).join(' ')),
+          ...log.mock.calls.map((call) => call.map(String).join(' ')),
+        ].join('\n')}`,
+      );
+    }
     const cliNative = JSON.parse(String(log.mock.calls.at(-1)?.[0])).document;
     const runtime = new CompilerWorkerRuntime({
       resolveEntityReplayContext: () => ({
@@ -769,6 +791,30 @@ gate.else((amount * 2) * ANYTHING);`;
         },
       },
     });
+    expect(
+      workerNative.result.blueprintExport.document.blueprint.entities
+        .filter(({ name }) => name === 'arithmetic-combinator')
+        .slice(-2),
+    ).toMatchObject([
+      {
+        control_behavior: {
+          arithmetic_conditions: {
+            first_signal: { name: 'signal-A' },
+            second_signal: { name: 'signal-each' },
+            output_signal: { name: 'signal-each' },
+          },
+        },
+      },
+      {
+        control_behavior: {
+          arithmetic_conditions: {
+            first_signal: { name: 'signal-each' },
+            second_signal: { name: 'signal-B' },
+            output_signal: { name: 'signal-each' },
+          },
+        },
+      },
+    ]);
 
     const parameterToken = workerNative.parameterBinding?.ok
       ? workerNative.parameterBinding.token
@@ -797,6 +843,14 @@ gate.else((amount * 2) * ANYTHING);`;
         { kind: 'wildcard-constant', wildcard: 'anything', value: 18 },
       ],
     });
+    expect(
+      workerBound.result.plan.producers
+        .filter((producer) => producer.kind === 'arithmetic')
+        .slice(-2),
+    ).toMatchObject([
+      { kind: 'arithmetic', output: { kind: 'each' } },
+      { kind: 'arithmetic', output: { kind: 'each' } },
+    ]);
     log.mockClear();
     expect(
       await run(['blueprint', 'export', '--json', '--overrides', overridePath, path], environment),

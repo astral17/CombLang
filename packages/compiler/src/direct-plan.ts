@@ -396,6 +396,7 @@ export function compileDirectPlan(file: ParsedSourceFile): DirectPlanResult {
     context: LoweringContext,
     destination?: readonly PlanAttachment[],
     requestedOutputSignal?: SignalId,
+    requestedOutputEach = false,
   ): LoweredExpression | undefined => {
     if (ts.isParenthesizedExpression(expression)) {
       return lowerExpression(
@@ -405,6 +406,7 @@ export function compileDirectPlan(file: ParsedSourceFile): DirectPlanResult {
         context,
         destination,
         requestedOutputSignal,
+        requestedOutputEach,
       );
     }
     if (
@@ -433,27 +435,34 @@ export function compileDirectPlan(file: ParsedSourceFile): DirectPlanResult {
         diagnostics.push({
           code: 'CL1031',
           severity: 'error',
-          message: '.as(SIGNAL) requires exactly one output Signal.',
+          message: '.as(SIGNAL | EACH) requires exactly one output selection.',
           span: spanForNode(file, expression),
         });
         return undefined;
       }
       const signalArgument = expression.arguments[0]!;
       const signal = ts.isIdentifier(signalArgument) ? signals.get(signalArgument.text) : undefined;
-      if (signal === undefined) {
+      const eachOutput =
+        ts.isIdentifier(signalArgument) &&
+        (signalArgument.text === 'EACH' || signalArgument.text === 'Each');
+      if (signal === undefined && !eachOutput) {
         diagnostics.push({
           code: 'CL1019',
           severity: 'error',
-          message: '.as(SIGNAL) requires a declared output Signal identifier.',
+          message: '.as(SIGNAL | EACH) requires a declared output Signal or Each token.',
           span: spanForNode(file, signalArgument),
         });
         return undefined;
       }
-      if (requestedOutputSignal !== undefined && !sameSignal(requestedOutputSignal, signal)) {
+      if (
+        (requestedOutputSignal !== undefined &&
+          (eachOutput || signal === undefined || !sameSignal(requestedOutputSignal, signal))) ||
+        (requestedOutputEach && !eachOutput)
+      ) {
         diagnostics.push({
           code: 'CL1023',
           severity: 'error',
-          message: 'The .as(SIGNAL) binding conflicts with the destination output Signal.',
+          message: 'The .as(...) binding conflicts with the existing explicit output selection.',
           span: spanForNode(file, expression),
         });
         return undefined;
@@ -464,7 +473,8 @@ export function compileDirectPlan(file: ParsedSourceFile): DirectPlanResult {
         argumentNetworks,
         context,
         destination,
-        signal,
+        eachOutput ? undefined : signal,
+        eachOutput,
       );
     }
     if (ts.isIdentifier(expression) && argumentNetworks.has(expression.text)) {
@@ -502,6 +512,7 @@ export function compileDirectPlan(file: ParsedSourceFile): DirectPlanResult {
         context,
         bindingDestination,
         requestedOutputSignal,
+        requestedOutputEach,
       );
       context.resolving.delete(expression.text);
       if (value !== undefined) {
@@ -1178,18 +1189,36 @@ export function compileDirectPlan(file: ParsedSourceFile): DirectPlanResult {
         : value.kind === 'signal'
           ? { kind: 'signal', refKind: 'single', network: value.network, signal: value.signal }
           : { kind: 'each', refKind: 'single', network: value.network };
+    const leftOperand = operand(left);
+    const rightOperand = operand(right);
+    if (requestedOutputEach && leftOperand.kind !== 'each' && rightOperand.kind !== 'each') {
+      diagnostics.push({
+        code: 'CL1029',
+        severity: 'error',
+        message: 'An Arithmetic Each output requires at least one Each input operand.',
+        span: spanForNode(file, expression),
+      });
+      return undefined;
+    }
     const inferredOutputSignal =
-      requestedOutputSignal ??
-      (left.kind === 'signal' ? left.signal : right.kind === 'signal' ? right.signal : undefined);
+      leftOperand.kind === 'each' || rightOperand.kind === 'each'
+        ? undefined
+        : leftOperand.kind === 'signal'
+          ? leftOperand.signal
+          : rightOperand.kind === 'signal'
+            ? rightOperand.signal
+            : undefined;
     producers.push({
       kind: 'arithmetic',
-      left: operand(left),
+      left: leftOperand,
       operation,
-      right: operand(right),
+      right: rightOperand,
       output:
-        inferredOutputSignal === undefined
-          ? { kind: 'each' }
-          : { kind: 'signal', signal: inferredOutputSignal },
+        requestedOutputSignal !== undefined
+          ? { kind: 'signal', signal: requestedOutputSignal }
+          : requestedOutputEach || inferredOutputSignal === undefined
+            ? { kind: 'each' }
+            : { kind: 'signal', signal: inferredOutputSignal },
       destinations: attachments,
       source: spanForNode(file, expression),
       instancePath: context.instancePath,

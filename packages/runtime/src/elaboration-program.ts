@@ -2621,7 +2621,7 @@ class ElaborationRecorder {
         this.#recordDslCall();
         if (values.length !== 1) {
           throw new ElaborationExecutionError(
-            '.as(SIGNAL) requires exactly one output Signal.',
+            '.as(SIGNAL | EACH) requires exactly one output selection.',
             source,
             'RT2027',
           );
@@ -2636,16 +2636,34 @@ class ElaborationRecorder {
             'RT2021',
           );
         }
-        const signal = values[0];
-        if (!this.#isSignal(signal)) {
+        const selection = values[0];
+        const output = this.#isSignal(selection)
+          ? { kind: 'signal' as const, signal: this.#signalSnapshot(selection) }
+          : this.#isWildcardToken(selection) && selection.value === 'each'
+            ? { kind: 'each' as const }
+            : undefined;
+        if (output === undefined) {
           throw new ElaborationExecutionError(
-            '.as(SIGNAL) requires a current-source concrete Signal handle.',
+            '.as(SIGNAL | EACH) requires a current-source concrete Signal handle or EACH token.',
             source,
             'RT2027',
           );
         }
+        if (output.kind === 'each') {
+          const descriptor = this.#combinators.stateFor(producer).descriptor;
+          if (
+            descriptor.kind !== 'arithmetic' ||
+            (descriptor.left.kind !== 'each' && descriptor.right.kind !== 'each')
+          ) {
+            throw new ElaborationExecutionError(
+              '.as(EACH) requires an Arithmetic operand selected as Each.',
+              source,
+              'RT2027',
+            );
+          }
+        }
         return this.#withTopologyTransaction(rawSpan, () => {
-          this.#combinators.bindOutput(producer, signal, source);
+          this.#combinators.bindOutput(producer, output, source);
           return producer;
         });
       }
@@ -3357,14 +3375,17 @@ class ElaborationRecorder {
           left: template.left,
           operation: template.operation,
           right: template.right,
-          output: {
-            kind: 'signal',
-            signal: Signal(
-              outputBinding.signal.type,
-              outputBinding.signal.name,
-              outputBinding.signal.quality,
-            ),
-          },
+          output:
+            outputBinding.output.kind === 'each'
+              ? { kind: 'each' }
+              : {
+                  kind: 'signal',
+                  signal: Signal(
+                    outputBinding.output.signal.type,
+                    outputBinding.output.signal.name,
+                    outputBinding.output.signal.quality,
+                  ),
+                },
         });
   }
 

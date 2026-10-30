@@ -106,7 +106,7 @@ describe('combinator API documentation', () => {
   });
 
   test.each([
-    ['arithmetic', [3, 2, 2], [false, true, true]],
+    ['arithmetic', [3, 6, 2, 2], [false, false, true, true]],
     ['decider', [2, 1, 1, 1, 2, 2, 2, 2], [true, true, true, true, false, false, true, false]],
     ['constant', [1, 1, 1, 1, 1], [false, false, true, true, true]],
     ['selector', [4, 3, 3], [true, true, true]],
@@ -144,7 +144,7 @@ describe('combinator API documentation', () => {
     );
   });
 
-  test.each([1, 2])('checks exact Arithmetic example %i against the model', (index) => {
+  test.each([2, 3])('checks exact Arithmetic example %i against the model', (index) => {
     const compilation = compile(blocks('api/arithmetic.md')[index], true);
     run(
       compilation,
@@ -154,8 +154,8 @@ describe('combinator API documentation', () => {
       tick(1);
       expectSignal(network('output'), B).toBe(0);
       tick(1);
-      expectSignal(network('output'), B).toBe(${index === 1 ? 10 : 4});
-      expectSignal(network('output'), A).toBe(${index === 1 ? 0 : 10});
+      expectSignal(network('output'), B).toBe(${index === 2 ? 10 : 4});
+      expectSignal(network('output'), A).toBe(${index === 2 ? 0 : 10});
     `,
     );
   });
@@ -408,7 +408,7 @@ describe('combinator API documentation', () => {
   });
 
   test.each([
-    ['arithmetic', 1],
+    ['arithmetic', 2],
     ['decider', 3],
     ['constant', 2],
     ['constant', 3],

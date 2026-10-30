@@ -138,6 +138,7 @@ const delayed = Delay(input);`,
 const input = new Network();
 const decider = IF(input > 0, input);
 const output = (input + 1).as(A);
+const eachOutput = (input + 1).as(EACH);
 decider.as(A);
 input.as(A);`,
     });

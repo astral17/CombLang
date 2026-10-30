@@ -670,6 +670,195 @@ output += exact;`);
     expect(plan.entities).toHaveLength(1);
   });
 
+  test('infers Arithmetic Each and concrete outputs from normalized operands', () => {
+    const plan = exactPlan(`const N = Signal('virtual', 'signal-N');
+const B = Signal('virtual', 'signal-B');
+const left = new Network();
+const divisors = new Network();
+const rom = new Network();
+const digits = new Network();
+const other = new Network();
+const network = new Network();
+const quotient = new Network();
+const bareQuotient = new Network();
+const shifted = new Network();
+const bareShifted = new Network();
+const concretePair = new Network();
+const leftSignal = new Network();
+const rightSignal = new Network();
+const numericRight = new Network();
+const numericLeft = new Network();
+const bareNetwork = new Network();
+quotient += left[N] / Each(divisors);
+bareQuotient += left[N] / divisors;
+shifted += Each(rom) << digits[B];
+bareShifted += rom << digits[B];
+concretePair += left[N] + other[B];
+leftSignal += left[N] + 2;
+rightSignal += 2 + left[B];
+numericRight += left[N] + 2;
+numericLeft += 2 + left[B];
+bareNetwork += network + 2;`);
+
+    expect(plan.producers.filter(({ kind }) => kind === 'arithmetic')).toMatchObject([
+      { output: { kind: 'each' } },
+      { output: { kind: 'each' } },
+      { output: { kind: 'each' } },
+      { output: { kind: 'each' } },
+      { output: { kind: 'signal', signal: { name: 'signal-N' } } },
+      { output: { kind: 'signal', signal: { name: 'signal-N' } } },
+      { output: { kind: 'signal', signal: { name: 'signal-B' } } },
+      { output: { kind: 'signal', signal: { name: 'signal-N' } } },
+      { output: { kind: 'signal', signal: { name: 'signal-B' } } },
+      { output: { kind: 'each' } },
+    ]);
+  });
+
+  test('operator Each outputs match independent exact configs and simulated buses', () => {
+    const environment = exactEnvironment();
+    const plan = exactPlan(
+      `const N = Signal('virtual', 'signal-N');
+const B = Signal('virtual', 'signal-B');
+const C = Signal('virtual', 'signal-C');
+const D = Signal('virtual', 'signal-D');
+const left = new Network();
+const divisors = new Network();
+const rom = new Network();
+const digits = new Network();
+const automaticQuotient = new Network();
+const exactQuotient = new Network();
+const automaticShift = new Network();
+const exactShift = new Network();
+left += CC(12 * N);
+divisors += CC(3 * C, 4 * D);
+rom += CC(1 * N, 2 * C);
+digits += CC(1 * B);
+automaticQuotient += left[N] / Each(divisors);
+exactQuotient += Arithmetic({ left: left[N], operation: 'divide', right: Each(divisors), output: EACH });
+automaticShift += Each(rom) << digits[B];
+exactShift += Arithmetic({ left: Each(rom), operation: 'left-shift', right: digits[B], output: EACH });`,
+      environment,
+    );
+    const arithmetic = plan.producers.flatMap((producer) =>
+      producer.kind === 'arithmetic' ? [producer] : [],
+    );
+    expect(arithmetic).toHaveLength(4);
+    expect(arithmetic.map(({ output }) => output)).toEqual([
+      { kind: 'each' },
+      { kind: 'each' },
+      { kind: 'each' },
+      { kind: 'each' },
+    ]);
+
+    const lowered = tryElaborateDirectPlan(plan, environment.context);
+    expect(lowered.diagnostics).toEqual([]);
+    const ir = lowered.resolvedCircuit!.ir;
+    const blueprint = generateBlueprintJson(ir).blueprint;
+    const arithmeticEntities = blueprint.entities.filter(
+      ({ name }) => name === 'arithmetic-combinator',
+    );
+    expect(arithmeticEntities).toHaveLength(4);
+    expect(arithmeticEntities.map(({ control_behavior }) => control_behavior)).toMatchObject([
+      {
+        arithmetic_conditions: {
+          first_signal: { name: 'signal-N' },
+          second_signal: { name: 'signal-each' },
+          output_signal: { name: 'signal-each' },
+        },
+      },
+      {
+        arithmetic_conditions: {
+          first_signal: { name: 'signal-N' },
+          second_signal: { name: 'signal-each' },
+          output_signal: { name: 'signal-each' },
+        },
+      },
+      {
+        arithmetic_conditions: {
+          first_signal: { name: 'signal-each' },
+          second_signal: { name: 'signal-B' },
+          output_signal: { name: 'signal-each' },
+        },
+      },
+      {
+        arithmetic_conditions: {
+          first_signal: { name: 'signal-each' },
+          second_signal: { name: 'signal-B' },
+          output_signal: { name: 'signal-each' },
+        },
+      },
+    ]);
+    const constantEntities = blueprint.entities.filter(
+      ({ name }) => name === 'constant-combinator',
+    );
+    expect(constantEntities).toHaveLength(4);
+    const wireGraph = new Map<string, Set<string>>();
+    for (const [from, fromConnector, to, toConnector] of blueprint.wires) {
+      const left = `${from}:${fromConnector}`;
+      const right = `${to}:${toConnector}`;
+      wireGraph.set(left, (wireGraph.get(left) ?? new Set()).add(right));
+      wireGraph.set(right, (wireGraph.get(right) ?? new Set()).add(left));
+    }
+    const connectedComponent = (start: string) => {
+      const visited = new Set([start]);
+      const pending = [start];
+      while (pending.length > 0) {
+        for (const neighbor of wireGraph.get(pending.pop()!) ?? []) {
+          if (visited.has(neighbor)) continue;
+          visited.add(neighbor);
+          pending.push(neighbor);
+        }
+      }
+      return visited;
+    };
+    for (const [sourceIndex, connector, automaticIndex, exactIndex] of [
+      [0, 1, 0, 1],
+      [1, 2, 0, 1],
+      [2, 1, 2, 3],
+      [3, 2, 2, 3],
+    ] as const) {
+      const component = connectedComponent(
+        `${constantEntities[sourceIndex]!.entity_number}:${connector}`,
+      );
+      for (const arithmeticIndex of [automaticIndex, exactIndex]) {
+        expect(component).toContain(
+          `${arithmeticEntities[arithmeticIndex]!.entity_number}:${connector}`,
+        );
+      }
+    }
+    const simulation = createSimulationFromNativeCircuitIr(ir);
+    simulation.step();
+    const snapshot = simulation.step();
+    const bus = (name: string) => snapshot.read(lowered.execution!.network(name).id);
+    expect(lowered.execution!.network('automaticQuotient').id).not.toBe(
+      lowered.execution!.network('exactQuotient').id,
+    );
+    expect(lowered.execution!.network('automaticShift').id).not.toBe(
+      lowered.execution!.network('exactShift').id,
+    );
+    expect(bus('rom').get(signal('virtual', 'signal-N'))).toBe(1);
+    expect(bus('rom').get(signal('virtual', 'signal-C'))).toBe(2);
+    expect(bus('digits').get(signal('virtual', 'signal-B'))).toBe(1);
+    expect(bus('automaticQuotient').get(signal('virtual', 'signal-C'))).toBe(4);
+    expect(bus('automaticQuotient').get(signal('virtual', 'signal-D'))).toBe(3);
+    expect(bus('automaticShift').get(signal('virtual', 'signal-N'))).toBe(2);
+    expect(bus('automaticShift').get(signal('virtual', 'signal-C'))).toBe(4);
+    for (const [automatic, exact] of [
+      ['automaticQuotient', 'exactQuotient'],
+      ['automaticShift', 'exactShift'],
+    ] as const) {
+      expect(bus(automatic).get(signal('virtual', 'signal-N'))).toBe(
+        bus(exact).get(signal('virtual', 'signal-N')),
+      );
+      expect(bus(automatic).get(signal('virtual', 'signal-C'))).toBe(
+        bus(exact).get(signal('virtual', 'signal-C')),
+      );
+      expect(bus(automatic).get(signal('virtual', 'signal-D'))).toBe(
+        bus(exact).get(signal('virtual', 'signal-D')),
+      );
+    }
+  });
+
   test.each([
     {
       name: 'signal selection',

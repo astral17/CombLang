@@ -1,5 +1,6 @@
 import { sameSignal, type SignalId } from '@comblang/factorio';
 import type { SourceSpan } from '@comblang/shared';
+import type { LogicalArithmeticOutput } from '../../compiler/src/ir.js';
 
 import { ElaborationExecutionError } from './elaboration-errors.js';
 import type { CombinatorDescriptor, DeciderOutputOrigin } from './elaboration-values.js';
@@ -120,4 +121,22 @@ export function bindCombinatorOutputSignal(
     ...(value.outputs === undefined ? {} : { outputs: boundThen }),
     ...(value.elseOutputs === undefined ? {} : { elseOutputs: boundElse }),
   };
+}
+
+/** Binds an explicit Arithmetic output selection or a concrete destination Signal. */
+export function bindCombinatorOutputSelection(
+  value: CombinatorDescriptor,
+  output: LogicalArithmeticOutput,
+  source: SourceSpan,
+): CombinatorDescriptor {
+  if (output.kind === 'signal') return bindCombinatorOutputSignal(value, output.signal, source);
+  if (value.kind !== 'arithmetic') {
+    outputBindingFailure(
+      'An Each output selection is available only on an Arithmetic combinator.',
+      value,
+      source,
+    );
+  }
+  if ('pendingConfiguration' in value) return value;
+  return { ...value, output: { kind: 'each' } };
 }

@@ -963,6 +963,41 @@ const output: Network = Scale(input);`,
     ]);
   });
 
+  test('matches Each-first automatic Arithmetic output inference', () => {
+    const parsed = parseFile({
+      path: 'arithmetic-each-inference.factorio.ts',
+      text: `const N = Signal('virtual', 'signal-N');
+const B = Signal('virtual', 'signal-B');
+const left = new Network();
+const divisors = new Network();
+const rom = new Network();
+const digits = new Network();
+const other = new Network();
+const output = new Network();
+output += left[N] / Each(divisors);
+output += left[N] / divisors;
+output += Each(rom) << digits[B];
+output += rom << digits[B];
+output += left[N] + other[B];
+output += left[N] + 2;
+output += 2 + left[B];
+output += left + 2;`,
+    });
+    const compiled = compileDirectPlan(parsed);
+
+    expect(compiled.diagnostics).toEqual([]);
+    expect(compiled.plan?.producers).toMatchObject([
+      { kind: 'arithmetic', output: { kind: 'each' } },
+      { kind: 'arithmetic', output: { kind: 'each' } },
+      { kind: 'arithmetic', output: { kind: 'each' } },
+      { kind: 'arithmetic', output: { kind: 'each' } },
+      { kind: 'arithmetic', output: { kind: 'signal', signal: { name: 'signal-N' } } },
+      { kind: 'arithmetic', output: { kind: 'signal', signal: { name: 'signal-N' } } },
+      { kind: 'arithmetic', output: { kind: 'signal', signal: { name: 'signal-B' } } },
+      { kind: 'arithmetic', output: { kind: 'each' } },
+    ]);
+  });
+
   test('lowers .as output selection on Arithmetic operator chains only', () => {
     const arithmetic = parseFile({
       path: 'arithmetic-as-direct-plan.factorio.ts',
@@ -994,6 +1029,33 @@ const output: Network = IF(input > 0, input).as(A);`,
     });
     expect(compileDirectPlan(decider).diagnostics).toContainEqual(
       expect.objectContaining({ code: 'CL1043', severity: 'error' }),
+    );
+
+    for (const token of ['EACH', 'Each']) {
+      const eachOutput = parseFile({
+        path: 'arithmetic-as-each-direct-plan.factorio.ts',
+        text: `const N = Signal('virtual', 'signal-N');
+const input = new Network();
+const divisors = new Network();
+const output = new Network();
+output += (input[N] / Each(divisors)).as(${token});`,
+      });
+      expect(compileDirectPlan(eachOutput).plan?.producers).toMatchObject([
+        { kind: 'arithmetic', output: { kind: 'each' } },
+      ]);
+    }
+
+    const incompatibleEachOutput = parseFile({
+      path: 'arithmetic-as-incompatible-each-direct-plan.factorio.ts',
+      text: `const N = Signal('virtual', 'signal-N');
+const B = Signal('virtual', 'signal-B');
+const input = new Network();
+const other = new Network();
+const output = new Network();
+output += (input[N] + other[B]).as(EACH);`,
+    });
+    expect(compileDirectPlan(incompatibleEachOutput).diagnostics).toContainEqual(
+      expect.objectContaining({ code: 'CL1029', severity: 'error' }),
     );
   });
 

@@ -324,6 +324,68 @@ to(second)[B] += Arithmetic({ left: input[EACH], operation: 'multiply', right: a
     },
   );
 
+  test('keeps .as(EACH) in the effective parameterized Arithmetic template and reset path', () => {
+    const text = `const A = Signal('virtual', 'signal-A');
+const B = Signal('virtual', 'signal-B');
+const channel = Param.signal('Output', Signal('virtual', 'signal-C'));
+const amount = Param.number('Amount', 5);
+const input = CC(2 * A, 4 * B);
+const output = new Network();
+output += Arithmetic({ left: Each(input), operation: 'add', right: amount, output: channel }).as(EACH);`;
+    let sourceExecutions = 0;
+    const compilation = compileSourceProgram(
+      { path: 'parameterized-arithmetic-as-each.factorio.ts', text },
+      parameterHost(),
+      [],
+      (stage) => {
+        if (stage === 'execute') sourceExecutions += 1;
+      },
+    );
+    expect(compilation.pipelineDiagnostics).toEqual([]);
+    expect(compilation.plan?.producers.filter(({ kind }) => kind === 'arithmetic')).toMatchObject([
+      { kind: 'arithmetic', right: { kind: 'constant', value: 5 }, output: { kind: 'each' } },
+    ]);
+    const originalArtifact = structuredClone(sourceCompilationArtifact(compilation));
+    const amount = listSourceCompilationParameters(compilation).find(
+      ({ label }) => label === 'Amount',
+    )!;
+    const defaults = bindSourceCompilationCircuit(compilation);
+    const overridden = bindSourceCompilationCircuit(compilation, [
+      { parameter: amount.parameter, value: 7 },
+    ]);
+    const reset = bindSourceCompilationCircuit(compilation, []);
+    const arithmetic = (pair: typeof defaults) =>
+      pair.plan.producers.find(({ kind }) => kind === 'arithmetic');
+
+    expect(arithmetic(defaults)).toMatchObject({
+      right: { kind: 'constant', value: 5 },
+      output: { kind: 'each' },
+    });
+    expect(arithmetic(overridden)).toMatchObject({
+      right: { kind: 'constant', value: 7 },
+      output: { kind: 'each' },
+    });
+    expect(reset.plan).toEqual(defaults.plan);
+    expect(sourceCompilationArtifact(compilation)).toEqual(originalArtifact);
+
+    const simulated = (pair: typeof defaults) => {
+      const replay = executeResolvedDirectPlan(pair.plan, pair.resolvedCircuit);
+      const simulation = replay.circuit.createSimulation();
+      simulation.step();
+      return simulation.step().read(replay.network('output').id);
+    };
+    for (const [pair, expected] of [
+      [defaults, [7, 9]],
+      [overridden, [9, 11]],
+      [reset, [7, 9]],
+    ] as const) {
+      const bus = simulated(pair);
+      expect(bus.get(signal('virtual', 'signal-A'))).toBe(expected[0]);
+      expect(bus.get(signal('virtual', 'signal-B'))).toBe(expected[1]);
+    }
+    expect(sourceExecutions).toBe(1);
+  });
+
   test('binds a default-free Arithmetic output and numeric override without source re-execution', () => {
     const key = '__comblang_default_free_arithmetic_output_runs';
     const globals = globalThis as Record<string, unknown>;

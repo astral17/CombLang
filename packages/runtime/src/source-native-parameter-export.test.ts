@@ -4423,6 +4423,73 @@ output += Decider({ condition: input[EACH] > 0, outputs: [EACH * amount] });`);
     expect(sourceApi.sourceCompilationArtifact(compilation)).toEqual(originalArtifact);
   });
 
+  test('exports .as(EACH) from a parameterized Arithmetic output template', () => {
+    const compilation = compile(`const A = Signal('virtual', 'signal-A');
+const channel = Param.signal('Overridden output', Signal('virtual', 'signal-C'));
+const amount = Param.number('Amount', 5, { variable: 'x' });
+const input = new Network();
+const output = new Network();
+const signalOutput = new Network();
+output += Arithmetic({ left: Each(input), operation: 'add', right: amount, output: channel }).as(EACH);
+signalOutput += Arithmetic({ left: 1, operation: 'add', right: amount, output: channel });`);
+    const originalArtifact = structuredClone(sourceApi.sourceCompilationArtifact(compilation));
+    const amount = sourceApi
+      .listSourceCompilationParameters(compilation)
+      .find(({ label }) => label === 'Amount')!;
+    const defaults = sourceApi.bindSourceCompilationCircuit(compilation);
+    const overridden = sourceApi.bindSourceCompilationCircuit(compilation, [
+      { parameter: amount.parameter, value: 9 },
+    ]);
+    const reset = sourceApi.bindSourceCompilationCircuit(compilation, []);
+
+    expect(defaults.plan.producers.filter(({ kind }) => kind === 'arithmetic')).toMatchObject([
+      { kind: 'arithmetic', right: { kind: 'constant', value: 5 }, output: { kind: 'each' } },
+      {
+        kind: 'arithmetic',
+        right: { kind: 'constant', value: 5 },
+        output: { kind: 'signal', signal: { name: 'signal-C' } },
+      },
+    ]);
+    expect(overridden.plan.producers.filter(({ kind }) => kind === 'arithmetic')).toMatchObject([
+      { kind: 'arithmetic', right: { kind: 'constant', value: 9 }, output: { kind: 'each' } },
+      {
+        kind: 'arithmetic',
+        right: { kind: 'constant', value: 9 },
+        output: { kind: 'signal', signal: { name: 'signal-C' } },
+      },
+    ]);
+    expect(reset.plan).toEqual(defaults.plan);
+
+    const native = emitNativeBlueprintJson(
+      sourceApi.exportSourceCompilationNativeBlueprint(compilation, options),
+    ).blueprint;
+    expect(native.parameters).toMatchObject([
+      { type: 'id', id: 'parameter-0', name: 'Overridden output' },
+      { type: 'number', number: '5', name: 'Amount', variable: 'x' },
+    ]);
+    expect(
+      native.entities.find(({ name }) => name === 'arithmetic-combinator')?.control_behavior,
+    ).toMatchObject({
+      arithmetic_conditions: {
+        first_signal: { name: 'signal-each' },
+        second_constant: 5,
+        output_signal: { name: 'signal-each' },
+      },
+    });
+    expect(
+      generateBlueprintJson(overridden.resolvedCircuit.ir).blueprint.entities.find(
+        ({ name }) => name === 'arithmetic-combinator',
+      )?.control_behavior,
+    ).toMatchObject({
+      arithmetic_conditions: {
+        first_signal: { name: 'signal-each' },
+        second_constant: 9,
+        output_signal: { name: 'signal-each' },
+      },
+    });
+    expect(sourceApi.sourceCompilationArtifact(compilation)).toEqual(originalArtifact);
+  });
+
   test('exports direct number parameters in ANYTHING and EVERYTHING rows on both branches', () => {
     const compilation =
       compile(`const amount = Param.number('Count', -2147483648, { variable: 'x' });

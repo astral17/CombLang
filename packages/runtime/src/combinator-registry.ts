@@ -16,7 +16,7 @@ import type { DeciderTemplateCondition } from '../../compiler/src/decider-config
 import type { SourceSpan } from '@comblang/shared';
 
 import { ElaborationExecutionError } from './elaboration-errors.js';
-import { bindCombinatorOutputSignal } from './combinator-output-policy.js';
+import { bindCombinatorOutputSelection } from './combinator-output-policy.js';
 import type {
   CombinatorDescriptor,
   CombinatorValue,
@@ -41,8 +41,16 @@ export interface OutputPortState {
 }
 
 export interface CombinatorOutputBinding {
-  readonly signal: SignalId;
+  readonly output: LogicalArithmeticOutput;
   readonly source: SourceSpan;
+}
+
+function sameArithmeticOutput(
+  left: LogicalArithmeticOutput,
+  right: LogicalArithmeticOutput,
+): boolean {
+  if (left.kind === 'each') return right.kind === 'each';
+  return right.kind === 'signal' && sameSignal(left.signal, right.signal);
 }
 
 /** Mutable execution state for one physical combinator. */
@@ -256,7 +264,7 @@ export class CombinatorRegistry {
     const rebound =
       state.outputBinding === undefined
         ? descriptor
-        : bindCombinatorOutputSignal(descriptor, state.outputBinding.signal, source);
+        : bindCombinatorOutputSelection(descriptor, state.outputBinding.output, source);
     state.descriptor = rebound;
   }
 
@@ -277,9 +285,9 @@ export class CombinatorRegistry {
     state.descriptor =
       state.outputBinding === undefined
         ? descriptor
-        : bindCombinatorOutputSignal(
+        : bindCombinatorOutputSelection(
             descriptor,
-            state.outputBinding.signal,
+            state.outputBinding.output,
             state.outputBinding.source,
           );
   }
@@ -378,8 +386,7 @@ export class CombinatorRegistry {
     }
     const matchesOutputBinding =
       state.outputBinding !== undefined &&
-      configuration.output.kind === 'signal' &&
-      sameSignal(configuration.output.signal, state.outputBinding.signal);
+      sameArithmeticOutput(configuration.output, state.outputBinding.output);
     if (
       !sameTemplateArithmeticOutput(template.output, configuration.output) &&
       !matchesOutputBinding
@@ -395,9 +402,7 @@ export class CombinatorRegistry {
       ...descriptor
     } = pending;
     const output =
-      state.outputBinding === undefined
-        ? configuration.output
-        : { kind: 'signal' as const, signal: state.outputBinding.signal };
+      state.outputBinding === undefined ? configuration.output : state.outputBinding.output;
     state.descriptor = {
       ...descriptor,
       left: configuration.left,
@@ -466,40 +471,72 @@ export class CombinatorRegistry {
     };
   }
 
-  bindOutput(value: CombinatorValue, signal: SignalId, source: SourceSpan): void {
+  bindOutput(
+    value: CombinatorValue,
+    outputValue: LogicalArithmeticOutput | SignalId,
+    source: SourceSpan,
+  ): void {
+    const output: LogicalArithmeticOutput = isSignalId(outputValue)
+      ? { kind: 'signal', signal: outputValue }
+      : outputValue;
     const state = this.stateFor(value);
     const binding = state.outputBinding;
-    if (binding !== undefined && !sameSignal(binding.signal, signal)) {
+    if (binding !== undefined && !sameArithmeticOutput(binding.output, output)) {
+      const signalConflict = binding.output.kind === 'signal' && output.kind === 'signal';
       throw new ElaborationExecutionError(
-        'Combinator output Signal conflicts with its first destination binding.',
+        signalConflict
+          ? 'Combinator output Signal conflicts with its first destination binding.'
+          : 'Combinator output selection conflicts with its first binding.',
         source,
         'RT2023',
         [
-          { message: 'Combinator output Signal was first bound here.', span: binding.source },
+          {
+            message:
+              binding.output.kind === 'signal'
+                ? 'Combinator output Signal was first bound here.'
+                : 'Combinator output selection was first bound here.',
+            span: binding.source,
+          },
           { message: 'Physical combinator was created here.', span: state.descriptor.source },
         ],
       );
     }
-    const rebound = bindCombinatorOutputSignal(state.descriptor, signal, source);
+    const rebound = bindCombinatorOutputSelection(state.descriptor, output, source);
     state.descriptor = rebound;
-    if (binding === undefined) state.outputBinding = { signal, source };
+    if (binding === undefined) state.outputBinding = { output, source };
   }
 
-  validateOutput(value: CombinatorValue, signal: SignalId, source: SourceSpan): void {
+  validateOutput(
+    value: CombinatorValue,
+    outputValue: LogicalArithmeticOutput | SignalId,
+    source: SourceSpan,
+  ): void {
+    const output: LogicalArithmeticOutput = isSignalId(outputValue)
+      ? { kind: 'signal', signal: outputValue }
+      : outputValue;
     const state = this.stateFor(value);
     const binding = state.outputBinding;
-    if (binding !== undefined && !sameSignal(binding.signal, signal)) {
+    if (binding !== undefined && !sameArithmeticOutput(binding.output, output)) {
+      const signalConflict = binding.output.kind === 'signal' && output.kind === 'signal';
       throw new ElaborationExecutionError(
-        'Combinator output Signal conflicts with its first destination binding.',
+        signalConflict
+          ? 'Combinator output Signal conflicts with its first destination binding.'
+          : 'Combinator output selection conflicts with its first binding.',
         source,
         'RT2023',
         [
-          { message: 'Combinator output Signal was first bound here.', span: binding.source },
+          {
+            message:
+              binding.output.kind === 'signal'
+                ? 'Combinator output Signal was first bound here.'
+                : 'Combinator output selection was first bound here.',
+            span: binding.source,
+          },
           { message: 'Physical combinator was created here.', span: state.descriptor.source },
         ],
       );
     }
-    bindCombinatorOutputSignal(state.descriptor, signal, source);
+    bindCombinatorOutputSelection(state.descriptor, output, source);
   }
 
   bindName(value: CombinatorValue, bindingName: string): void {

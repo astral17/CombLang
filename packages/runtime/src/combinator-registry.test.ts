@@ -366,7 +366,10 @@ describe('pending Arithmetic registry state', () => {
 
     registry.restore(pendingSnapshot);
     expect(registry.stateFor(producer).descriptor).toBe(boundPendingDescriptor);
-    expect(registry.stateFor(producer).outputBinding?.signal).toEqual(reboundOutput);
+    expect(registry.stateFor(producer).outputBinding?.output).toEqual({
+      kind: 'signal',
+      signal: reboundOutput,
+    });
     expect(() => registry.toPlan(registry.stateFor(producer))).toThrowError(
       expect.objectContaining({ code: 'RT2027' }),
     );

@@ -2,8 +2,11 @@
 
 [Documentation](../README.md) · [Network](network.md) · [Combinator](combinator.md) · [Decider](decider.md)
 
-Compute circuit counts with one ArithmeticCombinator per operation. Ordinary
-source operators infer an output; the exact constructor specifies every field.
+Compute circuit counts with one ArithmeticCombinator per operation. For ordinary
+authored arithmetic, use source operators: they are the recommended form and
+infer each device from its operands. `Arithmetic({...})` remains supported as a
+low-level exact configuration form for precise configuration, imports, and
+embedding.
 
 ## Signatures
 
@@ -59,18 +62,24 @@ Constant filter-count and multiplier slots, not other fields; see
 [Param](parameters.md). Parameter-free JavaScript operators retain their normal
 behavior.
 
-For an operator expression, output defaults to the first concrete input Signal
-from left to right, or Each when there is none. Bind a compatible output explicitly
-at its destination with `output[B] += expression` or `expression.to(output, B)`.
-Exact `Arithmetic` chooses that configuration directly. A physical
-`ArithmeticCombinator` also supports `.as(SIGNAL)` to bind its existing output;
-for example, `(a + b).as(C) * 2 + d` binds the intermediate stage.
+For an operator expression, an explicit output selection takes priority. This
+includes `.as(SIGNAL)` and a concrete destination binding such as
+`output[B] += expression` or `expression.to(output, B)`. Otherwise, if either
+normalized operand selects Each, the output is Each. If neither operand selects
+Each, the left nonnumeric concrete Signal wins; if the left operand is numeric,
+the right concrete Signal wins. Numeric parameters and registered numeric
+expressions remain numeric operands. A bare Network, pair, or whole primary
+combinator output acts as an Each operand; inference does not recover an earlier
+device's concrete label through that Network.
 
-`.as(...)` requires exactly one Signal and returns the same Arithmetic handle. It
-changes neither hardware nor tick count; aliases and helpers that retain the
-physical Arithmetic type can use it too. A conflicting prior output binding is
-rejected. It is not available on Decider, Constant, Selector, Entity, Network, or
-pair values, and annotating a value as `Network` does not recover a physical handle.
+A physical `ArithmeticCombinator` supports `.as(SIGNAL)` and `.as(EACH)` to bind
+its existing output and return the same handle. `.as(EACH)` requires an Each
+input operand. It changes neither hardware nor tick count; aliases and helpers
+that retain the physical Arithmetic type can use it too. A conflicting prior
+output binding is rejected. Anything/Everything tokens are not Arithmetic output
+selections. `.as(...)` is not available on Decider, Constant, Selector, Entity,
+Network, or pair values, and annotating a value as `Network` does not recover a
+physical handle. Writable `destination[EACH]` remains unsupported.
 
 ## Hardware and methods
 
@@ -108,6 +117,34 @@ One Constant and two Arithmetic stages. `doubled` infers A: it is 0 at T1 and
 10 at T2. The final destination binds B: it carries 3 at T1/T2 while the upstream
 stage warms up, then 13 at T3. T0 is empty; pipeline delays are not compile-time
 execution delays.
+
+## Operator Each output example
+
+Complete source; no imports or prototype prerequisites:
+
+```ts
+const A = Signal('virtual', 'signal-A');
+const B = Signal('virtual', 'signal-B');
+const C = Signal('virtual', 'signal-C');
+const D = Signal('virtual', 'signal-D');
+const numerator = new Network();
+const divisors = new Network();
+const rom = new Network();
+const digits = new Network();
+const quotient = new Network();
+const pixels = new Network();
+numerator += CC(12 * A);
+divisors += CC(3 * C, 4 * D);
+rom += CC(1 * A, 2 * C);
+digits += CC(1 * B);
+quotient += numerator[A] / Each(divisors);
+pixels += (Each(rom) << digits[B]).as(EACH);
+```
+
+The first operator infers Each because its right operand selects Each. The second
+does the same because its left operand selects Each; `.as(EACH)` keeps that
+explicit output choice on the same device. Both output buses retain their signal
+identities.
 
 ## Exact scalar example
 

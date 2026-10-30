@@ -4952,6 +4952,129 @@ ${conflictingCall};`,
     }
   });
 
+  test.each(['EACH', 'Each'])(
+    'binds one existing Arithmetic handle to the %s output selection',
+    (selection) => {
+      const expression = `(input[N] / Each(divisors)).as(${selection})`;
+      const parsed = parseFile({
+        path: 'arithmetic-as-each.factorio.ts',
+        text: `const N = Signal('virtual', 'signal-N');
+const input = new Network();
+const divisors = new Network();
+const output = new Network();
+const arithmetic = ${expression};
+const alias = arithmetic;
+output += alias;`,
+      });
+      const plan = executeElaborationProgram(transformElaborationModule(parsed));
+
+      expect(plan.producers).toHaveLength(1);
+      expect(plan.producers[0]).toMatchObject({
+        kind: 'arithmetic',
+        left: { kind: 'signal', signal: { name: 'signal-N' } },
+        right: { kind: 'each' },
+        output: { kind: 'each' },
+        destinations: [{}],
+      });
+    },
+  );
+
+  test('allows a compatible explicit concrete output to override inferred Each', () => {
+    const parsed = parseFile({
+      path: 'arithmetic-each-concrete-override.factorio.ts',
+      text: `const N = Signal('virtual', 'signal-N');
+const C = Signal('virtual', 'signal-C');
+const input = new Network();
+const divisors = new Network();
+const output = new Network();
+output += (input[N] / Each(divisors)).as(C);`,
+    });
+    const plan = executeElaborationProgram(transformElaborationModule(parsed));
+
+    expect(plan.producers).toHaveLength(1);
+    expect(plan.producers[0]).toMatchObject({
+      kind: 'arithmetic',
+      output: { kind: 'signal', signal: { name: 'signal-C' } },
+    });
+  });
+
+  test('rejects an incompatible Each binding with its .as source span', () => {
+    const expression = '(input[N] + other[B]).as(EACH)';
+    const parsed = parseFile({
+      path: 'arithmetic-as-each-without-each-input.factorio.ts',
+      text: `const N = Signal('virtual', 'signal-N');
+const B = Signal('virtual', 'signal-B');
+const input = new Network();
+const other = new Network();
+const arithmetic = ${expression};`,
+    });
+
+    try {
+      executeElaborationProgram(transformElaborationModule(parsed));
+      expect.fail('Expected an Arithmetic Each compatibility error.');
+    } catch (error) {
+      expect(error).toMatchObject({ code: 'RT2027' });
+      const failure = error as ElaborationExecutionError;
+      expect(parsed.text.slice(failure.span.start, failure.span.end)).toBe(expression);
+    }
+  });
+
+  test('keeps .as(EACH) and a concrete destination binding in the same conflict policy', () => {
+    const expression = 'arithmetic.to(output, C)';
+    const parsed = parseFile({
+      path: 'arithmetic-each-binding-conflict.factorio.ts',
+      text: `const N = Signal('virtual', 'signal-N');
+const C = Signal('virtual', 'signal-C');
+const input = new Network();
+const divisors = new Network();
+const output = new Network();
+const arithmetic = (input[N] / Each(divisors)).as(EACH);
+${expression};`,
+    });
+
+    try {
+      executeElaborationProgram(transformElaborationModule(parsed));
+      expect.fail('Expected an output selection conflict.');
+    } catch (error) {
+      expect(error).toMatchObject({ code: 'RT2023' });
+      const failure = error as ElaborationExecutionError;
+      expect(parsed.text.slice(failure.span.start, failure.span.end)).toBe(expression);
+      expect(failure.related).toHaveLength(2);
+    }
+  });
+
+  test.each(['ANY', 'ANYTHING', 'ALL', 'EVERYTHING'])(
+    'rejects %s as an Arithmetic .as output selection',
+    (selection) => {
+      const parsed = parseFile({
+        path: 'arithmetic-as-invalid-wildcard.factorio.ts',
+        text: `const N = Signal('virtual', 'signal-N');
+const input = new Network();
+const divisors = new Network();
+const arithmetic = (input[N] / Each(divisors)).as(${selection});`,
+      });
+
+      expect(() => executeElaborationProgram(transformElaborationModule(parsed))).toThrowError(
+        expect.objectContaining({ code: 'RT2027' }),
+      );
+    },
+  );
+
+  test('rejects a forged Each token as an Arithmetic .as output selection', () => {
+    const parsed = parseFile({
+      path: 'arithmetic-as-forged-each.factorio.ts',
+      text: `const N = Signal('virtual', 'signal-N');
+const input = new Network();
+const divisors = new Network();
+const forged = { kind: 'wildcard-token', value: 'each' };
+const arithmetic = (input[N] / Each(divisors)).as(forged);`,
+    });
+
+    expect(() => executeElaborationProgram(transformElaborationModule(parsed))).toThrowError(
+      expect.objectContaining({ code: 'RT2027' }),
+    );
+  });
+
   test('uses one attachment path for +=, free to, fluent to, and contextual fan-out', () => {
     const parsed = parseFile({
       path: 'attachment-matrix.factorio.ts',

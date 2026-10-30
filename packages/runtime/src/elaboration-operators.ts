@@ -429,8 +429,6 @@ function dispatchBinary<Source>(
     );
   }
   context.recordDslCall();
-  context.assertReadable(left, source);
-  context.assertReadable(right, source);
   const signal = context.isSignal(left) ? left : context.isSignal(right) ? right : undefined;
   const signalCount =
     typeof left === 'number' ? left : typeof right === 'number' ? right : undefined;
@@ -466,25 +464,23 @@ function dispatchBinary<Source>(
   }
   const operation = arithmeticOperations[operator];
   if (operation === undefined) throw new Error(`Unsupported arithmetic operator: ${operator}.`);
-  let concreteOutput: SignalId | undefined;
-  if (context.isSelected(left)) {
-    const selection = context.selectedSelection(left);
-    if (context.isSignalId(selection)) concreteOutput = selection;
-  }
-  if (concreteOutput === undefined && context.isSelected(right)) {
-    const selection = context.selectedSelection(right);
-    if (context.isSignalId(selection)) concreteOutput = selection;
-  }
+  const leftOperand = context.arithmeticOperand(left as DslValue, source);
+  const rightOperand = context.arithmeticOperand(right as DslValue, source);
+  const inferredOutput =
+    leftOperand.kind === 'each' || rightOperand.kind === 'each'
+      ? { kind: 'each' as const }
+      : leftOperand.kind === 'signal'
+        ? { kind: 'signal' as const, signal: leftOperand.signal }
+        : rightOperand.kind === 'signal'
+          ? { kind: 'signal' as const, signal: rightOperand.signal }
+          : { kind: 'each' as const };
   return context.createCombinator(
     {
       kind: 'arithmetic',
-      left: context.arithmeticOperand(left as DslValue, source),
+      left: leftOperand,
       operation,
-      right: context.arithmeticOperand(right as DslValue, source),
-      output:
-        concreteOutput === undefined
-          ? { kind: 'each' }
-          : { kind: 'signal', signal: concreteOutput },
+      right: rightOperand,
+      output: inferredOutput,
       ...context.producerMetadata(source),
     },
     source,
