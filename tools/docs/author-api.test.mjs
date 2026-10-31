@@ -1,11 +1,7 @@
 import { existsSync, readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { describe, expect, test } from 'vitest';
-import {
-  createTrustedEntityReplayContext,
-  generateBlueprintJson,
-  syntheticSharedTwoColorEntityProfile,
-} from '@comblang/compiler';
+import { generateBlueprintJson } from '@comblang/compiler';
 import { loadPrototypeDatabase } from '@comblang/prototypes';
 import builtinDatabase from '../../packages/prototypes/generated/space-age-2.1.17.json';
 import {
@@ -39,29 +35,6 @@ const bundled = loadPrototypeDatabase(builtinDatabase).then(({ prototypes }) => 
     entityPrototypeResolver: provisioned.entityPrototypeResolver,
   };
 });
-const profile = syntheticSharedTwoColorEntityProfile;
-const syntheticHost = {
-  trustedEntityReplayContext: createTrustedEntityReplayContext({
-    database: profile.ref.database,
-    source: 'synthetic',
-    profiles: [profile],
-    evidenceIdentity: 'docs-author-synthetic-evidence',
-    policyIdentity: 'docs-author-synthetic-policy',
-  }),
-  entityPrototypeResolver: {
-    database: profile.ref.database,
-    getEntity: (name) =>
-      ['synthetic-shared-two-color', profile.ref.prototypeKey].includes(name)
-        ? {
-            key: profile.ref.prototypeKey,
-            name: 'synthetic-shared-two-color',
-            type: 'container',
-            tileWidth: 1,
-            tileHeight: 1,
-          }
-        : undefined,
-  },
-};
 const result = (text, environment = {}) =>
   compileSourceProgram({ path: 'author-api.factorio.ts', text }, environment);
 function compile(text, environment = {}, warnings = []) {
@@ -984,14 +957,11 @@ Attach(input);`);
     else expect(provider.entityCircuitCapabilities('entity:lab')).toBe(lab.circuit);
   });
 
-  test.each([0, 1, 2, 6])(
+  test.each([0, 1, 2])(
     'compiles literal Entity example %i without pretending it is a simulator device',
     async (index) => {
-      expect(blocks('entity')).toHaveLength(7);
-      const compilation = compile(
-        blocks('entity')[index],
-        index === 6 ? syntheticHost : await bundled,
-      );
+      expect(blocks('entity')).toHaveLength(6);
+      const compilation = compile(blocks('entity')[index], await bundled);
       expect(compilation.plan.entities).toHaveLength(1);
       expect(compilation.plan.producers).toEqual([]);
       expect(compilation.resolvedCircuit.ir.producers).toEqual([]);
@@ -1098,81 +1068,6 @@ Attach(input);`);
       1,
     );
     expect(generateBlueprintJson(compilation.resolvedCircuit.ir).blueprint.wires).toEqual([]);
-  });
-  test('pins the actual synthetic callable endpoints, one construction/call and legal output reuse', () => {
-    const source = blocks('entity')[6];
-    expect(source.match(/\bEntity\(/g)).toHaveLength(1);
-    expect(source.match(/machine\(input\)/g)).toHaveLength(1);
-    const compilation = compile(source, syntheticHost);
-    expect(compilation.plan.networks).toHaveLength(2);
-    expect(compilation.plan.entities[0]).toMatchObject({
-      placement: { x: 4, y: 2 },
-      connectorBindings: [
-        {
-          endpoint: { connector: 'shared', lane: 'shared-red', color: 'red' },
-          direction: 'input',
-          network: 'input',
-        },
-        {
-          endpoint: { connector: 'shared', lane: 'shared-green', color: 'green' },
-          direction: 'output',
-          network: 'output',
-        },
-      ],
-    });
-    for (const alias of ['inputPort', 'observed'])
-      expect(compilation.execution.network(alias).id).toBe(
-        compilation.execution.network('input').id,
-      );
-    const session = compilation.execution.createTestSession();
-    session.tick();
-    expect(session.readValue(compilation.execution.network('output')).kind).toBe('unknown');
-    expect(
-      generateBlueprintJson(compilation.resolvedCircuit.ir).blueprint.entities[0].control_behavior
-        .circuit_condition,
-    ).toEqual({
-      first_signal: { type: 'virtual', name: 'signal-A' },
-      comparator: '>',
-      constant: 0,
-      first_signal_networks: { red: true, green: true },
-    });
-  });
-  test.each([
-    'machine();',
-    'machine(input, output);',
-    'machine(new Network());',
-    'const other = new Network(); other += machine;',
-  ])('keeps callable restrictions: %s', (suffix) => {
-    const code = 'RT2030';
-    expect(result(`${blocks('entity')[6]}\n${suffix}`, syntheticHost).pipelineDiagnostics).toEqual([
-      expect.objectContaining({ code, severity: 'error' }),
-    ]);
-  });
-  test('rejects the documented repeated call with an identical input at the second invocation', () => {
-    const text = `${blocks('entity')[6]}\nmachine(input);`;
-    const first = text.indexOf('machine(input)');
-    const second = text.lastIndexOf('machine(input)');
-    expect(result(text, syntheticHost).pipelineDiagnostics).toEqual([
-      expect.objectContaining({
-        code: 'RT2030',
-        severity: 'error',
-        span: {
-          fileId: 'file:author-api.factorio.ts',
-          start: second,
-          end: second + 'machine(input)'.length,
-        },
-        related: [
-          {
-            message: 'The first Entity invocation originates here.',
-            span: {
-              fileId: 'file:author-api.factorio.ts',
-              start: first,
-              end: first + 'machine(input)'.length,
-            },
-          },
-        ],
-      }),
-    ]);
   });
   test('validates local links, anchors and index navigation without another docs framework', () => {
     for (const name of pages) {

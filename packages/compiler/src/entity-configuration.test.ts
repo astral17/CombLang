@@ -13,7 +13,7 @@ import {
 const typed = () => ({
   mode: 'typed' as const,
   rule: 'shared-circuit-condition' as EntityBehaviorKey,
-  lanes: ['shared-green', 'shared-red'],
+  lanes: ['green', 'red'],
   condition: {
     kind: 'compare-signal-constant' as const,
     signal: { type: 'virtual' as const, name: 'signal-A' },
@@ -34,7 +34,7 @@ describe('typed Entity configuration boundary', () => {
     expect(configuration).toEqual({
       mode: 'typed',
       rule: 'shared-circuit-condition',
-      lanes: ['shared-green', 'shared-red'],
+      lanes: ['green', 'red'],
       condition: {
         kind: 'compare-signal-constant',
         signal: signal('virtual', 'signal-A'),
@@ -52,14 +52,14 @@ describe('typed Entity configuration boundary', () => {
       rule: 'shared-circuit-condition',
       feature: 'read',
       nativeField: 'control_behavior.circuit_condition',
-      connector: 'shared',
-      lanes: ['shared-green', 'shared-red'],
+      connector: 'circuit',
+      lanes: ['green', 'red'],
       laneMask: { red: true, green: true },
       condition: configuration.condition,
     });
 
     const greenOnly = canonicalizeEntityConfiguration(
-      { ...typed(), lanes: ['shared-green'] },
+      { ...typed(), lanes: ['green'] },
       syntheticSharedTwoColorEntityProfile,
     );
     expect(
@@ -123,7 +123,7 @@ describe('typed Entity configuration boundary', () => {
 
     expect(() =>
       canonicalizeEntityConfiguration(
-        { ...typed(), lanes: ['shared-red', 'shared-red'] },
+        { ...typed(), lanes: ['red', 'red'] },
         syntheticSharedTwoColorEntityProfile,
       ),
     ).toThrowError(expect.objectContaining({ code: 'EC1002', path: '$.lanes' }));

@@ -227,43 +227,6 @@ const lamp = Lamp('small-lamp', {
 lamp(state);
 ```
 
-## Explicit profile example
-
-Complete source **only in a synthetic embedding fixture**, not in the bundled
-workbench environment. The test host supplies the existing
-`synthetic-shared-two-color` profile: connector `shared`, input `shared-red`/red,
-output `shared-green`/green, default read on `shared-red`, and rule
-`shared-circuit-condition` with both lanes. This is not a real Factorio prototype
-or native behavior evidence.
-
-```ts
-const A = Signal('virtual', 'signal-A');
-const input = new Network();
-const output = new Network();
-const machine = Entity('synthetic-shared-two-color', {
-  rule: 'shared-circuit-condition',
-  lanes: ['shared-red', 'shared-green'],
-  condition: NativeCondition(A, '>', 0),
-}).at(4, 2);
-const called = machine(input);
-if (!Object.is(called, machine)) throw new Error('call changed identity');
-output += called;
-output += machine;
-const inputPort = machine.port('shared', 'shared-red');
-const bound = machine.bind('shared', 'shared-green', output, 'output');
-if (!Object.is(bound, machine)) throw new Error('binding changed identity');
-function Read(view: Readonly<Network>): Readonly<Network> {
-  return view;
-}
-const observed = Read(machine);
-```
-
-One Entity construction and one invocation, two Networks, zero producers and no
-hidden delay device. Output reuse and explicit `.bind` reuse the same endpoint;
-`inputPort` and `observed` refer to `input`, not an independently computed output.
-Only configuration, placement, identity and connections are asserted; this fixture
-does not implement a native machine process or promise simulator signal output.
-
 ## Restrictions
 
 No `.enable` property setter or `.clone` API is released. Fixed callable profiles

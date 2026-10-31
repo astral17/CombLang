@@ -39,7 +39,7 @@ export const syntheticZeroPortEntityProfile: EntityProfile = deepFreeze({
   synthetic: true,
 });
 
-/** A valid profile with one physical connector and explicit red/green endpoints. */
+/** A valid profile with one physical circuit connector and explicit red/green endpoints. */
 export const syntheticSharedTwoColorEntityProfile: EntityProfile = deepFreeze({
   ref: {
     prototypeKey: 'entity:synthetic-shared-two-color',
@@ -48,24 +48,24 @@ export const syntheticSharedTwoColorEntityProfile: EntityProfile = deepFreeze({
   },
   connectors: [
     {
-      key: connector('shared'),
+      key: connector('circuit'),
       direction: 'bidirectional',
       lanes: [
         {
-          key: lane('shared-red'),
+          key: lane('red'),
           color: 'red',
           nativeEndpoint: {
-            endpoint: { connector: connector('shared'), lane: lane('shared-red'), color: 'red' },
+            endpoint: { connector: connector('circuit'), lane: lane('red'), color: 'red' },
             nativeConnector: 1,
           },
         },
         {
-          key: lane('shared-green'),
+          key: lane('green'),
           color: 'green',
           nativeEndpoint: {
             endpoint: {
-              connector: connector('shared'),
-              lane: lane('shared-green'),
+              connector: connector('circuit'),
+              lane: lane('green'),
               color: 'green',
             },
             nativeConnector: 1,
@@ -78,9 +78,9 @@ export const syntheticSharedTwoColorEntityProfile: EntityProfile = deepFreeze({
   features: [
     {
       key: feature('read'),
-      connector: connector('shared'),
-      defaultLane: lane('shared-red'),
-      allowedLanes: [lane('shared-red'), lane('shared-green')],
+      connector: connector('circuit'),
+      defaultLane: lane('red'),
+      allowedLanes: [lane('red'), lane('green')],
     },
   ],
   configurationRules: [
@@ -95,52 +95,99 @@ export const syntheticSharedTwoColorEntityProfile: EntityProfile = deepFreeze({
   ],
   defaultReadProjection: {
     feature: feature('read'),
-    connector: connector('shared'),
-    lane: lane('shared-red'),
+    connector: connector('circuit'),
+    lane: lane('red'),
   },
   callProjection: {
     input: {
-      connector: connector('shared'),
-      lane: lane('shared-red'),
+      connector: connector('circuit'),
+      lane: lane('red'),
       color: 'red',
     },
     output: {
-      connector: connector('shared'),
-      lane: lane('shared-green'),
+      connector: connector('circuit'),
+      lane: lane('green'),
       color: 'green',
     },
   },
   synthetic: true,
 });
 
-/** Deliberately invalid: two physical connectors leave the selected feature ambiguous. */
-export const syntheticAmbiguousMultiConnectorEntityProfile: EntityProfile = deepFreeze({
+/** A synthetic combinator input/output profile without an inferred read projection. */
+export const syntheticCombinatorIoEntityProfile: EntityProfile = deepFreeze({
   ref: {
-    prototypeKey: 'entity:synthetic-ambiguous-multi-connector',
+    prototypeKey: 'entity:synthetic-combinator-io',
     database: syntheticDatabase,
-    profileId: profile('profile:synthetic-ambiguous-multi-connector-v1'),
+    profileId: profile('profile:synthetic-combinator-io-v1'),
   },
   connectors: [
     {
-      key: connector('left'),
+      key: connector('combinator_input'),
       direction: 'input',
       lanes: [
-        { key: lane('left-red'), color: 'red' },
-        { key: lane('left-green'), color: 'green' },
+        {
+          key: lane('red'),
+          color: 'red',
+          nativeEndpoint: {
+            endpoint: {
+              connector: connector('combinator_input'),
+              lane: lane('red'),
+              color: 'red',
+            },
+            nativeConnector: 1,
+          },
+        },
+        {
+          key: lane('green'),
+          color: 'green',
+          nativeEndpoint: {
+            endpoint: {
+              connector: connector('combinator_input'),
+              lane: lane('green'),
+              color: 'green',
+            },
+            nativeConnector: 1,
+          },
+        },
       ],
     },
     {
-      key: connector('right'),
-      direction: 'input',
-      lanes: [{ key: lane('right-green'), color: 'green' }],
+      key: connector('combinator_output'),
+      direction: 'output',
+      lanes: [
+        {
+          key: lane('red'),
+          color: 'red',
+          nativeEndpoint: {
+            endpoint: {
+              connector: connector('combinator_output'),
+              lane: lane('red'),
+              color: 'red',
+            },
+            nativeConnector: 2,
+          },
+        },
+        {
+          key: lane('green'),
+          color: 'green',
+          nativeEndpoint: {
+            endpoint: {
+              connector: connector('combinator_output'),
+              lane: lane('green'),
+              color: 'green',
+            },
+            nativeConnector: 2,
+          },
+        },
+      ],
     },
   ],
   connectorStructure: 'complete',
   features: [
     {
       key: feature('read'),
-      connector: connector('left'),
-      allowedLanes: [lane('left-red'), lane('left-green')],
+      connector: connector('combinator_input'),
+      allowedLanes: [lane('red'), lane('green')],
     },
   ],
   configurationRules: [],

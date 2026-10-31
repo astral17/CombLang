@@ -142,24 +142,18 @@ and `wires`) are rejected. Other fields are preserved for blueprint preview,
 but are not checked against Factorio and do not add connectors, call authority,
 or simulation behavior; Entity objects remain inert/Unknown.
 
-The accepted typed configuration and placement subset is:
-
-```ts
-const machine = Entity('synthetic-shared-two-color', {
-  rule: 'shared-circuit-condition',
-  lanes: ['shared-red', 'shared-green'],
-  condition: NativeCondition(Signal('virtual', 'signal-A'), '>', 0),
-}).at(10.5, -2, 8);
-```
+Typed configuration is profile-defined: the selected trusted profile must declare
+the rule and admit its lanes. The compiler does not infer a rule or physical
+connector from an Entity's prototype name or apparent circuit behavior.
 
 `NativeCondition(signal, comparator, constant)` requires a concrete current
 session Signal, a comparator from `> < = >= <= !=`, and a finite safe integer;
 the constant is canonicalized to signed int32. The returned value is a nominal
 configuration handle, not a circuit `Condition`, Network, Producer, boolean,
-or forgeable data record. The profile maps the comparison directly onto one
-physical Entity's native circuit-condition field, so this operation adds no
-Decider combinator and no simulation tick. The example is a synthetic
-host-embedding fixture, not a claim of native Factorio compatibility.
+or forgeable data record. A profile may map the comparison to a native field;
+that configuration remains one physical Entity and adds no Decider combinator
+or simulation tick. This API contract alone does not establish native Factorio
+compatibility.
 
 `Entity(prototype)` accepts one or two arguments: a short prototype name (the
 preferred spelling), its internal canonical key, or the same object identity

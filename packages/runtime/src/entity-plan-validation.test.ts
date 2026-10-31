@@ -56,7 +56,7 @@ function sharedCallProfile(): EntityProfile {
   const profile = jsonCopy(syntheticSharedTwoColorEntityProfile) as Record<string, any>;
   delete profile.callProjection;
   profile.defaultReadProjection = null;
-  profile.sharedCallConnector = 'shared';
+  profile.sharedCallConnector = 'circuit';
   return canonicalizeEntityProfile(profile);
 }
 
@@ -68,7 +68,7 @@ function typedConfiguration() {
   return {
     mode: 'typed' as const,
     rule: 'shared-circuit-condition' as EntityBehaviorKey,
-    lanes: ['shared-red' as EntityLaneKey],
+    lanes: ['red' as EntityLaneKey],
     condition: {
       kind: 'compare-signal-constant' as const,
       signal: { type: 'virtual' as const, name: 'signal-A' },
@@ -148,8 +148,8 @@ describe('canonical Entity plan validation', () => {
       connectorBindings: [
         {
           endpoint: {
-            connector: 'shared' as EntityConnectorKey,
-            lane: 'shared-red' as EntityLaneKey,
+            connector: 'circuit' as EntityConnectorKey,
+            lane: 'red' as EntityLaneKey,
             color: 'red',
           },
           network: 'input',
@@ -188,21 +188,21 @@ describe('canonical Entity plan validation', () => {
       ...entityFor(profile),
       sharedConnectorAttachments: [
         {
-          connector: 'shared' as EntityConnectorKey,
+          connector: 'circuit' as EntityConnectorKey,
           network: 'output',
           generation: 0,
           direction: 'output',
           provenance: { ...provenance, operationOrdinal: 2 },
         },
         {
-          connector: 'shared' as EntityConnectorKey,
+          connector: 'circuit' as EntityConnectorKey,
           network: 'input',
           generation: 0,
           direction: 'input',
           provenance,
         },
         {
-          connector: 'shared' as EntityConnectorKey,
+          connector: 'circuit' as EntityConnectorKey,
           network: 'input-b',
           generation: 0,
           direction: 'input',
@@ -222,21 +222,21 @@ describe('canonical Entity plan validation', () => {
     expect(result.diagnostics).toEqual([]);
     expect(result.value?.plan.entities[0]?.sharedConnectorAttachments).toEqual([
       {
-        connector: 'shared',
+        connector: 'circuit',
         network: 'input',
         generation: 0,
         direction: 'input',
         provenance,
       },
       {
-        connector: 'shared',
+        connector: 'circuit',
         network: 'input-b',
         generation: 0,
         direction: 'input',
         provenance: { ...provenance, operationOrdinal: 3 },
       },
       {
-        connector: 'shared',
+        connector: 'circuit',
         network: 'output',
         generation: 0,
         direction: 'output',
@@ -294,7 +294,7 @@ describe('canonical Entity plan validation', () => {
     expect(result.value?.plan.entities[0]?.configuration).toEqual({
       mode: 'typed',
       rule: 'shared-circuit-condition',
-      lanes: ['shared-red'],
+      lanes: ['red'],
       condition: {
         kind: 'compare-signal-constant',
         signal: { type: 'virtual', name: 'signal-A' },
@@ -450,8 +450,8 @@ describe('canonical Entity plan validation', () => {
       connectorBindings: [
         {
           endpoint: {
-            connector: 'shared' as EntityConnectorKey,
-            lane: 'shared-red' as EntityLaneKey,
+            connector: 'circuit' as EntityConnectorKey,
+            lane: 'red' as EntityLaneKey,
             color: 'red',
           },
           network: 'input',
@@ -499,8 +499,8 @@ describe('canonical Entity plan validation', () => {
       connectorBindings: [
         {
           endpoint: {
-            connector: 'shared' as EntityConnectorKey,
-            lane: 'shared-red' as EntityLaneKey,
+            connector: 'circuit' as EntityConnectorKey,
+            lane: 'red' as EntityLaneKey,
             color: 'red',
           },
           network: 'input',
@@ -553,8 +553,8 @@ describe('canonical Entity plan validation', () => {
       connectorBindings: [
         {
           endpoint: {
-            connector: 'shared' as EntityConnectorKey,
-            lane: 'shared-red' as EntityLaneKey,
+            connector: 'circuit' as EntityConnectorKey,
+            lane: 'red' as EntityLaneKey,
             color: 'red',
           },
           network: 'red-network',
@@ -568,8 +568,8 @@ describe('canonical Entity plan validation', () => {
         },
         {
           endpoint: {
-            connector: 'shared' as EntityConnectorKey,
-            lane: 'shared-green' as EntityLaneKey,
+            connector: 'circuit' as EntityConnectorKey,
+            lane: 'green' as EntityLaneKey,
             color: 'green',
           },
           network: 'green-network',

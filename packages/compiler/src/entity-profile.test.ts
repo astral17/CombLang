@@ -6,7 +6,7 @@ import {
   EntityProfileError,
 } from './entity-profile.js';
 import {
-  syntheticAmbiguousMultiConnectorEntityProfile,
+  syntheticCombinatorIoEntityProfile,
   syntheticSharedTwoColorEntityProfile,
   syntheticZeroPortEntityProfile,
 } from './entity-fixtures.js';
@@ -19,7 +19,7 @@ function sharedCallProfileInput(): any {
   const input = jsonCopy(syntheticSharedTwoColorEntityProfile);
   delete input.callProjection;
   input.defaultReadProjection = null;
-  input.sharedCallConnector = 'shared';
+  input.sharedCallConnector = 'circuit';
   return input;
 }
 
@@ -94,8 +94,8 @@ describe('Entity capability profile boundary', () => {
     const canonical = canonicalizeEntityProfile(syntheticSharedTwoColorEntityProfile);
 
     expect(canonical.callProjection).toEqual({
-      input: { connector: 'shared', lane: 'shared-red', color: 'red' },
-      output: { connector: 'shared', lane: 'shared-green', color: 'green' },
+      input: { connector: 'circuit', lane: 'red', color: 'red' },
+      output: { connector: 'circuit', lane: 'green', color: 'green' },
     });
     expect(Object.isFrozen(canonical.callProjection)).toBe(true);
     expect(Object.isFrozen(canonical.callProjection?.input)).toBe(true);
@@ -118,7 +118,7 @@ describe('Entity capability profile boundary', () => {
     const input = sharedCallProfileInput();
     const canonical = canonicalizeEntityProfile(input);
 
-    expect(canonical.sharedCallConnector).toBe('shared');
+    expect(canonical.sharedCallConnector).toBe('circuit');
     expect(canonical).not.toHaveProperty('callProjection');
     expect(canonicalEntityProfileJson(canonical)).not.toBe(
       canonicalEntityProfileJson(syntheticSharedTwoColorEntityProfile),
@@ -137,7 +137,7 @@ describe('Entity capability profile boundary', () => {
     );
 
     const extraLane = sharedCallProfileInput();
-    extraLane.connectors[0].lanes.push({ key: 'shared-extra', color: 'red' });
+    extraLane.connectors[0].lanes.push({ key: 'extra', color: 'red' });
     expect(() => canonicalizeEntityProfile(extraLane)).toThrowError(
       expect.objectContaining({ code: 'EP1002', path: '$.sharedCallConnector' }),
     );
@@ -213,9 +213,7 @@ describe('Entity capability profile boundary', () => {
     input.connectors[0].lanes[0].color = 'green';
     input.features[0].allowedLanes.reverse();
 
-    expect(canonical.connectors[0]?.lanes.find(({ key }) => key === 'shared-red')?.color).toBe(
-      'red',
-    );
+    expect(canonical.connectors[0]?.lanes.find(({ key }) => key === 'red')?.color).toBe('red');
     expect(Object.isFrozen(canonical)).toBe(true);
     expect(Object.isFrozen(canonical.ref)).toBe(true);
     expect(Object.isFrozen(canonical.connectors[0])).toBe(true);
@@ -245,7 +243,7 @@ describe('Entity capability profile boundary', () => {
     expect(called).toBe(false);
   });
 
-  test('rejects duplicate connector keys and native endpoints with paths', () => {
+  test('rejects duplicate connector keys, native endpoint IDs and cross-group mappings', () => {
     const duplicateConnector = jsonCopy(syntheticSharedTwoColorEntityProfile);
     duplicateConnector.connectors.push(duplicateConnector.connectors[0]);
     expect(() => canonicalizeEntityProfile(duplicateConnector)).toThrowError(
@@ -254,12 +252,12 @@ describe('Entity capability profile boundary', () => {
 
     const duplicateEndpoint = jsonCopy(syntheticSharedTwoColorEntityProfile);
     duplicateEndpoint.connectors[0].lanes.push({
-      key: 'shared-red-copy',
+      key: 'red-copy',
       color: 'red',
       nativeEndpoint: {
         endpoint: {
-          connector: 'shared',
-          lane: 'shared-red-copy',
+          connector: 'circuit',
+          lane: 'red-copy',
           color: 'red',
         },
         nativeConnector: 1,
@@ -269,19 +267,16 @@ describe('Entity capability profile boundary', () => {
       expect.objectContaining({ code: 'EP1000', path: '$.connectors[0].lanes' }),
     );
 
-    const crossConnectorEndpoint = jsonCopy(syntheticAmbiguousMultiConnectorEntityProfile);
-    crossConnectorEndpoint.connectors[0].lanes[1].nativeEndpoint = {
-      endpoint: { connector: 'left', lane: 'left-green', color: 'green' },
-      nativeConnector: 1,
-    };
+    const crossConnectorEndpoint = jsonCopy(syntheticCombinatorIoEntityProfile);
+    // The output group cannot claim native connector ordinal 1 from the input group.
     crossConnectorEndpoint.connectors[1].lanes[0].nativeEndpoint = {
-      endpoint: { connector: 'right', lane: 'right-green', color: 'green' },
+      endpoint: { connector: 'combinator_output', lane: 'red', color: 'red' },
       nativeConnector: 1,
     };
     expect(() => canonicalizeEntityProfile(crossConnectorEndpoint)).toThrowError(
       expect.objectContaining({
         code: 'EP1000',
-        path: '$.connectors[1].lanes[0].nativeEndpoint',
+        path: '$.connectors[1].lanes[1].nativeEndpoint',
       }),
     );
   });
@@ -296,10 +291,36 @@ describe('Entity capability profile boundary', () => {
       }),
     );
 
-    expect(canonicalizeEntityProfile(syntheticAmbiguousMultiConnectorEntityProfile)).toMatchObject({
-      defaultReadProjection: null,
-    });
-    const missingDefault = jsonCopy(syntheticAmbiguousMultiConnectorEntityProfile);
+    const combinatorIo = canonicalizeEntityProfile(syntheticCombinatorIoEntityProfile);
+    expect(
+      combinatorIo.connectors.map(({ key, direction, lanes }) => ({
+        key,
+        direction,
+        nativeConnectors: lanes.map(({ key: laneKey, nativeEndpoint }) => [
+          laneKey,
+          nativeEndpoint?.nativeConnector,
+        ]),
+      })),
+    ).toEqual([
+      {
+        key: 'combinator_input',
+        direction: 'input',
+        nativeConnectors: [
+          ['green', 1],
+          ['red', 1],
+        ],
+      },
+      {
+        key: 'combinator_output',
+        direction: 'output',
+        nativeConnectors: [
+          ['green', 2],
+          ['red', 2],
+        ],
+      },
+    ]);
+    expect(combinatorIo.defaultReadProjection).toBeNull();
+    const missingDefault = jsonCopy(syntheticCombinatorIoEntityProfile);
     delete missingDefault.defaultReadProjection;
     expect(() => canonicalizeEntityProfile(missingDefault)).toThrowError(
       expect.objectContaining({ code: 'EP1001', path: '$.defaultReadProjection' }),

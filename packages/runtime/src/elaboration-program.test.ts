@@ -55,7 +55,7 @@ function sharedCallProfile() {
   >;
   delete profile.callProjection;
   profile.defaultReadProjection = null;
-  profile.sharedCallConnector = 'shared';
+  profile.sharedCallConnector = 'circuit';
   return canonicalizeEntityProfile(profile);
 }
 
@@ -1242,7 +1242,7 @@ if (!Object.is(first, entity)) {
     expect(plan.entities).toHaveLength(1);
     expect(plan.entities[0]?.connectorBindings).toHaveLength(1);
     expect(plan.entities[0]?.connectorBindings[0]).toMatchObject({
-      endpoint: { connector: 'shared', lane: 'shared-red', color: 'red' },
+      endpoint: { connector: 'circuit', lane: 'red', color: 'red' },
       network: plan.networks[0]?.name,
       direction: 'input',
     });
@@ -1256,7 +1256,7 @@ if (!Object.is(first, entity)) {
         text: `function Drop(input: Move<Network>): void {}
 const input = new Network();
 const entity = Entity('entity:synthetic-shared-two-color');
-entity.bind('shared', 'shared-red', input, 'input');
+entity.bind('circuit', 'red', input, 'input');
 Drop(input);`,
       },
       {
@@ -1271,7 +1271,7 @@ Drop(input);`,
     expect(compilation.plan?.networks.find(({ name }) => name === 'input')?.generation).toBe(2);
     expect(compilation.plan?.entities[0]?.connectorBindings).toMatchObject([
       {
-        endpoint: { connector: 'shared', lane: 'shared-red', color: 'red' },
+        endpoint: { connector: 'circuit', lane: 'red', color: 'red' },
         network: 'input',
         generation: 2,
         direction: 'input',
@@ -1300,8 +1300,8 @@ output += result;`,
     });
     expect(plan.entities[0]?.connectorBindings).toEqual([]);
     expect(plan.entities[0]?.sharedConnectorAttachments).toMatchObject([
-      { connector: 'shared', network: 'input', generation: 0, direction: 'input' },
-      { connector: 'shared', network: 'output', generation: 0, direction: 'output' },
+      { connector: 'circuit', network: 'input', generation: 0, direction: 'input' },
+      { connector: 'circuit', network: 'output', generation: 0, direction: 'output' },
     ]);
     expect(plan.entities[0]?.sharedConnectorAttachments).toHaveLength(2);
     expect(plan.networks.every(({ fixedColor }) => fixedColor === undefined)).toBe(true);
@@ -1327,10 +1327,10 @@ second += result;`,
       entityPrototypeResolver: syntheticEntityResolver(),
     });
     expect(plan.entities[0]?.sharedConnectorAttachments).toMatchObject([
-      { connector: 'shared', network: 'first', direction: 'input' },
-      { connector: 'shared', network: 'second', direction: 'input' },
-      { connector: 'shared', network: 'first', direction: 'output' },
-      { connector: 'shared', network: 'second', direction: 'output' },
+      { connector: 'circuit', network: 'first', direction: 'input' },
+      { connector: 'circuit', network: 'second', direction: 'input' },
+      { connector: 'circuit', network: 'first', direction: 'output' },
+      { connector: 'circuit', network: 'second', direction: 'output' },
     ]);
     expect(plan.entities[0]?.sharedConnectorAttachments).toHaveLength(4);
     expect(
@@ -1712,7 +1712,7 @@ const doubled = entity * 2;`;
     const source = `const input = new Network();
 const output = new Network();
 const entity = Entity('entity:synthetic-shared-two-color');
-entity.bind('shared', 'shared-red', output, 'output');
+entity.bind('circuit', 'red', output, 'output');
 entity(input);
 const doubled = entity * 2;
 const sink = new Network();
@@ -1739,7 +1739,7 @@ sink += doubled;`;
     const source = `function Build(): Network {
   const output = new Network();
   const entity = Entity('entity:synthetic-shared-two-color');
-  entity.bind('shared', 'shared-red', output, 'output');
+  entity.bind('circuit', 'red', output, 'output');
   return output;
 }
 const output = Build();
@@ -1801,7 +1801,7 @@ output += result;`,
       text: `const input = new Network();
 const output = new Network();
 const entity = Entity('entity:synthetic-shared-two-color');
-entity.bind('shared', 'shared-red', input, 'output');
+entity.bind('circuit', 'red', input, 'output');
 entity(input);
 output += entity;`,
     });
@@ -2096,19 +2096,19 @@ output += entity;`,
 const output = new Network();
 const argument = Entity('entity:synthetic-shared-two-color');
 const entity = Entity('entity:synthetic-shared-two-color');
-entity.bind('shared', 'shared-red', input, 'input');
-entity.bind('shared', 'shared-red', input, 'input');
+entity.bind('circuit', 'red', input, 'input');
+entity.bind('circuit', 'red', input, 'input');
 try { entity(argument); throw new Error('conflicting projection accepted'); } catch (error) {
   if (error.code !== 'RT2030') throw error;
 }
-${rebind ? "argument.bind('shared', 'shared-red', input, 'input');" : ''}
+${rebind ? "argument.bind('circuit', 'red', input, 'input');" : ''}
 entity(input);
 try { entity(output); throw new Error('repeated call accepted'); } catch (error) {
   if (error.code !== 'RT2030') throw error;
 }
 output += entity;
-entity.bind('shared', 'shared-green', output, 'output');
-entity.bind('shared', 'shared-green', output, 'output');`,
+entity.bind('circuit', 'green', output, 'output');
+entity.bind('circuit', 'green', output, 'output');`,
       });
       const plan = executeElaborationProgram(transformElaborationModule(parsed), {
         trustedEntityReplayContext: syntheticEntityExecutionContext(),
@@ -2139,7 +2139,7 @@ const producer = CC(2 * A);
 const input = new Network();
 const other = new Network();
 const entity = Entity('entity:synthetic-shared-two-color');
-entity.bind('shared', 'shared-red', input, 'input');
+entity.bind('circuit', 'red', input, 'input');
 for (const candidate of [producer, other]) {
   try { entity(candidate); throw new Error('conflict accepted'); } catch (error) {
     if (error.code !== 'RT2030') throw error;
@@ -2324,11 +2324,11 @@ output += entity;`,
     expect(plan.entities[0]?.connectorBindings).toHaveLength(2);
     expect(plan.entities[0]?.connectorBindings).toMatchObject([
       {
-        endpoint: { connector: 'shared', lane: 'shared-red', color: 'red' },
+        endpoint: { connector: 'circuit', lane: 'red', color: 'red' },
         direction: 'input',
       },
       {
-        endpoint: { connector: 'shared', lane: 'shared-green', color: 'green' },
+        endpoint: { connector: 'circuit', lane: 'green', color: 'green' },
         direction: 'output',
       },
     ]);
@@ -2397,7 +2397,7 @@ second += entity;`,
       path: 'entity-explicit-output-readonly.factorio.ts',
       text: `const entity = Entity('entity:synthetic-shared-two-color');
 function Attach(input: Readonly<Network>) {
-  entity.bind('shared', 'shared-green', input, 'output');
+  entity.bind('circuit', 'green', input, 'output');
 }
 Attach(new Network());`,
     });
@@ -2555,8 +2555,8 @@ const dut = t.instantiate('dut', Build, { start: 43, end: 54 });`,
       containsUnsupportedAsync: false,
       code: `
 const entity = t.entity(${JSON.stringify(syntheticSharedTwoColorEntityProfile.ref)}, undefined, undefined, { start: 1, end: 8 });
-const first = t.entityFacet(entity, 'shared', 'shared-red', { start: 9, end: 20 });
-const second = t.entityFacet(entity, 'shared', 'shared-red', { start: 21, end: 32 });
+const first = t.entityFacet(entity, 'circuit', 'red', { start: 9, end: 20 });
+const second = t.entityFacet(entity, 'circuit', 'red', { start: 21, end: 32 });
 if (first !== second) throw new Error('Entity facet was not cached on its authority view');
 `,
     };
@@ -2572,7 +2572,7 @@ if (first !== second) throw new Error('Entity facet was not cached on its author
     expect(plan.entities).toHaveLength(1);
     expect(plan.entities[0]?.connectorBindings).toEqual([
       {
-        endpoint: { connector: 'shared', lane: 'shared-red', color: 'red' },
+        endpoint: { connector: 'circuit', lane: 'red', color: 'red' },
         network: plan.networks[0]?.name,
         generation: 0,
         direction: 'input',
@@ -2598,12 +2598,12 @@ if (first !== second) throw new Error('Entity facet was not cached on its author
       code: `
 const entity = t.entity(${JSON.stringify(syntheticSharedTwoColorEntityProfile.ref)}, undefined, undefined, { start: 1, end: 8 });
 const external = t.network('external', undefined, { start: 9, end: 17 });
-t.bindEntity(entity, 'shared', 'shared-red', external, 'input', { start: 18, end: 48 });
-t.bindEntity(entity, 'shared', 'shared-red', external, 'input', { start: 49, end: 79 });
-const facet = t.entityFacet(entity, 'shared', 'shared-red', { start: 80, end: 111 });
+t.bindEntity(entity, 'circuit', 'red', external, 'input', { start: 18, end: 48 });
+t.bindEntity(entity, 'circuit', 'red', external, 'input', { start: 49, end: 79 });
+const facet = t.entityFacet(entity, 'circuit', 'red', { start: 80, end: 111 });
 if (facet.name !== external.name) throw new Error('external Network was not adopted');
 const other = t.network('other', undefined, { start: 112, end: 117 });
-t.bindEntity(entity, 'shared', 'shared-red', other, 'input', { start: 118, end: 149 });
+t.bindEntity(entity, 'circuit', 'red', other, 'input', { start: 118, end: 149 });
 `,
     };
 
@@ -2625,8 +2625,8 @@ t.bindEntity(entity, 'shared', 'shared-red', other, 'input', { start: 118, end: 
       code: `
 const entity = t.entity(${JSON.stringify(syntheticSharedTwoColorEntityProfile.ref)}, undefined, undefined, { start: 1, end: 8 });
 const external = t.network('external', undefined, { start: 9, end: 17 });
-t.bindEntity(entity, 'shared', 'shared-red', external, 'input', { start: 18, end: 49 });
-t.bindEntity(entity, 'shared', 'shared-green', external, 'input', { start: 50, end: 83 });
+t.bindEntity(entity, 'circuit', 'red', external, 'input', { start: 18, end: 49 });
+t.bindEntity(entity, 'circuit', 'green', external, 'input', { start: 50, end: 83 });
 `,
     };
     expect(() =>
@@ -2647,7 +2647,7 @@ t.bindEntity(entity, 'shared', 'shared-green', external, 'input', { start: 50, e
       code: `
 const entity = t.entity(${JSON.stringify(syntheticSharedTwoColorEntityProfile.ref)}, undefined, undefined, { start: 1, end: 8 });
 const external = t.network('external', undefined, { start: 9, end: 17 });
-t.bindEntity(entity, 'shared', 'shared-red', external, 'output', { start: 18, end: 49 });
+t.bindEntity(entity, 'circuit', 'red', external, 'output', { start: 18, end: 49 });
 `,
     };
     const outputPlan = executeElaborationProgram(outputProgram, {
@@ -2661,8 +2661,8 @@ t.bindEntity(entity, 'shared', 'shared-red', external, 'output', { start: 18, en
       ...outputProgram,
       fileId: sourceFileId('entity-direction-conflict.factorio.ts'),
       code: outputProgram.code.replace(
-        "t.bindEntity(entity, 'shared', 'shared-red', external, 'output', { start: 18, end: 49 });",
-        "t.bindEntity(entity, 'shared', 'shared-red', external, 'input', { start: 18, end: 49 });\nt.bindEntity(entity, 'shared', 'shared-red', external, 'output', { start: 50, end: 81 });",
+        "t.bindEntity(entity, 'circuit', 'red', external, 'output', { start: 18, end: 49 });",
+        "t.bindEntity(entity, 'circuit', 'red', external, 'input', { start: 18, end: 49 });\nt.bindEntity(entity, 'circuit', 'red', external, 'output', { start: 50, end: 81 });",
       ),
     };
     expect(() =>
@@ -2682,10 +2682,10 @@ t.bindEntity(entity, 'shared', 'shared-red', external, 'output', { start: 18, en
       containsUnsupportedAsync: false,
       code: `
 const entity = t.entity(${JSON.stringify(syntheticSharedTwoColorEntityProfile.ref)}, undefined, undefined, { start: 1, end: 8 });
-const facet = t.entityFacet(entity, 'shared', 'shared-red', { start: 9, end: 20 });
+const facet = t.entityFacet(entity, 'circuit', 'red', { start: 9, end: 20 });
 const sink = t.network('sink', undefined, { start: 21, end: 27 });
 t.take(sink, facet, { start: 28, end: 46 });
-t.entityFacet(entity, 'shared', 'shared-red', { start: 47, end: 78 });
+t.entityFacet(entity, 'circuit', 'red', { start: 47, end: 78 });
 `,
     };
 
@@ -2771,10 +2771,10 @@ t.networkArgument(entity, 'Write', 'destination', 'ref', undefined, { start: 9, 
       code: `
 t.enterFunction('Make', { start: 1, end: 5 });
 const local = t.entity(${JSON.stringify(syntheticSharedTwoColorEntityProfile.ref)}, undefined, undefined, { start: 6, end: 13 });
-const localFacet = t.entityFacet(local, 'shared', 'shared-red', { start: 14, end: 25 });
+const localFacet = t.entityFacet(local, 'circuit', 'red', { start: 14, end: 25 });
 const returned = t.returnValue(local, { start: 26, end: 33 });
 t.exitInstance({ start: 34, end: 35 });
-const returnedFacet = t.entityFacet(returned, 'shared', 'shared-red', { start: 36, end: 49 });
+const returnedFacet = t.entityFacet(returned, 'circuit', 'red', { start: 36, end: 49 });
 if (returnedFacet.name !== localFacet.name) throw new Error('local Entity facet was not preserved');
 `,
     };
@@ -2791,7 +2791,7 @@ if (returnedFacet.name !== localFacet.name) throw new Error('local Entity facet 
 const external = t.network('external', undefined, { start: 1, end: 9 });
 t.enterFunction('Make', { start: 10, end: 14 });
 const local = t.entity(${JSON.stringify(syntheticSharedTwoColorEntityProfile.ref)}, undefined, undefined, { start: 15, end: 22 });
-t.bindEntity(local, 'shared', 'shared-red', external, 'input', { start: 23, end: 54 });
+t.bindEntity(local, 'circuit', 'red', external, 'input', { start: 23, end: 54 });
 t.returnValue(local, { start: 55, end: 67 });
 `,
     };
@@ -2810,7 +2810,7 @@ const external = t.network('external', undefined, { start: 1, end: 9 });
 t.enterFunction('Make', { start: 10, end: 14 });
 const borrowed = t.borrowParameter(external, 'readonly', 'input', undefined, { start: 15, end: 36 });
 const local = t.entity(${JSON.stringify(syntheticSharedTwoColorEntityProfile.ref)}, undefined, undefined, { start: 37, end: 44 });
-t.bindEntity(local, 'shared', 'shared-red', borrowed, 'input', { start: 45, end: 76 });
+t.bindEntity(local, 'circuit', 'red', borrowed, 'input', { start: 45, end: 76 });
 t.returnValue(local, { start: 77, end: 89 });
 `,
     };
@@ -2827,7 +2827,7 @@ t.returnValue(local, { start: 77, end: 89 });
       code: `
 t.enterFunction('Make', { start: 1, end: 5 });
 const local = t.entity(${JSON.stringify(syntheticSharedTwoColorEntityProfile.ref)}, undefined, undefined, { start: 6, end: 13 });
-const localFacet = t.entityFacet(local, 'shared', 'shared-red', { start: 14, end: 25 });
+const localFacet = t.entityFacet(local, 'circuit', 'red', { start: 14, end: 25 });
 t.returnValue([local, localFacet], { start: 26, end: 39 });
 `,
     };
@@ -2851,7 +2851,7 @@ t.enterFunction('Make', { start: 1, end: 5 });
 const local = t.entity(${JSON.stringify(syntheticSharedTwoColorEntityProfile.ref)}, undefined, undefined, { start: 6, end: 13 });
 const oldAlias = local;
 t.returnValue(local, { start: 14, end: 25 });
-t.entityFacet(oldAlias, 'shared', 'shared-red', { start: 26, end: 57 });
+t.entityFacet(oldAlias, 'circuit', 'red', { start: 26, end: 57 });
 `,
     };
     expect(() =>
@@ -2867,11 +2867,11 @@ t.entityFacet(oldAlias, 'shared', 'shared-red', { start: 26, end: 57 });
       code: `
 t.enterFunction('Make', { start: 1, end: 5 });
 const local = t.entity(${JSON.stringify(syntheticSharedTwoColorEntityProfile.ref)}, undefined, undefined, { start: 6, end: 13 });
-const facet = t.entityFacet(local, 'shared', 'shared-red', { start: 14, end: 25 });
+const facet = t.entityFacet(local, 'circuit', 'red', { start: 14, end: 25 });
 const result = t.returnValue({ a: local, b: local }, { start: 26, end: 39 });
 t.exitInstance({ start: 40, end: 41 });
 if (result.a !== result.b) throw new Error('duplicate Entity aliases were not preserved');
-if (t.entityFacet(result.a, 'shared', 'shared-red', { start: 42, end: 73 }).name !== facet.name) throw new Error('returned Entity lost its facet');
+if (t.entityFacet(result.a, 'circuit', 'red', { start: 42, end: 73 }).name !== facet.name) throw new Error('returned Entity lost its facet');
 `,
     };
     const plan = executeElaborationProgram(aliasProgram, {

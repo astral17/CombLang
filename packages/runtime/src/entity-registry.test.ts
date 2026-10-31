@@ -223,7 +223,7 @@ describe('session-local Entity registry', () => {
     const configuration = {
       mode: 'typed' as const,
       rule: 'shared-circuit-condition' as EntityBehaviorKey,
-      lanes: ['shared-green' as EntityLaneKey, 'shared-red' as EntityLaneKey],
+      lanes: ['green' as EntityLaneKey, 'red' as EntityLaneKey],
       condition: {
         kind: 'compare-signal-constant' as const,
         signal: { type: 'virtual' as const, name: 'signal-A' },
@@ -240,7 +240,7 @@ describe('session-local Entity registry', () => {
     expect(registry.record(entity).configuration).toEqual({
       mode: 'typed',
       rule: 'shared-circuit-condition',
-      lanes: ['shared-green', 'shared-red'],
+      lanes: ['green', 'red'],
       condition: {
         kind: 'compare-signal-constant',
         signal: { type: 'virtual', name: 'signal-A' },

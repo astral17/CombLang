@@ -34,7 +34,7 @@ function sharedCallProfile() {
   >;
   delete profile.callProjection;
   profile.defaultReadProjection = null;
-  profile.sharedCallConnector = 'shared';
+  profile.sharedCallConnector = 'circuit';
   return canonicalizeEntityProfile(profile);
 }
 
@@ -78,7 +78,7 @@ describe('trusted Entity replay context', () => {
     const sharedCall = context([sharedCallProfile()]);
 
     expect(sharedCall.profileSetIdentity).not.toBe(original.profileSetIdentity);
-    expect(sharedCall.profiles[0]).toHaveProperty('sharedCallConnector', 'shared');
+    expect(sharedCall.profiles[0]).toHaveProperty('sharedCallConnector', 'circuit');
   });
 
   test('rejects database, profile-set, evidence, and policy mismatches', () => {

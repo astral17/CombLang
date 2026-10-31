@@ -29,8 +29,8 @@ const context: EntityReplayContextRef = {
 };
 
 const endpoint = {
-  connector: 'shared' as EntityConnectorKey,
-  lane: 'shared-red' as EntityLaneKey,
+  connector: 'circuit' as EntityConnectorKey,
+  lane: 'red' as EntityLaneKey,
   color: 'red' as const,
 };
 
@@ -125,22 +125,22 @@ describe('compiler-owned Entity vocabulary', () => {
     expect(planBindingInPhysicalDomain).toBe(planBinding);
   });
 
-  test('provides deterministic zero-port and shared two-color synthetic profiles', () => {
+  test('provides deterministic zero-port and circuit two-color synthetic profiles', () => {
     expect(syntheticZeroPortEntityProfile.synthetic).toBe(true);
     expect(syntheticZeroPortEntityProfile.connectors).toHaveLength(0);
     expect(syntheticZeroPortEntityProfile.features).toHaveLength(0);
 
     const connector = syntheticSharedTwoColorEntityProfile.connectors[0]!;
-    expect(connector.key).toBe('shared');
+    expect(connector.key).toBe('circuit');
     expect(connector.lanes.map(({ color }) => color)).toEqual(['red', 'green']);
     expect(connector.lanes.map(({ nativeEndpoint }) => nativeEndpoint?.nativeConnector)).toEqual([
       1, 1,
     ]);
-    expect(syntheticSharedTwoColorEntityProfile.features[0]?.defaultLane).toBe('shared-red');
+    expect(syntheticSharedTwoColorEntityProfile.features[0]?.defaultLane).toBe('red');
     expect(syntheticSharedTwoColorEntityProfile.defaultReadProjection).toEqual({
       feature: 'read',
-      connector: 'shared',
-      lane: 'shared-red',
+      connector: 'circuit',
+      lane: 'red',
     });
     expect(syntheticZeroPortEntityProfile.ref.profileId).not.toBe(
       syntheticSharedTwoColorEntityProfile.ref.profileId,

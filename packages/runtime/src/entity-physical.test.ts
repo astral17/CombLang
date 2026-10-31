@@ -5,7 +5,7 @@ import { generateBlueprintJson } from '@comblang/compiler/blueprint-json';
 import {
   syntheticZeroPortEntityProfile as zero,
   syntheticSharedTwoColorEntityProfile as shared,
-  syntheticAmbiguousMultiConnectorEntityProfile as ambiguous,
+  syntheticCombinatorIoEntityProfile as ambiguous,
 } from '@comblang/compiler/entity-fixtures';
 import {
   createTrustedEntityReplayContext,
@@ -202,7 +202,7 @@ describe('physical Entity preview vertical slice', () => {
     const greenId = execution.network('green').id;
 
     expect(projectEntityObjectConnectors(record)).toEqual([
-      { name: 'shared', inputNetworks: [greenId, inputId], outputNetworks: [] },
+      { name: 'circuit', inputNetworks: [greenId, inputId], outputNetworks: [] },
     ]);
     expect(
       projectEntityObjectConnectors({
@@ -212,7 +212,7 @@ describe('physical Entity preview vertical slice', () => {
           direction: index === 0 ? ('output' as const) : ('input' as const),
         })),
       }),
-    ).toEqual([{ name: 'shared', inputNetworks: [inputId], outputNetworks: [greenId] }]);
+    ).toEqual([{ name: 'circuit', inputNetworks: [inputId], outputNetworks: [greenId] }]);
     expect(
       projectEntityObjectConnectors({
         ...record,
@@ -221,7 +221,7 @@ describe('physical Entity preview vertical slice', () => {
           network: greenId,
         })),
       }),
-    ).toEqual([{ name: 'shared', inputNetworks: [greenId], outputNetworks: [] }]);
+    ).toEqual([{ name: 'circuit', inputNetworks: [greenId], outputNetworks: [] }]);
     expect(projectEntityObjectConnectors(execution.entity(1))).toEqual([]);
   });
 
@@ -246,10 +246,10 @@ describe('physical Entity preview vertical slice', () => {
       kind: 'test-object',
       adapterId: 'entity-physical-v3',
       instanceId: 'ordinal-2',
-      connectors: ['shared'],
+      connectors: ['circuit'],
     });
 
-    const mock = first.mock(firstById, 'shared').output([[signal('virtual', 'signal-A'), 7]]);
+    const mock = first.mock(firstById, 'circuit').output([[signal('virtual', 'signal-A'), 7]]);
     first.tick();
     expect(first.read(execution.network('input')).get(signal('virtual', 'signal-A'))).toBe(7);
 
@@ -263,7 +263,7 @@ describe('physical Entity preview vertical slice', () => {
     expect(() => second.readValue(execution.network('input'))).not.toThrow();
     second.tick();
     expect(() => second.read(execution.network('input'))).toThrow(/Unknown/);
-    expect(() => first.mock(firstById, 'shared')).not.toThrow();
+    expect(() => first.mock(firstById, 'circuit')).not.toThrow();
     mock.clear();
     expect(() =>
       execution.entityObject(second, 'entity:missing' as EntityPlanRecord['id']),
@@ -290,15 +290,15 @@ describe('physical Entity preview vertical slice', () => {
     inputSession
       .drive(inputExecution.network('input'), [[signal('virtual', 'signal-A'), 2]])
       .drive(inputExecution.network('green'), [[signal('virtual', 'signal-A'), 3]])
-      .trace(inputSession.objectInput(inputObject, 'shared'))
+      .trace(inputSession.objectInput(inputObject, 'circuit'))
       .tick();
-    const aggregated = inputSession.readObjectInput(inputObject, 'shared');
+    const aggregated = inputSession.readObjectInput(inputObject, 'circuit');
     expect(aggregated.kind).toBe('known');
     if (aggregated.kind === 'known')
       expect(aggregated.bus.get(signal('virtual', 'signal-A'))).toBe(5);
     expect(inputSession.traces.toJSON().targets).toEqual(
       expect.arrayContaining([
-        expect.objectContaining({ kind: 'object-input', connector: 'shared' }),
+        expect.objectContaining({ kind: 'object-input', connector: 'circuit' }),
       ]),
     );
 
@@ -320,8 +320,8 @@ describe('physical Entity preview vertical slice', () => {
     );
     const outputSession = outputExecution.createTestSession();
     const outputObject = outputExecution.entityObject(outputSession, 2);
-    outputSession.mock(outputObject, 'shared').output([[signal('virtual', 'signal-A'), 4]]);
-    outputSession.trace(outputSession.objectOutput(outputObject, 'shared')).tick();
+    outputSession.mock(outputObject, 'circuit').output([[signal('virtual', 'signal-A'), 4]]);
+    outputSession.trace(outputSession.objectOutput(outputObject, 'circuit')).tick();
     expect(
       outputSession.read(outputExecution.network('input')).get(signal('virtual', 'signal-A')),
     ).toBe(4);
@@ -330,7 +330,7 @@ describe('physical Entity preview vertical slice', () => {
     ).toBe(4);
     expect(outputSession.traces.toJSON().targets).toEqual(
       expect.arrayContaining([
-        expect.objectContaining({ kind: 'object-output', connector: 'shared' }),
+        expect.objectContaining({ kind: 'object-output', connector: 'circuit' }),
       ]),
     );
 
@@ -349,7 +349,7 @@ describe('physical Entity preview vertical slice', () => {
     strictSession.tick();
     expect(strictSession.readValue(strictExecution.network('input')).kind).toBe('unknown');
     const mock = strictSession
-      .mock(strictObject, 'shared')
+      .mock(strictObject, 'circuit')
       .output([[signal('virtual', 'signal-A'), 8]]);
     strictSession.tick();
     expect(
@@ -420,7 +420,7 @@ describe('physical Entity preview vertical slice', () => {
       context,
     );
     const session = execution.createTestSession();
-    expect(() => session.objectOutput(execution.entityObject(session, 2), 'shared')).toThrow(
+    expect(() => session.objectOutput(execution.entityObject(session, 2), 'circuit')).toThrow(
       'has no output Networks',
     );
     expect(execution.entityObject(session, 3).connectors).toEqual([]);
@@ -641,7 +641,7 @@ describe('physical Entity preview vertical slice', () => {
           configuration: {
             mode: 'typed' as const,
             rule: 'shared-circuit-condition' as EntityBehaviorKey,
-            lanes: ['shared-red' as EntityLaneKey],
+            lanes: ['red' as EntityLaneKey],
             condition: {
               kind: 'compare-signal-constant' as const,
               signal: { type: 'virtual' as const, name: 'signal-A' },
@@ -760,14 +760,17 @@ describe('physical Entity preview vertical slice', () => {
   });
 
   test('requires explicit usable endpoints on a profile without a default projection', () => {
-    const context = contextFor([ambiguous]);
-    const lane = ambiguous.connectors[0]!.lanes[0]!;
+    const missingNativeEndpoint = JSON.parse(JSON.stringify(ambiguous)) as any;
+    const input = missingNativeEndpoint.connectors[0];
+    const lane = input.lanes.find(({ key }: { key: string }) => key === 'red');
+    delete lane.nativeEndpoint;
+    const context = contextFor([missingNativeEndpoint]);
     const record = {
-      ...entity(ambiguous),
+      ...entity(missingNativeEndpoint),
       connectorBindings: [
         {
           ...binding('red', 'input'),
-          endpoint: { connector: ambiguous.connectors[0]!.key, lane: lane.key, color: lane.color },
+          endpoint: { connector: input.key, lane: lane.key, color: lane.color },
         },
       ],
     };
@@ -778,7 +781,8 @@ describe('physical Entity preview vertical slice', () => {
     };
     expect(tryElaborateDirectPlan(plan, context).diagnostics[0]?.code).toBe('RT3010');
     expect(
-      elaborateDirectPlan({ ...plan, entities: [entity(ambiguous)] }, context).circuit.ir.entities,
+      elaborateDirectPlan({ ...plan, entities: [entity(missingNativeEndpoint)] }, context).circuit
+        .ir.entities,
     ).toHaveLength(1);
   });
 
@@ -832,7 +836,7 @@ describe('physical Entity preview vertical slice', () => {
     const configuration = {
       mode: 'typed' as const,
       rule: 'shared-circuit-condition' as EntityBehaviorKey,
-      lanes: ['shared-red' as EntityLaneKey, 'shared-green' as EntityLaneKey],
+      lanes: ['red' as EntityLaneKey, 'green' as EntityLaneKey],
       condition: {
         kind: 'compare-signal-constant' as const,
         signal: { type: 'item' as const, name: 'iron-plate' },
@@ -862,8 +866,8 @@ describe('physical Entity preview vertical slice', () => {
       rule: 'shared-circuit-condition',
       feature: 'read',
       nativeField: 'control_behavior.circuit_condition',
-      connector: 'shared',
-      lanes: ['shared-green', 'shared-red'],
+      connector: 'circuit',
+      lanes: ['green', 'red'],
       laneMask: { red: true, green: true },
       condition: {
         signal: { name: 'iron-plate' },
@@ -885,7 +889,7 @@ describe('physical Entity preview vertical slice', () => {
     expect(objectById).toMatchObject({
       adapterId: 'entity-physical-v3',
       instanceId: 'ordinal-2',
-      connectors: ['shared'],
+      connectors: ['circuit'],
     });
 
     const previewEntity = generateBlueprintJson(execution.circuit.ir).blueprint.entities[1]!;
