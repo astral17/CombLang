@@ -101,6 +101,21 @@ const second: Network = right + 2;`,
     expect(summary).not.toHaveProperty('timeline');
   });
 
+  test('keeps generated physical primary Networks visible in summary and timeline', () => {
+    const result = artifact('const input = new Network();\ninput + 0;');
+    const primary = result.plan.producers[0]!.destinations[0]!.network;
+    expect(primary).toMatch(/^\$combinator:/);
+
+    const summary = sourceDemo.sourceCircuitSummary(result);
+    expect(summary.colors).toContainEqual(
+      expect.objectContaining({ name: primary, color: expect.any(String) }),
+    );
+    const controller = new sourceDemo.SourceSimulationController(result);
+    expect(controller.timeline[0]!.networks).toContainEqual(
+      expect.objectContaining({ name: primary }),
+    );
+  });
+
   test('does not create a simulation, project a blueprint or mutate canonical artifacts', () => {
     const result = artifact(selector);
     const before = JSON.stringify({ plan: result.plan, resolvedCircuit: result.resolvedCircuit });

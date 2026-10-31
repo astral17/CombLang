@@ -32,10 +32,6 @@ export interface SourceCircuitSummary {
   readonly colors: readonly { readonly name: string; readonly color: 'red' | 'green' }[];
 }
 
-function isLegacyUnboundOutput(name: string | undefined): boolean {
-  return name?.startsWith('$output:') === true;
-}
-
 export function captureTimeline(
   snapshot: SimulationSnapshot,
   networks: readonly {
@@ -47,17 +43,15 @@ export function captureTimeline(
 ): CircuitTimelineSample {
   return {
     tick,
-    networks: networks
-      .filter((network) => !isLegacyUnboundOutput(network.name))
-      .map((network) => ({
-        id: network.id,
-        name: network.name ?? network.id,
-        color: network.color,
-        signals: snapshot
-          .read(network.id)
-          .entries()
-          .map(([signal, value]) => ({ signal, value })),
-      })),
+    networks: networks.map((network) => ({
+      id: network.id,
+      name: network.name ?? network.id,
+      color: network.color,
+      signals: snapshot
+        .read(network.id)
+        .entries()
+        .map(([signal, value]) => ({ signal, value })),
+    })),
   };
 }
 
@@ -78,12 +72,10 @@ function sourceFacingColors(
       // Debug-only or expired aliases are deliberately absent from the source-facing preview.
     }
   }
-  return executed.circuit.ir.networks
-    .filter((network) => !isLegacyUnboundOutput(network.name))
-    .map((network) => ({
-      name: aliasesById.get(network.id) ?? network.name ?? network.id,
-      color: network.color,
-    }));
+  return executed.circuit.ir.networks.map((network) => ({
+    name: aliasesById.get(network.id) ?? network.name ?? network.id,
+    color: network.color,
+  }));
 }
 
 /** Pure structural summary, independent of any chosen simulation scenario. */
@@ -197,7 +189,7 @@ export class SourceSimulationController {
     }
 
     const initial = this.#execution.circuit.ir.networks.flatMap((network) => {
-      if (network.name === undefined || isLegacyUnboundOutput(network.name)) return [];
+      if (network.name === undefined) return [];
       const values = buses.get(network.name);
       return values === undefined
         ? []

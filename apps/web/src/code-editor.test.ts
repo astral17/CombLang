@@ -14,9 +14,9 @@ describe('CodeMirror diagnostic adapter', () => {
   test('preserves source ranges and diagnostic identity', () => {
     const diagnostics: readonly Diagnostic[] = [
       {
-        code: 'CL1001',
+        code: 'EX1001',
         severity: 'error',
-        message: 'Unsupported source construct.',
+        message: 'Executed source failed.',
         span: { fileId: sourceFileId('main.factorio.ts'), start: 4, end: 12 },
       },
     ];
@@ -26,7 +26,7 @@ describe('CodeMirror diagnostic adapter', () => {
         from: 4,
         to: 12,
         severity: 'error',
-        message: 'CL1001: Unsupported source construct.',
+        message: 'EX1001: Executed source failed.',
       },
     ]);
   });
@@ -35,7 +35,7 @@ describe('CodeMirror diagnostic adapter', () => {
     const diagnostics: readonly Diagnostic[] = [
       { code: 'CL2001', severity: 'warning', message: 'Unused producer.' },
       {
-        code: 'CL1002',
+        code: 'RT1001',
         severity: 'error',
         message: 'Stale range.',
         span: { fileId: sourceFileId('main.factorio.ts'), start: 40, end: 60 },

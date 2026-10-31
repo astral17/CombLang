@@ -88,7 +88,7 @@ Connector bindings, default reads, computation, and callable projections are ind
 - Network argument, parameter, and return policies project or narrow the primary facet without deep traversal.
 - The color constraint solver keeps logical-network union separate from red/green parity.
 
-The static direct-plan compiler remains a legacy structural oracle while the executed runtime is authoritative for JavaScript control flow and value identity. New behavior must not depend on its old temporary-network model.
+The conservative semantic pass reports only definite source errors. Executed elaboration is authoritative for JavaScript control flow, value identity, producer materialization, topology, and unused-output warnings. The direct-plan schema is the runtime transport contract; it is not a second source compiler or an oracle for executed behavior.
 
 ## Acceptance boundary
 

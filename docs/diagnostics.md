@@ -90,7 +90,7 @@ yet. Its legal native behavior and explicit-intent spelling remain gated by
 exported Factorio fixtures; this configurable foundation does not claim that
 native semantics.
 
-The production CLI and browser first emit definite `CL` diagnostics from the conservative semantic pass, then execute transformed values, and finally report structured `RT` topology diagnostics. General JavaScript failures discovered during execution use `EX1001`; ownership failures retain their `RT2xxx` code, primary span, and related declaration/move spans across both frontends. The bootstrap `compileDirectPlan()` regression oracle has several more specific `CL` codes listed below; those codes describe the failure accurately but are not all guaranteed to appear from the executed CLI path until diagnostic unification is complete.
+The production CLI and browser use the same conservative semantic pass and executed-source pipeline. Definite source errors are reported before execution; runtime topology and ownership failures retain structured `RT` codes, primary spans, and related declaration/move spans. General JavaScript failures discovered during execution use `EX1001`. There is no separate static source compiler whose diagnostics can diverge from CLI or browser behavior.
 
 Source attribution follows the boundary that can actually correct the error:
 
@@ -110,23 +110,10 @@ Call provenance is associated with the executed function identity, not its textu
 
 | Code     | Meaning                                                                   | Typical correction                                                                      |
 | -------- | ------------------------------------------------------------------------- | --------------------------------------------------------------------------------------- |
-| `CL1001` | unsupported function call shape in the bootstrap compiler                 | use the executed path for ordinary functions or a supported bootstrap form              |
-| `CL1008` | circuit constant cannot be normalized from a finite safe integer          | remove fractions/non-finite values or keep JavaScript arithmetic safe                   |
-| `CL1010` | circular local binding                                                    | remove the cycle between local `const` bindings                                         |
-| `CL1014` | invalid fixed-arity DSL call, including `IF` or `Constant`                | use the documented argument count and overload form                                     |
-| `CL1016` | unknown attachment Network                                                | declare the destination before `+=`                                                     |
-| `CL1017` | bootstrap path inferred an implicit Network merge/owned copy              | use an alias, a producer, or explicit `destination.take(source)` transfer               |
+| `CL1014` | a known DSL operation has a definite invalid argument count               | use the documented argument count and overload form                                     |
 | `CL1019` | invalid Signal declaration or Network signal selection                    | use `Signal(name)` or `Signal(type, name, quality?)`                                    |
 | `CL1021` | invalid producer destination set                                          | attach to one or two distinct declared Networks                                         |
-| `CL1024` | malformed constant-combinator entry                                       | write `CC(int32 * SIGNAL, ...)`                                                         |
-| `CL1025` | duplicate Signal in one `CC`                                              | combine the value before constructing `CC`                                              |
-| `CL1026` | attempted destination-signal rebinding of `CC`                            | let each `CC` entry retain its declared Signal                                          |
-| `CL1027` | invalid constant-count `EACH` output                                      | use a finite safe-integer literal multiplied by `EACH`                                  |
-| `CL1028` | invalid explicit `Each(...)` selection                                    | pass exactly one Network                                                                |
-| `CL1029` | `EACH` output used without an Each condition                              | emit a specific Signal for `Any`/`All` conditions                                       |
-| `CL1030` | invalid wildcard output mode or destination-signal rebinding              | respect native `Everything`/Each restrictions                                           |
-| `CL1031` | malformed unsupported `.as(...)` call                                     | bind through `out[SIGNAL]` or `.to(out, SIGNAL)`                                        |
-| `CL1033` | unsupported body in the bootstrap direct-plan compiler                    | use the executed compiler path used by the CLI and web app                              |
+| `CL1031` | `.as(...)` has a definite invalid output Signal argument                  | pass one valid Signal or bind the output at its destination                             |
 | `CL1034` | definite non-producer used on the right side of `Network +=`              | attach `CC`, arithmetic, `IF`, or `when(...).then(...)`                                 |
 | `CL1035` | malformed `Network` construction or producer placement                    | use `new Network()` or `.at(x, y, direction?)`                                          |
 | `CL1036` | source is outside the synchronous single-file elaboration boundary        | remove imports, exports, dynamic import, await, or async functions                      |
@@ -134,7 +121,6 @@ Call provenance is associated with the executed function identity, not its textu
 | `CL1038` | definite producer attachment through `Readonly<Network>`                  | use an owned Network or a `Ref<Network>` parameter                                      |
 | `CL1039` | definite attempt to consume a borrowed Network                            | pass owned destination and source values to `.take(...)`                                |
 | `CL1040` | definite function escape of a borrowed Network                            | return a producer or an independently owned Network                                     |
-| `CL1041` | retired bare `Network` parameter error                                    | direct Network parameters now use an implicit read-only borrow                          |
 | `CL1042` | definite misuse of immutable `pair(a, b)` input view                      | use pair only for reads; use `to`/`.to` for output fan-out                              |
 | `CL1043` | unsupported `.as(...)` on a definite non-Arithmetic producer or Network   | use `.as(SIGNAL)` only on a physical ArithmeticCombinator or bind at the destination    |
 | `CL1044` | combinator-handle declaration, assignment, argument, or return mismatches | use a compatible combinator of the annotated physical kind                              |

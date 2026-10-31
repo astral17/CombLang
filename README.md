@@ -113,13 +113,13 @@ The direct runtime milestone is covered by a two-combinator MemoCell integration
 
 The homepage uses the architecture-defined executable path for every source revision: classify TypeScript, transform DSL-sensitive AST nodes, execute the remaining JavaScript in a persistent time-bounded Web Worker, then elaborate the recorded plan. The Worker keeps compiler assets loaded across edits, retains only the newest queued revision while busy, and is terminated and replaced after a crash or timeout. Functions and compile-time loops are real JavaScript metaprogramming rather than compiler-recognized templates.
 
-The earlier static direct-plan compiler remains as a regression oracle for differential tests, but the web compiler no longer selects it as a fallback. A construct either executes through the transformed runtime or receives an execution diagnostic.
+CLI, browser, and library source compilation all use the transformed executed-source pipeline. JavaScript control flow and value identity determine which DSL operations are recorded; there is no parallel static source compiler or compatibility fallback.
 
 Nested left-associative circuit arithmetic is lowered structurally. For example, `input * 10 + 5` creates two arithmetic combinators; the first device's eager primary output feeds the second, producing a two-tick waveform. It is never collapsed or reassociated.
 
 Ordinary integer-only subexpressions are evaluated during elaboration. Thus `input * (2 + 3)` emits one physical arithmetic combinator with constant `5`. At the executed circuit boundary, finite safe integers are canonicalized to signed int32 (`4294967295` becomes `-1`); fractions, non-finite numbers, and unsafe integers are rejected.
 
-Arithmetic functions may bind those values to local `const` names before the return expression. Bindings can depend on earlier bindings and are memoized per function call; purely numeric bindings remain compile-time, while circular definitions receive a dedicated diagnostic. The homepage example exposes both physical producer/tick counts and folded-operation counts.
+Arithmetic functions may bind those values to local `const` names before the return expression. JavaScript evaluates those bindings in source order for each call, and numeric-only expressions do not create circuit devices. The homepage example exposes physical producer and tick counts alongside recorded numeric operations.
 
 Local `const` bindings may also hold circuit expressions. They retain the physical Combinator and act as source aliases for its eager primary output Network, so splitting an expression across named statements does not fuse devices or erase tick boundaries. The homepage exposes the friendly alias in its resolved-color chips while retaining the physical identity in the plan inspector.
 

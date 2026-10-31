@@ -12,7 +12,6 @@
     "./circuit-color-constraints": "./src/circuit-color-constraints.ts",
     "./circuit-graph-metrics": "./src/circuit-graph-metrics.ts",
     "./color-solver": "./src/color-solver.ts",
-    "./direct-plan": "./src/direct-plan.ts",
     "./direct-plan-schema": "./src/direct-plan-schema.ts",
     "./entity": "./src/entity.ts",
     "./entity-configuration": "./src/entity-configuration.ts",
