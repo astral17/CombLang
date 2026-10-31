@@ -284,9 +284,8 @@ export function decodeBlueprintConstantControlBehavior(
     }
 
     const filtersPath = `${sectionPath}.filters`;
-    const filtersValue = sectionValue.get('filters');
-    if (filtersValue === undefined)
-      return blocked('Required filters array is missing.', filtersPath);
+    const rawFilters = sectionValue.get('filters');
+    const filtersValue = rawFilters === undefined ? new LosslessJsonArray([]) : rawFilters;
     if (!isArrayNode(filtersValue)) return blocked('Expected a filters array.', filtersPath);
     if (filtersValue.items.length > maxConstantConfigurationFiltersPerSection) {
       throw new ConstantConfigurationError(

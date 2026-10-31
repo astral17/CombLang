@@ -730,7 +730,7 @@ export function decodeBlueprintDeciderControlBehavior(
   const configuration: DeciderProducerConfig = Object.freeze({
     condition,
     outputs: Object.freeze(outputs),
-    ...(elseOutputsPresent ? { elseOutputs: Object.freeze(elseOutputs) } : {}),
+    ...(elseOutputs.length > 0 ? { elseOutputs: Object.freeze(elseOutputs) } : {}),
   });
   if (serializedByteLength(configuration) > constantConfigurationLimits.maxBytes) {
     throw new RangeError(

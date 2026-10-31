@@ -93,6 +93,41 @@ describe('symbolic Decider configuration templates', () => {
     ).toThrowError(expect.objectContaining({ code: 'CP1001', path: '$.condition.right.value' }));
   });
 
+  test('accepts right Each and rejects right Anything or Everything', () => {
+    const session = createBlueprintParameterSession();
+    const left = {
+      kind: 'signal',
+      signal: signal('virtual', 'signal-A'),
+      refKind: 'single',
+      network: 'network:red',
+    } as const;
+    const right = {
+      kind: 'wildcard',
+      value: 'each',
+      refKind: 'single',
+      network: 'network:green',
+    } as const;
+    const template = createDeciderConfigurationTemplate(session, {
+      condition: { kind: 'compare', left, comparator: '<', right },
+      outputs: [],
+    });
+    expect(template.condition).toEqual({ kind: 'compare', left, comparator: '<', right });
+
+    for (const value of ['anything', 'everything'] as const) {
+      expect(() =>
+        createDeciderConfigurationTemplate(session, {
+          condition: {
+            kind: 'compare',
+            left,
+            comparator: '<',
+            right: { ...right, value },
+          },
+          outputs: [],
+        }),
+      ).toThrowError(expect.objectContaining({ code: 'CP1000', path: '$.condition.right.value' }));
+    }
+  });
+
   test('preserves one registered expression across threshold and ordered output value slots', () => {
     const session = createBlueprintParameterSession();
     const amount = session.number('amount', { defaultValue: 3, source });

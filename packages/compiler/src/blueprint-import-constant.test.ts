@@ -220,6 +220,10 @@ describe('inverse Constant control_behavior conversion', () => {
         '{"sections":{"sections":[{"index":1,"filters":[]}]}}',
         { isOn: true, sections: [{ active: true, multiplier: 1, filters: [] }] },
       ],
+      [
+        '{"sections":{"sections":[{"index":1}]}}',
+        { isOn: true, sections: [{ active: true, multiplier: 1, filters: [] }] },
+      ],
     ];
     for (const [source, configuration] of cases) {
       const result = decode(source);
@@ -230,6 +234,8 @@ describe('inverse Constant control_behavior conversion', () => {
 
   test('rejects present null or wrongly typed defaultable fields at their paths', () => {
     const cases: readonly [string, string][] = [
+      ['{"sections":{"sections":[{"index":1,"filters":null}]}}', '$.sections.sections[0].filters'],
+      ['{"sections":{"sections":[{"index":1,"filters":{}}]}}', '$.sections.sections[0].filters'],
       ['{"is_on":null,"sections":{"sections":[]}}', '$.is_on'],
       [
         '{"sections":{"sections":[{"index":1,"active":null,"filters":[]}]}}',
@@ -312,7 +318,6 @@ describe('inverse Constant control_behavior conversion', () => {
 
   test('blocks missing required fields and sparse or duplicate indices at native paths', () => {
     const missingSectionIndex = clone(behavior([section(1, [], { index: undefined })]));
-    const missingFilters = clone(behavior([section(1, [], { filters: undefined })]));
     const missingFilterIndex = clone(behavior([section(1, [filter({ index: undefined })])]));
     const missingFilterName = clone(behavior([section(1, [filter({ name: undefined })])]));
     const missingComparator = clone(behavior([section(1, [filter({ comparator: undefined })])]));
@@ -321,7 +326,6 @@ describe('inverse Constant control_behavior conversion', () => {
       [{ is_on: true }, '$.sections'],
       [{ is_on: true, sections: {} }, '$.sections.sections'],
       [missingSectionIndex, '$.sections.sections[0].index'],
-      [missingFilters, '$.sections.sections[0].filters'],
       [missingFilterIndex, '$.sections.sections[0].filters[0].index'],
       [missingFilterName, '$.sections.sections[0].filters[0].name'],
       [missingComparator, '$.sections.sections[0].filters[0].comparator'],

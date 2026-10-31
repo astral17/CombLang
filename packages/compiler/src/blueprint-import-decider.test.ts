@@ -160,7 +160,7 @@ describe('inverse Decider control_behavior conversion', () => {
     }
   });
 
-  test('requires an explicit object envelope and required arrays, preserving else presence', () => {
+  test('requires an explicit object envelope and normalizes an empty else branch', () => {
     for (const [value, path] of [
       [null, ''],
       [{}, '.decider_conditions'],
@@ -169,6 +169,7 @@ describe('inverse Decider control_behavior conversion', () => {
       [{ decider_conditions: { outputs: [] } }, '.decider_conditions.conditions'],
       [{ decider_conditions: { conditions: [row()] } }, '.decider_conditions.outputs'],
       [behavior([], []), '.decider_conditions.conditions'],
+      [behavior([row()], [], { else_outputs: null }), '.decider_conditions.else_outputs'],
       [behavior([row()], [], { else_outputs: {} }), '.decider_conditions.else_outputs'],
     ] as const) {
       expectBlocked(value, path);
@@ -179,9 +180,14 @@ describe('inverse Decider control_behavior conversion', () => {
     expect(absent.state).toBe('complete');
     expect(absent.configuration).not.toHaveProperty('elseOutputs');
     expect(empty.state).toBe('complete');
-    expect(empty.configuration).toHaveProperty('elseOutputs', []);
-    if (empty.state === 'complete')
-      expect(Object.isFrozen(empty.configuration.elseOutputs)).toBe(true);
+    expect(empty.configuration).not.toHaveProperty('elseOutputs');
+
+    const losslessDocument = jsonValue(behavior([row()], [], { else_outputs: [] }));
+    const originalLosslessText = stringifyLosslessJson(losslessDocument);
+    const losslessEmpty = decodeBlueprintDeciderControlBehavior(losslessDocument, networks);
+    expect(losslessEmpty.state).toBe('complete');
+    expect(losslessEmpty.configuration).not.toHaveProperty('elseOutputs');
+    expect(stringifyLosslessJson(losslessDocument)).toBe(originalLosslessText);
   });
 
   test('locates unknown fields at every accepted object depth', () => {

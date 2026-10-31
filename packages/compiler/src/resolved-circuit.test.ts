@@ -31,6 +31,56 @@ function resolvedCircuit(name: string) {
   };
 }
 
+function resolvedComparisonCircuit(rightValue: string) {
+  return {
+    format: 'comblang-resolved-circuit',
+    planFingerprint: 'plan-fnv1a64:0000000000000000',
+    ir: {
+      format: 'comblang-ncir',
+      networks: [
+        {
+          id: 'network:1',
+          color: 'red',
+          provenance: { instancePath: [], expansionStack: [] },
+        },
+        {
+          id: 'network:2',
+          color: 'green',
+          provenance: { instancePath: [], expansionStack: [] },
+        },
+      ],
+      producers: [
+        {
+          id: 'producer:1',
+          kind: 'decider',
+          config: {
+            condition: {
+              kind: 'compare',
+              left: {
+                kind: 'signal',
+                signal: { type: 'virtual', name: 'signal-A' },
+                refKind: 'single',
+                network: 'network:1',
+              },
+              comparator: '<',
+              right: {
+                kind: 'wildcard',
+                value: rightValue,
+                refKind: 'single',
+                network: 'network:2',
+              },
+            },
+            outputs: [],
+          },
+          destinations: ['network:1'],
+          provenance: { instancePath: [], expansionStack: [] },
+        },
+      ],
+      entities: [],
+    },
+  };
+}
+
 describe('resolved-circuit concrete Signal boundary', () => {
   test.each(['signal-each', 'signal-anything', 'signal-everything'])(
     'rejects virtual wildcard-domain Signal %s regardless of quality',
@@ -52,5 +102,28 @@ describe('resolved-circuit concrete Signal boundary', () => {
         outputs: [{ signal: { type: 'virtual', name: 'signal-custom', quality: 'legendary' } }],
       },
     });
+  });
+
+  test('accepts right Each and rejects right Anything or Everything', () => {
+    const parsed = parseResolvedCircuit(resolvedComparisonCircuit('each'));
+    expect(parsed.ir.producers[0]).toMatchObject({
+      kind: 'decider',
+      config: {
+        condition: {
+          kind: 'compare',
+          comparator: '<',
+          right: { kind: 'wildcard', value: 'each', network: 'network:2' },
+        },
+      },
+    });
+
+    for (const value of ['anything', 'everything']) {
+      expect(() => parseResolvedCircuit(resolvedComparisonCircuit(value))).toThrow(
+        expect.objectContaining({
+          path: '$.ir.producers[0].config.condition.right.value',
+          message: expect.stringContaining('only Each'),
+        }),
+      );
+    }
   });
 });

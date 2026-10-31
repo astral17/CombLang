@@ -424,6 +424,29 @@ describe('canonical blueprint full-source assembly', () => {
     ).toContain('elseOutputs:');
   });
 
+  test('treats an explicitly empty native Decider else branch as omitted source', () => {
+    const source = (else_outputs: readonly unknown[] | undefined) =>
+      JSON.stringify({
+        blueprint: {
+          entities: [
+            {
+              ...constantEntity(1),
+              name: 'decider-combinator',
+              control_behavior: deciderBehavior(else_outputs === undefined ? {} : { else_outputs }),
+            },
+          ],
+          wires: [],
+        },
+      });
+    const explicitEmpty = generateSource(source([]));
+    const omitted = generateSource(source(undefined));
+    expect(explicitEmpty.state).toBe('complete');
+    expect(omitted.state).toBe('complete');
+    if (explicitEmpty.state !== 'complete' || omitted.state !== 'complete') return;
+    expect(explicitEmpty.source.text).toBe(omitted.source.text);
+    expect(explicitEmpty.source.text).not.toContain('elseOutputs');
+  });
+
   test('assembles Select and Count with exact Unicode spans, red feedback, and an outputless Selector', () => {
     const result = generate({
       entities: [
@@ -625,11 +648,6 @@ describe('canonical blueprint full-source assembly', () => {
           ],
         },
         suffix: '.outputs[0]',
-      },
-      {
-        label: 'empty explicit else branch',
-        behavior: { ...base, else_outputs: [] },
-        suffix: '.else_outputs',
       },
       {
         label: 'no output rows',

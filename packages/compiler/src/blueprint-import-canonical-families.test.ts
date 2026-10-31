@@ -815,6 +815,14 @@ describe('canonical blueprint family bridge', () => {
     if (regenerated.state !== 'complete') throw new Error(JSON.stringify(regenerated.diagnostics));
     expect(regenerated.source.text).toContain('Each(');
     expect(regenerated.source.text).toContain(fixture.comparator);
+    if (fixture.expectedLeft === 'signal') {
+      const leftSignal = regenerated.source.text.lastIndexOf('signal-A');
+      const comparison = regenerated.source.text.lastIndexOf(fixture.comparator);
+      const rightEach = regenerated.source.text.lastIndexOf('Each(');
+      expect(leftSignal).toBeGreaterThanOrEqual(0);
+      expect(leftSignal).toBeLessThan(comparison);
+      expect(comparison).toBeLessThan(rightEach);
+    }
   });
 
   test('decodes configurations with entity paths and host component IDs without rewriting lossless input', () => {

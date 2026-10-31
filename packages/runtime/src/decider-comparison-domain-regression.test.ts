@@ -1,4 +1,11 @@
 import { signal, SparseBus } from '@comblang/factorio';
+import { generateBlueprintJson } from '@comblang/compiler/blueprint-json';
+import {
+  createTrustedEntityReplayContext,
+  syntheticZeroPortEntityProfile,
+} from '@comblang/compiler';
+import type { EntityProfile } from '@comblang/compiler/entity';
+import type { EntityPrototype } from '@comblang/prototypes';
 import { expect, test } from 'vitest';
 
 import { compileSourceProgram } from './source-compilation.js';
@@ -146,6 +153,323 @@ test('checks the reported standalone factory without making unused output an err
     }),
   ]);
   expect(result.execution!.circuit.ir.producers).toHaveLength(1);
+});
+
+const A = signal('virtual', 'signal-A');
+const B = signal('virtual', 'signal-B');
+const C = signal('virtual', 'signal-C');
+const comparisonCases = [
+  ['>', '>', '>', [{ signal: C, value: 7 }], []],
+  ['<', '<', '<', [{ signal: B, value: 5 }], [{ signal: A, value: 2 }]],
+  ['==', '=', '=', [{ signal: A, value: 3 }], [{ signal: A, value: 1 }]],
+  [
+    '!=',
+    '!=',
+    '≠',
+    [
+      { signal: B, value: 5 },
+      { signal: C, value: 7 },
+    ],
+    [{ signal: A, value: 2 }],
+  ],
+  [
+    '>=',
+    '>=',
+    '≥',
+    [
+      { signal: A, value: 3 },
+      { signal: C, value: 7 },
+    ],
+    [{ signal: A, value: 1 }],
+  ],
+  [
+    '<=',
+    '<=',
+    '≤',
+    [
+      { signal: A, value: 3 },
+      { signal: B, value: 5 },
+    ],
+    [{ signal: A, value: 3 }],
+  ],
+] as const;
+
+const comparisonInputs = [
+  {
+    network: 'a',
+    values: new SparseBus([
+      [A, 3],
+      [B, 5],
+      [C, 7],
+    ]),
+  },
+  {
+    network: 'b',
+    values: new SparseBus([
+      [A, 3],
+      [B, 7],
+      [C, 5],
+    ]),
+  },
+] as const;
+
+test.each(comparisonCases)(
+  'source Each/Each %s preserves written operands and fixed passing bus',
+  (operator, comparator, nativeComparator, expected) => {
+    const result = compileSourceProgram({
+      path: 'each-each-comparison-matrix.factorio.ts',
+      text: `const a = new Network<R>();
+const b = new Network<G>();
+const output = new Network();
+output += when(a ${operator} b).then(a);`,
+    });
+    expect(result.pipelineDiagnostics).toEqual([]);
+    const execution = result.execution!;
+    expect(execution.circuit.ir.producers).toHaveLength(1);
+    expect(execution.circuit.ir.producers[0]).toMatchObject({
+      kind: 'decider',
+      config: {
+        condition: {
+          kind: 'compare',
+          comparator,
+          left: {
+            kind: 'wildcard',
+            value: 'each',
+            refKind: 'single',
+            network: execution.network('a').id,
+          },
+          right: {
+            kind: 'wildcard',
+            value: 'each',
+            refKind: 'single',
+            network: execution.network('b').id,
+          },
+        },
+      },
+    });
+    const exportedDecider = generateBlueprintJson(
+      result.resolvedCircuit!.ir,
+    ).blueprint.entities.find(({ name }) => name === 'decider-combinator');
+    expect(exportedDecider?.control_behavior).toMatchObject({
+      decider_conditions: {
+        conditions: [
+          {
+            first_signal: { type: 'virtual', name: 'signal-each' },
+            first_signal_networks: { red: true, green: false },
+            comparator: nativeComparator,
+            second_signal: { type: 'virtual', name: 'signal-each' },
+            second_signal_networks: { red: false, green: true },
+          },
+        ],
+      },
+    });
+    const simulation = execution.circuit.createSimulation(
+      comparisonInputs.map(({ network, values }) => ({
+        network: execution.network(network),
+        values,
+      })),
+    );
+    expect(simulation.step().read(execution.network('output').id).toJSON()).toEqual(expected);
+  },
+);
+
+test.each(comparisonCases)(
+  'source concrete/Each %s preserves written operands and fixed passing bus',
+  (operator, comparator, nativeComparator, _eachExpected, expected) => {
+    const result = compileSourceProgram({
+      path: 'concrete-each-comparison-matrix.factorio.ts',
+      text: `const A = Signal('virtual', 'signal-A');
+const a = new Network<R>();
+const b = new Network<G>();
+const output = new Network();
+output += when(a[A] ${operator} b).then(1 * A);`,
+    });
+    expect(result.pipelineDiagnostics).toEqual([]);
+    const execution = result.execution!;
+    expect(execution.circuit.ir.producers).toHaveLength(1);
+    expect(execution.circuit.ir.producers[0]).toMatchObject({
+      kind: 'decider',
+      config: {
+        condition: {
+          kind: 'compare',
+          comparator,
+          left: {
+            kind: 'signal',
+            signal: A,
+            refKind: 'single',
+            network: execution.network('a').id,
+          },
+          right: {
+            kind: 'wildcard',
+            value: 'each',
+            refKind: 'single',
+            network: execution.network('b').id,
+          },
+        },
+      },
+    });
+    const exportedDecider = generateBlueprintJson(
+      result.resolvedCircuit!.ir,
+    ).blueprint.entities.find(({ name }) => name === 'decider-combinator');
+    expect(exportedDecider?.control_behavior).toMatchObject({
+      decider_conditions: {
+        conditions: [
+          {
+            first_signal: { type: 'virtual', name: 'signal-A' },
+            first_signal_networks: { red: true, green: false },
+            comparator: nativeComparator,
+            second_signal: { type: 'virtual', name: 'signal-each' },
+            second_signal_networks: { red: false, green: true },
+          },
+        ],
+      },
+    });
+    const simulation = execution.circuit.createSimulation(
+      comparisonInputs.map(({ network, values }) => ({
+        network: execution.network(network),
+        values,
+      })),
+    );
+    expect(simulation.step().read(execution.network('output').id).toJSON()).toEqual(expected);
+  },
+);
+
+test('preserves right Each through IF negation and exact compound conditions', () => {
+  const profile: EntityProfile = {
+    ...structuredClone(syntheticZeroPortEntityProfile),
+    ref: {
+      ...syntheticZeroPortEntityProfile.ref,
+      prototypeKey: 'entity:decider-combinator',
+      profileId: 'profile:right-each-composition-decider' as EntityProfile['ref']['profileId'],
+    },
+    prototypeType: 'decider-combinator',
+  };
+  const trustedEntityReplayContext = createTrustedEntityReplayContext({
+    database: profile.ref.database,
+    source: 'synthetic',
+    evidenceIdentity: 'right-each-composition-evidence',
+    policyIdentity: 'right-each-composition-policy',
+    profiles: [profile],
+  });
+  const deciderPrototype: EntityPrototype = {
+    key: 'entity:decider-combinator',
+    name: 'decider-combinator',
+    type: 'decider-combinator',
+    tileWidth: 1,
+    tileHeight: 1,
+  };
+  const result = compileSourceProgram(
+    {
+      path: 'right-each-composition.factorio.ts',
+      text: `const A = Signal('virtual', 'signal-A');
+const X = Signal('virtual', 'signal-X');
+const a = new Network<R>();
+const b = new Network<G>();
+const inverted = IF(!(a[A] > b), 1 * X);
+const exact = Decider({ condition: (a[A] > b) || (a[A] == b), outputs: [1 * X] });
+const invertedOutput = new Network();
+const exactOutput = new Network();
+invertedOutput += inverted;
+exactOutput += exact;`,
+    },
+    {
+      trustedEntityReplayContext,
+      entityPrototypeResolver: {
+        database: trustedEntityReplayContext.database,
+        getEntity(nameOrKey) {
+          return nameOrKey === deciderPrototype.key || nameOrKey === deciderPrototype.name
+            ? deciderPrototype
+            : undefined;
+        },
+      },
+    },
+  );
+  expect(result.pipelineDiagnostics).toEqual([]);
+  const execution = result.execution!;
+  expect(execution.circuit.ir.producers).toHaveLength(2);
+  expect(execution.circuit.ir.producers[0]).toMatchObject({
+    kind: 'decider',
+    config: {
+      condition: {
+        kind: 'compare',
+        comparator: '<=',
+        left: {
+          kind: 'signal',
+          signal: A,
+          refKind: 'single',
+          network: execution.network('a').id,
+        },
+        right: {
+          kind: 'wildcard',
+          value: 'each',
+          refKind: 'single',
+          network: execution.network('b').id,
+        },
+      },
+    },
+  });
+  expect(execution.circuit.ir.producers[1]).toMatchObject({
+    kind: 'decider',
+    config: {
+      condition: {
+        kind: 'or',
+        conditions: [
+          {
+            kind: 'compare',
+            comparator: '>',
+            left: { kind: 'signal', signal: A, network: execution.network('a').id },
+            right: { kind: 'wildcard', value: 'each', network: execution.network('b').id },
+          },
+          {
+            kind: 'compare',
+            comparator: '=',
+            left: { kind: 'signal', signal: A, network: execution.network('a').id },
+            right: { kind: 'wildcard', value: 'each', network: execution.network('b').id },
+          },
+        ],
+      },
+    },
+  });
+  const simulation = execution.circuit.createSimulation(
+    comparisonInputs.map(({ network, values }) => ({
+      network: execution.network(network),
+      values,
+    })),
+  );
+  const snapshot = simulation.step();
+  expect(snapshot.read(execution.network('invertedOutput').id).toJSON()).toEqual([
+    { signal: signal('virtual', 'signal-X'), value: 3 },
+  ]);
+  expect(snapshot.read(execution.network('exactOutput').id).toJSON()).toEqual([
+    { signal: signal('virtual', 'signal-X'), value: 1 },
+  ]);
+});
+
+test('locates a same-color conflict introduced by the right Each network', () => {
+  const condition = 'a[A] > b';
+  const expression = `when(${condition})`;
+  const text = `const A = Signal('virtual', 'signal-A');
+const a = new Network<R>();
+const b = new Network<R>();
+const output = new Network();
+output += when(${condition}).then(1 * A);`;
+  const result = compileSourceProgram({ path: 'right-each-same-color.factorio.ts', text });
+  expect(result.pipelineDiagnostics).toContainEqual(
+    expect.objectContaining({
+      code: 'RT2010',
+      severity: 'error',
+      span: {
+        fileId: result.fileId,
+        start: text.indexOf(expression),
+        end: text.indexOf(expression) + expression.length,
+      },
+      related: [
+        expect.objectContaining({ message: expect.stringContaining('Network a') }),
+        expect.objectContaining({ message: expect.stringContaining('Network b') }),
+      ],
+    }),
+  );
+  expect(result.execution).toBeUndefined();
 });
 
 test.each([
