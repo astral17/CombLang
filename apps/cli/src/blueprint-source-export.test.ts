@@ -1505,6 +1505,59 @@ test('valid case follows failure and resets numeric default', ({ network, expect
     expect(error).not.toHaveBeenCalled();
   });
 
+  test('exports and independently tests a default-free Arithmetic read through CLI bindings', async () => {
+    const { environment } = await parameterHost();
+    const path = await sourceFile(`const channel = Param.signal('Read channel');
+const input = new Network();
+const output = new Network();
+input += Constant({ sections: [{ filters: [{ signal: channel, value: 5 }] }] });
+output += input[channel] * 2;`);
+    const casesPath = join(dirname(path), 'arithmetic-read.test.ts');
+    await writeFile(
+      casesPath,
+      `test('bind first channel', ({ network, expectSignal, tick }) => {
+  tick(2);
+  expectSignal(network('output'), Signal('virtual', 'signal-B')).toBe(10);
+}, { parameters: [{ id: 0, value: Signal('virtual', 'signal-B') }] });
+test('bind second channel independently', ({ network, expectSignal, tick }) => {
+  tick(2);
+  expectSignal(network('output'), Signal('virtual', 'signal-C')).toBe(10);
+}, { parameters: [{ id: 0, value: Signal('virtual', 'signal-C') }] });
+test('missing binding callback must not run', () => {
+  throw new Error('missing binding callback ran');
+});
+test('empty binding callback must not run', () => {
+  throw new Error('empty binding callback ran');
+}, { parameters: [] });`,
+    );
+    const { log, error } = capture();
+
+    expect(await run(['blueprint', 'export', '--parameters', '--json', path], environment)).toBe(0);
+    const metadata = JSON.parse(String(log.mock.calls[0]?.[0])).document.blueprint;
+    expect(metadata.parameters).toMatchObject([{ id: 'parameter-0', name: 'Read channel' }]);
+    expect(metadata.entities[1].control_behavior.arithmetic_conditions).toMatchObject({
+      first_signal: { name: 'parameter-0' },
+      second_constant: 2,
+      output_signal: { name: 'parameter-0' },
+    });
+
+    log.mockClear();
+    expect(await run(['test', '--json', path, casesPath], environment)).toBe(1);
+    const report = JSON.parse(String(log.mock.calls[0]?.[0]));
+    expect(report.tests).toMatchObject({
+      passed: 2,
+      failed: 2,
+      results: [
+        { status: 'passed' },
+        { status: 'passed' },
+        { status: 'failed', code: 'CP1002' },
+        { status: 'failed', code: 'CP1002' },
+      ],
+    });
+    expect(String(log.mock.calls[0]?.[0])).not.toContain('binding callback ran');
+    expect(error).not.toHaveBeenCalled();
+  });
+
   test('exports default-free Constant Signal metadata and requires concrete values outside metadata mode', async () => {
     const { environment } = await parameterHost();
     const path = await sourceFile(`const channel = Param.signal('Channel');

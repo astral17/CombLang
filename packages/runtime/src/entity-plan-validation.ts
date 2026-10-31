@@ -599,30 +599,25 @@ function planConditionShape(value: unknown, path: string, depth = 0): void {
     planNetworkRefShape(record, path, ['kind', 'wildcard', 'comparator', 'constant']);
     return;
   }
-  if (record.kind === 'compare-signals') {
+  if (record.kind === 'compare-inputs') {
     exactKeys(record, ['kind', 'left', 'comparator', 'right'], path);
     for (const side of ['left', 'right'] as const) {
       const operandPath = `${path}.${side}`;
       const operand = dataRecord(record[side], operandPath);
-      exactKeys(operand, ['signal', 'refKind', 'network', 'networks'], operandPath);
-      planSignalShape(operand.signal, `${operandPath}.signal`);
-      planNetworkRefShape(operand, operandPath, ['signal']);
+      if (operand.kind === 'signal') {
+        exactKeys(operand, ['kind', 'signal', 'refKind', 'network', 'networks'], operandPath);
+        planSignalShape(operand.signal, `${operandPath}.signal`);
+        planNetworkRefShape(operand, operandPath, ['kind', 'signal']);
+      } else if (operand.kind === 'wildcard') {
+        exactKeys(operand, ['kind', 'wildcard', 'refKind', 'network', 'networks'], operandPath);
+        const legal = side === 'right' ? ['each'] : ['each', 'anything', 'everything'];
+        if (!legal.includes(operand.wildcard as string))
+          invalid('RT3003', `${operandPath}.wildcard`, 'unknown or unsupported Decider wildcard.');
+        planNetworkRefShape(operand, operandPath, ['kind', 'wildcard']);
+      } else {
+        invalid('RT3003', `${operandPath}.kind`, 'unknown Decider input operand.');
+      }
     }
-    return;
-  }
-  if (record.kind === 'compare-wildcard-signal') {
-    exactKeys(record, ['kind', 'left', 'comparator', 'right'], path);
-    const leftPath = `${path}.left`;
-    const left = dataRecord(record.left, leftPath);
-    exactKeys(left, ['wildcard', 'refKind', 'network', 'networks'], leftPath);
-    if (!['each', 'anything', 'everything'].includes(left.wildcard as string))
-      invalid('RT3003', `${leftPath}.wildcard`, 'unknown Decider wildcard.');
-    planNetworkRefShape(left, leftPath, ['wildcard']);
-    const rightPath = `${path}.right`;
-    const right = dataRecord(record.right, rightPath);
-    exactKeys(right, ['signal', 'refKind', 'network', 'networks'], rightPath);
-    planSignalShape(right.signal, `${rightPath}.signal`);
-    planNetworkRefShape(right, rightPath, ['signal']);
     return;
   }
   invalid('RT3003', `${path}.kind`, 'unknown Decider condition tag.');

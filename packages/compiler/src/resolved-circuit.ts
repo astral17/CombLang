@@ -32,6 +32,7 @@ import type {
   LogicalArithmeticOperand,
   LogicalArithmeticOutput,
   LogicalConditionLeft,
+  LogicalConditionRight,
   LogicalDeciderCondition,
   LogicalDeciderOutput,
   LogicalDeciderOutputSignal,
@@ -455,6 +456,22 @@ function scalarOperand(
   invalid(`${path}.kind`, 'unknown scalar operand tag.');
 }
 
+function conditionRight(
+  value: unknown,
+  path: string,
+  networkIds: ReadonlySet<string>,
+): LogicalConditionRight {
+  const record = dataRecord(value, path);
+  if (record.kind !== 'wildcard') return scalarOperand(value, path, networkIds);
+  exactKeys(record, ['kind', 'value', 'refKind', 'network', 'networks'], path);
+  if (record.value !== 'each') invalid(`${path}.value`, 'only Each is a supported right wildcard.');
+  return {
+    kind: 'wildcard',
+    value: 'each',
+    ...networkRef(record, path, networkIds, ['kind', 'value']),
+  } as LogicalConditionRight;
+}
+
 function deciderCondition(
   value: unknown,
   path: string,
@@ -484,7 +501,7 @@ function deciderCondition(
       kind: 'compare',
       left: conditionLeft(record.left, `${path}.left`, networkIds),
       comparator: record.comparator as EntityNativeComparator,
-      right: scalarOperand(record.right, `${path}.right`, networkIds),
+      right: conditionRight(record.right, `${path}.right`, networkIds),
     });
   }
   invalid(`${path}.kind`, 'unknown Decider condition tag.');
@@ -1188,7 +1205,7 @@ function validateConditionColors(
     return;
   }
   validateNetworkRefColors(condition.left, `${path}.left`, colors);
-  if (condition.right.kind === 'signal') {
+  if (condition.right.kind !== 'constant') {
     validateNetworkRefColors(condition.right, `${path}.right`, colors);
   }
 }

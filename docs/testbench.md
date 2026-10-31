@@ -242,10 +242,11 @@ not a chosen value. Listing exposes no Signal default, and an omitted binding or
 `parameters: []` still fails before the affected callback.
 
 Default-free Signal support covers direct Constant filter `signal`, Arithmetic
-`output`, Selector select `index`, and Selector count `output` fields. Arithmetic
-operands and Decider slots remain unsupported. CLI and host runtime routes
-support per-case snapshots for these slots, including a Signal output combined
-with numeric Arithmetic defaults or overrides. The native `parameter-N` output
+`first_signal`, `second_signal` and `output_signal`, Selector select `index`,
+and Selector count `output` fields. Decider slots remain unsupported. CLI and
+host runtime routes support per-case snapshots for these slots, including
+parameter-selected Arithmetic reads combined with numeric defaults or overrides.
+The native `parameter-N` output
 is only a template identity; each test case must provide its own Signal value.
 Browser per-case routing is implemented through the existing test editor, while
 real browser and Factorio acceptance remain pending. This does not add native

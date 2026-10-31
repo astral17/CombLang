@@ -159,11 +159,17 @@ export function bindDeciderConfigurationTemplate(
   ) =>
     operand.kind === 'constant'
       ? { kind: 'constant' as const, value: resolveNumericSlot(operand.value, `${path}.value`) }
-      : {
-          kind: 'signal' as const,
-          signal: resolveSignal(operand.signal, `${path}.signal`),
-          ...cloneNetworkReference(operand),
-        };
+      : operand.kind === 'signal'
+        ? {
+            kind: 'signal' as const,
+            signal: resolveSignal(operand.signal, `${path}.signal`),
+            ...cloneNetworkReference(operand),
+          }
+        : {
+            kind: 'wildcard' as const,
+            value: 'each' as const,
+            ...cloneNetworkReference(operand),
+          };
 
   const resolveCondition = (
     node: DeciderTemplateCondition,

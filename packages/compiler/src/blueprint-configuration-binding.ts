@@ -444,11 +444,17 @@ function deciderConditionMatches(
   if (template.right.kind === 'constant' && concrete.right.kind === 'constant') {
     return templateSlotMatches(template.right.value, concrete.right.value);
   }
+  if (template.right.kind === 'signal' && concrete.right.kind === 'signal') {
+    return (
+      networkReferenceMatches(template.right, concrete.right) &&
+      templateSlotMatches(template.right.signal, concrete.right.signal)
+    );
+  }
   return (
-    template.right.kind === 'signal' &&
-    concrete.right.kind === 'signal' &&
-    networkReferenceMatches(template.right, concrete.right) &&
-    templateSlotMatches(template.right.signal, concrete.right.signal)
+    template.right.kind === 'wildcard' &&
+    concrete.right.kind === 'wildcard' &&
+    template.right.value === concrete.right.value &&
+    networkReferenceMatches(template.right, concrete.right)
   );
 }
 

@@ -577,14 +577,16 @@ describe('direct plan envelope validation', () => {
       name: 'unknown signal-to-signal input',
       mutate: (producer: Record<string, unknown>) => {
         producer.condition = {
-          kind: 'compare-signals',
+          kind: 'compare-inputs',
           comparator: '=',
           left: {
+            kind: 'signal',
             signal: { type: 'virtual', name: 'signal-A' },
             refKind: 'single',
             network: 'input',
           },
           right: {
+            kind: 'signal',
             signal: { type: 'virtual', name: 'signal-B' },
             refKind: 'single',
             network: 'missing',
@@ -594,6 +596,29 @@ describe('direct plan envelope validation', () => {
       path: '$.producers[0].condition.right',
       code: 'RT1003',
     },
+    ...(['anything', 'everything'] as const).map((wildcard) => ({
+      name: `unsupported right ${wildcard} wildcard`,
+      mutate: (producer: Record<string, unknown>) => {
+        producer.condition = {
+          kind: 'compare-inputs',
+          left: {
+            kind: 'signal',
+            signal: { type: 'virtual', name: 'signal-A' },
+            refKind: 'single',
+            network: 'input',
+          },
+          comparator: '>',
+          right: {
+            kind: 'wildcard',
+            wildcard,
+            refKind: 'single',
+            network: 'input',
+          },
+        };
+      },
+      path: '$.producers[0].condition.right.wildcard',
+      code: 'RT1001',
+    })),
     {
       name: 'invalid normal output row',
       mutate: (producer: Record<string, unknown>) => {

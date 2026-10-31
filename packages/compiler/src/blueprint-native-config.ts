@@ -8,7 +8,7 @@ import type {
   LogicalDeciderCondition,
   LogicalDeciderOutput,
   LogicalNetworkRef,
-  LogicalScalarOperand,
+  LogicalConditionRight,
   NativeCircuitIr,
   Quantifier,
 } from './ir.js';
@@ -72,14 +72,18 @@ function arithmeticOperationJson(operation: ArithmeticOperation): string {
 }
 
 function scalarFields(
-  value: LogicalScalarOperand,
+  value: LogicalConditionRight,
   side: 'first' | 'second',
   selection: NetworkSelection,
 ) {
-  return value.kind === 'constant'
-    ? { constant: value.value }
-    : {
+  if (value.kind === 'constant') return { constant: value.value };
+  return value.kind === 'signal'
+    ? {
         [`${side}_signal`]: signalJson(value.signal),
+        [`${side}_signal_networks`]: selection(value),
+      }
+    : {
+        [`${side}_signal`]: wildcardSignal('each'),
         [`${side}_signal_networks`]: selection(value),
       };
 }

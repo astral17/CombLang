@@ -5723,6 +5723,77 @@ output += Arithmetic({ left: 2, operation: 'add', right: 5, output: channel });`
     expect(sourceApi.exportSourceCompilationNativeBlueprint(compilation, options)).toEqual(native);
   });
 
+  test('exports default-free Arithmetic input Signals through exact native fields', () => {
+    const shared = compile(`const channel = Param.signal('Shared channel');
+const input = new Network();
+const output = new Network();
+input += Constant({ sections: [{ filters: [{ signal: channel, value: 3 }] }] });
+output += Arithmetic({ left: input[channel], operation: 'add', right: input[channel], output: channel });`);
+    expect(shared.requiredParameterIds).toEqual([0]);
+    const sharedNative = sourceApi.exportSourceCompilationNativeBlueprint(shared, options);
+    const sharedDocument = emitNativeBlueprintJson(sharedNative).blueprint;
+    expect(sharedNative.parameters).toMatchObject([{ id: 'parameter-0', name: 'Shared channel' }]);
+    expect(sharedDocument.entities[0]?.control_behavior).toMatchObject({
+      sections: { sections: [{ filters: [{ name: 'parameter-0' }] }] },
+    });
+    expect(sharedDocument.entities[1]?.control_behavior).toMatchObject({
+      arithmetic_conditions: {
+        first_signal: { name: 'parameter-0' },
+        second_signal: { name: 'parameter-0' },
+        output_signal: { name: 'parameter-0' },
+      },
+    });
+
+    const distinct = compile(`const leftChannel = Param.signal('Left channel');
+const rightChannel = Param.signal('Right channel');
+const input = new Network();
+const output = new Network();
+output += Arithmetic({ left: input[leftChannel], operation: 'subtract', right: input[rightChannel], output: Signal('virtual', 'signal-result') });`);
+    const distinctNative = sourceApi.exportSourceCompilationNativeBlueprint(distinct, options);
+    const distinctDocument = emitNativeBlueprintJson(distinctNative).blueprint;
+    expect(distinctNative.parameters).toMatchObject([
+      { id: 'parameter-0', name: 'Left channel' },
+      { id: 'parameter-1', name: 'Right channel' },
+    ]);
+    expect(distinctDocument.entities[0]?.control_behavior).toMatchObject({
+      arithmetic_conditions: {
+        first_signal: { name: 'parameter-0' },
+        second_signal: { name: 'parameter-1' },
+        output_signal: { name: 'signal-result' },
+      },
+    });
+
+    const shadowed = compile(`const A = Signal('virtual', 'signal-A');
+const B = Signal('virtual', 'signal-B');
+const channel = Param.signal('Read channel', A);
+const input = new Network();
+const asOutput = new Network();
+const destinationOutput = new Network();
+asOutput += (input[channel] + 1).as(A);
+destinationOutput[B] += input[channel] - 1;`);
+    const shadowedNative = sourceApi.exportSourceCompilationNativeBlueprint(shadowed, options);
+    const shadowedDocument = emitNativeBlueprintJson(shadowedNative).blueprint;
+    expect(shadowedNative.parameters).toMatchObject([{ id: 'parameter-0', name: 'Read channel' }]);
+    expect(shadowedDocument.entities).toMatchObject([
+      {
+        control_behavior: {
+          arithmetic_conditions: {
+            first_signal: { name: 'parameter-0' },
+            output_signal: { name: 'signal-A' },
+          },
+        },
+      },
+      {
+        control_behavior: {
+          arithmetic_conditions: {
+            first_signal: { name: 'parameter-0' },
+            output_signal: { name: 'signal-B' },
+          },
+        },
+      },
+    ]);
+  });
+
   test('uses bundled item prototypes for every default-free native Signal placeholder role', async () => {
     const { prototypes } = await loadPrototypeDatabase(builtinPrototypeDatabase);
     const provisioned = new EntityProvisioningService().provision(

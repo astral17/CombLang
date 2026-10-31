@@ -590,17 +590,29 @@ function resolveCapturedDeciderCondition(
   const right =
     condition.right.kind === 'constant'
       ? condition.right
-      : {
-          kind: 'signal' as const,
-          signal: condition.right.signal,
-          ...resolveCapturedNetworkReference(
-            condition.right,
-            sourcePlan,
-            execution,
-            `${path}.right`,
-            source,
-          ),
-        };
+      : condition.right.kind === 'signal'
+        ? {
+            kind: 'signal' as const,
+            signal: condition.right.signal,
+            ...resolveCapturedNetworkReference(
+              condition.right,
+              sourcePlan,
+              execution,
+              `${path}.right`,
+              source,
+            ),
+          }
+        : {
+            kind: 'wildcard' as const,
+            value: 'each' as const,
+            ...resolveCapturedNetworkReference(
+              condition.right,
+              sourcePlan,
+              execution,
+              `${path}.right`,
+              source,
+            ),
+          };
   return { kind: 'compare', left, comparator: condition.comparator, right };
 }
 

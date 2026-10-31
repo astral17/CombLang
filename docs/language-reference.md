@@ -595,7 +595,7 @@ An explicit ergonomic spelling such as the provisional `input.into(A)` remains
 unimplemented until Factorio conformance tests settle non-Each and red/green
 pair behavior; raw `input[A]` remains legal.
 
-Conditions support finite safe-integer constants on either side; each is canonicalized to signed int32 when it enters the circuit configuration. They also support concrete signal-to-signal and wildcard-to-concrete-signal comparisons, `&&`, `||`, parentheses, and `!`:
+Conditions support finite safe-integer constants on either side; each is canonicalized to signed int32 when it enters the circuit configuration. They also support concrete signal-to-signal comparisons and Each comparisons on either side. Each operand keeps its own selected input mask:
 
 ```ts
 const direct = when(a[EACH] >= b[THRESHOLD]).then(a);
@@ -603,9 +603,20 @@ const direct = when(a[EACH] >= b[THRESHOLD]).then(a);
 function Gate(input: Readonly<Network>, threshold: NetworkSignal): DeciderCombinator {
   return when(input[EACH] >= threshold).then(input);
 }
+
+const left = new Network<R>();
+const right = new Network<G>();
+const sameSignals: Network = when(left == right).then(left);
 ```
 
-A `NetworkSignal` parameter is the same concrete selection operand as its source `b[THRESHOLD]`; the function boundary adds a scoped readonly borrow, not a different circuit value kind. With `Anything` or `Everything` on the left, the concrete Signal used on the right is excluded from the quantifier candidate set. `Each` does not perform that exclusion and compares every candidate, including a candidate with the same Signal identity as the right operand. Boolean normalization does not allocate extra combinators.
+A bare Network, `Each(network)`, `network[EACH]`, and pair reads normalize to
+Each operands; `network[A]` and `NetworkSignal` are concrete scalar operands.
+`left == right` compares each matching Signal identity across the two masks,
+using zero for a missing identity, rather than forming a Cartesian product.
+Operand order and comparator are preserved. Right-side `Anything` and
+`Everything` are rejected; left-side Anything/Everything compared with a concrete
+Signal retain the existing exclusion of that Signal from their candidate set.
+Boolean normalization does not allocate extra combinators.
 
 Constant-count Each output is a decider output specification, not multiplication hardware:
 

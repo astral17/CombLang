@@ -115,27 +115,32 @@ function materializeDeciderCondition(
     }
     return { ...planned, constant: concrete.right.value };
   }
-  if (planned.kind === 'compare-signals') {
-    if (concrete.left.kind !== 'signal' || concrete.right.kind !== 'signal') {
+  if (planned.kind === 'compare-inputs') {
+    if (
+      concrete.left.kind !== planned.left.kind ||
+      concrete.right.kind !== planned.right.kind ||
+      (planned.left.kind === 'wildcard' &&
+        concrete.left.kind === 'wildcard' &&
+        concrete.left.value !== planned.left.wildcard) ||
+      (planned.right.kind === 'wildcard' &&
+        concrete.right.kind === 'wildcard' &&
+        concrete.right.value !== planned.right.wildcard)
+    ) {
       return pairMaterializationFailure();
     }
     return {
       ...planned,
-      left: { ...planned.left, signal: concrete.left.signal },
-      right: { ...planned.right, signal: concrete.right.signal },
+      left:
+        planned.left.kind === 'signal' && concrete.left.kind === 'signal'
+          ? { ...planned.left, signal: concrete.left.signal }
+          : planned.left,
+      right:
+        planned.right.kind === 'signal' && concrete.right.kind === 'signal'
+          ? { ...planned.right, signal: concrete.right.signal }
+          : planned.right,
     };
   }
-  if (
-    concrete.left.kind !== 'wildcard' ||
-    concrete.left.value !== planned.left.wildcard ||
-    concrete.right.kind !== 'signal'
-  ) {
-    return pairMaterializationFailure();
-  }
-  return {
-    ...planned,
-    right: { ...planned.right, signal: concrete.right.signal },
-  };
+  return pairMaterializationFailure();
 }
 
 function materializeDeciderOutput(

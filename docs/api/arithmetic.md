@@ -40,11 +40,11 @@ Arithmetic device.
 
 Exact `Arithmetic` requires all four keys, with no defaults or extra keys:
 
-| Field           | Accepted source value                                                                                                                 |
-| --------------- | ------------------------------------------------------------------------------------------------------------------------------------- |
-| `left`, `right` | Finite safe-integer number, local number expression, concrete Network selection, readable Network/Combinator/pair, or `Each(source)`. |
-| `operation`     | One canonical operation name from the table, not the operator character.                                                              |
-| `output`        | A current-source Signal handle, or `Each` / `EACH`.                                                                                   |
+| Field           | Accepted source value                                                                                                                                                |
+| --------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `left`, `right` | Finite safe-integer number, local number expression, concrete or parameter-selected readable Network selection, readable Network/Combinator/pair, or `Each(source)`. |
+| `operation`     | One canonical operation name from the table, not the operator character.                                                                                             |
+| `output`        | A current-source Signal handle, or `Each` / `EACH`.                                                                                                                  |
 
 A bare readable Network, Combinator or pair operand means Each. `Any`/`Anything`
 and `All`/`Everything` are not Arithmetic operands. Concrete selections and Each
@@ -57,11 +57,13 @@ owning number parameters and finite numbers with `+`, `-`, `*`, `/`, `**`, unary
 The existing registered numeric DAG evaluates its default and each binding; the
 result must be a safe integer before the existing int32 normalization.
 
-Source operators also accept one readable circuit operand and one direct number
-parameter or registered numeric expression, in either input position. For
-example, `input[A] * gain` and `(gain + 1) * input[A]` each create one physical
+Source operators accept readable circuit operands, including a parameterized
+Signal read such as `input[channel]`, and one direct number parameter or
+registered numeric expression in either input position. For example,
+`input[channel] * gain` and `(gain + 1) * input[A]` each create one physical
 Arithmetic device; the numeric expression is resolved as its constant input
-and adds no device. Two numeric parameter values still form a local numeric
+and adds no device. Two parameter-selected reads also form one device, for
+example `input[leftChannel] - input[rightChannel]`. Two numeric parameter values still form a local numeric
 expression without hardware. A bare Signal, wildcard token, output row,
 Condition or Section is not a readable circuit operand. The physical operator
 set above applies here, including modulo, shifts and bitwise operations; their
@@ -80,8 +82,9 @@ For an operator expression, an explicit output selection takes priority. This
 includes `.as(SIGNAL)` and a concrete destination binding such as
 `output[B] += expression` or `expression.to(output, B)`. Otherwise, if either
 normalized operand selects Each, the output is Each. If neither operand selects
-Each, the left nonnumeric concrete Signal wins; if the left operand is numeric,
-the right concrete Signal wins. Numeric parameters and registered numeric
+Each, the left nonnumeric Signal selection wins; if the left operand is numeric,
+the right Signal selection wins. This includes a Signal selected through
+`readableNetwork[channel]`. Numeric parameters and registered numeric
 expressions remain numeric operands. A bare Network, pair, or whole primary
 combinator output acts as an Each operand; inference does not recover an earlier
 device's concrete label through that Network.

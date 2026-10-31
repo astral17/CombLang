@@ -291,36 +291,34 @@ function lowerCondition(
       conditions: condition.conditions.map((child) => lowerCondition(child, networks, source)),
     };
   }
-  if (condition.kind === 'compare-signals') {
+  if (condition.kind === 'compare-inputs') {
     return {
       kind: 'compare',
-      left: {
-        kind: 'signal',
-        signal: condition.left.signal,
-        ...lowerNetworkRef(condition.left, networks, source),
-      },
+      left:
+        condition.left.kind === 'signal'
+          ? {
+              kind: 'signal',
+              signal: condition.left.signal,
+              ...lowerNetworkRef(condition.left, networks, source),
+            }
+          : {
+              kind: 'wildcard',
+              value: condition.left.wildcard,
+              ...lowerNetworkRef(condition.left, networks, source),
+            },
       comparator: condition.comparator,
-      right: {
-        kind: 'signal',
-        signal: condition.right.signal,
-        ...lowerNetworkRef(condition.right, networks, source),
-      },
-    };
-  }
-  if (condition.kind === 'compare-wildcard-signal') {
-    return {
-      kind: 'compare',
-      left: {
-        kind: 'wildcard',
-        value: condition.left.wildcard,
-        ...lowerNetworkRef(condition.left, networks, source),
-      },
-      comparator: condition.comparator,
-      right: {
-        kind: 'signal',
-        signal: condition.right.signal,
-        ...lowerNetworkRef(condition.right, networks, source),
-      },
+      right:
+        condition.right.kind === 'signal'
+          ? {
+              kind: 'signal',
+              signal: condition.right.signal,
+              ...lowerNetworkRef(condition.right, networks, source),
+            }
+          : {
+              kind: 'wildcard',
+              value: 'each',
+              ...lowerNetworkRef(condition.right, networks, source),
+            },
     };
   }
   if (condition.kind === 'compare-wildcard') {
@@ -808,31 +806,34 @@ function physicalDeciderConfiguration(
   const condition = (value: PlanDeciderCondition): LogicalDeciderCondition => {
     if (value.kind === 'and' || value.kind === 'or')
       return { kind: value.kind, conditions: value.conditions.map(condition) };
-    if (value.kind === 'compare-signals')
+    if (value.kind === 'compare-inputs')
       return {
         kind: 'compare',
-        left: { kind: 'signal', signal: value.left.signal, ...physicalNetworkRef(value.left, ids) },
+        left:
+          value.left.kind === 'signal'
+            ? {
+                kind: 'signal',
+                signal: value.left.signal,
+                ...physicalNetworkRef(value.left, ids),
+              }
+            : {
+                kind: 'wildcard',
+                value: value.left.wildcard,
+                ...physicalNetworkRef(value.left, ids),
+              },
         comparator: value.comparator,
-        right: {
-          kind: 'signal',
-          signal: value.right.signal,
-          ...physicalNetworkRef(value.right, ids),
-        },
-      };
-    if (value.kind === 'compare-wildcard-signal')
-      return {
-        kind: 'compare',
-        left: {
-          kind: 'wildcard',
-          value: value.left.wildcard,
-          ...physicalNetworkRef(value.left, ids),
-        },
-        comparator: value.comparator,
-        right: {
-          kind: 'signal',
-          signal: value.right.signal,
-          ...physicalNetworkRef(value.right, ids),
-        },
+        right:
+          value.right.kind === 'signal'
+            ? {
+                kind: 'signal',
+                signal: value.right.signal,
+                ...physicalNetworkRef(value.right, ids),
+              }
+            : {
+                kind: 'wildcard',
+                value: 'each',
+                ...physicalNetworkRef(value.right, ids),
+              },
       };
     return {
       kind: 'compare',

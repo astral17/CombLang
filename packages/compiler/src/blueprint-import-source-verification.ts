@@ -38,12 +38,12 @@ import type {
   CircuitProducerNode,
   DeciderProducerConfig,
   LogicalConditionLeft,
+  LogicalConditionRight,
   LogicalArithmeticOperand,
   LogicalArithmeticOutput,
   LogicalDeciderCondition,
   LogicalDeciderOutput,
   LogicalDeciderOutputSignal,
-  LogicalScalarOperand,
   LogicalNetworkRef,
   NativeCircuitIr,
   SelectorProducerConfig,
@@ -380,8 +380,8 @@ function sameDeciderConditionLeft(
 }
 
 function sameDeciderScalarOperand(
-  left: LogicalScalarOperand,
-  right: LogicalScalarOperand,
+  left: LogicalConditionRight,
+  right: LogicalConditionRight,
   remap?: ReadonlyMap<NetworkId, NetworkId>,
 ): boolean {
   if (left.kind !== right.kind) return false;
@@ -390,6 +390,9 @@ function sameDeciderScalarOperand(
   }
   if (left.kind === 'signal' && right.kind === 'signal') {
     return sameSignal(left.signal, right.signal) && sameNetworkRef(left, right, remap);
+  }
+  if (left.kind === 'wildcard' && right.kind === 'wildcard') {
+    return left.value === right.value && sameNetworkRef(left, right, remap);
   }
   return false;
 }

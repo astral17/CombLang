@@ -8,10 +8,10 @@ import type {
   ElaborationGraph,
   LogicalArithmeticOutput,
   LogicalConditionLeft,
+  LogicalConditionRight,
   LogicalDeciderCondition,
   LogicalDeciderOutputSignal,
   LogicalNetworkRef,
-  LogicalScalarOperand,
   NativeCircuitIr,
   Provenance,
   SelectorProducerConfig,
@@ -159,7 +159,8 @@ export interface RuntimeArithmeticConfig {
 
 export type RuntimeScalarOperand =
   | { readonly kind: 'constant'; readonly value: number }
-  | ({ readonly kind: 'signal'; readonly signal: SignalId } & RuntimeNetworkRef);
+  | ({ readonly kind: 'signal'; readonly signal: SignalId } & RuntimeNetworkRef)
+  | ({ readonly kind: 'wildcard'; readonly value: 'each' } & RuntimeNetworkRef);
 
 export type RuntimeConditionLeft =
   | Extract<RuntimeScalarOperand, { kind: 'signal' }>
@@ -306,7 +307,7 @@ function simulationDevicesForIr(ir: SimulatableNativeCircuitIr): {
       concrete.push(new ConstantCombinatorDevice(config));
       value.push(new ConstantValueCombinatorDevice(config));
     } else if (producer.kind === 'decider') {
-      const scalar = (value: LogicalScalarOperand): ScalarOperand =>
+      const scalar = (value: LogicalConditionRight): ScalarOperand =>
         value.kind === 'constant' ? value : { ...value, networks: selection(value) };
       const condition = (value: LogicalDeciderCondition): DeciderCondition =>
         value.kind === 'and' || value.kind === 'or'
@@ -760,6 +761,13 @@ export class DslRuntime {
 
   #lowerScalar(operand: RuntimeScalarOperand) {
     if (operand.kind === 'constant') return operand;
+    if (operand.kind === 'wildcard') {
+      return Object.freeze({
+        kind: 'wildcard' as const,
+        value: 'each' as const,
+        ...this.#lowerNetworkRef(operand),
+      });
+    }
     return Object.freeze({
       kind: 'signal' as const,
       signal: operand.signal,

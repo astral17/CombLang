@@ -248,6 +248,46 @@ describe('combinator simulation devices', () => {
     if (value.kind === 'known') expect(value.bus.get(a)).toBe(8);
   });
 
+  it('propagates Unknown from a right Each comparison mask', () => {
+    const kernel = new ValueSimulationKernel();
+    kernel.setInitialNetwork(input, knownBus(new SparseBus([[a, 5]])));
+    kernel.setInitialNetwork(
+      secondInput,
+      unknownBus([{ id: 'object:right-each', description: 'unknown right Each input' }]),
+    );
+    kernel.addDevice(
+      new DeciderValueCombinatorDevice({
+        id: 'device:right-each-unknown' as DeviceId,
+        inputNetworks: { red: input, green: secondInput },
+        outputNetworks: [output],
+        combinator: {
+          condition: {
+            kind: 'compare',
+            left: { kind: 'signal', signal: a, networks: { red: true, green: false } },
+            comparator: '>',
+            right: {
+              kind: 'wildcard',
+              value: 'each',
+              networks: { red: false, green: true },
+            },
+          },
+          outputs: [{ mode: 'constant', signal: { kind: 'signal', signal: b }, value: 1 }],
+        },
+      }),
+    );
+
+    expect(kernel.step().read(output)).toEqual({
+      kind: 'unknown',
+      origins: [
+        {
+          id: 'object:right-each',
+          description: 'unknown right Each input',
+          path: ['device:right-each-unknown'],
+        },
+      ],
+    });
+  });
+
   it('propagates Unknown through a decider condition', () => {
     const kernel = new ValueSimulationKernel();
     kernel.setInitialNetwork(

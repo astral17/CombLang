@@ -477,7 +477,7 @@ export function exportSourceCompilationNativeBlueprint(
         if (placeholder === undefined) {
           reject(
             `$.parameters[${index}]`,
-            'default-free Signal declaration has no authenticated Constant, Selector, or Arithmetic output template allocation.',
+            'default-free Signal declaration has no authenticated Constant, Selector, or Arithmetic first/second/output template allocation.',
             declaration.source,
           );
         }
@@ -760,6 +760,11 @@ export function exportSourceCompilationNativeBlueprint(
         ingredientIndex: number;
       }
     | { kind: 'arithmetic-signal-output'; parameter: BlueprintParameterHandle }
+    | {
+        kind: 'arithmetic-signal-input';
+        side: 'first' | 'second';
+        parameter: BlueprintParameterHandle;
+      }
     | { kind: 'arithmetic-operand'; side: 'first' | 'second'; parameter: BlueprintParameterHandle }
     | {
         kind: 'arithmetic-operand-expression';
@@ -1125,11 +1130,23 @@ export function exportSourceCompilationNativeBlueprint(
       if (operand.kind === 'signal') {
         const operandParameter = canonicalBlueprintParameterHandle(operand.signal);
         if (operandParameter !== undefined) {
-          reject(
-            `${path}.${key}.signal`,
-            'native source export supports Signal parameters only in exact Arithmetic output slots.',
-            capture.source,
-          );
+          if (operandParameter.kind !== 'signal' || !signalInfoByParameter.has(operandParameter)) {
+            reject(
+              `${path}.${key}.signal`,
+              'native source export supports only declared Signal parameters in exact Arithmetic input slots.',
+              capture.source,
+            );
+          }
+          acceptedSignals.add(operandParameter);
+          used.add(operandParameter);
+          occurrences.push({
+            kind: 'arithmetic-signal-input',
+            side,
+            captureId: capture.captureId,
+            parameter: operandParameter,
+            path: `${path}.${key}.signal`,
+            source: capture.source,
+          });
         }
       }
       if (operand.kind !== 'constant') continue;
@@ -1199,7 +1216,7 @@ export function exportSourceCompilationNativeBlueprint(
     ) {
       reject(
         path,
-        'native source export supports Signal parameters only in exact Arithmetic output slots.',
+        'native source export supports Signal parameters only in exact Arithmetic input/output slots.',
         capture.source,
       );
     }
@@ -1757,6 +1774,10 @@ export function exportSourceCompilationNativeBlueprint(
       slot = 'arithmetic:output_signal';
       expectedRelation = 'arithmetic';
       parameter = occurrence.parameter;
+    } else if (occurrence.kind === 'arithmetic-signal-input') {
+      slot = occurrence.side === 'first' ? 'arithmetic:first_signal' : 'arithmetic:second_signal';
+      expectedRelation = 'arithmetic';
+      parameter = occurrence.parameter;
     } else if (occurrence.kind === 'selector-index-signal') {
       slot = 'selector:index_signal';
       expectedRelation = 'selector';
@@ -1860,7 +1881,8 @@ export function exportSourceCompilationNativeBlueprint(
         ? 'constant'
         : occurrence.kind === 'arithmetic-operand' ||
             occurrence.kind === 'arithmetic-operand-expression' ||
-            occurrence.kind === 'arithmetic-signal-output'
+            occurrence.kind === 'arithmetic-signal-output' ||
+            occurrence.kind === 'arithmetic-signal-input'
           ? 'arithmetic'
           : occurrence.kind === 'selector-index' ||
               occurrence.kind === 'selector-index-expression' ||
@@ -1933,6 +1955,63 @@ export function exportSourceCompilationNativeBlueprint(
         reject(
           occurrence.path,
           'marked Arithmetic output Signal default did not survive authenticated native projection unchanged.',
+          occurrence.source,
+        );
+      }
+      continue;
+    }
+    if (occurrence.kind === 'arithmetic-signal-input') {
+      const info = signalInfoByParameter.get(occurrence.parameter);
+      const producer = replacement.circuit.producers[relation.producerIndex];
+      const field = occurrence.side === 'first' ? 'first_signal' : 'second_signal';
+      const behavior = entity?.native.control_behavior as
+        | {
+            readonly arithmetic_conditions?: Readonly<Record<string, unknown>>;
+          }
+        | undefined;
+      const projectedSignal = readRecord(behavior?.arithmetic_conditions)?.[field];
+      const projectedType = readRecord(projectedSignal)?.type ?? 'item';
+      const projectedName = readRecord(projectedSignal)?.name;
+      const projectedQuality = readRecord(projectedSignal)?.quality;
+      let projectedKey: string | undefined;
+      if (typeof projectedType === 'string' && typeof projectedName === 'string') {
+        try {
+          projectedKey = signalKey({
+            type: projectedType as SignalId['type'],
+            name: projectedName,
+            ...(typeof projectedQuality === 'string' ? { quality: projectedQuality } : {}),
+          });
+        } catch {
+          projectedKey = undefined;
+        }
+      }
+      const sourceOperand =
+        producer?.kind === 'arithmetic'
+          ? occurrence.side === 'first'
+            ? producer.config.left
+            : producer.config.right
+          : undefined;
+      let sourceKey: string | undefined;
+      if (sourceOperand?.kind === 'signal') {
+        try {
+          sourceKey = signalKey(sourceOperand.signal as SignalId);
+        } catch {
+          sourceKey = undefined;
+        }
+      }
+      const expectedKey =
+        info?.key ??
+        (info?.placeholder === undefined ? undefined : signalKey(signal('item', info.placeholder)));
+      if (
+        info === undefined ||
+        expectedKey === undefined ||
+        sourceOperand?.kind !== 'signal' ||
+        sourceKey !== expectedKey ||
+        projectedKey !== expectedKey
+      ) {
+        reject(
+          occurrence.path,
+          `marked Arithmetic ${field} Signal did not survive authenticated native projection unchanged.`,
           occurrence.source,
         );
       }

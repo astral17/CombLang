@@ -48,18 +48,17 @@ export type PlanDeciderCondition =
       readonly constant: number;
     } & PlanNetworkRef)
   | {
-      readonly kind: 'compare-signals';
-      readonly left: PlanNetworkRef & { readonly signal: SignalId };
+      readonly kind: 'compare-inputs';
+      readonly left:
+        | (PlanNetworkRef & { readonly kind: 'signal'; readonly signal: SignalId })
+        | (PlanNetworkRef & {
+            readonly kind: 'wildcard';
+            readonly wildcard: 'each' | 'anything' | 'everything';
+          });
       readonly comparator: PlanComparator;
-      readonly right: PlanNetworkRef & { readonly signal: SignalId };
-    }
-  | {
-      readonly kind: 'compare-wildcard-signal';
-      readonly left: PlanNetworkRef & {
-        readonly wildcard: 'each' | 'anything' | 'everything';
-      };
-      readonly comparator: PlanComparator;
-      readonly right: PlanNetworkRef & { readonly signal: SignalId };
+      readonly right:
+        | (PlanNetworkRef & { readonly kind: 'signal'; readonly signal: SignalId })
+        | (PlanNetworkRef & { readonly kind: 'wildcard'; readonly wildcard: 'each' });
     }
   | {
       readonly kind: 'and';

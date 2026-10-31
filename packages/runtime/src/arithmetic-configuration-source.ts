@@ -4,9 +4,11 @@ import { bindArithmeticConfigurationTemplate } from '../../compiler/src/arithmet
 import {
   createArithmeticConfigurationTemplate,
   type ArithmeticConfigurationTemplate,
+  type ArithmeticTemplateOperand,
 } from '../../compiler/src/arithmetic-configuration-template.js';
 import {
   BlueprintParameterError,
+  canonicalBlueprintParameterHandle,
   type BlueprintNumberParameterHandle,
   type BlueprintParameterSession,
   type BlueprintSignalParameterHandle,
@@ -23,7 +25,7 @@ type NumericSource = BlueprintNumberParameterHandle | BlueprintNumericExpression
 
 export interface ArithmeticConfigurationSourceContext {
   /** Existing recorder policy for literal and circuit operands. */
-  normalizeCircuitOperand(value: unknown, source: RawSpan): PlanArithmeticOperand;
+  normalizeCircuitOperand(value: unknown, source: RawSpan): ArithmeticTemplateOperand;
   isSignal(value: unknown): value is SignalId;
   snapshotSignal(value: SignalId): SignalId;
   isEachOutput(value: unknown): boolean;
@@ -141,7 +143,7 @@ function adaptParameterError(error: unknown, fallback: string): never {
   );
 }
 
-function templateOperand(operand: PlanArithmeticOperand): unknown {
+function templateOperand(operand: ArithmeticTemplateOperand): ArithmeticTemplateOperand {
   return operand.kind === 'signal' ? { ...operand } : operand;
 }
 
@@ -150,12 +152,23 @@ function normalizeCircuitOperand(
   field: 'left' | 'right',
   context: ArithmeticConfigurationSourceContext,
   source: RawSpan,
-): PlanArithmeticOperand {
+  session: BlueprintParameterSession | undefined,
+): ArithmeticTemplateOperand {
   try {
     const operand = context.normalizeCircuitOperand(value, source);
-    return operand.kind === 'signal'
-      ? { ...operand, signal: context.snapshotSignal(operand.signal) }
-      : operand;
+    if (operand.kind !== 'signal') return operand;
+    if (session !== undefined) {
+      const slot = lookupBlueprintParameterSlot(
+        operand.signal,
+        'signal',
+        session,
+        `$.${field}.signal`,
+      );
+      if (slot !== undefined) {
+        return { ...operand, signal: slot.handle as BlueprintSignalParameterHandle };
+      }
+    }
+    return { ...operand, signal: context.snapshotSignal(operand.signal as SignalId) };
   } catch (error) {
     if (error instanceof ArithmeticConfigurationSourceError) throw error;
     if (error instanceof Error && error.name === 'ElaborationExecutionError') throw error;
@@ -209,7 +222,13 @@ export function prepareArithmeticConfigurationSource(
       hasParameterSlots = true;
       return { kind: 'constant', value: symbolic };
     }
-    const concrete = normalizeCircuitOperand(original, field, context, source);
+    const concrete = normalizeCircuitOperand(original, field, context, source, session);
+    if (
+      concrete.kind === 'signal' &&
+      canonicalBlueprintParameterHandle(concrete.signal)?.kind === 'signal'
+    ) {
+      hasParameterSlots = true;
+    }
     return templateOperand(concrete);
   };
 

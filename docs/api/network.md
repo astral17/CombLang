@@ -43,13 +43,14 @@ wildcard restrictions and the concrete-selection function type `NetworkSignal`.
 
 ## Operators
 
-| Expression                     | Result or effect                                          |
-| ------------------------------ | --------------------------------------------------------- |
-| `network * 2`                  | ArithmeticCombinator processing each signal.              |
-| `network[A] + 1`               | ArithmeticCombinator with a concrete Signal operand.      |
-| `network[A] > 0`               | Circuit Condition for a Decider, not a simulated number.  |
-| `destination += combinator`    | Connect one available Combinator output lane.             |
-| `destination[A] += combinator` | Connect and bind the physical output to A when supported. |
+| Expression                     | Result or effect                                            |
+| ------------------------------ | ----------------------------------------------------------- |
+| `network * 2`                  | ArithmeticCombinator processing each signal.                |
+| `network[A] + 1`               | ArithmeticCombinator with a concrete Signal operand.        |
+| `network[channel] * gain`      | ArithmeticCombinator reading the Signal bound to `channel`. |
+| `network[A] > 0`               | Circuit Condition for a Decider, not a simulated number.    |
+| `destination += combinator`    | Connect one available Combinator output lane.               |
+| `destination[A] += combinator` | Connect and bind the physical output to A when supported.   |
 
 See the [arithmetic reference](../language-reference.md#arithmetic-combinators)
 for all operators. An explicit `Network` annotation on an arithmetic result

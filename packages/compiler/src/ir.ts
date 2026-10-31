@@ -103,12 +103,16 @@ export type LogicalConditionLeft =
   | Extract<LogicalScalarOperand, { kind: 'signal' }>
   | ({ readonly kind: 'wildcard'; readonly value: Quantifier } & LogicalNetworkRef);
 
+export type LogicalConditionRight =
+  | LogicalScalarOperand
+  | ({ readonly kind: 'wildcard'; readonly value: 'each' } & LogicalNetworkRef);
+
 export type LogicalDeciderCondition =
   | {
       readonly kind: 'compare';
       readonly left: LogicalConditionLeft;
       readonly comparator: Comparator;
-      readonly right: LogicalScalarOperand;
+      readonly right: LogicalConditionRight;
     }
   | { readonly kind: 'and'; readonly conditions: readonly LogicalDeciderCondition[] }
   | { readonly kind: 'or'; readonly conditions: readonly LogicalDeciderCondition[] };

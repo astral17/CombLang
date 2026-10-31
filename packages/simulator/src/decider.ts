@@ -20,6 +20,11 @@ export type ScalarOperand =
       readonly kind: 'signal';
       readonly signal: SignalId;
       readonly networks?: CircuitNetworkSelection;
+    }
+  | {
+      readonly kind: 'wildcard';
+      readonly value: 'each';
+      readonly networks?: CircuitNetworkSelection;
     };
 
 export type ConditionLeft =
@@ -81,17 +86,28 @@ function compare(left: CircuitValue, comparator: Comparator, right: CircuitValue
   }
 }
 
-function scalarValue(operand: ScalarOperand, input: CircuitInput): CircuitValue {
-  return operand.kind === 'constant'
-    ? int32(operand.value)
-    : selectCircuitInput(input, operand.networks).get(operand.signal);
+function scalarValue(
+  operand: ScalarOperand,
+  input: CircuitInput,
+  eachSignal?: SignalId,
+): CircuitValue {
+  if (operand.kind === 'constant') return int32(operand.value);
+  if (operand.kind === 'signal')
+    return selectCircuitInput(input, operand.networks).get(operand.signal);
+  if (eachSignal === undefined) {
+    throw new Error('A right-side Each operand requires a current signal.');
+  }
+  return selectCircuitInput(input, operand.networks).get(eachSignal);
 }
 
 export function deciderConditionUsesEach(condition: DeciderCondition): boolean {
   if (condition.kind === 'and' || condition.kind === 'or') {
     return condition.conditions.some(deciderConditionUsesEach);
   }
-  return condition.left.kind === 'wildcard' && condition.left.value === 'each';
+  return (
+    (condition.left.kind === 'wildcard' && condition.left.value === 'each') ||
+    (condition.right.kind === 'wildcard' && condition.right.value === 'each')
+  );
 }
 
 function quantifierCandidates(
@@ -123,7 +139,7 @@ export function evaluateDeciderCondition(
       : condition.conditions.some((child) => evaluateDeciderCondition(child, input, eachSignal));
   }
 
-  const right = scalarValue(condition.right, input);
+  const right = scalarValue(condition.right, input, eachSignal);
   if (condition.left.kind === 'signal') {
     return compare(
       selectCircuitInput(input, condition.left.networks).get(condition.left.signal),
@@ -219,9 +235,11 @@ function collectEachCandidates(
     for (const child of condition.conditions) collectEachCandidates(child, input, candidates);
     return;
   }
-  if (condition.left.kind !== 'wildcard' || condition.left.value !== 'each') return;
-  for (const [candidate] of selectCircuitInput(input, condition.left.networks).entries()) {
-    candidates.set(signalKey(candidate), candidate);
+  for (const operand of [condition.left, condition.right]) {
+    if (operand.kind !== 'wildcard' || operand.value !== 'each') continue;
+    for (const [candidate] of selectCircuitInput(input, operand.networks).entries()) {
+      candidates.set(signalKey(candidate), candidate);
+    }
   }
 }
 

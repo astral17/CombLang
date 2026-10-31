@@ -29,6 +29,27 @@ and `!`. Safe-integer constants normalize to signed int32. Boolean normalization
 does not add devices. A circuit Condition configures hardware; using it as a
 JavaScript loop/if/ternary test is an error, not a runtime branch on signal counts.
 
+Comparison operands retain their written sides. A concrete selection such as
+`a[A]` is one Signal value; a bare readable Network, `Each(a)`, `a[EACH]`, or a
+pair read is an Each operand with its own input mask. Each is supported on either
+side. `a == b` therefore compares each matching Signal identity in `a` and `b`,
+using zero when that identity is absent from one selected input. It does not form
+all pairs of signals or sum either Network. Concrete-to-concrete comparisons such
+as `a[A] < b[B]` remain scalar comparisons. `Anything` and `Everything` are valid
+left operands only; using them on the right is a located source error.
+
+```ts
+const a = new Network<R>();
+const b = new Network<G>();
+const output = new Network();
+output += when(a == b).then(a);
+```
+
+The Each condition emits candidates whose same-signal values compare true across
+the two masks. A candidate present on only one side compares against zero on the
+other. `Anything(input) >= input[A]` and `Everything(input) >= input[A]` retain
+their special exclusion of concrete Signal A from the left candidate set.
+
 | Output specification              | Effect                                                                         |
 | --------------------------------- | ------------------------------------------------------------------------------ |
 | `input[A]`                        | Copy count to concrete Signal A.                                               |

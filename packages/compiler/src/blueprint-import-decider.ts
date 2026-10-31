@@ -16,11 +16,11 @@ import type {
   Comparator,
   DeciderProducerConfig,
   LogicalConditionLeft,
+  LogicalConditionRight,
   LogicalDeciderCondition,
   LogicalDeciderOutput,
   LogicalDeciderOutputSignal,
   LogicalNetworkRef,
-  LogicalScalarOperand,
   Quantifier,
 } from './ir.js';
 
@@ -428,7 +428,7 @@ function rightOperand(
   hostNetworks: ResolvedNetworks,
   budget: StringByteBudget,
   signal: AbortSignal | undefined,
-): LogicalScalarOperand | BlueprintDeciderImportResult {
+): LogicalConditionRight | BlueprintDeciderImportResult {
   const constantPresent = has(row, 'constant');
   const signalPresent = has(row, 'second_signal');
   const networksPresent = has(row, 'second_signal_networks');
@@ -457,8 +457,11 @@ function rightOperand(
       return blocked('Expected an exact signed int32 constant.', constantPath);
     return Object.freeze({ kind: 'constant', value });
   }
-  const decoded = decodedSignal(row.get('second_signal'), signalPath, budget, signal, false);
+  const decoded = decodedSignal(row.get('second_signal'), signalPath, budget, signal, true);
   if ('state' in decoded) return decoded;
+  if (decoded.kind === 'wildcard' && decoded.value !== 'each') {
+    return blocked('A comparison right wildcard must be Each.', signalPath);
+  }
   const reference = selectedNetworks(
     row.get('second_signal_networks'),
     networksPath,
@@ -467,10 +470,7 @@ function rightOperand(
     signal,
   );
   if ('state' in reference) return reference;
-  return Object.freeze({ ...decoded, ...reference }) as Extract<
-    LogicalScalarOperand,
-    { kind: 'signal' }
-  >;
+  return Object.freeze({ ...decoded, ...reference }) as LogicalConditionRight;
 }
 
 function comparison(

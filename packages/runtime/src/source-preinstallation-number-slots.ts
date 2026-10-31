@@ -413,8 +413,7 @@ function addPlanCondition(
         depth + 1,
       );
       return;
-    case 'compare-signals':
-    case 'compare-wildcard-signal':
+    case 'compare-inputs':
       return;
     case 'and':
     case 'or':

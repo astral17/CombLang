@@ -61,7 +61,13 @@ function dispatchFixture() {
     isSignalId: (value): value is SignalId =>
       typeof value === 'object' && value !== null && 'type' in value && 'name' in value,
     isSelected: (value) => registry.hasKind(value, 'selected'),
-    selectedSelection: (value) => registry.selectedState(value)!.selection,
+    selectedSelection: (value) => {
+      const state = registry.selectedState(value)!;
+      if (state.kind === 'parameter') {
+        throw new Error('Parameterized selections are outside this operator fixture.');
+      }
+      return state.selection;
+    },
     isNetwork: (value): value is NetworkValue => registry.hasKind(value, 'network'),
     networkFacet: (value) => (registry.hasKind(value, 'network') ? value : undefined),
     readableNetworkFacet: (value) => (registry.hasKind(value, 'network') ? value : undefined),
@@ -81,11 +87,12 @@ function dispatchFixture() {
       }
       if (value.kind === 'selected') {
         const state = registry.selectedState(value)!;
-        return state.kind === 'concrete' || state.networks === undefined
+        const networks = state.kind === 'concrete' ? undefined : state.networks;
+        return networks === undefined
           ? { refKind: 'single', network: state.network.name }
           : {
               refKind: 'pair',
-              networks: state.networks.map(({ name }) => name) as [string, string],
+              networks: networks.map(({ name }) => name) as [string, string],
             };
       }
       return { refKind: 'single', network: value.name };
@@ -265,18 +272,28 @@ describe('elaboration operator policy', () => {
     },
   );
 
-  test('keeps selected-to-selected and wildcard-to-Signal comparisons on their existing path', () => {
+  test('preserves input operand orientation for selected comparisons', () => {
     const fixture = dispatchFixture();
     const signalA = fixture.selected(Signal('virtual', 'signal-A'));
     const signalB = fixture.selected(Signal('virtual', 'signal-B'));
     expect(operators.dispatchComparison('>', signalA, signalB, 0, fixture.context)).toMatchObject({
-      condition: { kind: 'compare-signals', comparator: '>' },
+      condition: {
+        kind: 'compare-inputs',
+        left: { kind: 'signal' },
+        comparator: '>',
+        right: { kind: 'signal' },
+      },
     });
     expect(fixture.calls()).toBe(1);
 
     const each = fixture.selected('each');
     expect(operators.dispatchComparison('<=', each, signalA, 0, fixture.context)).toMatchObject({
-      condition: { kind: 'compare-wildcard-signal', comparator: '<=', left: { wildcard: 'each' } },
+      condition: {
+        kind: 'compare-inputs',
+        left: { kind: 'wildcard', wildcard: 'each' },
+        comparator: '<=',
+        right: { kind: 'signal' },
+      },
     });
     expect(fixture.calls()).toBe(2);
   });

@@ -650,7 +650,23 @@ function appendDeciderConditionRight(
     builder.append(']');
     return;
   }
-  throw new TypeError('Decider condition right operand must be a signal or signed int32.');
+  if (kind === 'wildcard') {
+    assertRecordKeys(
+      record,
+      'Decider condition right Each',
+      ['kind', 'value', 'refKind', 'network', 'networks'],
+      ['kind', 'value', 'refKind'],
+    );
+    if (dataProperty(record, 'value') !== 'each') {
+      throw new TypeError('Decider condition right wildcard must be Each.');
+    }
+    const reference = readNetworkReference(record, 'Decider condition right Each');
+    builder.append('Each(');
+    appendNetworkReference(builder, reference, networks);
+    builder.append(')');
+    return;
+  }
+  throw new TypeError('Decider condition right operand must be a signal, Each, or signed int32.');
 }
 
 interface DeciderConditionTraversal {

@@ -12,6 +12,7 @@ import {
   analyzeCanonicalBlueprintImport,
   type BlueprintImportProfileMappingEntry,
 } from './blueprint-import-canonical-families.js';
+import { generateCanonicalBlueprintSource } from './blueprint-import-source-assembly.js';
 
 import { describe, expect, test } from 'vitest';
 
@@ -733,6 +734,87 @@ describe('canonical blueprint family bridge', () => {
         green: 'network:blueprint-import:4',
       },
     });
+  });
+
+  test.each([
+    {
+      name: 'Each on both comparison sides',
+      source:
+        '{"blueprint":{"entities":[' +
+        '{"entity_number":1,"name":"constant-combinator","position":{"x":0,"y":0},"control_behavior":{"is_on":true,"sections":{"sections":[]}}},' +
+        '{"entity_number":2,"name":"constant-combinator","position":{"x":1,"y":0},"control_behavior":{"is_on":true,"sections":{"sections":[]}}},' +
+        '{"entity_number":10,"name":"decider-combinator","position":{"x":2,"y":0},"control_behavior":{"decider_conditions":{"conditions":[{"first_signal":{"type":"virtual","name":"signal-each"},"first_signal_networks":{"red":true,"green":false},"comparator":">","second_signal":{"type":"virtual","name":"signal-each"},"second_signal_networks":{"red":false,"green":true},"compare_type":"and"}],"outputs":[{"signal":{"type":"virtual","name":"signal-output"},"copy_count_from_input":false,"constant":1}]}}}' +
+        '],"wires":[[1,1,10,1],[2,2,10,2]]}}',
+      expectedLeft: 'each',
+      expectedLeftColor: 'red',
+      expectedRightColor: 'green',
+      comparator: '>',
+    },
+    {
+      name: 'concrete left and Each right',
+      source:
+        '{"blueprint":{"entities":[' +
+        '{"entity_number":1,"name":"constant-combinator","position":{"x":0,"y":0},"control_behavior":{"is_on":true,"sections":{"sections":[]}}},' +
+        '{"entity_number":2,"name":"constant-combinator","position":{"x":1,"y":0},"control_behavior":{"is_on":true,"sections":{"sections":[]}}},' +
+        '{"entity_number":10,"name":"decider-combinator","position":{"x":2,"y":0},"control_behavior":{"decider_conditions":{"conditions":[{"first_signal":{"type":"virtual","name":"signal-A","quality":"rare"},"first_signal_networks":{"red":false,"green":true},"comparator":"≤","second_signal":{"type":"virtual","name":"signal-each"},"second_signal_networks":{"red":true,"green":false},"compare_type":"and"}],"outputs":[{"signal":{"type":"virtual","name":"signal-output"},"copy_count_from_input":false,"constant":1}]}}}' +
+        '],"wires":[[1,1,10,1],[2,2,10,2]]}}',
+      expectedLeft: 'signal',
+      expectedLeftColor: 'green',
+      expectedRightColor: 'red',
+      comparator: '<=',
+    },
+  ])('imports and regenerates native right Each fixture: $name', (fixture) => {
+    const analysis = analysisFrom(fixture.source);
+    const rows = [constantEntity(1), constantEntity(2), deciderEntity(10)];
+    const accepted = analyzeCanonicalBlueprintImport(analysis, selectionsFor(rows), contextFor());
+    if (accepted.state !== 'complete') throw new Error(JSON.stringify(accepted.diagnostics));
+
+    const deciders = accepted.entities.filter(({ family }) => family === 'decider');
+    expect(deciders).toHaveLength(1);
+    const decider = deciders[0]!;
+    if (decider.family !== 'decider') throw new Error('Expected one imported Decider.');
+    const leftNetwork =
+      fixture.expectedLeftColor === 'red' ? decider.inputNetworks.red : decider.inputNetworks.green;
+    const rightNetwork =
+      fixture.expectedRightColor === 'red'
+        ? decider.inputNetworks.red
+        : decider.inputNetworks.green;
+    expect(decider.configuration.condition).toEqual({
+      kind: 'compare',
+      left:
+        fixture.expectedLeft === 'each'
+          ? { kind: 'wildcard', value: 'each', refKind: 'single', network: leftNetwork }
+          : {
+              kind: 'signal',
+              signal: { type: 'virtual', name: 'signal-A', quality: 'rare' },
+              refKind: 'single',
+              network: leftNetwork,
+            },
+      comparator: fixture.comparator,
+      right: { kind: 'wildcard', value: 'each', refKind: 'single', network: rightNetwork },
+    });
+    expect(
+      accepted.networks.find(({ network }) => network === leftNetwork)?.component.endpoints,
+    ).toContainEqual({
+      entityNumber: 10,
+      connectorId: fixture.expectedLeftColor === 'red' ? 1 : 2,
+    });
+    expect(
+      accepted.networks.find(({ network }) => network === rightNetwork)?.component.endpoints,
+    ).toContainEqual({
+      entityNumber: 10,
+      connectorId: fixture.expectedRightColor === 'red' ? 1 : 2,
+    });
+
+    const regenerated = generateCanonicalBlueprintSource(
+      analysis,
+      selectionsFor(rows),
+      contextFor(),
+      { path: 'native-right-each.factorio.ts' },
+    );
+    if (regenerated.state !== 'complete') throw new Error(JSON.stringify(regenerated.diagnostics));
+    expect(regenerated.source.text).toContain('Each(');
+    expect(regenerated.source.text).toContain(fixture.comparator);
   });
 
   test('decodes configurations with entity paths and host component IDs without rewriting lossless input', () => {

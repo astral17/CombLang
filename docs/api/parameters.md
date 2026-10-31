@@ -44,7 +44,9 @@ expressions described below:
 | Constructor                           | Field                                                                                                       | Accepted source value                      |
 | ------------------------------------- | ----------------------------------------------------------------------------------------------------------- | ------------------------------------------ |
 | `Arithmetic`                          | `left`, `right` as constant operands                                                                        | Number or local numeric expression         |
-| Source Arithmetic operator            | One operand opposite a readable circuit operand                                                             | Number or local numeric expression         |
+| `Arithmetic`                          | `left`, `right` as Signal operands                                                                          | Readable `Network[SignalParameter]`        |
+| Source Arithmetic operator            | Numeric operand opposite a readable circuit operand                                                         | Number or local numeric expression         |
+| Source Arithmetic operator            | Signal read operand                                                                                         | Readable `Network[SignalParameter]`        |
 | `Arithmetic`                          | `output`                                                                                                    | Signal                                     |
 | `Constant`                            | `sections[].filters[].value`                                                                                | Number or local numeric expression         |
 | `Constant`                            | `sections[].filters[].signal`                                                                               | Signal                                     |
@@ -60,17 +62,20 @@ threshold of an exact Decider/`when`/`IF`, numeric `index` of a Selector
 `select`, or Decider constant output count can produce a formula row. Constant
 section multipliers remain local binding only. A direct number parameter in a
 Decider constant output is exported as its native original count. Native Signal placeholders are a separate bounded feature
-for Constant filter `signal`, exact Arithmetic `output`, Selector Signal
-`select.index`, and Selector `count.output` slots. In `select`, that Signal
+for Constant filter `signal`, Arithmetic `first_signal`, `second_signal` and
+`output_signal`, Selector Signal `select.index`, and Selector `count.output`
+slots. In `select`, that Signal
 provides the numeric index from the input network; it does not name the selected
 output. In `count`, it names the Signal that receives the count. A referenced
 number declaration is retained
 as an original row even when its original value has no direct physical slot;
 truly unreferenced declarations remain unsupported.
 
-Default-free Signal construction supports exactly four direct slots:
-`Constant` filter `signal`, `Arithmetic` `output`, `Selector` select `index`,
-and `Selector` count `output`. In a select operation, the bound Signal is read
+Default-free Signal construction supports these six direct slots:
+`Constant` filter `signal`, Arithmetic `first`/`second`/`output`, `Selector`
+select `index`, and `Selector` count `output`. Arithmetic input slots accept a
+Signal parameter only through a readable selection such as `input[channel]`;
+the bare `channel` handle is not an operand. In a select operation, the bound Signal is read
 from the input network as the numeric index; it does not name the selected
 output. In a count operation, it names the output Signal receiving the count.
 The Constant filter count may be literal or use an existing explicitly or
@@ -78,10 +83,10 @@ automatically defaulted numeric slot. Automatic numeric allocation and
 Signal-template allocation are independent: the numeric original remains a
 real number default, while the private native template uses an allocated
 `parameter-N` identity only for each Signal slot. A shared handle used by
-Constant, Arithmetic, and Selector slots keeps one declaration and one
-placeholder. A concrete Arithmetic destination binding shadows that producer's
-configured output parameter; if the handle is still used by another live
-producer, that use remains required. Unreferenced declarations remain
+Constant, Arithmetic input/output, and Selector slots keeps one declaration
+and one placeholder. A concrete Arithmetic destination binding or `.as(SIGNAL)`
+shadows that operation's inferred/configured output only; any parameterized
+input read remains live and still requires its binding. Unreferenced declarations remain
 unsupported. The public compilation artifact contains no concrete plan or
 resolved circuit, and a Signal placeholder is never a test default. Parameter
 listing reports the chosen numeric default and omits
@@ -117,9 +122,23 @@ test(
 );
 ```
 
-Default-free Signal parameters in Arithmetic operands or Decider slots remain
-unsupported and fail with located `CP1002`. Browser case controls, broader
-producer slots and public ingredient/property dependencies remain pending.
+Arithmetic Signal reads also work in source operators and exact constructors.
+For example, the operator reads only the selected channel, and `.as(...)`
+shadows only the second operation's output:
+
+```javascript
+const channel = Param.signal('Channel');
+const gain = Param.number('Gain', 2);
+const input = new Network();
+const output = new Network();
+output += input[channel] * gain;
+output += (input[channel] + 1).as(Signal('virtual', 'signal-result'));
+```
+
+Each case using a default-free channel still needs an explicit Signal binding.
+Decider Signal slots, `.as(channel)`, and a bare `channel` as a numeric or
+circuit operand remain unsupported. Browser case controls, broader producer
+slots and public ingredient/property dependencies remain pending.
 
 #### Recipe ingredient binding groundwork
 
@@ -257,8 +276,8 @@ test(
 This slot uses the same required-Signal snapshot and shared native placeholder
 pool as Constant and Selector. CLI, Worker, and source-aware host tests accept
 explicit per-case bindings; native metadata export remains distinct from
-concrete export. A placeholder is never a default. `.as(parameter)`, symbolic
-Arithmetic Signal operands, and Decider Signal slots remain unsupported.
+concrete export. A placeholder is never a test default. `.as(parameter)` and
+Decider Signal slots remain unsupported.
 
 This nominal Signal slot matrix does not add Decider condition or output slots.
 However, once a Signal handle is authenticated in one of the supported slots,
@@ -350,7 +369,9 @@ formula slots, but that output is not Factorio conformance evidence.
 
 A Signal parameter in a Selector index changes which input Signal provides the
 index count; it does not specify the selected output. A Signal parameter is not
-a scalar input selection for Arithmetic and cannot replace `input[A]`.
+a scalar Arithmetic operand by itself; use a readable selection such as
+`input[channel]` rather than replacing the index in `input[A]` with the bare
+handle.
 `selectMax`, section `active`/`group`, operations, Network identities and generic
 Entity raw configuration are not parameterized by this API.
 
@@ -523,8 +544,9 @@ present in the exported fields. Registered numeric expressions can additionally
 produce bounded formula rows from exact or source operator Arithmetic
 `left`/`right` constant operands, direct Constant filter counts, constant-right Decider thresholds,
 Decider constant output counts and numeric Selector select indices, as described below. Signal declarations in
-Constant filter `signal`, exact Arithmetic `output`, Selector select-index
-Signal, and Selector count-output slots follow the separate bounded contract
+Constant filter `signal`, exact Arithmetic `first_signal`, `second_signal` or
+`output_signal`, Selector select-index Signal, and Selector count-output slots
+follow the separate bounded contract
 below.
 Symbolic section multipliers, unused declarations and conflicting originals
 fail explicitly in that mode. When a typed formula is present, its physical
@@ -532,8 +554,8 @@ circuit must contain only linked Constant, Arithmetic, Decider and Selector
 producers; without typed formulas, existing direct-number export support for
 Decider/Selector remains unchanged. Native Signal export accepts only linked
 Constant, Arithmetic, Selector and Decider producers, with Signal handles
-restricted to Constant filter `signal`, exact Arithmetic `output`, Selector
-`select.index` Signal and Selector `count.output` slots. Native replacement also
+restricted to Constant filter `signal`, exact Arithmetic first/second/output,
+Selector `select.index` Signal and Selector `count.output` slots. Native replacement also
 affects matching concrete Signal literals in eligible Constant, Arithmetic,
 Selector and Decider fields; nominal independence in local binding does not
 establish independence in Factorio placement.
@@ -756,8 +778,9 @@ remains opaque: local binding does not parse or evaluate it.
 
 The native exporter supports concrete item, fluid, or virtual Signal defaults
 with omitted or normal quality when their parameter handles occupy Constant
-filter `signal`, exact Arithmetic `output`, Selector select-index Signal or
-Selector count-output slots. For example,
+filter `signal`, exact Arithmetic `first_signal`, `second_signal` or
+`output_signal`, Selector select-index Signal or Selector count-output slots.
+For example,
 `Param.signal('Material', Signal('iron-plate'))`
 and `Param.signal('Coolant', Signal('fluid', 'water', 'normal'))` use the same
 bounded path as a virtual Signal. Source runs once and retains each complete
@@ -903,12 +926,13 @@ eligible for replacement on its own. Replacements across separate sections or
 devices remain representable; no native aggregation rule is inferred.
 
 This slice accepts direct Constant filter Signal slots, exact Arithmetic
-output slots, Selector select-index Signal slots and Selector count-output
+`first_signal`, `second_signal` and `output_signal` slots, Selector select-index Signal slots and Selector count-output
 slots, in circuits whose producers are linked Constant, Arithmetic, Selector
 or Decider producers; any physical Entity must be linked to its producer. A
 Decider is admitted only as a concrete replacement target; its source condition
-and output fields do not accept nominal Signal handles. Arithmetic
-Signal parameters are not supported in input operands or Network keys. Numeric
+and output fields do not accept nominal Signal handles. A Signal parameter may
+select an Arithmetic read as `input[channel]`; a bare handle is not an operand
+or destination. Numeric
 Selector index parameters and formulas keep their existing numeric path.
 Non-normal qualities, virtual wildcards, source defaults named `parameter-N`,
 placeholder-pool exhaustion, unused declarations, other unlinked producer
@@ -987,7 +1011,9 @@ or bitwise operations, ordinary JavaScript comparisons, truthiness, coercion,
 property access, parameter keys, other Constant fields, qualified wildcard
 output products, other
 Selector fields, negated conditions, or Section scaling. Direct number-parameter
-circuit comparisons remain supported where listed above.
+circuit comparisons remain supported where listed above. A Signal parameter is
+accepted as an Arithmetic input only as `readableNetwork[signalParameter]`; it
+does not by itself select a circuit value.
 Internal host numeric-expression APIs and opaque native formula metadata are
 separate from locally evaluated source expressions.
 

@@ -128,6 +128,140 @@ function expectConcreteDataTree(value: unknown, active = new WeakSet<object>()):
 }
 
 describe('ordinary source parameter declarations', () => {
+  test.each([
+    ['placement update', 'out += (a[p] + 1).at(1, 2);'],
+    ['Network transfer', 'const c = a[p] + 1; b.take(a); out += c;'],
+  ])('binds pending symbolic Arithmetic after %s lifecycle updates', (label, body) => {
+    let sourceExecutions = 0;
+    const compilation = compileSourceProgram(
+      {
+        path: `pending-symbolic-arithmetic-${label.replaceAll(' ', '-')}.factorio.ts`,
+        text: `const p = Param.signal('P');
+const a = new Network(), b = new Network(), out = new Network();
+${body}`,
+      },
+      parameterHost(),
+      [],
+      (stage) => {
+        if (stage === 'execute') sourceExecutions += 1;
+      },
+    );
+    expect(compilation.pipelineDiagnostics).toEqual([]);
+    const originalArtifact = structuredClone(sourceCompilationArtifact(compilation));
+    const parameter = listSourceCompilationParameters(compilation)[0]!;
+    const firstSignal = signal('virtual', 'signal-P');
+    const first = bindSourceCompilationCircuit(compilation, [
+      { parameter: parameter.parameter, value: firstSignal },
+    ]);
+    const secondSignal = signal('virtual', 'signal-Q');
+    const second = bindSourceCompilationCircuit(compilation, [
+      { parameter: parameter.parameter, value: secondSignal },
+    ]);
+    const arithmetic = (bound: ReturnType<typeof bindSourceCompilationCircuit>) =>
+      bound.plan.producers.find(({ kind }) => kind === 'arithmetic');
+
+    for (const [bound, selected] of [
+      [first, firstSignal],
+      [second, secondSignal],
+    ] as const) {
+      expect(arithmetic(bound)).toMatchObject({
+        kind: 'arithmetic',
+        left: { kind: 'signal', signal: selected },
+        operation: 'add',
+        right: { kind: 'constant', value: 1 },
+      });
+    }
+    if (label === 'placement update') {
+      expect(first.resolvedCircuit.ir.entities).toMatchObject([{ placement: { x: 1, y: 2 } }]);
+      expect(
+        generateBlueprintJson(first.resolvedCircuit.ir).blueprint.entities[0]?.position,
+      ).toEqual({ x: 1, y: 2 });
+    } else {
+      expect(first.plan.networkTransfers).toContainEqual(
+        expect.objectContaining({ destination: 'b', source: 'a' }),
+      );
+      expect(first.resolvedCircuit.ir.networks.map(({ name }) => name)).not.toContain('a');
+    }
+    expect(sourceExecutions).toBe(1);
+    expect(sourceCompilationArtifact(compilation)).toEqual(originalArtifact);
+  });
+
+  test('rejects a selected read after its source Network is transferred', () => {
+    const text = `const p = Param.signal('P');
+const a = new Network(), b = new Network(), out = new Network();
+b.take(a);
+out += a[p] + 1;`;
+    const compilation = compileSourceProgram(
+      { path: 'pending-symbolic-arithmetic-moved-read.factorio.ts', text },
+      parameterHost(),
+    );
+
+    expect(compilation.pipelineDiagnostics).toHaveLength(1);
+    const diagnostic = compilation.pipelineDiagnostics[0]!;
+    expect(diagnostic).toMatchObject({ code: 'RT2012', severity: 'error' });
+    expect(text.slice(diagnostic.span!.start, diagnostic.span!.end)).toContain('a[p]');
+    expect(
+      diagnostic.related?.some(({ span }) =>
+        text.slice(span.start, span.end).includes('b.take(a)'),
+      ),
+    ).toBe(true);
+  });
+
+  test('binds two symbolic input Signal handles in opposite Arithmetic slots', () => {
+    const compilation = compileSourceProgram(
+      {
+        path: 'two-symbolic-arithmetic-operands.factorio.ts',
+        text: `const left = Param.signal('Left');
+const right = Param.signal('Right');
+const a = new Network(), b = new Network(), out = new Network();
+out += a[left] - b[right];`,
+      },
+      parameterHost(),
+    );
+    expect(compilation.pipelineDiagnostics).toEqual([]);
+    const [left, right] = listSourceCompilationParameters(compilation);
+    const leftSignal = signal('virtual', 'signal-left');
+    const rightSignal = signal('virtual', 'signal-right');
+    const bound = bindSourceCompilationCircuit(compilation, [
+      { parameter: left!.parameter, value: leftSignal },
+      { parameter: right!.parameter, value: rightSignal },
+    ]);
+
+    expect(bound.plan.producers.find(({ kind }) => kind === 'arithmetic')).toMatchObject({
+      left: { kind: 'signal', signal: leftSignal },
+      operation: 'subtract',
+      right: { kind: 'signal', signal: rightSignal },
+    });
+  });
+
+  test('keeps a number parameter opposite a selected right Arithmetic input', () => {
+    const compilation = compileSourceProgram(
+      {
+        path: 'numeric-left-selected-right-arithmetic.factorio.ts',
+        text: `const amount = Param.number('Amount', 9);
+const channel = Param.signal('Channel');
+const input = new Network(), out = new Network();
+out += amount - input[channel];`,
+      },
+      parameterHost(),
+    );
+    expect(compilation.pipelineDiagnostics).toEqual([]);
+    const parameters = listSourceCompilationParameters(compilation);
+    const channel = parameters.find(({ kind }) => kind === 'signal')!;
+    const amount = parameters.find(({ kind }) => kind === 'number')!;
+    const selected = signal('virtual', 'signal-selected');
+    const bound = bindSourceCompilationCircuit(compilation, [
+      { parameter: amount.parameter, value: 9 },
+      { parameter: channel.parameter, value: selected },
+    ]);
+
+    expect(bound.plan.producers.find(({ kind }) => kind === 'arithmetic')).toMatchObject({
+      left: { kind: 'constant', value: 9 },
+      operation: 'subtract',
+      right: { kind: 'signal', signal: selected },
+    });
+  });
+
   test('preserves ownership diagnostics for parameterized Arithmetic reads', () => {
     const compile = (operand: string) => {
       const text = `const amount = Param.number('Amount', 2);
@@ -816,6 +950,233 @@ output += Arithmetic({ left: 2, operation: 'add', right: amount, output: channel
     }
   });
 
+  test('binds default-free Arithmetic reads while preserving inherited and overridden outputs', () => {
+    const key = '__comblang_default_free_arithmetic_reads_runs';
+    const globals = globalThis as Record<string, unknown>;
+    const had = Object.hasOwn(globals, key);
+    const before = globals[key];
+    globals[key] = 0;
+    const text = `globalThis.${key} += 1;
+const A = Signal('virtual', 'signal-A');
+const channel = Param.signal('Channel');
+const gain = Param.number('Gain', 2);
+const input = new Network();
+const output = new Network();
+const destination = new Network();
+input += Constant({ sections: [{ filters: [{ signal: channel, value: 10 }] }] });
+output += input[channel] * gain;
+output += (input[channel] + 1).as(A);
+destination[A] += input[channel] - 1;`;
+    try {
+      const compilation = compileSourceProgram(
+        { path: 'default-free-arithmetic-reads.factorio.ts', text },
+        parameterHost(),
+      );
+      expect(compilation.pipelineDiagnostics).toEqual([]);
+      const original = structuredClone(sourceCompilationArtifact(compilation));
+      const [channel, gain] = listSourceCompilationParameters(compilation);
+      expect(() => bindSourceCompilationCircuit(compilation)).toThrowError(
+        expect.objectContaining({ code: 'CP1002', span: channel!.source }),
+      );
+
+      const firstSignal = signal('virtual', 'signal-B');
+      const first = bindSourceCompilationCircuit(compilation, [
+        { parameter: channel!.parameter, value: firstSignal },
+        { parameter: gain!.parameter, value: 3 },
+      ]);
+      expect(first.plan.producers.filter(({ kind }) => kind === 'arithmetic')).toMatchObject([
+        {
+          left: { kind: 'signal', signal: firstSignal },
+          right: { kind: 'constant', value: 3 },
+          output: { kind: 'signal', signal: firstSignal },
+        },
+        {
+          left: { kind: 'signal', signal: firstSignal },
+          right: { kind: 'constant', value: 1 },
+          output: { kind: 'signal', signal: signal('virtual', 'signal-A') },
+        },
+        {
+          left: { kind: 'signal', signal: firstSignal },
+          operation: 'subtract',
+          right: { kind: 'constant', value: 1 },
+          output: { kind: 'signal', signal: signal('virtual', 'signal-A') },
+        },
+      ]);
+      expect(first.plan.producers.filter(({ kind }) => kind === 'arithmetic')).toHaveLength(3);
+      const firstReplay = executeResolvedDirectPlan(first.plan, first.resolvedCircuit);
+      const firstSimulation = firstReplay.circuit.createSimulation();
+      firstSimulation.step();
+      const firstSnapshot = firstSimulation.step();
+      const firstBus = firstSnapshot.read(firstReplay.network('output').id);
+      expect(firstBus.get(firstSignal)).toBe(30);
+      expect(firstBus.get(signal('virtual', 'signal-A'))).toBe(11);
+      expect(
+        firstSnapshot
+          .read(firstReplay.network('destination').id)
+          .get(signal('virtual', 'signal-A')),
+      ).toBe(9);
+
+      const secondSignal = signal('virtual', 'signal-C');
+      const second = bindSourceCompilationCircuit(compilation, [
+        { parameter: channel!.parameter, value: secondSignal },
+        { parameter: gain!.parameter, value: 4 },
+      ]);
+      const secondReplay = executeResolvedDirectPlan(second.plan, second.resolvedCircuit);
+      const secondSimulation = secondReplay.circuit.createSimulation();
+      secondSimulation.step();
+      const secondSnapshot = secondSimulation.step();
+      const secondBus = secondSnapshot.read(secondReplay.network('output').id);
+      expect(secondBus.get(secondSignal)).toBe(40);
+      expect(secondBus.get(signal('virtual', 'signal-A'))).toBe(11);
+      expect(
+        secondSnapshot
+          .read(secondReplay.network('destination').id)
+          .get(signal('virtual', 'signal-A')),
+      ).toBe(9);
+      expect(sourceCompilationArtifact(compilation)).toEqual(original);
+      expect(globals[key]).toBe(1);
+    } finally {
+      if (had) globals[key] = before;
+      else delete globals[key];
+    }
+  });
+
+  test('keeps a parameterized right read in its noncommutative Arithmetic slot', () => {
+    const text = `const A = Signal('virtual', 'signal-A');
+const B = Signal('virtual', 'signal-B');
+const channel = Param.signal('Right channel', Signal('virtual', 'signal-C'));
+const input = new Network();
+const output = new Network();
+input += Constant({ sections: [{ filters: [
+  { signal: A, value: 17 }, { signal: B, value: 9 }, { signal: Signal('virtual', 'signal-C'), value: 4 }
+] }] });
+output += Arithmetic({ left: input[B], operation: 'subtract', right: input[channel], output: A });`;
+    const compilation = compileSourceProgram(
+      { path: 'parameterized-arithmetic-right-read.factorio.ts', text },
+      parameterHost(),
+    );
+    expect(compilation.pipelineDiagnostics).toEqual([]);
+    const channel = listSourceCompilationParameters(compilation)[0]!;
+    for (const [rightSignal, expected] of [
+      [signal('virtual', 'signal-C'), 5],
+      [signal('virtual', 'signal-A'), -8],
+    ] as const) {
+      const bound = bindSourceCompilationCircuit(compilation, [
+        { parameter: channel.parameter, value: rightSignal },
+      ]);
+      expect(bound.plan.producers.find(({ kind }) => kind === 'arithmetic')).toMatchObject({
+        left: { kind: 'signal', signal: signal('virtual', 'signal-B') },
+        operation: 'subtract',
+        right: { kind: 'signal', signal: rightSignal },
+        output: { kind: 'signal', signal: signal('virtual', 'signal-A') },
+      });
+      const replay = executeResolvedDirectPlan(bound.plan, bound.resolvedCircuit);
+      const simulation = replay.circuit.createSimulation();
+      simulation.step();
+      expect(
+        simulation.step().read(replay.network('output').id).get(signal('virtual', 'signal-A')),
+      ).toBe(expected);
+    }
+  });
+
+  test('keeps nested parameterized reads and gives Each output priority over a symbolic left read', () => {
+    const text = `const A = Signal('virtual', 'signal-A');
+const B = Signal('virtual', 'signal-B');
+const channel = Param.signal('Channel');
+const input = new Network();
+const perSignal = new Network();
+const eachOutput = new Network();
+const nestedOutput = new Network();
+input += Constant({ sections: [{ filters: [
+  { signal: A, value: 7 }, { signal: B, value: 4 }
+] }] });
+perSignal += Constant({ sections: [{ filters: [
+  { signal: A, value: 2 }, { signal: B, value: 3 }
+] }] });
+eachOutput += input[channel] + perSignal;
+nestedOutput += (input[channel] + 1) * 2;`;
+    const compilation = compileSourceProgram(
+      { path: 'parameterized-arithmetic-each-and-nested.factorio.ts', text },
+      parameterHost(),
+    );
+    expect(compilation.pipelineDiagnostics).toEqual([]);
+    const parameter = listSourceCompilationParameters(compilation)[0]!;
+    const chosen = signal('virtual', 'signal-B');
+    const bound = bindSourceCompilationCircuit(compilation, [
+      { parameter: parameter.parameter, value: chosen },
+    ]);
+    const arithmetic = bound.plan.producers.filter(({ kind }) => kind === 'arithmetic');
+    expect(arithmetic).toHaveLength(3);
+    expect(arithmetic).toMatchObject([
+      {
+        left: { kind: 'signal', signal: chosen },
+        right: { kind: 'each' },
+        output: { kind: 'each' },
+      },
+      {
+        left: { kind: 'signal', signal: chosen },
+        right: { kind: 'constant', value: 1 },
+        output: { kind: 'signal', signal: chosen },
+      },
+      {
+        left: { kind: 'each' },
+        right: { kind: 'constant', value: 2 },
+        output: { kind: 'each' },
+      },
+    ]);
+    const replay = executeResolvedDirectPlan(bound.plan, bound.resolvedCircuit);
+    const simulation = replay.circuit.createSimulation();
+    simulation.step();
+    simulation.step();
+    simulation.step();
+    const snapshot = simulation.step();
+    const eachBus = snapshot.read(replay.network('eachOutput').id);
+    const nestedBus = snapshot.read(replay.network('nestedOutput').id);
+    expect(eachBus?.get(signal('virtual', 'signal-A'))).toBe(6);
+    expect(eachBus?.get(chosen)).toBe(7);
+    expect(nestedBus?.get(chosen)).toBe(10);
+  });
+
+  test('locates forged and cross-session Signal selections before they enter Arithmetic templates', () => {
+    const globals = globalThis as Record<string, unknown>;
+    const foreignKey = '__comblang_foreign_signal_selection__';
+    const forgedKey = '__comblang_forged_signal_selection__';
+    const hadForeign = Object.hasOwn(globals, foreignKey);
+    const priorForeign = globals[foreignKey];
+    const hadForged = Object.hasOwn(globals, forgedKey);
+    const priorForged = globals[forgedKey];
+    try {
+      const foreignCompilation = compileSourceProgram(
+        {
+          path: 'foreign-selected-signal.factorio.ts',
+          text: `const foreign = Param.signal('Foreign', Signal('virtual', 'signal-A'));
+globalThis.${foreignKey} = foreign;`,
+        },
+        parameterHost(),
+      );
+      expect(foreignCompilation.pipelineDiagnostics).toEqual([]);
+      globals[forgedKey] = Object.freeze({ kind: 'signal', type: 'virtual', name: 'signal-A' });
+      for (const [key, path] of [
+        [foreignKey, 'foreign-selected-signal-use.factorio.ts'],
+        [forgedKey, 'forged-selected-signal-use.factorio.ts'],
+      ] as const) {
+        const text = `const input = new Network();
+const output = new Network();
+output += input[globalThis.${key}] + 1;`;
+        const compilation = compileSourceProgram({ path, text }, parameterHost());
+        expect(compilation.pipelineDiagnostics).toEqual([
+          expect.objectContaining({ severity: 'error', span: expect.any(Object) }),
+        ]);
+        expect(compilation.plan).toBeUndefined();
+      }
+    } finally {
+      if (hadForeign) globals[foreignKey] = priorForeign;
+      else delete globals[foreignKey];
+      if (hadForged) globals[forgedKey] = priorForged;
+      else delete globals[forgedKey];
+    }
+  });
+
   test.each(['concrete', 'each', 'parameter'] as const)(
     'retains exact Arithmetic wildcard input rules for %s output',
     (mode) => {
@@ -1294,6 +1655,19 @@ output += Decider({ condition: input[${expression}] > 0, outputs: [input[Signal(
     'const input = new Network(); input + channel;',
     'const input = new Network(); IF(input[A] > 0, channel);',
     'const input = new Network(); when(input[A] > 0).then(channel);',
+    'const input = new Network(); input[channel] > 0;',
+    `const input = new Network();
+const output = new Network();
+output[input[channel].signal];`,
+    `const recipe = Param.signal('Recipe');
+const input = new Network();
+const output = new Network();
+output += Constant({ sections: [{ filters: [
+  { signal: recipe.ingredient(input[channel]).signal, value: 1 }
+] }] });`,
+    `const input = new Network();
+const producer = Arithmetic({ left: 1, operation: 'add', right: 2, output: A });
+producer.to(input[channel]);`,
   ])('does not widen unrelated source Signal parameter use: %s', (use) => {
     const text = `const A = Signal('virtual', 'signal-A');
 const channel = Param.signal('Result', Signal('virtual', 'signal-B'));

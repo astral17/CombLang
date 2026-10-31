@@ -2600,6 +2600,80 @@ output += Arithmetic({ left: 2, operation: 'add', right: amount, output: result 
     ]);
   });
 
+  test('binds default-free Arithmetic read operands independently through the Worker session', async () => {
+    const runtime = parameterRuntime();
+    const parsed = structuredClone(
+      await runtime.handle(
+        parseRequest(159, {
+          file: {
+            path: 'worker-default-free-arithmetic-read.factorio.ts',
+            text: `const channel = Param.signal('Read channel');
+const input = new Network();
+const output = new Network();
+input += Constant({ sections: [{ filters: [{ signal: channel, value: 5 }] }] });
+output += input[channel] * 2;`,
+          },
+          parameterBinding: true,
+          blueprintExport: { parameters: true },
+        }),
+      ),
+    );
+    expect(parsed.result.pipelineDiagnostics).toEqual([]);
+    const metadata = parsed.result.blueprintExport;
+    if (metadata?.ok !== true) throw new Error('Expected native Arithmetic input Signal metadata.');
+    expect(metadata.document.blueprint.parameters).toMatchObject([
+      { id: 'parameter-0', name: 'Read channel' },
+    ]);
+    expect(metadata.document.blueprint.entities[1]?.control_behavior).toMatchObject({
+      arithmetic_conditions: {
+        first_signal: { name: 'parameter-0' },
+        second_constant: 2,
+        output_signal: { name: 'parameter-0' },
+      },
+    });
+
+    const binding = parsed.parameterBinding;
+    if (binding?.ok !== true || binding.token === undefined) {
+      throw new Error('Expected a retained Worker parameter binding session.');
+    }
+    expect(binding.parameters).toMatchObject([{ id: 0, kind: 'signal', label: 'Read channel' }]);
+    expect(binding.parameters[0]).not.toHaveProperty('defaultValue');
+    const first = runtime.bindParameters(binding.token, parsed.revision, [
+      { id: 0, value: { type: 'virtual', name: 'signal-B' } },
+    ]);
+    expect(first.plan.producers).toMatchObject([
+      {
+        kind: 'constant',
+        configuration: {
+          sections: [{ filters: [{ signal: { type: 'virtual', name: 'signal-B' } }] }],
+        },
+      },
+      {
+        kind: 'arithmetic',
+        left: { kind: 'signal', signal: { type: 'virtual', name: 'signal-B' } },
+        right: { kind: 'constant', value: 2 },
+        output: { kind: 'signal', signal: { type: 'virtual', name: 'signal-B' } },
+      },
+    ]);
+    const second = runtime.bindParameters(binding.token, parsed.revision, [
+      { id: 0, value: { type: 'virtual', name: 'signal-C' } },
+    ]);
+    expect(second.plan.producers).toMatchObject([
+      {
+        kind: 'constant',
+        configuration: {
+          sections: [{ filters: [{ signal: { type: 'virtual', name: 'signal-C' } }] }],
+        },
+      },
+      {
+        kind: 'arithmetic',
+        left: { kind: 'signal', signal: { type: 'virtual', name: 'signal-C' } },
+        right: { kind: 'constant', value: 2 },
+        output: { kind: 'signal', signal: { type: 'virtual', name: 'signal-C' } },
+      },
+    ]);
+  });
+
   test('exports Selector Signal index and count-output parameters through the Worker', async () => {
     const runtime = parameterRuntime();
     const parsed = structuredClone(

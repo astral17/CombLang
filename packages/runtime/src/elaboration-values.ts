@@ -17,7 +17,11 @@ import type { ConstantConfigurationTemplate } from '../../compiler/src/constant-
 import type { ArithmeticConfigurationTemplate } from '../../compiler/src/arithmetic-configuration-template.js';
 import type { SelectorConfigurationTemplate } from '../../compiler/src/selector-configuration-template.js';
 import type { DeciderConfigurationTemplate } from '../../compiler/src/decider-configuration-template.js';
-import type { BlueprintNumberParameterHandle } from '../../compiler/src/blueprint-parameters.js';
+import type {
+  BlueprintNumberParameterHandle,
+  BlueprintParameterSession,
+  BlueprintSignalParameterHandle,
+} from '../../compiler/src/blueprint-parameters.js';
 import type { BlueprintNumericExpression } from '../../compiler/src/blueprint-numeric-expression.js';
 
 export type RuntimeNetworkCapability = 'owned' | 'readonly' | 'ref' | 'move';
@@ -131,8 +135,21 @@ export interface NonConcreteSelectedRuntimeState {
   readonly selection: SignalHandle | WildcardName;
 }
 
+/** A source-authenticated Signal parameter selected from one readable Network. */
+export interface ParameterSelectedRuntimeState {
+  readonly kind: 'parameter';
+  readonly network: NetworkValue;
+  readonly readonlyNetwork?: NetworkValue;
+  readonly networks?: readonly [NetworkValue, NetworkValue];
+  readonly selection: BlueprintSignalParameterHandle;
+  readonly parameterSession: BlueprintParameterSession;
+  readonly parameterSource?: SourceSpan;
+  readonly selectionSource: SourceSpan;
+}
+
 /** Recorder-owned state for a selected value; none of these fields are source-visible. */
-export type SelectedRuntimeState = ConcreteSelectedRuntimeState | NonConcreteSelectedRuntimeState;
+export type SelectedRuntimeState =
+  ConcreteSelectedRuntimeState | NonConcreteSelectedRuntimeState | ParameterSelectedRuntimeState;
 
 export interface PairValue {
   readonly kind: 'pair';
@@ -213,6 +230,10 @@ type PendingConstantDescriptor = Omit<CompleteExactConstantDescriptor, 'configur
 export type PendingArithmeticOperand =
   | { readonly kind: 'constant' }
   | ({ readonly kind: 'signal'; readonly signal: SignalId } & PlanNetworkRef)
+  | ({
+      readonly kind: 'signal-parameter';
+      readonly parameter: BlueprintSignalParameterHandle;
+    } & PlanNetworkRef)
   | ({ readonly kind: 'each' } & PlanNetworkRef);
 
 type PendingArithmeticDescriptor = Omit<
@@ -259,7 +280,7 @@ export type PendingDeciderCondition =
       >['comparator'];
       readonly constant: { readonly kind: 'constant' };
     } & PlanNetworkRef)
-  | Extract<PlanDeciderCondition, { kind: 'compare-signals' | 'compare-wildcard-signal' }>
+  | Extract<PlanDeciderCondition, { kind: 'compare-inputs' }>
   | {
       readonly kind: 'and';
       readonly conditions: readonly PendingDeciderCondition[];

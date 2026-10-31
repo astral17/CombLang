@@ -276,6 +276,54 @@ describe('inverse Decider control_behavior conversion', () => {
     });
   });
 
+  test('decodes and projects right Each with its independent mask and original orientation', () => {
+    const fixtures = [
+      {
+        first_signal: { type: 'virtual', name: 'signal-each' },
+        first_signal_networks: { red: true, green: false },
+        second_signal: { type: 'virtual', name: 'signal-each' },
+        second_signal_networks: { red: false, green: true },
+        constant: undefined,
+      },
+      {
+        first_signal: { type: 'virtual', name: 'signal-A' },
+        first_signal_networks: { red: false, green: true },
+        second_signal: { type: 'virtual', name: 'signal-each' },
+        second_signal_networks: { red: true, green: false },
+        constant: undefined,
+      },
+    ];
+    const expectedFirst = [
+      { kind: 'wildcard', value: 'each', refKind: 'single', network: red },
+      { kind: 'signal', signal: Signal('virtual', 'signal-A'), refKind: 'single', network: green },
+    ];
+
+    for (const [index, fixture] of fixtures.entries()) {
+      const result = decode(behavior([row({ comparator: '<', ...fixture })]));
+      expect(result.state).toBe('complete');
+      if (result.state !== 'complete') continue;
+      expect(result.configuration.condition).toEqual({
+        kind: 'compare',
+        left: expectedFirst[index],
+        comparator: '<',
+        right:
+          index === 0
+            ? { kind: 'wildcard', value: 'each', refKind: 'single', network: green }
+            : { kind: 'wildcard', value: 'each', refKind: 'single', network: red },
+      });
+      const emitted = emittedBehavior(result.configuration) as {
+        decider_conditions: { conditions: Record<string, unknown>[] };
+      };
+      expect(emitted.decider_conditions.conditions[0]).toMatchObject({
+        first_signal: fixture.first_signal,
+        first_signal_networks: fixture.first_signal_networks,
+        comparator: '<',
+        second_signal: { type: 'virtual', name: 'signal-each' },
+        second_signal_networks: fixture.second_signal_networks,
+      });
+    }
+  });
+
   test('rejects malformed comparison fields and unsupported right signals', () => {
     const cases: readonly [unknown, string][] = [
       [row({ first_signal: undefined }), '.decider_conditions.conditions[0].first_signal'],
@@ -285,14 +333,14 @@ describe('inverse Decider control_behavior conversion', () => {
       ],
       [row({ comparator: null }), '.decider_conditions.conditions[0].comparator'],
       [row({ constant: null }), '.decider_conditions.conditions[0].constant'],
-      [
+      ...(['signal-anything', 'signal-everything'] as const).map((name): [unknown, string] => [
         row({
-          second_signal: { type: 'virtual', name: 'signal-each' },
+          second_signal: { type: 'virtual', name },
           second_signal_networks: { red: true, green: false },
           constant: undefined,
         }),
-        '.decider_conditions.conditions[0].second_signal.name',
-      ],
+        '.decider_conditions.conditions[0].second_signal',
+      ]),
       [
         row({
           second_signal: { type: 'unknown', name: 'x' },

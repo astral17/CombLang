@@ -328,63 +328,35 @@ function dispatchComparison<Source>(
   const prepared = prepareComparison(operator, left, right, source, context);
   if (prepared.kind === 'native') return prepared.value;
   const comparator = prepared.comparator;
-  if (context.isSelected(left) && context.isSelected(right)) {
-    const leftSelection = context.selectedSelection(left);
-    const rightSelection = context.selectedSelection(right);
-    if (context.isSignalId(leftSelection) && context.isSignalId(rightSelection)) {
-      return context.brand({
-        kind: 'condition',
-        condition: {
-          kind: 'compare-signals',
-          left: { ...context.planNetworkRef(left), signal: leftSelection },
-          comparator,
-          right: { ...context.planNetworkRef(right), signal: rightSelection },
-        },
-      });
+  type ComparisonInput = Extract<PlanDeciderCondition, { kind: 'compare-inputs' }>['left'];
+  const comparisonInput = (value: unknown): ComparisonInput | undefined => {
+    if (context.isSelected(value)) {
+      const selection = context.selectedSelection(value);
+      return context.isSignalId(selection)
+        ? { kind: 'signal', signal: selection, ...context.planNetworkRef(value) }
+        : { kind: 'wildcard', wildcard: selection, ...context.planNetworkRef(value) };
     }
-    const wildcard = !context.isSignalId(leftSelection)
-      ? {
-          value: left,
-          selection: leftSelection,
-          concrete: right,
-          signal: rightSelection,
-          comparator,
-        }
-      : !context.isSignalId(rightSelection)
-        ? {
-            value: right,
-            selection: rightSelection,
-            concrete: left,
-            signal: leftSelection,
-            comparator: reverseComparators[comparator],
-          }
-        : undefined;
-    if (
-      wildcard !== undefined &&
-      context.isSignalId(wildcard.signal) &&
-      (wildcard.selection === 'each' ||
-        wildcard.selection === 'anything' ||
-        wildcard.selection === 'everything')
-    ) {
-      return context.brand({
-        kind: 'condition',
-        condition: {
-          kind: 'compare-wildcard-signal',
-          left: {
-            ...context.planNetworkRef(wildcard.value),
-            wildcard: wildcard.selection,
-          },
-          comparator: wildcard.comparator,
-          right: {
-            ...context.planNetworkRef(wildcard.concrete),
-            signal: wildcard.signal,
-          },
-        },
-      });
-    }
-    throw new Error(
-      'A wildcard-to-signal comparison requires one wildcard and one concrete Signal selection.',
-    );
+    const network = context.isPair(value) ? value : context.readableNetworkFacet(value, source);
+    return network === undefined
+      ? undefined
+      : { kind: 'wildcard', wildcard: 'each', ...context.planNetworkRef(network) };
+  };
+  const leftInput = comparisonInput(left);
+  const rightInput = comparisonInput(right);
+  if (rightInput?.kind === 'wildcard' && rightInput.wildcard !== 'each') {
+    throw new Error('Anything and Everything are not supported on the right side of a comparison.');
+  }
+  if (leftInput !== undefined && rightInput !== undefined) {
+    return context.brand({
+      kind: 'condition',
+      condition: {
+        kind: 'compare-inputs',
+        left: leftInput,
+        comparator,
+        right:
+          rightInput.kind === 'signal' ? rightInput : { ...rightInput, wildcard: 'each' as const },
+      },
+    });
   }
   const constant = typeof left === 'number' ? left : right;
   if (typeof constant !== 'number') {

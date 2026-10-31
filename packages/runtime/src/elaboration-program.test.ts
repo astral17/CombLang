@@ -3994,10 +3994,10 @@ const indirect: Network = Compare(left, right[A]);`,
     expect(conditions).toHaveLength(2);
     expect(conditions[0]).toEqual(conditions[1]);
     expect(conditions[0]).toMatchObject({
-      kind: 'compare-wildcard-signal',
-      left: { wildcard: 'each' },
+      kind: 'compare-inputs',
+      left: { kind: 'wildcard', wildcard: 'each' },
       comparator: '>',
-      right: { signal: signal('virtual', 'signal-A') },
+      right: { kind: 'signal', signal: signal('virtual', 'signal-A') },
     });
 
     const execution = elaborateDirectPlan(plan);
@@ -4029,10 +4029,10 @@ const output: Network = when(Anything(input) >= threshold[A])
     const plan = executeElaborationProgram(transformElaborationModule(parsed));
     expect(plan.producers.find(({ kind }) => kind === 'decider')).toMatchObject({
       condition: {
-        kind: 'compare-wildcard-signal',
-        left: { wildcard: 'anything' },
+        kind: 'compare-inputs',
+        left: { kind: 'wildcard', wildcard: 'anything' },
         comparator: '>=',
-        right: { signal: signal('virtual', 'signal-A') },
+        right: { kind: 'signal', signal: signal('virtual', 'signal-A') },
       },
     });
 

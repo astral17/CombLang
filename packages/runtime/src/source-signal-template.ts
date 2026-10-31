@@ -178,19 +178,16 @@ export function createSourceSignalTemplateContext(
       capture.template.output.kind === 'signal'
         ? canonicalBlueprintParameterHandle(capture.template.output.signal)
         : undefined;
-    const operandSignalParameters = new Set<BlueprintParameterHandle>();
     for (const operand of [capture.template.left, capture.template.right]) {
       if (operand.kind !== 'signal') continue;
       const parameter = canonicalBlueprintParameterHandle(operand.signal);
-      if (parameter?.kind === 'signal') operandSignalParameters.add(parameter);
+      if (parameter?.kind === 'signal') directArithmeticSignalSlots.add(parameter);
     }
     if (outputParameter?.kind === 'signal') directArithmeticSignalSlots.add(outputParameter);
     for (const parameter of inspected.usedParameters) {
       if (parameter.kind === 'signal') {
         usedSignals.add(parameter);
-        if (parameter !== outputParameter || operandSignalParameters.has(parameter)) {
-          unsupportedSignalUses.add(parameter);
-        }
+        if (!directArithmeticSignalSlots.has(parameter)) unsupportedSignalUses.add(parameter);
       }
     }
   }
@@ -250,8 +247,14 @@ export function createSourceSignalTemplateContext(
       producer.kind === 'arithmetic' &&
       'pendingConfiguration' in producer
     ) {
-      const { pendingConfiguration: _pendingConfiguration, ...descriptor } = producer;
+      const { pendingConfiguration: _pendingConfiguration, left, right, ...descriptor } = producer;
       collectSignalParameters(descriptor, unsupported, new WeakSet());
+      if (left.kind !== 'signal-parameter') {
+        collectSignalParameters(left, unsupported, new WeakSet());
+      }
+      if (right.kind !== 'signal-parameter') {
+        collectSignalParameters(right, unsupported, new WeakSet());
+      }
     } else {
       collectSignalParameters(producer, unsupported, new WeakSet());
     }
@@ -280,7 +283,7 @@ export function createSourceSignalTemplateContext(
     ) {
       fail(
         '$.parameters',
-        `Signal declaration "${registration.label}" without a default is supported only in a direct Constant filter signal/ingredient slot, Selector select-index, Selector count-output, or Arithmetic output Signal slot.`,
+        `Signal declaration "${registration.label}" without a default is supported only in a direct Constant filter signal/ingredient slot, Selector select-index, Selector count-output, or Arithmetic first/second/output Signal slot.`,
         registration.source,
       );
     }

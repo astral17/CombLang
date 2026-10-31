@@ -36,10 +36,7 @@ function combinatorInputNames(combinator: CombinatorDescriptor): readonly string
   const addCondition = (condition: RuntimeDeciderCondition): void => {
     if (condition.kind === 'and' || condition.kind === 'or') {
       for (const child of condition.conditions) addCondition(child);
-    } else if (
-      condition.kind === 'compare-signals' ||
-      condition.kind === 'compare-wildcard-signal'
-    ) {
+    } else if (condition.kind === 'compare-inputs') {
       addRef(condition.left);
       addRef(condition.right);
     } else {

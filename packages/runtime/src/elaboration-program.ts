@@ -331,21 +331,23 @@ function planDeciderConditionFromLogical(condition: LogicalDeciderCondition): Pl
     };
   }
   const left = condition.left;
-  if (condition.right.kind === 'signal') {
-    const right = { ...networkReference(condition.right), signal: condition.right.signal };
-    return left.kind === 'signal'
-      ? {
-          kind: 'compare-signals',
-          left: { ...networkReference(left), signal: left.signal },
-          comparator: condition.comparator,
-          right,
-        }
-      : {
-          kind: 'compare-wildcard-signal',
-          left: { ...networkReference(left), wildcard: left.value },
-          comparator: condition.comparator,
-          right,
-        };
+  if (condition.right.kind !== 'constant') {
+    return {
+      kind: 'compare-inputs',
+      left:
+        left.kind === 'signal'
+          ? { kind: 'signal', signal: left.signal, ...networkReference(left) }
+          : { kind: 'wildcard', wildcard: left.value, ...networkReference(left) },
+      comparator: condition.comparator,
+      right:
+        condition.right.kind === 'signal'
+          ? {
+              kind: 'signal',
+              signal: condition.right.signal,
+              ...networkReference(condition.right),
+            }
+          : { kind: 'wildcard', wildcard: 'each', ...networkReference(condition.right) },
+    };
   }
   const reference = networkReference(left);
   return left.kind === 'signal'
@@ -407,7 +409,9 @@ function conditionUsesEach(condition: RuntimeDeciderCondition): boolean {
   }
   return (
     condition.kind === 'compare-each' ||
-    (condition.kind === 'compare-wildcard-signal' && condition.left.wildcard === 'each')
+    (condition.kind === 'compare-inputs' &&
+      ((condition.left.kind === 'wildcard' && condition.left.wildcard === 'each') ||
+        (condition.right.kind === 'wildcard' && condition.right.wildcard === 'each')))
   );
 }
 
@@ -2857,6 +2861,60 @@ class ElaborationRecorder {
       if (!sourceExpression) {
         return this.#withEntityReadOperandsTransaction(left, right, rawSpan, () =>
           operators.dispatchBinary(operator, left, right, rawSpan, this.#operatorContext),
+        );
+      }
+      const parameterizedReadOperation = operators.arithmetic(operator);
+      if (
+        parameterizedReadOperation !== undefined &&
+        (this.#hasParameterizedSignalSelection(left) ||
+          this.#hasParameterizedSignalSelection(right))
+      ) {
+        return this.#withEntityReadOperandsTransaction(left, right, rawSpan, () =>
+          this.#withTopologyTransaction(rawSpan, () => {
+            this.#recordDslCall();
+            try {
+              const session = this.#parameterCapture?.session;
+              if (session === undefined) {
+                throw new Error('Signal parameter reads require an owning parameter session.');
+              }
+              const leftOperand = this.#arithmeticTemplateOperand(left as DslValue, rawSpan);
+              const rightOperand = this.#arithmeticTemplateOperand(right as DslValue, rawSpan);
+              const inferredOutput: ArithmeticConfigurationTemplate['output'] =
+                leftOperand.kind === 'each' || rightOperand.kind === 'each'
+                  ? { kind: 'each' }
+                  : leftOperand.kind === 'signal'
+                    ? { kind: 'signal', signal: leftOperand.signal }
+                    : rightOperand.kind === 'signal'
+                      ? { kind: 'signal', signal: rightOperand.signal }
+                      : { kind: 'each' };
+              const template = createArithmeticConfigurationTemplate(session, {
+                left: leftOperand,
+                operation: parameterizedReadOperation,
+                right: rightOperand,
+                output: inferredOutput,
+              });
+              return this.#createArithmeticProducer(
+                this.#prepareArithmeticTemplate(template),
+                rawSpan,
+              );
+            } catch (error) {
+              if (
+                error instanceof ElaborationExecutionError ||
+                error instanceof ElaborationOperationLimitError
+              ) {
+                throw error;
+              }
+              throw new ElaborationExecutionError(
+                error instanceof Error
+                  ? error.message
+                  : 'Invalid Arithmetic with a parameterized Signal read.',
+                this.#span(rawSpan),
+                'RT2027',
+                undefined,
+                { cause: error },
+              );
+            }
+          }),
         );
       }
       if (operator === '*' && this.#parameterCapture !== undefined) {
@@ -6373,7 +6431,7 @@ class ElaborationRecorder {
         value,
         {
           normalizeCircuitOperand: (operand, operandSource) =>
-            this.#arithmeticOperand(operand as DslValue, operandSource),
+            this.#arithmeticTemplateOperand(operand as DslValue, operandSource),
           isSignal: (candidate): candidate is SignalId => this.#isSignal(candidate),
           snapshotSignal: (candidate) => this.#signalSnapshot(candidate),
           isEachOutput: (candidate) =>
@@ -6491,7 +6549,7 @@ class ElaborationRecorder {
       throw new BlueprintParameterError(
         'CP1002',
         '$.configuration.signal',
-        `Signal declaration "${slot.registration.label}" without a default is supported only in a direct Constant filter, Selector select-index, Selector count-output, or Arithmetic output Signal slot.`,
+        `Signal declaration "${slot.registration.label}" without a default is supported only in a direct Constant filter, Selector select-index, Selector count-output, or Arithmetic first/second/output Signal slot.`,
         slot.registration.source,
       );
     }
@@ -6504,9 +6562,11 @@ class ElaborationRecorder {
       value.refKind === 'single'
         ? { refKind: 'single' as const, network: value.network }
         : { refKind: 'pair' as const, networks: value.networks };
-    return value.kind === 'signal'
-      ? { kind: 'signal', signal: this.#defaultSignalForTemplate(value.signal), ...reference }
-      : { kind: 'each', ...reference };
+    if (value.kind !== 'signal') return { kind: 'each', ...reference };
+    const parameter = canonicalBlueprintParameterHandle(value.signal);
+    return parameter?.kind === 'signal'
+      ? { kind: 'signal-parameter', parameter, ...reference }
+      : { kind: 'signal', signal: this.#signalSnapshot(value.signal as SignalId), ...reference };
   }
 
   #createSectionValue(arguments_: readonly CallArgument[], rawSpan: RawSpan): SectionValue {
@@ -6714,40 +6774,35 @@ class ElaborationRecorder {
         hasNumberParameter: children.some(({ hasNumberParameter }) => hasNumberParameter),
       };
     }
-    if (condition.kind === 'compare-signals') {
+    if (condition.kind === 'compare-inputs') {
       return {
         value: {
           kind: 'compare',
-          left: {
-            kind: 'signal',
-            signal: this.#signalSnapshot(condition.left.signal),
-            ...networkReference(condition.left),
-          },
+          left:
+            condition.left.kind === 'signal'
+              ? {
+                  kind: 'signal',
+                  signal: this.#signalSnapshot(condition.left.signal),
+                  ...networkReference(condition.left),
+                }
+              : {
+                  kind: 'wildcard',
+                  value: condition.left.wildcard,
+                  ...networkReference(condition.left),
+                },
           comparator: condition.comparator,
-          right: {
-            kind: 'signal',
-            signal: this.#signalSnapshot(condition.right.signal),
-            ...networkReference(condition.right),
-          },
-        },
-        hasNumberParameter: false,
-      };
-    }
-    if (condition.kind === 'compare-wildcard-signal') {
-      return {
-        value: {
-          kind: 'compare',
-          left: {
-            kind: 'wildcard',
-            value: condition.left.wildcard,
-            ...networkReference(condition.left),
-          },
-          comparator: condition.comparator,
-          right: {
-            kind: 'signal',
-            signal: this.#signalSnapshot(condition.right.signal),
-            ...networkReference(condition.right),
-          },
+          right:
+            condition.right.kind === 'signal'
+              ? {
+                  kind: 'signal',
+                  signal: this.#signalSnapshot(condition.right.signal),
+                  ...networkReference(condition.right),
+                }
+              : {
+                  kind: 'wildcard',
+                  value: 'each',
+                  ...networkReference(condition.right),
+                },
         },
         hasNumberParameter: false,
       };
@@ -8031,6 +8086,13 @@ class ElaborationRecorder {
       );
     }
     const state = this.#selectedState(value);
+    if (state.kind !== 'concrete') {
+      throw new ElaborationExecutionError(
+        `NetworkSignal parameter ${parameter} requires a concrete single-Network Signal selection.`,
+        this.#span(rawSpan),
+        'RT2015',
+      );
+    }
     const borrowed = this.#networkParameter(
       state.network,
       'readonly',
@@ -8046,7 +8108,9 @@ class ElaborationRecorder {
   }
 
   #isPairSelection(value: unknown): value is PairSelectedValue {
-    return this.#isSelected(value) && this.#selectedState(value).kind === 'pair';
+    if (!this.#isSelected(value)) return false;
+    const state = this.#selectedState(value);
+    return state.kind === 'pair' || (state.kind === 'parameter' && state.networks !== undefined);
   }
 
   #isWildcardToken(value: unknown): value is WildcardTokenValue {
@@ -8068,10 +8132,31 @@ class ElaborationRecorder {
         : this.#isSignal(signal)
           ? signal
           : undefined;
-    const selection = concreteSignal ?? (this.#isWildcardToken(signal) ? signal.value : signal);
+    const wildcardSelection = this.#isWildcardToken(signal) ? signal.value : signal;
+    const selection = concreteSignal ?? wildcardSelection;
     const isWildcard =
       selection === 'each' || selection === 'anything' || selection === 'everything';
-    if (concreteSignal === undefined && !isWildcard) {
+    const parameterSession = this.#parameterCapture?.session;
+    let parameterSlot: ReturnType<typeof lookupBlueprintParameterSlot> | undefined;
+    if (concreteSignal === undefined && !isWildcard && parameterSession !== undefined) {
+      try {
+        parameterSlot = lookupBlueprintParameterSlot(
+          signal,
+          'signal',
+          parameterSession,
+          '$.network.signal',
+        );
+      } catch (error) {
+        throw new ElaborationExecutionError(
+          error instanceof Error ? error.message : 'Invalid Signal parameter selection.',
+          this.#span(rawSpan),
+          'RT2027',
+          undefined,
+          { cause: error },
+        );
+      }
+    }
+    if (concreteSignal === undefined && !isWildcard && parameterSlot === undefined) {
       throw new Error('Network selection requires a Signal or wildcard.');
     }
     if (this.#isDestination(value)) {
@@ -8088,7 +8173,37 @@ class ElaborationRecorder {
       throw new Error('Signal selection requires a Network or pair(a, b).');
     }
     this.#assertReadableValue(readable, rawSpan);
-    return this.#selectedValue(readable, concreteSignal ?? (selection as WildcardName));
+    return parameterSlot === undefined
+      ? this.#selectedValue(readable, concreteSignal ?? (selection as WildcardName))
+      : this.#selectedParameterValue(
+          readable,
+          parameterSlot.handle as BlueprintSignalParameterHandle,
+          parameterSession!,
+          parameterSlot.registration.source,
+          rawSpan,
+        );
+  }
+
+  #selectedParameterValue(
+    value: NetworkValue | PairValue,
+    selection: BlueprintSignalParameterHandle,
+    session: BlueprintParameterSession,
+    parameterSource: SourceSpan | undefined,
+    rawSpan: RawSpan,
+  ): SelectedValue {
+    const selected = { kind: 'selected' as const };
+    const selectionSource = this.#span(rawSpan);
+    return this.#runtimeValues.brandSelected(selected, {
+      kind: 'parameter',
+      network: this.#isPair(value) ? value.networks[0] : value,
+      ...(this.#isPair(value)
+        ? { networks: value.networks }
+        : { readonlyNetwork: this.#readonlyNetwork(value) }),
+      selection,
+      parameterSession: session,
+      ...(parameterSource === undefined ? {} : { parameterSource }),
+      selectionSource,
+    });
   }
 
   #selectedValue(
@@ -8133,7 +8248,18 @@ class ElaborationRecorder {
   }
 
   #selectedSelection(value: SelectedValue): SignalHandle | WildcardName {
-    return this.#selectedState(value).selection;
+    const state = this.#selectedState(value);
+    if (state.kind === 'parameter') {
+      throw new ElaborationExecutionError(
+        'A Signal parameter selection is supported only as an Arithmetic read operand.',
+        state.selectionSource,
+        'RT2027',
+        state.parameterSource === undefined
+          ? undefined
+          : [{ message: 'Signal parameter declared here.', span: state.parameterSource }],
+      );
+    }
+    return state.selection;
   }
 
   #selectedNetwork(value: SelectedValue): NetworkValue {
@@ -8156,6 +8282,16 @@ class ElaborationRecorder {
 
   #selectedMember(value: SelectedValue, key: unknown): unknown {
     const state = this.#selectedState(value);
+    if (state.kind === 'parameter') {
+      throw new ElaborationExecutionError(
+        'A Signal parameter selection supports only Arithmetic read operands; selected properties are unavailable.',
+        state.selectionSource,
+        'RT2027',
+        state.parameterSource === undefined
+          ? undefined
+          : [{ message: 'Signal parameter declared here.', span: state.parameterSource }],
+      );
+    }
     if (state.kind !== 'concrete') return undefined;
     if (key === 'signal') return value.signal;
     if (key === 'network') return value.network;
@@ -8165,34 +8301,34 @@ class ElaborationRecorder {
   #planNetworkRef(value: NetworkValue | PairValue | SelectedValue):
     | {
         readonly refKind: 'single';
-        readonly network: string;
+        readonly network: NetworkId;
       }
     | {
         readonly refKind: 'pair';
-        readonly networks: readonly [string, string];
+        readonly networks: readonly [NetworkId, NetworkId];
       } {
     if (this.#isPair(value)) {
       return {
         refKind: 'pair',
-        networks: [value.networks[0].name, value.networks[1].name],
+        networks: [value.networks[0].name as NetworkId, value.networks[1].name as NetworkId],
       };
     }
-    if (this.#isNetwork(value)) return { refKind: 'single', network: value.name };
+    if (this.#isNetwork(value)) return { refKind: 'single', network: value.name as NetworkId };
     const state = this.#selectedState(value);
-    return state.kind === 'concrete' || state.networks === undefined
-      ? { refKind: 'single', network: state.network.name }
+    const networks = state.kind === 'concrete' ? undefined : state.networks;
+    return networks === undefined
+      ? { refKind: 'single', network: state.network.name as NetworkId }
       : {
           refKind: 'pair',
-          networks: [state.networks[0].name, state.networks[1].name],
+          networks: [networks[0].name as NetworkId, networks[1].name as NetworkId],
         };
   }
 
   #readableNetworks(value: PairValue | SelectedValue): readonly NetworkValue[] {
     if (this.#isPair(value)) return value.networks;
     const state = this.#selectedState(value);
-    return state.kind === 'concrete' || state.networks === undefined
-      ? [state.network]
-      : state.networks;
+    const networks = state.kind === 'concrete' ? undefined : state.networks;
+    return networks === undefined ? [state.network] : networks;
   }
 
   #arithmeticOperand(value: DslValue, rawSpan: RawSpan): PlanArithmeticOperand {
@@ -8229,6 +8365,73 @@ class ElaborationRecorder {
       return { kind: 'each', refKind: 'single', network: network.name };
     }
     throw new Error('Circuit arithmetic currently requires a Network or numeric operand.');
+  }
+
+  #arithmeticTemplateOperand(value: DslValue, rawSpan: RawSpan): ArithmeticTemplateOperand {
+    if (typeof value === 'number') return { kind: 'constant', value: circuitConstant(value) };
+    const expression = findSourceNumericExpressionView(value);
+    if (expression !== undefined) {
+      if (expression.session !== this.#parameterCapture?.session) {
+        throw new Error('Source numeric expression belongs to a different parameter session.');
+      }
+      return { kind: 'constant', value: expression.expression };
+    }
+    const parameter = findBlueprintParameterHandle(value);
+    if (parameter !== undefined) {
+      const session = this.#parameterCapture?.session;
+      if (session === undefined) {
+        throw new Error('Arithmetic parameter operands require an owning parameter session.');
+      }
+      const slot = lookupBlueprintParameterSlot(value, 'number', session, '$.arithmeticOperand');
+      if (slot === undefined) {
+        throw new Error('Arithmetic parameter operand is not a registered number parameter.');
+      }
+      return { kind: 'constant', value: slot.handle as BlueprintNumberParameterHandle };
+    }
+    if (this.#isSelected(value)) {
+      this.#assertReadableValue(value, rawSpan);
+      const state = this.#selectedState(value);
+      if (state.kind === 'parameter') {
+        const session = this.#parameterCapture?.session;
+        if (session === undefined || session !== state.parameterSession) {
+          throw new ElaborationExecutionError(
+            'Signal parameter selection belongs to a different parameter session.',
+            state.selectionSource,
+            'RT2027',
+          );
+        }
+        const slot = lookupBlueprintParameterSlot(
+          state.selection,
+          'signal',
+          session,
+          '$.arithmeticOperand.signal',
+        );
+        if (slot === undefined) {
+          throw new ElaborationExecutionError(
+            'Arithmetic Signal read has no authenticated parameter registration.',
+            state.selectionSource,
+            'RT2027',
+          );
+        }
+        return {
+          kind: 'signal',
+          signal: slot.handle as BlueprintSignalParameterHandle,
+          ...this.#planNetworkRef(value),
+        };
+      }
+    }
+    const operand = this.#canonicalArithmeticOperand(this.#arithmeticOperand(value, rawSpan));
+    if (operand.kind === 'constant') return operand;
+    return operand.refKind === 'single'
+      ? { ...operand, network: operand.network as NetworkId }
+      : {
+          ...operand,
+          networks: [operand.networks[0] as NetworkId, operand.networks[1] as NetworkId],
+        };
+  }
+
+  #hasParameterizedSignalSelection(value: unknown): boolean {
+    return this.#isSelected(value) && this.#selectedState(value).kind === 'parameter';
   }
 
   #canonicalArithmeticOperand(value: PlanArithmeticOperand): PlanArithmeticOperand {
@@ -8595,6 +8798,14 @@ class ElaborationRecorder {
   }
 
   #assertWritableValue(value: unknown, rawSpan: RawSpan): void {
+    if (this.#hasParameterizedSignalSelection(value)) {
+      const state = this.#selectedState(value as SelectedValue);
+      throw new ElaborationExecutionError(
+        'A parameterized Signal selection is read-only and cannot receive producer attachments.',
+        state.kind === 'parameter' ? state.selectionSource : this.#span(rawSpan),
+        'RT2020',
+      );
+    }
     if (this.#isPair(value) || this.#isPairSelection(value)) {
       throw new ElaborationExecutionError(
         'pair(a, b) is a read-only input view and cannot receive producer attachments.',
@@ -8625,6 +8836,14 @@ class ElaborationRecorder {
     rawSpan: RawSpan,
     role = 'Network',
   ): NetworkValue | undefined {
+    if (this.#hasParameterizedSignalSelection(value)) {
+      const state = this.#selectedState(value as SelectedValue);
+      throw new ElaborationExecutionError(
+        'A parameterized Signal selection is read-only and cannot be a destination.',
+        state.kind === 'parameter' ? state.selectionSource : this.#span(rawSpan),
+        'RT2020',
+      );
+    }
     if (this.#isPair(value) || this.#isPairSelection(value)) {
       throw new ElaborationExecutionError(
         'pair(a, b) is a read-only input view and cannot receive producer attachments.',

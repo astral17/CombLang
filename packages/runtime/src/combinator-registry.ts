@@ -613,11 +613,17 @@ function sameArithmeticOperandTopology(
   left: PendingArithmeticOperand,
   right: PendingArithmeticOperand | PlanArithmeticOperand,
 ): boolean {
-  if (left.kind !== right.kind) return false;
   if (left.kind === 'constant' && right.kind === 'constant') return true;
   if (left.kind === 'signal' && right.kind === 'signal') {
     return sameNetworkRef(left, right) && sameSignal(left.signal, right.signal);
   }
+  if (left.kind === 'signal-parameter' && right.kind === 'signal-parameter') {
+    return left.parameter === right.parameter && sameNetworkRef(left, right);
+  }
+  if (left.kind === 'signal-parameter' && right.kind === 'signal' && sameNetworkRef(left, right)) {
+    return true;
+  }
+  if (left.kind !== right.kind) return false;
   return left.kind === 'each' && right.kind === 'each' && sameNetworkRef(left, right);
 }
 
@@ -662,6 +668,30 @@ function isSignalId(value: unknown): value is SignalId {
 
 function sameTemplateSignal(value: unknown, expected: SignalId): boolean {
   return isSignalId(value) && sameSignal(value, expected);
+}
+
+type PlanComparisonInput =
+  | Extract<PlanDeciderCondition, { kind: 'compare-inputs' }>['left']
+  | Extract<PlanDeciderCondition, { kind: 'compare-inputs' }>['right'];
+type TemplateComparisonInput =
+  | Extract<DeciderTemplateCondition, { kind: 'compare' }>['left']
+  | Extract<DeciderTemplateCondition, { kind: 'compare' }>['right'];
+
+function sameComparisonInput(left: PlanComparisonInput, right: PlanComparisonInput): boolean {
+  if (left.kind !== right.kind || !sameNetworkRef(left, right)) return false;
+  return left.kind === 'signal'
+    ? right.kind === 'signal' && sameSignal(left.signal, right.signal)
+    : right.kind === 'wildcard' && left.wildcard === right.wildcard;
+}
+
+function matchesTemplateComparisonInput(
+  input: PlanComparisonInput,
+  template: TemplateComparisonInput,
+): boolean {
+  if (input.kind !== template.kind || !sameNetworkRef(input, template)) return false;
+  return input.kind === 'signal'
+    ? template.kind === 'signal' && sameTemplateSignal(template.signal, input.signal)
+    : template.kind === 'wildcard' && template.value === input.wildcard;
 }
 
 function sameTemplateArithmeticOutput(
@@ -713,23 +743,12 @@ function samePendingDeciderTopology(
         (right.kind === 'compare-wildcard' && left.wildcard === right.wildcard))
     );
   }
-  if (left.kind === 'compare-signals') {
-    return (
-      right.kind === 'compare-signals' &&
-      left.comparator === right.comparator &&
-      sameNetworkRef(left.left, right.left) &&
-      sameNetworkRef(left.right, right.right) &&
-      sameSignal(left.left.signal, right.left.signal) &&
-      sameSignal(left.right.signal, right.right.signal)
-    );
-  }
   return (
-    right.kind === 'compare-wildcard-signal' &&
+    left.kind === 'compare-inputs' &&
+    right.kind === 'compare-inputs' &&
     left.comparator === right.comparator &&
-    sameNetworkRef(left.left, right.left) &&
-    sameNetworkRef(left.right, right.right) &&
-    left.left.wildcard === right.left.wildcard &&
-    sameSignal(left.right.signal, right.right.signal)
+    sameComparisonInput(left.left, right.left) &&
+    sameComparisonInput(left.right, right.right)
   );
 }
 
@@ -765,23 +784,12 @@ function matchesPendingDeciderCondition(
         (concrete.kind === 'compare-wildcard' && pending.wildcard === concrete.wildcard))
     );
   }
-  if (pending.kind === 'compare-signals') {
-    return (
-      concrete.kind === 'compare-signals' &&
-      pending.comparator === concrete.comparator &&
-      sameNetworkRef(pending.left, concrete.left) &&
-      sameNetworkRef(pending.right, concrete.right) &&
-      sameSignal(pending.left.signal, concrete.left.signal) &&
-      sameSignal(pending.right.signal, concrete.right.signal)
-    );
-  }
   return (
-    concrete.kind === 'compare-wildcard-signal' &&
+    pending.kind === 'compare-inputs' &&
+    concrete.kind === 'compare-inputs' &&
     pending.comparator === concrete.comparator &&
-    sameNetworkRef(pending.left, concrete.left) &&
-    sameNetworkRef(pending.right, concrete.right) &&
-    pending.left.wildcard === concrete.left.wildcard &&
-    sameSignal(pending.right.signal, concrete.right.signal)
+    sameComparisonInput(pending.left, concrete.left) &&
+    sameComparisonInput(pending.right, concrete.right)
   );
 }
 
@@ -824,24 +832,10 @@ function matchesPendingDeciderTemplate(
       template.right.kind === 'constant'
     );
   }
-  if (pending.kind === 'compare-signals') {
-    return (
-      template.left.kind === 'signal' &&
-      template.right.kind === 'signal' &&
-      sameTemplateSignal(template.left.signal, pending.left.signal) &&
-      sameTemplateSignal(template.right.signal, pending.right.signal) &&
-      sameNetworkRef(pending.left, template.left) &&
-      sameNetworkRef(pending.right, template.right) &&
-      template.comparator === pending.comparator
-    );
-  }
   return (
-    template.left.kind === 'wildcard' &&
-    template.right.kind === 'signal' &&
-    template.left.value === pending.left.wildcard &&
-    sameTemplateSignal(template.right.signal, pending.right.signal) &&
-    sameNetworkRef(pending.left, template.left) &&
-    sameNetworkRef(pending.right, template.right) &&
+    pending.kind === 'compare-inputs' &&
+    matchesTemplateComparisonInput(pending.left, template.left) &&
+    matchesTemplateComparisonInput(pending.right, template.right) &&
     template.comparator === pending.comparator
   );
 }

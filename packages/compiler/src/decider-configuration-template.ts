@@ -39,16 +39,17 @@ type DeciderTemplateConditionLeft =
   | ({ readonly kind: 'signal'; readonly signal: TemplateSignalSlot } & LogicalNetworkRef)
   | ({ readonly kind: 'wildcard'; readonly value: Quantifier } & LogicalNetworkRef);
 
-type DeciderTemplateScalarOperand =
+type DeciderTemplateConditionRight =
   | { readonly kind: 'constant'; readonly value: TemplateNumericSlot }
-  | ({ readonly kind: 'signal'; readonly signal: TemplateSignalSlot } & LogicalNetworkRef);
+  | ({ readonly kind: 'signal'; readonly signal: TemplateSignalSlot } & LogicalNetworkRef)
+  | ({ readonly kind: 'wildcard'; readonly value: 'each' } & LogicalNetworkRef);
 
 export type DeciderTemplateCondition =
   | {
       readonly kind: 'compare';
       readonly left: DeciderTemplateConditionLeft;
       readonly comparator: Comparator;
-      readonly right: DeciderTemplateScalarOperand;
+      readonly right: DeciderTemplateConditionRight;
     }
   | { readonly kind: 'and'; readonly conditions: readonly DeciderTemplateCondition[] }
   | { readonly kind: 'or'; readonly conditions: readonly DeciderTemplateCondition[] };
@@ -333,13 +334,13 @@ function conditionLeft(
   }
 }
 
-function scalarOperand(
+function conditionRight(
   value: unknown,
   path: string,
   depth: number,
   budget: DeciderTemplateBudget,
   session: BlueprintParameterSession,
-): DeciderTemplateScalarOperand {
+): DeciderTemplateConditionRight {
   rejectExpressionOutsideSlot(value, path);
   const opened = openBlueprintParameterRecord(value, path, depth, budget);
   try {
@@ -362,7 +363,15 @@ function scalarOperand(
         ...reference,
       };
     }
-    fail(`${path}.kind`, 'expected a constant or Signal Decider operand.');
+    if (record.kind === 'wildcard') {
+      const reference = networkReference(record, ['kind', 'value'], path, depth, budget);
+      if (!Object.hasOwn(record, 'value')) fail(`${path}.value`, 'field is required.');
+      if (quantifier(record.value, `${path}.value`) !== 'each') {
+        fail(`${path}.value`, 'only Each is a supported right-side wildcard.');
+      }
+      return { kind: 'wildcard', value: 'each', ...reference };
+    }
+    fail(`${path}.kind`, 'expected a constant, Signal, or Each Decider operand.');
   } finally {
     opened.release();
   }
@@ -427,7 +436,7 @@ function condition(
         kind: 'compare',
         left: conditionLeft(record.left, `${path}.left`, depth + 1, budget, session),
         comparator: record.comparator as Comparator,
-        right: scalarOperand(record.right, `${path}.right`, depth + 1, budget, session),
+        right: conditionRight(record.right, `${path}.right`, depth + 1, budget, session),
       };
     }
     fail(`${path}.kind`, 'expected a compare, and, or Decider condition.');

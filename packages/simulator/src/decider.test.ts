@@ -292,6 +292,24 @@ describe('decider combinator semantics', () => {
     expect(result.get(out)).toBe(-1);
   });
 
+  it('does not apply concrete-Signal exclusion when the right operand is Each', () => {
+    for (const quantifier of ['anything', 'everything'] as const) {
+      const result = evaluateDecider(
+        {
+          condition: {
+            kind: 'compare',
+            left: { kind: 'wildcard', value: quantifier },
+            comparator: '>=',
+            right: { kind: 'wildcard', value: 'each' },
+          },
+          outputs: [{ mode: 'constant', signal: { kind: 'wildcard', value: 'each' }, value: 1 }],
+        },
+        singleWireInput(new SparseBus([[a, 5]])),
+      );
+      expect(result.toJSON()).toEqual([{ signal: a, value: 1 }]);
+    }
+  });
+
   it('does not exclude a concrete right operand from Each candidates', () => {
     const input = new SparseBus([
       [a, 10],
@@ -311,6 +329,139 @@ describe('decider combinator semantics', () => {
     );
     expect(result.get(a)).toBe(10);
     expect(result.get(b)).toBe(0);
+  });
+
+  it('compares matching identities across independent Each masks and routes both branches', () => {
+    const input = {
+      red: new SparseBus([
+        [a, 5],
+        [b, 1],
+      ]),
+      green: new SparseBus([
+        [a, 3],
+        [b, 4],
+        [c, 2],
+      ]),
+    };
+    const result = evaluateDecider(
+      {
+        condition: {
+          kind: 'compare',
+          left: { kind: 'wildcard', value: 'each', networks: { red: true, green: false } },
+          comparator: '>',
+          right: { kind: 'wildcard', value: 'each', networks: { red: false, green: true } },
+        },
+        outputs: [{ mode: 'copy', signal: { kind: 'wildcard', value: 'each' } }],
+        elseOutputs: [{ mode: 'constant', signal: { kind: 'signal', signal: out }, value: -1 }],
+      },
+      input,
+    );
+    expect(result.toJSON()).toEqual([
+      { signal: a, value: 8 },
+      { signal: out, value: -2 },
+    ]);
+  });
+
+  it('reads a missing concrete left Signal as zero for a right Each candidate', () => {
+    const result = evaluateDecider(
+      {
+        condition: {
+          kind: 'compare',
+          left: { kind: 'signal', signal: b, networks: { red: true, green: false } },
+          comparator: '<',
+          right: { kind: 'wildcard', value: 'each', networks: { red: false, green: true } },
+        },
+        outputs: [{ mode: 'constant', signal: { kind: 'wildcard', value: 'each' }, value: 4 }],
+      },
+      {
+        red: new SparseBus([[a, 9]]),
+        green: new SparseBus([
+          [a, 2],
+          [b, 7],
+        ]),
+      },
+    );
+    expect(result.toJSON()).toEqual([
+      { signal: a, value: 4 },
+      { signal: b, value: 4 },
+    ]);
+  });
+
+  it('uses full signal identity, including quality, for Each-to-Each candidates', () => {
+    const normal = signal('virtual', 'signal-A', 'normal');
+    const rare = signal('virtual', 'signal-A', 'rare');
+    const result = evaluateDecider(
+      {
+        condition: {
+          kind: 'compare',
+          left: { kind: 'wildcard', value: 'each', networks: { red: true, green: false } },
+          comparator: '>',
+          right: { kind: 'wildcard', value: 'each', networks: { red: false, green: true } },
+        },
+        outputs: [{ mode: 'constant', signal: { kind: 'wildcard', value: 'each' }, value: 1 }],
+      },
+      {
+        red: new SparseBus([
+          [normal, 3],
+          [rare, 7],
+        ]),
+        green: new SparseBus([[normal, 3]]),
+      },
+    );
+    expect(result.toJSON()).toEqual([{ signal: rare, value: 1 }]);
+  });
+
+  it('keeps right-Each comparisons inside compound AND/OR candidate evaluation', () => {
+    const result = evaluateDecider(
+      {
+        condition: {
+          kind: 'and',
+          conditions: [
+            {
+              kind: 'or',
+              conditions: [
+                {
+                  kind: 'compare',
+                  left: { kind: 'wildcard', value: 'each', networks: { red: true, green: false } },
+                  comparator: '>',
+                  right: { kind: 'wildcard', value: 'each', networks: { red: false, green: true } },
+                },
+                {
+                  kind: 'compare',
+                  left: { kind: 'wildcard', value: 'each', networks: { red: false, green: true } },
+                  comparator: '>',
+                  right: { kind: 'constant', value: 3 },
+                },
+              ],
+            },
+            {
+              kind: 'compare',
+              left: { kind: 'wildcard', value: 'each', networks: { red: false, green: true } },
+              comparator: '>=',
+              right: { kind: 'constant', value: 0 },
+            },
+          ],
+        },
+        outputs: [{ mode: 'constant', signal: { kind: 'wildcard', value: 'each' }, value: 1 }],
+        elseOutputs: [{ mode: 'constant', signal: { kind: 'signal', signal: out }, value: -1 }],
+      },
+      {
+        red: new SparseBus([
+          [a, 5],
+          [b, 1],
+        ]),
+        green: new SparseBus([
+          [a, 3],
+          [b, 4],
+          [c, 2],
+        ]),
+      },
+    );
+    expect(result.toJSON()).toEqual([
+      { signal: a, value: 1 },
+      { signal: b, value: 1 },
+      { signal: out, value: -1 },
+    ]);
   });
 
   it('copies passing Each signals and routes failing signals through else outputs', () => {

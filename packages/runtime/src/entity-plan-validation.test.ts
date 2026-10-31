@@ -375,6 +375,35 @@ describe('canonical Entity plan validation', () => {
       code: 'RT3003',
       message: expect.stringContaining('configuration.outputs[0].wildcard'),
     });
+
+    const rightEach = jsonCopy(plan);
+    const eachCondition = {
+      kind: 'compare-inputs',
+      left: {
+        kind: 'signal',
+        signal: { type: 'virtual', name: 'signal-A' },
+        refKind: 'single',
+        network: 'input',
+      },
+      comparator: '<',
+      right: {
+        kind: 'wildcard',
+        wildcard: 'each',
+        refKind: 'single',
+        network: 'input',
+      },
+    };
+    rightEach.entities[0].configuration.condition = eachCondition;
+    rightEach.producers[0].condition = eachCondition;
+    expect(validatePlan(rightEach, context).diagnostics).toEqual([]);
+
+    const invalidRightEach = jsonCopy(rightEach);
+    invalidRightEach.entities[0].configuration.condition.right.wildcard = 'anything';
+    invalidRightEach.producers[0].condition.right.wildcard = 'anything';
+    expect(validatePlan(invalidRightEach, context).diagnostics[0]).toMatchObject({
+      code: 'RT1001',
+      message: expect.stringContaining('producers[0].condition.right.wildcard'),
+    });
   });
 
   test('rejects the removed opaque typed payload during replay', () => {

@@ -11,7 +11,7 @@ function conditionInputReferences(
     return;
   }
   result.push(condition.left);
-  if (condition.right.kind === 'signal') result.push(condition.right);
+  if (condition.right.kind !== 'constant') result.push(condition.right);
 }
 
 /**

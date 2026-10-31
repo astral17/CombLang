@@ -61,11 +61,13 @@ concrete Combinator type when callers need physical methods or both outputs.
 Exact `Arithmetic({ left, operation, right, output })` accepts a concrete Signal,
 `Each` or a direct current-session Signal parameter in `output`. Numeric parameter
 operands and that output compile to concrete defaults on the same physical device.
-Host-local binding can override them without new hardware or source execution;
-bare Signal parameters are not valid input operands or Network property keys.
-Native Signal metadata export remains unsupported (`CP1002`); ordinary concrete
-preview/export and simulation still work. There is no binding UI. See the
-[complete source and host example](../native-objects-deciders-and-parameters.md#arithmetic-output-signal-parameters).
+Host-local binding can override them without new hardware or source execution.
+A Signal parameter can select a readable Arithmetic input as `input[channel]`;
+the bare handle is not an operand or destination. Exact native Signal metadata
+export supports `first_signal`, `second_signal` and `output_signal` slots, while
+native game acceptance remains separate from compiler projection. There is no
+binding UI. See the [input example](../native-objects-deciders-and-parameters.md#arithmetic-input-signal-parameters)
+and [output binding example](../native-objects-deciders-and-parameters.md#arithmetic-output-signal-parameters).
 
 | Form                                         | Effect                                                 |
 | -------------------------------------------- | ------------------------------------------------------ |

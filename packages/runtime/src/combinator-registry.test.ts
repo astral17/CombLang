@@ -50,12 +50,12 @@ describe('pending Constant registry state', () => {
       source,
       instancePath: ['root', 'secondary'],
     };
-    const descriptor: CombinatorDescriptor = {
+    const descriptor = {
       kind: 'constant',
       pendingConfiguration: template,
       source,
       instancePath: ['root'],
-    };
+    } satisfies CombinatorDescriptor;
     const registry = new CombinatorRegistry();
     const state = registry.register(producer, descriptor, primary, primaryAttachment);
     const primaryLane = state.outputPort.primary;
@@ -179,6 +179,76 @@ describe('pending Constant registry state', () => {
 });
 
 describe('pending Arithmetic registry state', () => {
+  test('updates symbolic Signal operands only when their registered handles and Networks match', () => {
+    const session = createBlueprintParameterSession();
+    const leftParameter = session.signal('left Signal', { source });
+    const rightParameter = session.signal('right Signal', { source });
+    const otherParameter = session.signal('other Signal', { source });
+    const input = 'symbolic-input' as NetworkId;
+    const rightOperand = {
+      kind: 'signal-parameter' as const,
+      parameter: rightParameter,
+      refKind: 'single' as const,
+      network: input,
+    };
+    const template = createArithmeticConfigurationTemplate(session, {
+      left: {
+        kind: 'signal',
+        signal: leftParameter,
+        refKind: 'single',
+        network: input,
+      },
+      operation: 'subtract',
+      right: {
+        kind: 'signal',
+        signal: rightParameter,
+        refKind: 'single',
+        network: input,
+      },
+      output: { kind: 'signal', signal: signal('virtual', 'signal-output') },
+    });
+    const descriptor: CombinatorDescriptor = {
+      kind: 'arithmetic',
+      left: {
+        kind: 'signal-parameter',
+        parameter: leftParameter,
+        refKind: 'single',
+        network: input,
+      },
+      operation: 'subtract',
+      right: rightOperand,
+      pendingConfiguration: template,
+      source,
+      instancePath: ['root'],
+    };
+    const producer = value();
+    const registry = new CombinatorRegistry();
+    const state = registry.register(producer, descriptor, network('$arithmetic:primary'), {
+      network: '$arithmetic:primary',
+      source,
+      instancePath: ['root'],
+    });
+
+    expect(() => registry.update(producer, { ...descriptor })).not.toThrow();
+    expect(state.descriptor).toEqual(descriptor);
+    expect(() =>
+      registry.update(producer, {
+        ...descriptor,
+        right: { ...rightOperand, parameter: otherParameter },
+      }),
+    ).toThrowError(/cannot change its operation or operand topology/i);
+    expect(() =>
+      registry.update(producer, {
+        ...descriptor,
+        right: { ...rightOperand, network: 'other-input' as NetworkId },
+      }),
+    ).toThrowError(/cannot change its operation or operand topology/i);
+    expect(() => registry.update(producer, { ...descriptor, operation: 'add' })).toThrowError(
+      /cannot change its operation or operand topology/i,
+    );
+    expect(state.descriptor).toEqual(descriptor);
+  });
+
   test('retains topology and output binding around explicit installation and restore', () => {
     const session = createBlueprintParameterSession();
     const amount = session.number('amount', { source });
@@ -721,10 +791,10 @@ describe('pending Decider registry state', () => {
               networks: pair,
             },
             {
-              kind: 'compare-signals',
-              left: { refKind: 'single', network: input, signal: B },
+              kind: 'compare-inputs',
+              left: { kind: 'signal', refKind: 'single', network: input, signal: B },
               comparator: '!=',
-              right: { refKind: 'single', network: input, signal: A },
+              right: { kind: 'signal', refKind: 'single', network: input, signal: A },
             },
           ],
         },
@@ -776,7 +846,7 @@ describe('pending Decider registry state', () => {
           kind: 'or',
           conditions: [
             { kind: 'compare-each', constant: { kind: 'constant' } },
-            { kind: 'compare-signals' },
+            { kind: 'compare-inputs' },
           ],
         },
       ],
@@ -819,10 +889,10 @@ describe('pending Decider registry state', () => {
               networks: pair,
             },
             {
-              kind: 'compare-signals',
-              left: { refKind: 'single', network: input, signal: B },
+              kind: 'compare-inputs',
+              left: { kind: 'signal', refKind: 'single', network: input, signal: B },
               comparator: '!=',
-              right: { refKind: 'single', network: input, signal: A },
+              right: { kind: 'signal', refKind: 'single', network: input, signal: A },
             },
           ],
         },
@@ -868,10 +938,10 @@ describe('pending Decider registry state', () => {
               networks: pair,
             },
             {
-              kind: 'compare-signals',
-              left: { refKind: 'single', network: input, signal: B },
+              kind: 'compare-inputs',
+              left: { kind: 'signal', refKind: 'single', network: input, signal: B },
               comparator: '!=',
-              right: { refKind: 'single', network: input, signal: A },
+              right: { kind: 'signal', refKind: 'single', network: input, signal: A },
             },
           ],
         },

@@ -234,32 +234,29 @@ describe('source-resolved Arithmetic output Signal templates', () => {
     ]);
   });
 
-  test('rejects a default-free output handle reused in an unsupported Arithmetic operand', () => {
+  test('allocates a default-free Signal parameter in an exact Arithmetic input slot', () => {
     const session = createBlueprintParameterSession();
-    const output = session.signal('Arithmetic output', { source });
+    const input = session.signal('Arithmetic input', { source });
+    const output = signal('virtual', 'signal-output');
     const template = createArithmeticConfigurationTemplate(session, {
-      left: { kind: 'signal', signal: output, refKind: 'single', network: 'input' as NetworkId },
+      left: { kind: 'signal', signal: input, refKind: 'single', network: 'input' as NetworkId },
       operation: 'add',
       right: { kind: 'constant', value: 2 },
       output: { kind: 'signal', signal: output },
     });
     const owner = pendingArithmetic(template);
+    const context = createSourceSignalTemplateContext(session, declarations([input]), [owner], {
+      constants: [],
+      arithmetics: [{ template, rawTemplate: template, ownerDescriptor: owner, source }],
+      deciders: [],
+      selectors: [],
+    });
 
-    expect(() =>
-      createSourceSignalTemplateContext(session, declarations([output]), [owner], {
-        constants: [],
-        arithmetics: [{ template, rawTemplate: template, ownerDescriptor: owner, source }],
-        deciders: [],
-        selectors: [],
-      }),
-    ).toThrowError(
-      expect.objectContaining({
-        code: 'CP1002',
-        path: '$.parameters',
-        span: source,
-        message: expect.stringContaining('Arithmetic output Signal slot'),
-      }),
-    );
+    expect(context?.requiredParameters).toEqual([input]);
+    expect(context?.placeholderFor(input)).toBe('parameter-0');
+    expect(context?.bindingsForArithmeticTemplate(template)).toEqual([
+      { parameter: input, value: signal('item', 'parameter-0') },
+    ]);
   });
 
   test('does not authenticate a copied Arithmetic descriptor by equal template contents', () => {
@@ -327,17 +324,22 @@ describe('source-resolved Arithmetic output Signal templates', () => {
     expect(context?.bindingsForSelectorTemplate(count)).toEqual([binding]);
   });
 
-  test('uses the shared placeholder pool and reports exhaustion for Arithmetic output roles', () => {
+  test('uses the shared placeholder pool and reports exhaustion for Arithmetic input roles', () => {
     const session = createBlueprintParameterSession();
-    const output = session.signal('Arithmetic output', { source });
-    const template = arithmeticTemplate(session, output);
+    const input = session.signal('Arithmetic input', { source });
+    const template = createArithmeticConfigurationTemplate(session, {
+      left: { kind: 'signal', signal: input, refKind: 'single', network: 'input' as NetworkId },
+      operation: 'add',
+      right: { kind: 'constant', value: 2 },
+      output: { kind: 'signal', signal: signal('virtual', 'signal-output') },
+    });
     const owner = pendingArithmetic(template);
     const literals = Array.from({ length: 10 }, (_, index) =>
       literalConstant(`parameter-${index}`),
     );
 
     expect(() =>
-      createSourceSignalTemplateContext(session, declarations([output]), [owner, ...literals], {
+      createSourceSignalTemplateContext(session, declarations([input]), [owner, ...literals], {
         constants: [],
         arithmetics: [{ template, rawTemplate: template, ownerDescriptor: owner, source }],
         deciders: [],

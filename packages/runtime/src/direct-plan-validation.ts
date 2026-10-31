@@ -268,35 +268,33 @@ function validateDeciderCondition(
   }
   if (typeof value.comparator !== 'string' || !comparators.has(value.comparator))
     return payloadFailure(`${path}.comparator`, 'unknown Decider comparator.', span);
-  if (value.kind === 'compare-signals') {
+  if (value.kind === 'compare-inputs') {
     for (const side of ['left', 'right'] as const) {
-      const operand = value[side];
       const operandPath = `${path}.${side}`;
+      const operand = value[side];
       if (!isRecord(operand))
-        return payloadFailure(operandPath, 'expected a signal operand.', span);
-      if (!isSignalId(operand.signal))
-        return payloadFailure(`${operandPath}.signal`, 'expected a valid SignalID.', span);
+        return payloadFailure(operandPath, 'expected a Decider input operand.', span);
+      if (operand.kind === 'signal') {
+        if (!isSignalId(operand.signal))
+          return payloadFailure(`${operandPath}.signal`, 'expected a valid SignalID.', span);
+      } else if (operand.kind === 'wildcard') {
+        if (
+          operand.wildcard !== 'each' &&
+          (side === 'right' ||
+            (operand.wildcard !== 'anything' && operand.wildcard !== 'everything'))
+        )
+          return payloadFailure(
+            `${operandPath}.wildcard`,
+            'unknown or unsupported Decider wildcard.',
+            span,
+          );
+      } else {
+        return payloadFailure(`${operandPath}.kind`, 'unknown Decider input operand.', span);
+      }
       const invalid = validateNetworkRef(operand, operandPath, declarations, span);
       if (invalid !== undefined) return invalid;
     }
     return undefined;
-  }
-  if (value.kind === 'compare-wildcard-signal') {
-    if (!isRecord(value.left))
-      return payloadFailure(`${path}.left`, 'expected a wildcard operand.', span);
-    if (
-      value.left.wildcard !== 'each' &&
-      value.left.wildcard !== 'anything' &&
-      value.left.wildcard !== 'everything'
-    )
-      return payloadFailure(`${path}.left.wildcard`, 'unknown Decider wildcard.', span);
-    const invalidLeft = validateNetworkRef(value.left, `${path}.left`, declarations, span);
-    if (invalidLeft !== undefined) return invalidLeft;
-    if (!isRecord(value.right))
-      return payloadFailure(`${path}.right`, 'expected a signal operand.', span);
-    if (!isSignalId(value.right.signal))
-      return payloadFailure(`${path}.right.signal`, 'expected a valid SignalID.', span);
-    return validateNetworkRef(value.right, `${path}.right`, declarations, span);
   }
   if (
     value.kind !== 'compare-each' &&
@@ -719,36 +717,23 @@ function canonicalCondition(value: unknown): PlanDeciderCondition {
         (condition.conditions as unknown[]).map((child) => canonicalCondition(child)),
       ),
     });
-  if (condition.kind === 'compare-signals') {
+  if (condition.kind === 'compare-inputs') {
     const side = (operand: unknown) => {
       const record = operand as Record<string, unknown>;
       return Object.freeze({
-        signal: canonicalSignal(record.signal),
+        kind: record.kind as 'signal' | 'wildcard',
+        ...(record.kind === 'signal'
+          ? { signal: canonicalSignal(record.signal) }
+          : { wildcard: record.wildcard as 'each' | 'anything' | 'everything' }),
         ...canonicalNetworkRef(record),
       });
     };
     return Object.freeze({
-      kind: 'compare-signals',
+      kind: 'compare-inputs',
       left: side(condition.left),
       comparator: condition.comparator as '>' | '<' | '=' | '>=' | '<=' | '!=',
       right: side(condition.right),
-    });
-  }
-  if (condition.kind === 'compare-wildcard-signal') {
-    const left = condition.left as Record<string, unknown>;
-    const right = condition.right as Record<string, unknown>;
-    return Object.freeze({
-      kind: 'compare-wildcard-signal',
-      left: Object.freeze({
-        wildcard: left.wildcard as 'each' | 'anything' | 'everything',
-        ...canonicalNetworkRef(left),
-      }),
-      comparator: condition.comparator as '>' | '<' | '=' | '>=' | '<=' | '!=',
-      right: Object.freeze({
-        signal: canonicalSignal(right.signal),
-        ...canonicalNetworkRef(right),
-      }),
-    });
+    }) as PlanDeciderCondition;
   }
   return Object.freeze({
     kind: condition.kind as 'compare-each' | 'compare-signal' | 'compare-wildcard',

@@ -62,8 +62,9 @@ Default export uses concrete defaults and emits no parameter metadata, even
 when the source declares parameters. The label defaults to `CombLang generated
 circuit`; Decider expansion retains the 1024-row limit. Explicit `--parameters`
 requests supported numeric metadata and bounded Signal metadata from that same
-owning compilation. Signal handles remain limited to Constant/Arithmetic/Selector
-source slots, while matching concrete fields in linked Deciders are also
+owning compilation. Signal handles support Constant filter slots, Arithmetic
+`first`/`second` input and `output` slots, and Selector slots, while matching
+concrete fields in linked Deciders are also
 replacement targets; export never falls back to concrete output after rejection. Without declarations, both modes
 produce an ordinary document without empty parameter rows. Concrete
 `--overrides` mode accepts only an empty array when there are no declarations.
@@ -179,7 +180,7 @@ bitwise XOR.
 Arithmetic, Decider and Selector formula placement and general formula validity
 remain unverified. Signal parameters are supported only for concrete item,
 fluid, or virtual defaults with omitted or normal quality in direct Constant
-filter `signal`, exact Arithmetic `output`, Selector select-index Signal or
+filter `signal`, exact Arithmetic `first`, `second` and `output`, Selector select-index Signal or
 Selector count-output slots, subject to the bounded placeholder and linked
 Constant/Arithmetic/Selector/Decider producer rules in the Param reference. Matching
 concrete Signals in eligible Constant, Arithmetic, Selector and Decider fields are
