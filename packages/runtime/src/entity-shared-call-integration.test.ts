@@ -53,8 +53,10 @@ describe('provider-backed shared Entity calls', () => {
       [],
     );
     const blueprint = generateBlueprintJson(compilation.resolvedCircuit!.ir).blueprint;
-    expect(blueprint.wires).toHaveLength(1);
-    expect(blueprint.wires[0]?.slice(1)).toEqual([5, 2, 5]);
+    expect(blueprint.wires).toEqual([
+      [1, 5, 2, 5],
+      [2, 5, 2, 6],
+    ]);
   });
 
   test.each([

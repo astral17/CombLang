@@ -1014,8 +1014,8 @@ function copperWires(
       exactKeys(record, ['from', 'to', 'provenance'], entryPath);
       const from = endpoint(record.from, `${entryPath}.from`);
       const to = endpoint(record.to, `${entryPath}.to`);
-      if (from.entityId === to.entityId)
-        invalid(entryPath, 'copper wires between endpoints on the same Entity are unsupported.');
+      if (from.entityId === to.entityId && from.nativeWireConnectorId === to.nativeWireConnectorId)
+        invalid(entryPath, 'a copper endpoint cannot be wired to itself.');
       if (compareEndpoints(from, to) >= 0)
         invalid(entryPath, 'endpoints must use canonical undirected order.');
       const provenanceRecord = dataRecord(record.provenance, `${entryPath}.provenance`);

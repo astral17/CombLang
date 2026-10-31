@@ -109,8 +109,8 @@ optional `input`/`output` role. For fixed input/output profiles the role is
 inferred; bidirectional profiles default to `input`. Copper `.bind` takes an
 endpoint and an opaque copper port, has no role argument, and returns the same
 Entity. Copper edges are undirected; repeated and reversed additions are
-idempotent. Self-wires and wires between two copper ports on the same Entity are
-refused.
+idempotent. A wire may join distinct copper ports on the same Entity; connecting
+one endpoint to itself is refused.
 
 `defines.wire_connector_id` exposes these supported native wire selectors:
 
@@ -138,6 +138,7 @@ other Factorio `defines` categories. The retired `port(connector, lane)` and
 const pole = Entity('small-electric-pole').at(0, 0);
 const sw = Entity('power-switch').at(2, 0);
 pole.bind('pole_copper', sw.port('power_switch_left_copper'));
+sw.bind('power_switch_left_copper', sw.port('power_switch_right_copper'));
 ```
 
 Copper edges are transported as physical blueprint wires with native connector

@@ -183,6 +183,29 @@ describe('provider-backed copper wire endpoints', () => {
     expect(firstPoleConnectorIds).toEqual([1, 2, 5, 5]);
   });
 
+  test('exports a copper wire between the two endpoints of the same switch', async () => {
+    const { compilation, provisioned } = await compileCopperSource(
+      'self-wired-switch.factorio.ts',
+      [
+        "const sw = Entity('power-switch');",
+        "sw.bind('power_switch_left_copper', sw.port('power_switch_right_copper'));",
+        "sw.bind('power_switch_right_copper', sw.port('power_switch_left_copper'));",
+      ].join('\n'),
+    );
+    expect(compilation.pipelineDiagnostics.filter(({ severity }) => severity === 'error')).toEqual(
+      [],
+    );
+    expect(compilation.plan!.copperWires).toHaveLength(1);
+    expect(
+      validateCanonicalDirectPlan(compilation.plan!, provisioned.trustedEntityReplayContext)
+        .diagnostics,
+    ).toEqual([]);
+    const replay = executeResolvedDirectPlan(compilation.plan!, compilation.resolvedCircuit!);
+    const blueprint = generateBlueprintJson(replay.circuit.ir).blueprint;
+    const sw = blueprint.entities.find(({ name }) => name === 'power-switch')!;
+    expect(blueprint.wires).toContainEqual([sw.entity_number, 5, sw.entity_number, 6]);
+  });
+
   test('gives identical native rows for string names and source defines', async () => {
     const compilePair = (port: string, endpoint: string, revision: string) =>
       compileCopperSource(
@@ -249,13 +272,6 @@ describe('provider-backed copper wire endpoints', () => {
       source: [
         "const pole = Entity('small-electric-pole');",
         "pole.bind('pole_copper', pole.port('pole_copper'));",
-      ].join('\n'),
-    },
-    {
-      name: 'same Entity distinct copper endpoints',
-      source: [
-        "const sw = Entity('power-switch');",
-        "sw.bind('power_switch_left_copper', sw.port('power_switch_right_copper'));",
       ].join('\n'),
     },
     {

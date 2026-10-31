@@ -389,9 +389,12 @@ export function buildNativeBlueprintFcir(
       }
       return entityNumber;
     };
-    if (wire.from.entityId === wire.to.entityId) {
+    if (
+      wire.from.entityId === wire.to.entityId &&
+      wire.from.nativeWireConnectorId === wire.to.nativeWireConnectorId
+    ) {
       throw new BlueprintJsonError(
-        'Copper wires between endpoints on the same Entity are unsupported.',
+        'A copper endpoint cannot be wired to itself.',
         wire.provenance.source,
       );
     }

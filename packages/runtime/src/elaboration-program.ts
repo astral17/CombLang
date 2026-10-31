@@ -7946,12 +7946,12 @@ class ElaborationRecorder {
       endpointAuthority.nativeWireConnectorId,
       source,
     );
-    if (receiver.entity.id === endpointAuthority.entity.id) {
+    if (
+      receiver.entity.id === endpointAuthority.entity.id &&
+      selectorId === endpointAuthority.nativeWireConnectorId
+    ) {
       throw new ElaborationExecutionError(
-        receiver.entity.id === endpointAuthority.entity.id &&
-          selectorId === endpointAuthority.nativeWireConnectorId
-          ? 'A copper endpoint cannot be wired to itself.'
-          : 'Copper wires between endpoints on the same Entity are unsupported.',
+        'A copper endpoint cannot be wired to itself.',
         source,
         'RT2031',
       );

@@ -258,11 +258,11 @@ export function prepareEntityRecords(
         };
         validateEndpoint(wire.from);
         validateEndpoint(wire.to);
-        if (wire.from.entityId === wire.to.entityId) {
-          fail(
-            'Copper wires between endpoints on the same Entity are unsupported.',
-            wire.provenance.source,
-          );
+        if (
+          wire.from.entityId === wire.to.entityId &&
+          wire.from.nativeWireConnectorId === wire.to.nativeWireConnectorId
+        ) {
+          fail('A copper endpoint cannot be wired to itself.', wire.provenance.source);
         }
         const key = JSON.stringify([
           wire.from.entityId,

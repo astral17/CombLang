@@ -970,7 +970,7 @@ Attach(input);`);
       expect(compilation.plan.entities).toHaveLength(entityCount);
       expect(compilation.plan.producers).toEqual([]);
       expect(compilation.resolvedCircuit.ir.producers).toEqual([]);
-      if (index === 2) expect(compilation.plan.copperWires).toHaveLength(1);
+      if (index === 2) expect(compilation.plan.copperWires).toHaveLength(2);
     },
   );
   test('exports checked Lab SignalID, placement and raw explicit false', async () => {
