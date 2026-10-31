@@ -16,6 +16,7 @@ import {
   analyzeCanonicalBlueprintImport,
   type CanonicalBlueprintImportDiagnostic,
   type CanonicalBlueprintImportEntity,
+  type BlueprintImportProfileMappingEntry,
 } from './blueprint-import-canonical-families.js';
 import {
   createBlueprintArithmeticExpressionPrinter,
@@ -29,7 +30,6 @@ import type {
   LogicalDeciderCondition,
   SelectorProducerConfig,
 } from './ir.js';
-import type { BlueprintImportProfileMappingEntry } from './blueprint-import-profile-mappings.js';
 import type { TrustedEntityReplayContext } from './entity-replay-context.js';
 
 export interface GenerateCanonicalBlueprintSourceOptions {

@@ -21,6 +21,7 @@ import {
   type CanonicalBlueprintImportDiagnostic,
   type CanonicalBlueprintImportEntity,
   type CanonicalBlueprintImportNetwork,
+  type BlueprintImportProfileMappingEntry,
 } from './blueprint-import-canonical-families.js';
 import type {
   CanonicalBlueprintSourceDiagnostic,
@@ -28,7 +29,6 @@ import type {
   BlueprintSourceEntityCorrespondence,
   BlueprintSourceNetworkCorrespondence,
 } from './blueprint-import-source-assembly.js';
-import type { BlueprintImportProfileMappingEntry } from './blueprint-import-profile-mappings.js';
 import {
   resolveEntityReplayProfile,
   type TrustedEntityReplayContext,

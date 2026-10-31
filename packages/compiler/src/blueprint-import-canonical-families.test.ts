@@ -8,8 +8,10 @@ import {
   EntityReplayContextError,
   type TrustedEntityReplayContext,
 } from './entity-replay-context.js';
-import { analyzeCanonicalBlueprintImport } from './blueprint-import-canonical-families.js';
-import type { BlueprintImportProfileMappingEntry } from './blueprint-import-profile-mappings.js';
+import {
+  analyzeCanonicalBlueprintImport,
+  type BlueprintImportProfileMappingEntry,
+} from './blueprint-import-canonical-families.js';
 
 import { describe, expect, test } from 'vitest';
 
@@ -315,6 +317,52 @@ describe('canonical blueprint family bridge', () => {
     expect(accepted.state).toBe('complete');
     expect(accepted.entities[0]).toMatchObject({ entityNumber: 1, family: 'constant' });
     expect(constantProfile.connectors).toEqual([]);
+  });
+
+  test('validates selection rows, options, and entry budgets before profile resolution', () => {
+    const entities = [constantEntity(1), constantEntity(2)];
+    const analysis = analysisFrom(fixtureSource(entities));
+    const context = contextFor();
+
+    expect(() =>
+      analyzeCanonicalBlueprintImport(analysis, [{ ...entry(1), extra: true } as never], context),
+    ).toThrow(/unknown field/i);
+
+    let selectionProfileRead = false;
+    const accessorSelection = Object.defineProperty({ entityNumber: 1 }, 'profile', {
+      enumerable: true,
+      get: () => {
+        selectionProfileRead = true;
+        return constantProfile.ref;
+      },
+    });
+    expect(() =>
+      analyzeCanonicalBlueprintImport(analysis, [accessorSelection as never], context),
+    ).toThrow(/must be a data property/i);
+    expect(selectionProfileRead).toBe(false);
+
+    expect(() =>
+      analyzeCanonicalBlueprintImport(analysis, [entry(1)], context, { unknown: true } as never),
+    ).toThrow(/unknown blueprint canonical family option/i);
+    expect(() =>
+      analyzeCanonicalBlueprintImport(analysis, [entry(1)], context, { maxEndpoints: 0 }),
+    ).toThrow(RangeError);
+    expect(() =>
+      analyzeCanonicalBlueprintImport(analysis, [entry(1), entry(2)], context, { maxEndpoints: 1 }),
+    ).toThrow(/profile mapping entry limit exceeded/i);
+
+    let optionRead = false;
+    const accessorOptions = Object.defineProperty({}, 'maxEndpoints', {
+      enumerable: true,
+      get: () => {
+        optionRead = true;
+        return 2;
+      },
+    });
+    expect(() =>
+      analyzeCanonicalBlueprintImport(analysis, [entry(1)], context, accessorOptions as never),
+    ).toThrow(/must be a data property/i);
+    expect(optionRead).toBe(false);
   });
 
   test('bridges only trusted Selector profiles and keeps both isolated input lanes explicit', () => {
@@ -943,7 +991,9 @@ describe('canonical blueprint family bridge', () => {
     const rows = [constantEntity(1)];
     const analysis = analysisFrom(fixtureSource(rows));
     const before = stringifyLosslessJson(analysis.document);
-    const result = analyzeCanonicalBlueprintImport(analysis, selectionsFor(rows), contextFor());
+    const context = contextFor();
+    const contextBefore = JSON.stringify(context);
+    const result = analyzeCanonicalBlueprintImport(analysis, selectionsFor(rows), context);
 
     expect(Object.isFrozen(result)).toBe(true);
     expect(Object.isFrozen(result.components)).toBe(true);
@@ -954,6 +1004,7 @@ describe('canonical blueprint family bridge', () => {
     expect(Object.isFrozen(result.entities[0]?.outputNetworks)).toBe(true);
     expect(Object.isFrozen(result.diagnostics)).toBe(true);
     expect(stringifyLosslessJson(analysis.document)).toBe(before);
+    expect(JSON.stringify(context)).toBe(contextBefore);
 
     const aborted = new AbortController();
     aborted.abort();

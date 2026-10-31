@@ -14,6 +14,7 @@ import {
 import type { LosslessJsonValue } from '@comblang/blueprint/document';
 import type { ConstantConfiguration } from '@comblang/factorio';
 import type { NetworkId } from '@comblang/shared';
+import type { EntityProfileRef } from './entity.js';
 
 import {
   decodeBlueprintArithmeticControlBehavior,
@@ -31,10 +32,6 @@ import {
   decodeBlueprintSelectorControlBehavior,
   type BlueprintSelectorImportDiagnostic,
 } from './blueprint-import-selector.js';
-import type {
-  BlueprintImportProfileMappingEntry,
-  BlueprintImportProfileMappingOptions,
-} from './blueprint-import-profile-mappings.js';
 import {
   resolveEntityReplayProfile,
   type TrustedEntityReplayContext,
@@ -47,6 +44,16 @@ import type {
 } from './ir.js';
 import { producerInputNetworkIds } from './producer-network-references.js';
 import type { ProducerId } from '@comblang/shared';
+
+export interface BlueprintImportProfileMappingEntry {
+  readonly entityNumber: number;
+  readonly profile: EntityProfileRef;
+}
+
+export interface BlueprintImportProfileMappingOptions {
+  readonly maxEndpoints?: number;
+  readonly signal?: AbortSignal;
+}
 
 export interface CanonicalBlueprintImportCoverageDiagnostic {
   readonly category:
