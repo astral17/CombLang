@@ -8,6 +8,7 @@ import {
 } from './entity-configuration.js';
 import { canonicalizeEntityRawObject, EntityRawJsonError } from './entity-raw.js';
 import type {
+  EntityCopperWire,
   EntityBehaviorKey,
   EntityConnectorKey,
   EntityFeatureKey,
@@ -219,6 +220,7 @@ export function buildNativeBlueprintFcir(
   const physicalEntities = ir.entities ?? [];
   const entitiesById = new Map(physicalEntities.map((entity) => [entity.id, entity]));
   const linkedEntities = new Map<ProducerId, EntityPhysicalRecord>();
+  const linkedProducerByEntityId = new Map<string, CircuitProducerNode>();
   for (const producer of ir.producers) {
     if (producer.entityId === undefined) continue;
     const entity = entitiesById.get(producer.entityId);
@@ -228,6 +230,7 @@ export function buildNativeBlueprintFcir(
         producer.provenance.source,
       );
     linkedEntities.set(producer.id, entity);
+    linkedProducerByEntityId.set(entity.id, producer);
   }
 
   const lowered = lowerNativeBlueprintConfig(ir, maxRows);
@@ -271,6 +274,7 @@ export function buildNativeBlueprintFcir(
   const ordinals = new Set<number>();
   const typedConfigurations = new Map<string, EntityPhysicalTypedConfiguration>();
   const rawConfigurations = new Map<string, EntityRawJsonObject>();
+  const entityNumbers = new Map<string, number>();
   for (const [index, entity] of sortedEntities.entries()) {
     const failEntity = (message: string): never => {
       throw new BlueprintJsonError(message, entity.provenance.source);
@@ -323,6 +327,12 @@ export function buildNativeBlueprintFcir(
       entity.profile.prototypeKey !== `entity:${entity.prototypeName}`
     )
       failEntity('Invalid physical Entity prototype name.');
+    const linkedProducer = linkedProducerByEntityId.get(entity.id);
+    const entityNumber =
+      linkedProducer === undefined
+        ? ir.producers.length + index + 1
+        : numbers.get(linkedProducer.id)!;
+    entityNumbers.set(entity.id, entityNumber);
     for (const binding of entity.connectorBindings) {
       if (binding.network === undefined) continue;
       const nativeWireConnectorId = binding.nativeWireConnectorId;
@@ -330,14 +340,8 @@ export function buildNativeBlueprintFcir(
         failEntity('Missing or invalid native Entity circuit wire endpoint.');
       if (lowered.networkColors.get(binding.network) !== binding.endpoint.color)
         failEntity('Entity endpoint requires a matching resolved Network color.');
-      const linkedProducer = ir.producers.find(
-        (producer) => linkedEntities.get(producer.id)?.id === entity.id,
-      );
       addEndpoint(binding.network, {
-        entityNumber:
-          linkedProducer === undefined
-            ? ir.producers.length + index + 1
-            : numbers.get(linkedProducer.id)!,
+        entityNumber,
         connector: nativeWireConnectorId,
         source: binding.provenance.source,
       });
@@ -356,6 +360,73 @@ export function buildNativeBlueprintFcir(
         ...(source === undefined ? {} : { source }),
       });
     }
+  }
+  let previousCopperWireKey: string | undefined;
+  for (const wire of ir.copperWires ?? []) {
+    const endpointNumber = (endpoint: EntityCopperWire['from']): number => {
+      if (endpoint.nativeWireConnectorId !== 5 && endpoint.nativeWireConnectorId !== 6) {
+        throw new BlueprintJsonError(
+          'Copper wire endpoint has an unsupported native connector ID.',
+          wire.provenance.source,
+        );
+      }
+      const entity = entitiesById.get(endpoint.entityId);
+      if (
+        entity === undefined ||
+        !entity.copperWireConnectorIds?.includes(endpoint.nativeWireConnectorId)
+      ) {
+        throw new BlueprintJsonError(
+          'Copper wire endpoint is not authorized by its physical Entity capability record.',
+          wire.provenance.source,
+        );
+      }
+      const entityNumber = entityNumbers.get(endpoint.entityId);
+      if (entityNumber === undefined) {
+        throw new BlueprintJsonError(
+          'Copper wire endpoint has no emitted physical Entity.',
+          wire.provenance.source,
+        );
+      }
+      return entityNumber;
+    };
+    if (wire.from.entityId === wire.to.entityId) {
+      throw new BlueprintJsonError(
+        'Copper wires between endpoints on the same Entity are unsupported.',
+        wire.provenance.source,
+      );
+    }
+    const key = JSON.stringify([
+      wire.from.entityId,
+      wire.from.nativeWireConnectorId,
+      wire.to.entityId,
+      wire.to.nativeWireConnectorId,
+    ]);
+    const fromPrecedesTo =
+      wire.from.entityId < wire.to.entityId ||
+      (wire.from.entityId === wire.to.entityId &&
+        wire.from.nativeWireConnectorId < wire.to.nativeWireConnectorId);
+    if (!fromPrecedesTo) {
+      throw new BlueprintJsonError(
+        'Copper wire endpoints must use canonical undirected order.',
+        wire.provenance.source,
+      );
+    }
+    if (previousCopperWireKey !== undefined && previousCopperWireKey >= key) {
+      throw new BlueprintJsonError(
+        previousCopperWireKey === key
+          ? 'Duplicate copper wire edge.'
+          : 'Copper wires must be canonically sorted.',
+        wire.provenance.source,
+      );
+    }
+    previousCopperWireKey = key;
+    const fromEntityNumber = endpointNumber(wire.from);
+    const toEntityNumber = endpointNumber(wire.to);
+    wires.push({
+      from: { entityNumber: fromEntityNumber, connector: wire.from.nativeWireConnectorId },
+      to: { entityNumber: toEntityNumber, connector: wire.to.nativeWireConnectorId },
+      source: immutableSource(wire.provenance.source)!,
+    });
   }
 
   const entities: NativeBlueprintEntity[] = lowered.combinators.map(

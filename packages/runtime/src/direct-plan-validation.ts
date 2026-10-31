@@ -109,6 +109,98 @@ function payloadFailure(path: string, message: string, span?: SourceSpan) {
   return failure('RT1001', `${path}: ${message}`, span);
 }
 
+function exactDataFieldsError(
+  record: Record<string, unknown>,
+  path: string,
+  fields: readonly string[],
+): string | undefined {
+  const keys = Reflect.ownKeys(record);
+  return keys.length === fields.length && fields.every((field) => Object.hasOwn(record, field))
+    ? undefined
+    : `${path}: expected exactly the fields ${fields.join(', ')}.`;
+}
+
+function validateCopperWireShape(
+  value: unknown,
+  path: string,
+): DirectPlanEnvelopeValidationResult | undefined {
+  const wireError = dataRecordError(value, path);
+  if (wireError !== undefined) return failure('RT1001', wireError);
+  if (!isRecord(value)) return payloadFailure(path, 'expected a copper wire record.');
+  const wireFieldsError = exactDataFieldsError(value, path, ['from', 'to', 'provenance']);
+  if (wireFieldsError !== undefined) return failure('RT1001', wireFieldsError);
+
+  for (const key of ['from', 'to'] as const) {
+    const endpointPath = `${path}.${key}`;
+    const candidate = value[key];
+    const endpointError = dataRecordError(candidate, endpointPath);
+    if (endpointError !== undefined) return failure('RT1001', endpointError);
+    if (!isRecord(candidate))
+      return payloadFailure(endpointPath, 'expected a copper endpoint record.');
+    const fieldsError = exactDataFieldsError(candidate, endpointPath, [
+      'entityId',
+      'nativeWireConnectorId',
+    ]);
+    if (fieldsError !== undefined) return failure('RT1001', fieldsError);
+    if (typeof candidate.entityId !== 'string' || candidate.entityId.length === 0)
+      return payloadFailure(`${endpointPath}.entityId`, 'expected a non-empty Entity ID.');
+    if (candidate.nativeWireConnectorId !== 5 && candidate.nativeWireConnectorId !== 6)
+      return payloadFailure(`${endpointPath}.nativeWireConnectorId`, 'expected copper ID 5 or 6.');
+  }
+
+  const provenancePath = `${path}.provenance`;
+  const provenance = value.provenance;
+  const provenanceError = dataRecordError(provenance, provenancePath);
+  if (provenanceError !== undefined) return failure('RT1001', provenanceError);
+  if (!isRecord(provenance)) return payloadFailure(provenancePath, 'expected copper provenance.');
+  const provenanceFieldsError = exactDataFieldsError(provenance, provenancePath, [
+    'source',
+    'instancePath',
+    'operationOrdinal',
+  ]);
+  if (provenanceFieldsError !== undefined) return failure('RT1001', provenanceFieldsError);
+
+  const sourcePath = `${provenancePath}.source`;
+  const sourceError = dataRecordError(provenance.source, sourcePath);
+  if (sourceError !== undefined) return failure('RT1001', sourceError);
+  if (!isRecord(provenance.source)) return payloadFailure(sourcePath, 'expected a source span.');
+  const sourceFieldsError = exactDataFieldsError(provenance.source, sourcePath, [
+    'fileId',
+    'start',
+    'end',
+  ]);
+  if (sourceFieldsError !== undefined) return failure('RT1001', sourceFieldsError);
+  if (descriptorSpan({ source: provenance.source }, 'source') === undefined)
+    return payloadFailure(sourcePath, 'invalid source span.');
+
+  const instancePathPath = `${provenancePath}.instancePath`;
+  const instancePath = provenance.instancePath;
+  const instancePathError = dataArrayError(instancePath, instancePathPath);
+  if (instancePathError !== undefined) return failure('RT1001', instancePathError);
+  if (
+    !Array.isArray(instancePath) ||
+    Object.getPrototypeOf(instancePath) !== Array.prototype ||
+    Reflect.ownKeys(instancePath).some(
+      (key) =>
+        key !== 'length' &&
+        (typeof key !== 'string' ||
+          !/^(0|[1-9][0-9]*)$/.test(key) ||
+          Number(key) >= instancePath.length),
+    ) ||
+    !isInstancePath(instancePath)
+  )
+    return payloadFailure(instancePathPath, 'expected a dense plain string path.');
+  if (
+    !Number.isSafeInteger(provenance.operationOrdinal) ||
+    Number(provenance.operationOrdinal) <= 0
+  )
+    return payloadFailure(
+      `${provenancePath}.operationOrdinal`,
+      'expected a positive safe operation ordinal.',
+    );
+  return undefined;
+}
+
 const maximumPlanCollectionLength = 100_000;
 
 function exceedsLimit(value: readonly unknown[]): boolean {
@@ -992,6 +1084,32 @@ function canonicalPlan(value: Record<string, unknown>): DirectElaborationPlan {
       ? {}
       : { context: value.context as DirectElaborationPlan['context'] }),
     entities: Object.freeze(value.entities === undefined ? [] : [...(value.entities as unknown[])]),
+    ...(value.copperWires === undefined
+      ? {}
+      : {
+          copperWires: Object.freeze(
+            (value.copperWires as unknown[]).map((item) => {
+              const wire = item as Record<string, unknown>;
+              const endpoint = (candidate: unknown) => {
+                const record = candidate as Record<string, unknown>;
+                return Object.freeze({
+                  entityId: record.entityId as string,
+                  nativeWireConnectorId: record.nativeWireConnectorId as 5 | 6,
+                });
+              };
+              const provenance = wire.provenance as Record<string, unknown>;
+              return Object.freeze({
+                from: endpoint(wire.from),
+                to: endpoint(wire.to),
+                provenance: Object.freeze({
+                  source: canonicalSpan(provenance.source),
+                  instancePath: canonicalPath(provenance.instancePath),
+                  operationOrdinal: provenance.operationOrdinal as number,
+                }),
+              });
+            }),
+          ),
+        }),
     ...(value.networkAliases === undefined
       ? {}
       : {
@@ -1104,6 +1222,7 @@ export function validateDirectPlanEnvelope(plan: unknown): DirectPlanEnvelopeVal
     'debugInstances',
     'producers',
     'entities',
+    'copperWires',
     'diagnostics',
   ]);
   if (Object.hasOwn(plan, 'version'))
@@ -1126,6 +1245,22 @@ export function validateDirectPlanEnvelope(plan: unknown): DirectPlanEnvelopeVal
   }
   if (plan.entities !== undefined && !Array.isArray(plan.entities))
     return failure('RT1001', 'Invalid Entity collection in direct plan.');
+  if (plan.copperWires !== undefined) {
+    if (!Array.isArray(plan.copperWires) || plan.copperWires.length === 0) {
+      return failure('RT1001', 'copperWires must be omitted when no copper edges are present.');
+    }
+    if (!Array.isArray(plan.entities) || plan.entities.length === 0) {
+      return failure('RT1001', 'Copper wires require physical Entity records.');
+    }
+    const arrayError = dataArrayError(plan.copperWires, '$.copperWires');
+    if (arrayError !== undefined) return failure('RT1001', arrayError);
+    for (const [index, entry] of plan.copperWires.entries()) {
+      const shapeError = validateCopperWireShape(entry, `$.copperWires[${index}]`);
+      if (shapeError !== undefined) return shapeError;
+    }
+    if (exceedsLimit(plan.copperWires))
+      return payloadFailure('$.copperWires', 'top-level collection exceeds the 100000 item limit.');
+  }
   if (exceedsLimit(plan.networks) || exceedsLimit(plan.producers))
     return payloadFailure('$', 'top-level collection exceeds the 100000 item limit.');
 

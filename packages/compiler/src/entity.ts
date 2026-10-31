@@ -1,5 +1,6 @@
 import type {
   ConstantConfiguration,
+  NativeCopperWireConnectorId,
   NativeCircuitWireConnectorId,
   SignalId,
 } from '@comblang/factorio';
@@ -137,6 +138,8 @@ export interface EntityProfile {
   readonly ref: EntityProfileRef;
   /** Provider-derived prototype family; omission is legacy and means unknown. */
   readonly prototypeType?: string;
+  /** Provider-authorized copper endpoints, independent of circuit lanes. */
+  readonly copperWireConnectorIds?: readonly NativeCopperWireConnectorId[];
   readonly connectors: readonly EntityConnectorProfile[];
   /** Omission keeps compatibility with older profiles and means complete. */
   readonly connectorStructure?: EntityConnectorStructure;
@@ -190,6 +193,19 @@ export interface EntityConnectorBindingProvenance {
   readonly source: SourceSpan;
   readonly instancePath: readonly string[];
   readonly operationOrdinal: number;
+}
+
+/** Physical copper endpoint identity carried independently of circuit Networks. */
+export interface EntityCopperWireEndpoint {
+  readonly entityId: EntityId;
+  readonly nativeWireConnectorId: NativeCopperWireConnectorId;
+}
+
+/** Undirected physical copper edge with the source operation that declared it. */
+export interface EntityCopperWire {
+  readonly from: EntityCopperWireEndpoint;
+  readonly to: EntityCopperWireEndpoint;
+  readonly provenance: EntityConnectorBindingProvenance;
 }
 
 /** A Direct Plan Network reference is its declaration name, not a physical ID. */
@@ -350,6 +366,8 @@ export type EntityPhysicalConfiguration =
 
 export interface EntityPhysicalRecord extends EntityRecordBase {
   readonly prototypeName: string;
+  /** Detached provider availability retained for structural wire validation. */
+  readonly copperWireConnectorIds?: readonly NativeCopperWireConnectorId[];
   readonly configuration?: EntityPhysicalConfiguration;
   readonly connectorBindings: readonly EntityPhysicalConnectorBinding[];
 }

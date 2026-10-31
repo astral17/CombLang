@@ -1208,6 +1208,47 @@ machine.bind(${greenSelector}, green);`,
     expect(structuredClone(defined)).toEqual(defined);
   });
 
+  test('compiles equivalent native-name and defines copper selectors through the Worker', async () => {
+    const runtime = new CompilerWorkerRuntime();
+    const compile = (poleSelector: string, switchSelector: string, revision: number) =>
+      runtime.handle({
+        kind: 'parse',
+        revision,
+        file: {
+          path: `worker-copper-selectors-${revision}.factorio.ts`,
+          text: `const pole = Entity('small-electric-pole');
+const sw = Entity('power-switch');
+pole.bind(${poleSelector}, sw.port(${switchSelector}));`,
+        },
+        prototypeProfile: {
+          kind: 'builtin',
+          source: builtinPrototypeDatabaseSource,
+          assetManifest: JSON.stringify(builtinPrototypeManifest),
+          expectedIdentity: builtinPrototypeManifest.databaseIdentity,
+        },
+      });
+    const named = await compile("'pole_copper'", "'power_switch_right_copper'", 81);
+    const defined = await compile(
+      'defines.wire_connector_id.pole_copper',
+      'defines.wire_connector_id.power_switch_right_copper',
+      82,
+    );
+    expect(named.result.compilerDiagnostics).toEqual([]);
+    expect(defined.result.compilerDiagnostics).toEqual([]);
+    const namedIr = named.result.resolvedCircuit?.ir;
+    const definedIr = defined.result.resolvedCircuit?.ir;
+    if (namedIr === undefined || definedIr === undefined) {
+      throw new Error('Expected Worker copper endpoint compilations to resolve.');
+    }
+    const namedBlueprint = generateBlueprintJson(namedIr).blueprint;
+    const definedBlueprint = generateBlueprintJson(definedIr).blueprint;
+    expect(definedBlueprint.wires).toEqual(namedBlueprint.wires);
+    expect(namedBlueprint.wires).toHaveLength(1);
+    expect(namedBlueprint.wires[0]?.slice(1)).toEqual([5, 2, 6]);
+    expect(structuredClone(named)).toEqual(named);
+    expect(structuredClone(defined)).toEqual(defined);
+  });
+
   test('provisions a selected provider when routing kind is omitted, including warm identity use', async () => {
     const generated = await generatePrototypeAsset(rawSource, rawMetadata);
     const runtime = new CompilerWorkerRuntime();

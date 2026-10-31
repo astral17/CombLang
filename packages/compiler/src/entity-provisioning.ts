@@ -16,6 +16,8 @@ export interface BlueprintEntityPrototypeRecord {
   readonly blueprintEligible?: boolean;
   /** Normalized provider topology fact; omission carries no connector authority. */
   readonly circuitConnectorTopology?: 'single-shared';
+  /** Separate provider fact for the concrete native copper wire endpoints. */
+  readonly copperWireConnectorIds?: readonly (5 | 6)[];
 }
 
 export type EntityProvisioningErrorCode = 'EPV1000' | 'EPV1001' | 'EPV1002';
@@ -66,6 +68,37 @@ function requiredString(record: DataRecord, key: string, path: string): string {
   return value;
 }
 
+function dataArray(value: unknown, path: string): readonly unknown[] {
+  if (!Array.isArray(value) || Object.getPrototypeOf(value) !== Array.prototype) {
+    invalid('EPV1000', path, 'expected a plain endpoint ID array.');
+  }
+  const length = Object.getOwnPropertyDescriptor(value, 'length')?.value;
+  if (typeof length !== 'number' || !Number.isSafeInteger(length) || length < 0) {
+    invalid('EPV1000', `${path}.length`, 'expected a non-negative safe integer.');
+  }
+  for (const key of Reflect.ownKeys(value)) {
+    if (typeof key !== 'string')
+      invalid('EPV1000', `${path}[${String(key)}]`, 'symbol keys are not allowed.');
+    if (key === 'length') continue;
+    if (!/^(0|[1-9][0-9]*)$/.test(key) || Number(key) >= length) {
+      invalid('EPV1000', `${path}.${key}`, 'unknown array field.');
+    }
+    const descriptor = Object.getOwnPropertyDescriptor(value, key)!;
+    if (!('value' in descriptor))
+      invalid('EPV1000', `${path}[${key}]`, 'accessors are not allowed.');
+  }
+  const values: unknown[] = [];
+  for (let index = 0; index < length; index += 1) {
+    const descriptor = Object.getOwnPropertyDescriptor(value, String(index));
+    if (descriptor === undefined)
+      invalid('EPV1000', `${path}[${index}]`, 'array holes are not allowed.');
+    if (!('value' in descriptor))
+      invalid('EPV1000', `${path}[${index}]`, 'accessors are not allowed.');
+    values.push(descriptor.value);
+  }
+  return Object.freeze(values);
+}
+
 /**
  * Validates the narrow identity contract shared by normalized providers and
  * blueprint Entity export. The type field is intentionally opaque: unknown
@@ -95,6 +128,49 @@ export function normalizeBlueprintEntityPrototype(
       'expected the literal "single-shared" when present.',
     );
   }
+  const copperWireConnectorIds =
+    record.copperWireConnectorIds === undefined
+      ? undefined
+      : dataArray(record.copperWireConnectorIds, `${path}.copperWireConnectorIds`).map(
+          (connectorId, index) => {
+            if (connectorId !== 5 && connectorId !== 6) {
+              invalid(
+                'EPV1000',
+                `${path}.copperWireConnectorIds[${index}]`,
+                'expected native copper connector ID 5 or 6.',
+              );
+            }
+            return connectorId;
+          },
+        );
+  if (copperWireConnectorIds !== undefined) {
+    if (copperWireConnectorIds.length === 0) {
+      invalid('EPV1000', `${path}.copperWireConnectorIds`, 'expected at least one endpoint ID.');
+    }
+    let prior = 0;
+    for (const [index, connectorId] of copperWireConnectorIds.entries()) {
+      if (connectorId <= prior) {
+        invalid(
+          'EPV1000',
+          `${path}.copperWireConnectorIds`,
+          'endpoint IDs must be unique and sorted.',
+        );
+      }
+      prior = connectorId;
+    }
+    const supported =
+      (type === 'electric-pole' &&
+        copperWireConnectorIds.length === 1 &&
+        copperWireConnectorIds[0] === 5) ||
+      type === 'power-switch';
+    if (!supported) {
+      invalid(
+        'EPV1000',
+        `${path}.copperWireConnectorIds`,
+        'copper endpoint facts are only supported for electric poles and power switches.',
+      );
+    }
+  }
   if (key !== `entity:${name}`) {
     invalid(
       'EPV1002',
@@ -118,6 +194,9 @@ export function normalizeBlueprintEntityPrototype(
     type,
     ...(blueprintEligible === undefined ? {} : { blueprintEligible }),
     ...(circuitConnectorTopology === undefined ? {} : { circuitConnectorTopology }),
+    ...(copperWireConnectorIds === undefined
+      ? {}
+      : { copperWireConnectorIds: Object.freeze([...copperWireConnectorIds]) }),
   });
 }
 
@@ -177,6 +256,9 @@ export function createEntityFallbackProfile(
       profileId: fallbackProfileId(normalized.key),
     },
     prototypeType: normalized.type,
+    ...(normalized.copperWireConnectorIds === undefined
+      ? {}
+      : { copperWireConnectorIds: normalized.copperWireConnectorIds }),
     connectors: shared
       ? [
           {

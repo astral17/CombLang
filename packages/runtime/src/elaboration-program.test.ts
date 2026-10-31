@@ -992,7 +992,7 @@ const source = CC(prototypes.item['iron-plate'].stackSize * PLATE);`,
     ]);
   });
 
-  test('exposes a frozen circuit-only defines namespace without changing ordinary properties', () => {
+  test('exposes frozen native wire defines without changing ordinary properties', () => {
     const parsed = parseFile({
       path: 'source-defines.factorio.ts',
       text: `const ids = defines.wire_connector_id;
@@ -1000,8 +1000,10 @@ const forwarded = { defines };
 const ordinary = { defines: 17 };
 if (ids.circuit_red !== 1 || ids.circuit_green !== 2 ||
     ids.combinator_input_red !== 1 || ids.combinator_input_green !== 2 ||
-    ids.combinator_output_red !== 3 || ids.combinator_output_green !== 4) {
-  throw new Error('native circuit endpoint IDs changed');
+    ids.combinator_output_red !== 3 || ids.combinator_output_green !== 4 ||
+    ids.pole_copper !== 5 || ids.power_switch_left_copper !== 5 ||
+    ids.power_switch_right_copper !== 6) {
+  throw new Error('native wire endpoint IDs changed');
 }
 if (!Object.isFrozen(defines) || !Object.isFrozen(ids) ||
     forwarded.defines !== defines || ordinary.defines !== 17) {
@@ -1373,9 +1375,9 @@ io.bind(4, outputGreen);`,
   });
 
   test.each([
-    { selector: "'pole_copper'", message: /copper.*not supported/i },
+    { selector: "'pole_copper'", message: /does not authorize native copper endpoint/i },
     { selector: "'unknown_endpoint'", message: /unsupported.*circuit endpoint/i },
-    { selector: '5', message: /unsupported.*circuit endpoint/i },
+    { selector: '5', message: /does not authorize native copper endpoint/i },
     { selector: '1.5', message: /unsupported.*circuit endpoint/i },
     {
       selector: "({ get hostile() { throw new Error('selector getter invoked'); } })",
@@ -2756,6 +2758,46 @@ const dut = t.instantiate('dut', Build, { start: 43, end: 54 });`,
     expect(value.aliases[0]).toBe(value.direct);
     expect(value.aliases[1]).toBe(value.direct);
     expect(structuredClone(value.direct)).not.toHaveProperty('handle');
+  });
+
+  test('rejects capturing an opaque copper endpoint in the test runtime', () => {
+    const copperProfile = canonicalizeEntityProfile({
+      ...structuredClone(syntheticSharedTwoColorEntityProfile),
+      prototypeType: 'electric-pole',
+      copperWireConnectorIds: [5],
+    });
+    const profiles = [syntheticZeroPortEntityProfile, copperProfile];
+    const context = syntheticEntityExecutionContext(profiles);
+    const path = 'opaque-copper-endpoint-debug.factorio.ts';
+    const program = {
+      format: 'comblang-elaboration-js' as const,
+      fileId: sourceFileId(path),
+      runtimeParameter: 't',
+      containsUnsupportedAsync: false,
+      code: `
+const entity = t.entity(${JSON.stringify(copperProfile.ref)}, undefined, undefined, { start: 1, end: 8 });
+function Build() {
+  t.enterFunction('Build', Build, { start: 9, end: 14 });
+  try {
+    return t.returnValue(t.entityPort(entity, 'pole_copper', { start: 15, end: 24 }), { start: 25, end: 40 });
+  } finally {
+    t.exitInstance({ start: 41, end: 42 });
+  }
+}
+const dut = t.instantiate('dut', Build, { start: 43, end: 54 });`,
+    };
+    let failure: unknown;
+    try {
+      executeElaborationProgram(program, {
+        trustedEntityReplayContext: context,
+        entityPrototypeResolver: syntheticEntityResolver('electric-pole', profiles),
+      });
+    } catch (error) {
+      failure = error;
+    }
+    expect(failure).toBeInstanceOf(ElaborationExecutionError);
+    expect(failure).toMatchObject({ code: 'RT2026' });
+    expect((failure as Error).message).toMatch(/opaque copper endpoint/i);
   });
 
   test('caches explicit Entity facets and preserves endpoint bindings', () => {

@@ -555,6 +555,52 @@ function hasRedGreenWireConnectionPoint(value: unknown, path: string): boolean {
   return hasRedGreenWirePositions(wireField.value, path + '.wire');
 }
 
+function hasCopperWireConnectionPoint(value: unknown, path: string): boolean {
+  const connectionPoint = object(value, path);
+  const wireField = ownDataField(connectionPoint, 'wire', path + '.wire');
+  if (!wireField.present || wireField.value === undefined) return false;
+  const wire = object(wireField.value, path + '.wire');
+  const copperField = ownDataField(wire, 'copper', path + '.wire.copper');
+  if (!copperField.present || copperField.value === undefined) return false;
+  wirePoint(copperField.value, path + '.wire.copper');
+  return true;
+}
+
+function copperWireConnectorIds(
+  type: string,
+  record: JsonObject,
+  path: string,
+): EntityPrototype['copperWireConnectorIds'] {
+  if (type === 'power-switch') {
+    const available: (5 | 6)[] = [];
+    for (const [field, connectorId] of [
+      ['left_wire_connection_point', 5],
+      ['right_wire_connection_point', 6],
+    ] as const) {
+      const pointField = ownDataField(record, field, `${path}.${field}`);
+      if (
+        pointField.present &&
+        pointField.value !== undefined &&
+        hasCopperWireConnectionPoint(pointField.value, `${path}.${field}`)
+      ) {
+        available.push(connectorId);
+      }
+    }
+    return available.length > 0 ? available : undefined;
+  }
+
+  if (type !== 'electric-pole') return undefined;
+  const pointsField = ownDataField(record, 'connection_points', `${path}.connection_points`);
+  if (!pointsField.present || pointsField.value === undefined) return undefined;
+  const points = nonEmptyDenseArrayEntries(pointsField.value, `${path}.connection_points`);
+  let complete = true;
+  points.forEach((point, index) => {
+    if (!hasCopperWireConnectionPoint(point, `${path}.connection_points[${index}]`))
+      complete = false;
+  });
+  return complete ? [5] : undefined;
+}
+
 function connectorOrientationsComplete(entries: readonly unknown[], path: string): boolean {
   let complete = true;
   entries.forEach((entry, index) => {
@@ -943,6 +989,7 @@ export function normalizeFactorioDataDump(
       const flags = prototypeFlags(record, `${table}.${name}`);
       const blueprintEligible = blueprintEligibility(flags);
       const topology = circuitConnectorTopology(table, record, `${table}.${name}`, flags);
+      const copperConnectors = copperWireConnectorIds(table, record, `${table}.${name}`);
       const categories = Array.isArray(record.crafting_categories)
         ? record.crafting_categories.map((category, index) =>
             nonEmptyString(category, `${table}.${name}.crafting_categories[${index}]`),
@@ -954,6 +1001,7 @@ export function normalizeFactorioDataDump(
         type: table,
         ...(blueprintEligible === undefined ? {} : { blueprintEligible }),
         ...(topology === undefined ? {} : { circuitConnectorTopology: topology }),
+        ...(copperConnectors === undefined ? {} : { copperWireConnectorIds: copperConnectors }),
         ...(size === undefined ? {} : { tileWidth: size[0], tileHeight: size[1] }),
         ...(categories === undefined
           ? {}

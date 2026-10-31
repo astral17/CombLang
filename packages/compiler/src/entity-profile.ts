@@ -1,4 +1,5 @@
 import {
+  isNativeCopperWireConnectorId,
   isNativeCircuitWireConnectorId,
   nativeCircuitWireConnectorIdMatchesColor,
 } from '@comblang/factorio';
@@ -518,6 +519,7 @@ export function canonicalizeEntityProfile(value: unknown): EntityProfile {
     [
       'ref',
       'prototypeType',
+      'copperWireConnectorIds',
       'connectors',
       'connectorStructure',
       'features',
@@ -544,6 +546,47 @@ export function canonicalizeEntityProfile(value: unknown): EntityProfile {
   };
   const prototypeType =
     'prototypeType' in record ? stringValue(record.prototypeType, '$.prototypeType') : undefined;
+  const copperWireConnectorIds =
+    'copperWireConnectorIds' in record
+      ? dataArray(record.copperWireConnectorIds, '$.copperWireConnectorIds').map((value, index) => {
+          if (!isNativeCopperWireConnectorId(value)) {
+            invalid(
+              'EP1001',
+              `$.copperWireConnectorIds[${index}]`,
+              'expected copper connector ID 5 or 6.',
+            );
+          }
+          return value;
+        })
+      : undefined;
+  if (copperWireConnectorIds !== undefined) {
+    if (copperWireConnectorIds.length === 0) {
+      invalid('EP1001', '$.copperWireConnectorIds', 'expected at least one copper endpoint.');
+    }
+    if (
+      copperWireConnectorIds.some(
+        (value, index) => index > 0 && copperWireConnectorIds[index - 1]! >= value,
+      )
+    ) {
+      invalid(
+        'EP1000',
+        '$.copperWireConnectorIds',
+        'copper endpoint IDs must be unique and sorted.',
+      );
+    }
+    const supported =
+      (prototypeType === 'electric-pole' &&
+        copperWireConnectorIds.length === 1 &&
+        copperWireConnectorIds[0] === 5) ||
+      prototypeType === 'power-switch';
+    if (!supported) {
+      invalid(
+        'EP1002',
+        '$.copperWireConnectorIds',
+        'copper endpoints require an electric-pole or power-switch profile.',
+      );
+    }
+  }
 
   const connectors = dataArray(record.connectors, '$.connectors').map((connectorValue, index) =>
     parseConnector(connectorValue, `$.connectors[${index}]`),
@@ -632,6 +675,9 @@ export function canonicalizeEntityProfile(value: unknown): EntityProfile {
   return deepFreeze({
     ref: parsedRef,
     ...(prototypeType === undefined ? {} : { prototypeType }),
+    ...(copperWireConnectorIds === undefined
+      ? {}
+      : { copperWireConnectorIds: Object.freeze(copperWireConnectorIds) }),
     connectors: Object.freeze([...connectors].sort((left, right) => compare(left.key, right.key))),
     connectorStructure: structure,
     features: Object.freeze([...features].sort((left, right) => compare(left.key, right.key))),

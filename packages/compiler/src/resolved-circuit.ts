@@ -2,6 +2,7 @@ import {
   Signal,
   canonicalizeConstantConfiguration,
   constantConfigurationFromOutputs,
+  isNativeCopperWireConnectorId,
   isNativeCircuitWireConnectorId,
   nativeCircuitWireConnectorIdMatchesColor,
   type SignalId,
@@ -16,6 +17,7 @@ import {
 import { canonicalizeEntityRawObject, EntityRawJsonError } from './entity-raw.js';
 import type {
   EntityPhysicalConfiguration,
+  EntityCopperWire,
   EntityPhysicalRecord,
   EntityPhysicalTypedConfiguration,
   EntityBehaviorKey,
@@ -844,6 +846,7 @@ function entity(
       'prototypeName',
       'configuration',
       'connectorBindings',
+      'copperWireConnectorIds',
       'placement',
       'provenance',
       'ordinal',
@@ -854,6 +857,32 @@ function entity(
   const prototypeName = text(record.prototypeName, `${path}.prototypeName`);
   if (profileRef.prototypeKey !== `entity:${prototypeName}`) {
     invalid(`${path}.prototypeName`, 'prototype name does not match the profile key.');
+  }
+  const copperWireConnectorIds =
+    record.copperWireConnectorIds === undefined
+      ? undefined
+      : dataArray(record.copperWireConnectorIds, `${path}.copperWireConnectorIds`).map(
+          (connectorId, index) => {
+            if (!isNativeCopperWireConnectorId(connectorId)) {
+              invalid(
+                `${path}.copperWireConnectorIds[${index}]`,
+                'expected native copper connector ID 5 or 6.',
+              );
+            }
+            return connectorId;
+          },
+        );
+  if (copperWireConnectorIds !== undefined) {
+    if (copperWireConnectorIds.length === 0) {
+      invalid(`${path}.copperWireConnectorIds`, 'expected at least one copper endpoint.');
+    }
+    if (
+      copperWireConnectorIds.some(
+        (value, index) => index > 0 && copperWireConnectorIds[index - 1]! >= value,
+      )
+    ) {
+      invalid(`${path}.copperWireConnectorIds`, 'copper endpoint IDs must be unique and sorted.');
+    }
   }
   const bindings = dataArray(record.connectorBindings, `${path}.connectorBindings`).map(
     (entry, index) => binding(entry, `${path}.connectorBindings[${index}]`, networkIds),
@@ -903,6 +932,9 @@ function entity(
     id: text(record.id, `${path}.id`) as EntityPhysicalRecord['id'],
     profile: profileRef,
     prototypeName,
+    ...(copperWireConnectorIds === undefined
+      ? {}
+      : { copperWireConnectorIds: Object.freeze(copperWireConnectorIds) }),
     ...(record.configuration === undefined
       ? {}
       : {
@@ -932,6 +964,93 @@ function entity(
     })(),
     ordinal: positive(record.ordinal, `${path}.ordinal`),
   });
+}
+
+function copperWires(
+  value: unknown,
+  entities: readonly EntityPhysicalRecord[],
+  path = '$.ir.copperWires',
+): readonly EntityCopperWire[] | undefined {
+  if (value === undefined) return undefined;
+  const entries = dataArray(value, path);
+  if (entries.length === 0) invalid(path, 'omit copperWires when the collection is empty.');
+  const entityById = new Map(entities.map((entry) => [entry.id, entry]));
+  const endpoint = (candidate: unknown, endpointPath: string): EntityCopperWire['from'] => {
+    const record = dataRecord(candidate, endpointPath);
+    exactKeys(record, ['entityId', 'nativeWireConnectorId'], endpointPath);
+    const entityId = text(
+      record.entityId,
+      `${endpointPath}.entityId`,
+    ) as EntityPhysicalRecord['id'];
+    const connectorId = record.nativeWireConnectorId;
+    if (!isNativeCopperWireConnectorId(connectorId)) {
+      invalid(`${endpointPath}.nativeWireConnectorId`, 'expected copper connector ID 5 or 6.');
+    }
+    const entity = entityById.get(entityId);
+    if (entity === undefined)
+      invalid(`${endpointPath}.entityId`, 'references an unknown physical Entity.');
+    if (!entity.copperWireConnectorIds?.includes(connectorId)) {
+      invalid(
+        `${endpointPath}.nativeWireConnectorId`,
+        'physical Entity does not retain this copper endpoint capability.',
+      );
+    }
+    return Object.freeze({ entityId, nativeWireConnectorId: connectorId });
+  };
+  const compareEndpoints = (
+    left: EntityCopperWire['from'],
+    right: EntityCopperWire['to'],
+  ): number =>
+    left.entityId !== right.entityId
+      ? left.entityId < right.entityId
+        ? -1
+        : 1
+      : left.nativeWireConnectorId - right.nativeWireConnectorId;
+  let previous: string | undefined;
+  return Object.freeze(
+    entries.map((entry, index) => {
+      const entryPath = `${path}[${index}]`;
+      const record = dataRecord(entry, entryPath);
+      exactKeys(record, ['from', 'to', 'provenance'], entryPath);
+      const from = endpoint(record.from, `${entryPath}.from`);
+      const to = endpoint(record.to, `${entryPath}.to`);
+      if (from.entityId === to.entityId)
+        invalid(entryPath, 'copper wires between endpoints on the same Entity are unsupported.');
+      if (compareEndpoints(from, to) >= 0)
+        invalid(entryPath, 'endpoints must use canonical undirected order.');
+      const provenanceRecord = dataRecord(record.provenance, `${entryPath}.provenance`);
+      exactKeys(
+        provenanceRecord,
+        ['source', 'instancePath', 'operationOrdinal'],
+        `${entryPath}.provenance`,
+      );
+      const provenance = Object.freeze({
+        source: sourceSpan(provenanceRecord.source, `${entryPath}.provenance.source`),
+        instancePath: stringArray(
+          provenanceRecord.instancePath,
+          `${entryPath}.provenance.instancePath`,
+        ),
+        operationOrdinal: positive(
+          provenanceRecord.operationOrdinal,
+          `${entryPath}.provenance.operationOrdinal`,
+        ),
+      });
+      const key = JSON.stringify([
+        from.entityId,
+        from.nativeWireConnectorId,
+        to.entityId,
+        to.nativeWireConnectorId,
+      ]);
+      if (previous !== undefined && previous >= key) {
+        invalid(
+          entryPath,
+          previous === key ? 'duplicate copper wire edge.' : 'wires must be canonically sorted.',
+        );
+      }
+      previous = key;
+      return Object.freeze({ from, to, provenance });
+    }),
+  );
 }
 
 const deciderSyntaxIntents = new Set<DeciderOutputSyntaxIntent>([
@@ -1383,7 +1502,11 @@ function validatePhysicalInvariants(ir: NativeCircuitIr): void {
 
 function ir(value: unknown): NativeCircuitIr {
   const record = dataRecord(value, '$.ir');
-  exactKeys(record, ['format', 'context', 'networks', 'producers', 'entities'], '$.ir');
+  exactKeys(
+    record,
+    ['format', 'context', 'networks', 'producers', 'entities', 'copperWires'],
+    '$.ir',
+  );
   if (record.format !== 'comblang-ncir')
     invalid('$.ir.format', 'unsupported resolved circuit IR format.');
   const resolvedContext =
@@ -1407,6 +1530,7 @@ function ir(value: unknown): NativeCircuitIr {
   const entities = rawEntities.map((entry, index) =>
     entity(entry, `$.ir.entities[${index}]`, resolvedContext!.database, networkIds),
   );
+  const copperWireEdges = copperWires(record.copperWires, entities);
   const entityIds = entities.map(({ id }) => id);
   if (new Set(entityIds).size !== entityIds.length)
     invalid('$.ir.entities', 'Entity IDs must be unique.');
@@ -1428,6 +1552,7 @@ function ir(value: unknown): NativeCircuitIr {
     networks: Object.freeze(networks),
     producers: Object.freeze(producers),
     entities: Object.freeze([...entities].sort((left, right) => left.ordinal - right.ordinal)),
+    ...(copperWireEdges === undefined ? {} : { copperWires: copperWireEdges }),
   });
   validatePhysicalInvariants(parsed);
   return parsed;

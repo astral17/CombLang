@@ -146,6 +146,54 @@ describe('Entity construction provisioning contract', () => {
     expect(unknown).not.toHaveProperty('sharedCallConnector');
   });
 
+  test('provisions only explicit normalized copper endpoint facts for poles and switches', () => {
+    const pole = createEntityFallbackProfile(
+      {
+        key: 'entity:small-electric-pole',
+        name: 'small-electric-pole',
+        type: 'electric-pole',
+        blueprintEligible: true,
+        circuitConnectorTopology: 'single-shared',
+        copperWireConnectorIds: [5],
+      },
+      database,
+    );
+    const powerSwitch = createEntityFallbackProfile(
+      {
+        key: 'entity:power-switch',
+        name: 'power-switch',
+        type: 'power-switch',
+        blueprintEligible: true,
+        circuitConnectorTopology: 'single-shared',
+        copperWireConnectorIds: [5, 6],
+      },
+      database,
+    );
+    const unknownPole = createEntityFallbackProfile(
+      {
+        key: 'entity:unknown-pole',
+        name: 'unknown-pole',
+        type: 'electric-pole',
+        blueprintEligible: true,
+        circuitConnectorTopology: 'single-shared',
+      },
+      database,
+    );
+
+    expect(pole.copperWireConnectorIds).toEqual([5]);
+    expect(powerSwitch.copperWireConnectorIds).toEqual([5, 6]);
+    expect(unknownPole).not.toHaveProperty('copperWireConnectorIds');
+    expect(() =>
+      normalizeBlueprintEntityPrototype({
+        key: 'entity:modded-machine',
+        name: 'modded-machine',
+        type: 'assembling-machine',
+        blueprintEligible: true,
+        copperWireConnectorIds: [5],
+      }),
+    ).toThrowError(expect.objectContaining({ code: 'EPV1000' }));
+  });
+
   test('keeps unknown structure distinct from a complete verified empty profile', () => {
     expect(syntheticZeroPortEntityProfile.connectorStructure).toBe('complete');
     const fallback = createEntityFallbackProfile(assemblingMachine, database);

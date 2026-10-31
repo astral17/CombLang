@@ -29,12 +29,13 @@ that environment. The browser also offers the integrity-checked bundled first-ru
 profile.
 
 The reserved read-only `defines` value currently exposes only
-`defines.wire_connector_id`, with the six supported circuit endpoint names and
-numeric IDs documented in the [Entity API](api/entity.md#connections-and-readable-projections).
+`defines.wire_connector_id`, with the six circuit and three copper selector
+names and numeric IDs documented in the [Entity API](api/entity.md#connections-and-readable-projections).
 The namespace is deeply frozen. It does not imply that every native endpoint is
 available on every Entity; each selector is checked against that Entity's
-trusted profile. Copper endpoints and other `defines` categories are not
-supported here.
+trusted profile. Copper `Entity.port(...)` values are opaque recorder-owned
+endpoints, and copper `Entity.bind(...)` emits a physical edge without adding a
+Network or Signal model. Other `defines` categories are not exposed.
 
 The source value returned by `Signal(...)` is a nominal handle registered to the current elaboration session. A plain JavaScript object with `type` and `name` fields remains an ordinary object and is not accepted as a Signal operand or Network selection. Once a valid handle enters a direct plan, its identity is serialized as the structural `{ type, name, quality? }` Signal ID used by IR, simulation, and blueprint JSON. Name-only `network["chest"]` remains an explicit shorthand and does not require constructing a handle first.
 

@@ -24,8 +24,10 @@ The current repository implements the completed Phase 0–7 foundation, from the
 The bundled provider also enables structural shared-call wiring for complete,
 reviewed circuit-connector records across single-definition, orientation-array,
 four-orientation, turret, proxy-container, power-switch and electric-pole
-families. This adds no device simulation, copper wiring or native game
-acceptance claim; see the [Entity connector matrix](docs/api/entity.md#connections-and-readable-projections).
+families. Explicit copper wiring also connects authorized pole and power-switch
+endpoints. These are structural exports; device simulation, electrical behavior
+and native game acceptance remain separate from this support. See the
+[Entity connector matrix](docs/api/entity.md#connections-and-readable-projections).
 
 ## Roadmap
 

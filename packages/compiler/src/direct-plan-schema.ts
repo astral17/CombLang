@@ -1,6 +1,11 @@
 import type { SignalId } from '@comblang/factorio';
 import type { Diagnostic, SourceSpan } from '@comblang/shared';
-import type { EntityId, EntityPlanRecord, EntityReplayContextRef } from './entity.js';
+import type {
+  EntityCopperWire,
+  EntityId,
+  EntityPlanRecord,
+  EntityReplayContextRef,
+} from './entity.js';
 import type { ConstantConfiguration } from '@comblang/factorio';
 
 import type { ArithmeticOperation, CircuitColor, LogicalArithmeticOutput } from './ir.js';
@@ -266,5 +271,7 @@ export interface DirectElaborationPlan {
   readonly debugInstances?: readonly DirectPlanDebugInstance[];
   readonly producers: readonly DirectPlanProducer[];
   readonly entities: readonly EntityPlanRecord[];
+  /** Optional undirected copper edges; absent when no copper source edge exists. */
+  readonly copperWires?: readonly EntityCopperWire[];
   readonly diagnostics?: readonly Diagnostic[];
 }

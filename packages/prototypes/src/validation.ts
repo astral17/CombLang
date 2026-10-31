@@ -562,6 +562,54 @@ function parseEntities(
               `${path}.circuitConnectorTopology`,
               'expected the literal "single-shared".',
             );
+    const copperWireConnectorIds =
+      input.copperWireConnectorIds === undefined
+        ? undefined
+        : array(input.copperWireConnectorIds, `${path}.copperWireConnectorIds`).map(
+            (connectorId, connectorIndex) => {
+              if (connectorId !== 5 && connectorId !== 6) {
+                return invalid(
+                  'PT1001',
+                  `${path}.copperWireConnectorIds[${connectorIndex}]`,
+                  'expected native copper wire connector ID 5 or 6.',
+                );
+              }
+              return connectorId;
+            },
+          );
+    if (copperWireConnectorIds !== undefined) {
+      if (copperWireConnectorIds.length === 0) {
+        invalid('PT1001', `${path}.copperWireConnectorIds`, 'expected at least one endpoint.');
+      }
+      if (new Set(copperWireConnectorIds).size !== copperWireConnectorIds.length) {
+        invalid(
+          'PT1001',
+          `${path}.copperWireConnectorIds`,
+          'duplicate endpoint IDs are not allowed.',
+        );
+      }
+      const type = string(input.type, `${path}.type`);
+      const supported =
+        (type === 'electric-pole' &&
+          copperWireConnectorIds.length === 1 &&
+          copperWireConnectorIds[0] === 5) ||
+        (type === 'power-switch' &&
+          copperWireConnectorIds.every((connectorId) => connectorId === 5 || connectorId === 6));
+      if (!supported) {
+        invalid(
+          'PT1001',
+          `${path}.copperWireConnectorIds`,
+          'copper endpoints are supported only as [5] for electric poles or [5, 6] subsets for power switches.',
+        );
+      }
+      if (
+        copperWireConnectorIds.some(
+          (connectorId, index) => index > 0 && copperWireConnectorIds[index - 1]! > connectorId,
+        )
+      ) {
+        invalid('PT1001', `${path}.copperWireConnectorIds`, 'endpoint IDs must be sorted.');
+      }
+    }
     const tileWidth = optionalPositiveInteger(input.tileWidth, `${path}.tileWidth`);
     const tileHeight = optionalPositiveInteger(input.tileHeight, `${path}.tileHeight`);
     if ((tileWidth === undefined) !== (tileHeight === undefined)) {
@@ -589,6 +637,9 @@ function parseEntities(
       type: string(input.type, `${path}.type`),
       ...(blueprintEligible === undefined ? {} : { blueprintEligible }),
       ...(circuitConnectorTopology === undefined ? {} : { circuitConnectorTopology }),
+      ...(copperWireConnectorIds === undefined
+        ? {}
+        : { copperWireConnectorIds: Object.freeze(copperWireConnectorIds) }),
       ...(tileWidth === undefined ? {} : { tileWidth }),
       ...(tileHeight === undefined ? {} : { tileHeight }),
       ...(circuit === undefined ? {} : { circuit }),

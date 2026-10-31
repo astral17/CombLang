@@ -957,14 +957,20 @@ Attach(input);`);
     else expect(provider.entityCircuitCapabilities('entity:lab')).toBe(lab.circuit);
   });
 
-  test.each([0, 1, 2])(
+  test.each([
+    [0, 1],
+    [1, 1],
+    [2, 2],
+    [3, 1],
+  ])(
     'compiles literal Entity example %i without pretending it is a simulator device',
-    async (index) => {
-      expect(blocks('entity')).toHaveLength(6);
+    async (index, entityCount) => {
+      expect(blocks('entity')).toHaveLength(7);
       const compilation = compile(blocks('entity')[index], await bundled);
-      expect(compilation.plan.entities).toHaveLength(1);
+      expect(compilation.plan.entities).toHaveLength(entityCount);
       expect(compilation.plan.producers).toEqual([]);
       expect(compilation.resolvedCircuit.ir.producers).toEqual([]);
+      if (index === 2) expect(compilation.plan.copperWires).toHaveLength(1);
     },
   );
   test('exports checked Lab SignalID, placement and raw explicit false', async () => {
@@ -1036,7 +1042,7 @@ Attach(input);`);
     },
   );
   test('compiles the provider shared-call Entity example through final physical projection', async () => {
-    const source = blocks('entity')[2];
+    const source = blocks('entity')[3];
     const compilation = compile(source, await bundled);
     expect(compilation.plan.entities[0]?.sharedConnectorAttachments).toMatchObject([
       { connector: 'circuit', network: 'a', direction: 'input' },

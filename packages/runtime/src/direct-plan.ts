@@ -1002,6 +1002,7 @@ function executeEntityPlan(
   try {
     const {
       entities: planEntities,
+      copperWires: planCopperWires,
       debugInstances: planDebugInstances,
       networks,
       ...common
@@ -1019,7 +1020,7 @@ function executeEntityPlan(
       }
       return entity;
     });
-    const preparedEntities = prepareEntityRecords(preparationEntities, context);
+    const preparedEntities = prepareEntityRecords(preparationEntities, context, planCopperWires);
     if (plan.context === undefined) {
       throw runtimeFailure('RT1001', 'Entity execution requires canonical replay context.');
     }
@@ -1076,12 +1077,18 @@ function executeEntityPlan(
         context: contextReference,
         producers: preserveEntityProducerMetadata(plan, execution.circuit.graph.producers),
         entities: physicalEntities,
+        ...(preparedEntities.copperWires === undefined
+          ? {}
+          : { copperWires: preparedEntities.copperWires }),
       }),
       ir: Object.freeze({
         ...execution.circuit.ir,
         context: contextReference,
         producers: preserveEntityProducerMetadata(plan, execution.circuit.ir.producers),
         entities: physicalEntities,
+        ...(preparedEntities.copperWires === undefined
+          ? {}
+          : { copperWires: preparedEntities.copperWires }),
       }),
     });
     const entityDebugEntries = new Map<EntityId, DebugEntityEntry>(
@@ -1383,10 +1390,29 @@ export function executeResolvedDirectPlan(
     stableData(inputPlan.context) === stableData(hydrated.ir.context),
     'replay context reference differs.',
   );
+  assertResolvedMapping(
+    stableData(inputPlan.copperWires ?? []) === stableData(hydrated.ir.copperWires ?? []),
+    'copper wire collection differs between paired plan and resolved circuit.',
+  );
+  const resolvedCopperEntities = new Map(hydrated.ir.entities.map((entity) => [entity.id, entity]));
+  for (const wire of hydrated.ir.copperWires ?? []) {
+    for (const endpoint of [wire.from, wire.to]) {
+      const entity = resolvedCopperEntities.get(endpoint.entityId);
+      assertResolvedMapping(
+        entity !== undefined,
+        'copper wire references a missing physical Entity.',
+      );
+      assertResolvedMapping(
+        entity.copperWireConnectorIds?.includes(endpoint.nativeWireConnectorId) === true,
+        'physical Entity does not retain the copper endpoint capability.',
+      );
+    }
+  }
 
   let declaredNetworks: ReadonlyMap<string, NetworkHandle> | undefined;
+  const { copperWires: _pairedCopperWires, ...planWithoutCopperWires } = inputPlan;
   const replayPlan: DirectElaborationPlan = {
-    ...inputPlan,
+    ...planWithoutCopperWires,
     entities: [],
     debugInstances: inputPlan.debugInstances ?? [],
   };
@@ -1418,6 +1444,7 @@ export function executeResolvedDirectPlan(
     networks: hydrated.ir.networks,
     producers: hydrated.ir.producers,
     entities: hydrated.ir.entities,
+    ...(hydrated.ir.copperWires === undefined ? {} : { copperWires: hydrated.ir.copperWires }),
   });
   const circuit: ElaboratedEntityCircuit = Object.freeze({
     ...replay.circuit,

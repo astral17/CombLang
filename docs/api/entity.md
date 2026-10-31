@@ -101,14 +101,18 @@ One Lab Entity, zero producers; explicit `false` is preserved in the export.
 ## Connections and readable projections
 
 `.at` takes finite numeric coordinates and optional integer direction `0..15`.
-`.port` takes exactly one native circuit endpoint name or numeric ID. `.bind`
-takes an endpoint and existing live Network, with an optional `input`/`output`
-role. For fixed input/output profiles the role is inferred; bidirectional
-profiles default to `input`. An explicit `output` keeps the existing writable
-destination checks. Both methods return the same Entity or its existing Network
-facet and preserve source spans, physical identity, and Network ownership rules.
+`.port` takes exactly one supported native wire endpoint name or numeric ID.
+Circuit `.port` returns its existing Network facet. Copper `.port` returns an
+opaque endpoint tied to the current Entity recorder; it is not a Network or a
+Signal. Circuit `.bind` keeps taking an endpoint and live Network, with its
+optional `input`/`output` role. For fixed input/output profiles the role is
+inferred; bidirectional profiles default to `input`. Copper `.bind` takes an
+endpoint and an opaque copper port, has no role argument, and returns the same
+Entity. Copper edges are undirected; repeated and reversed additions are
+idempotent. Self-wires and wires between two copper ports on the same Entity are
+refused.
 
-`defines.wire_connector_id` exposes this bounded circuit subset:
+`defines.wire_connector_id` exposes these supported native wire selectors:
 
 | ID  | Accepted native names                     |
 | --- | ----------------------------------------- |
@@ -116,14 +120,29 @@ facet and preserve source spans, physical identity, and Network ownership rules.
 | 2   | `circuit_green`, `combinator_input_green` |
 | 3   | `combinator_output_red`                   |
 | 4   | `combinator_output_green`                 |
+| 5   | `pole_copper`, `power_switch_left_copper` |
+| 6   | `power_switch_right_copper`               |
 
-Names that share an ID select the same physical endpoint and return the same
-facet. A supported name or ID is still accepted only when that exact endpoint
-exists in the selected trusted profile. Unknown and zero-port profiles do not
-gain inferred connectors. The namespace is read-only and contains no other
-Factorio `defines` categories. Copper endpoints are not supported by this
-circuit-only API. The retired `port(connector, lane)` and
+Circuit names that share an ID select the same physical endpoint and return the
+same facet. Copper name aliases likewise select ID 5, but the selected trusted
+profile must authorize that concrete endpoint: poles expose ID 5, while a power
+switch separately exposes its available left ID 5 and right ID 6 endpoints.
+Bundled availability comes from direct raw copper points; incomplete or absent
+provider facts do not grant a port. The namespace is read-only and contains no
+other Factorio `defines` categories. The retired `port(connector, lane)` and
 `bind(connector, lane, network, role)` forms report a located arity error.
+
+### Explicit copper wiring
+
+```ts
+const pole = Entity('small-electric-pole').at(0, 0);
+const sw = Entity('power-switch').at(2, 0);
+pole.bind('pole_copper', sw.port('power_switch_left_copper'));
+```
+
+Copper edges are transported as physical blueprint wires with native connector
+IDs 5 and 6. This does not simulate electricity or power-switch behavior, check
+wire reach or placement validity, or establish native Factorio acceptance.
 
 A fixed callable profile may still declare one input and one output endpoint.
 For provider prototypes whose normalized topology is `single-shared`, provisioning
@@ -141,8 +160,8 @@ additional electrical ports.
 | Orientation arrays: container, logistic container, infinity container, temporary container, transport belt, loader, loader-1x1, heat pipe                                                                                 | Same provider eligibility and exact-variant configuration rules.                                                                                 | Container arrays use inherited `direction_count` (default 1); belts require 7, loaders 8, and heat pipes 16 complete definitions. A missing connector leaves that record unknown.                                         | Arrays are shape/orientation coverage, not extra ports; no native acceptance is established.                                           |
 | Turrets: turret, ammo turret, electric turret, fluid turret                                                                                                                                                               | Same provider eligibility and exact-variant configuration rules.                                                                                 | Required orientation count follows the documented flags/defaults: 8-way, then 16-way, then 4 for `turret_base_has_direction`, otherwise 1. Each definition must be complete.                                              | Structural export only; firing and other device behavior are not simulated or natively verified.                                       |
 | Proxy containers                                                                                                                                                                                                          | Same provider eligibility and exact-variant configuration rules.                                                                                 | Accepts the documented single `CircuitConnectorDefinition` or an array with exactly inherited `direction_count` entries. Either shape describes one shared circuit endpoint.                                              | Structural export only; no proxy behavior simulation or native acceptance is established.                                              |
-| Power switches                                                                                                                                                                                                            | Same provider eligibility and exact-variant configuration rules.                                                                                 | Uses only `circuit_wire_connection_point` as the shared circuit endpoint. The separate left/right copper points do not grant circuit authority.                                                                           | Circuit-wire export only; copper wiring, power transfer and native acceptance are not established.                                     |
-| Electric poles                                                                                                                                                                                                            | Same provider eligibility and exact-variant configuration rules.                                                                                 | Requires a nonempty dense `connection_points` array with complete direct red/green wire points in every orientation. The array describes one shared circuit endpoint, not multiple ports.                                 | Circuit-wire export only; copper wiring, power transfer and native acceptance are not established.                                     |
+| Power switches                                                                                                                                                                                                            | Same provider eligibility and exact-variant configuration rules.                                                                                 | Uses only `circuit_wire_connection_point` for its shared circuit endpoint. Separate direct left/right copper points authorize native copper IDs 5 and 6.                                                                  | Circuit and copper wire export are structural; power transfer and native acceptance are not established.                               |
+| Electric poles                                                                                                                                                                                                            | Same provider eligibility and exact-variant configuration rules.                                                                                 | Circuit sharing requires complete direct red/green wire points in each orientation. Copper ID 5 requires a direct copper point in every `connection_points` orientation.                                                  | Circuit and copper wire export are structural; power transfer and native acceptance are not established.                               |
 | Deferred shapes and connection models                                                                                                                                                                                     | Construction/configuration may still be available when the provider marks a prototype eligible and its variant is documented.                    | No callable authority is inferred for `pipe` or `infinity-pipe` (both APIs describe a tuple of 4 while the raw dump has an array of 16) or rail signals. Dedicated combinators continue through their existing DSL paths. | No pipe/rail simulation or native acceptance claim; rail connector alignment remains unresolved.                                       |
 
 Incomplete connector evidence remains unknown and continues to refuse a shared call

@@ -1,8 +1,11 @@
 import {
   nativeCircuitWireConnectorIdMatchesColor,
+  isNativeCopperWireConnectorId,
+  type NativeCopperWireConnectorId,
   type NativeCircuitWireConnectorId,
 } from '@comblang/factorio';
 import type {
+  EntityCopperWire,
   EntityPlanRecord,
   EntityPlanSharedConnectorAttachment,
   EntityPhysicalRecord,
@@ -34,6 +37,7 @@ function freeze<T>(value: T): T {
 interface PreparedEntityRecord {
   readonly record: EntityPlanRecord;
   readonly prototypeName: string;
+  readonly copperWireConnectorIds?: readonly NativeCopperWireConnectorId[];
   readonly nativeWireConnectorIds: readonly (NativeCircuitWireConnectorId | undefined)[];
   readonly sharedConnectorLanes?: readonly {
     readonly key: import('@comblang/compiler/entity').EntityLaneKey;
@@ -45,6 +49,7 @@ interface PreparedEntityRecord {
 
 export interface PreparedEntityRecords {
   readonly records: readonly PreparedEntityRecord[];
+  readonly copperWires?: readonly EntityCopperWire[];
 }
 
 export interface ResolvedSharedConnectorAttachmentGroup {
@@ -105,6 +110,7 @@ function compareAttachmentProvenance(
 export function prepareEntityRecords(
   records: readonly EntityPlanRecord[],
   context: TrustedEntityReplayContext,
+  copperWires?: readonly EntityCopperWire[],
 ): PreparedEntityRecords {
   const ids = new Set<string>();
   const ordinals = new Set<number>();
@@ -216,12 +222,67 @@ export function prepareEntityRecords(
     return Object.freeze({
       record,
       prototypeName: key.slice('entity:'.length),
+      ...(profile.copperWireConnectorIds === undefined
+        ? {}
+        : { copperWireConnectorIds: profile.copperWireConnectorIds }),
       nativeWireConnectorIds: Object.freeze(nativeWireConnectorIds),
       ...(sharedConnectorLanes === undefined ? {} : { sharedConnectorLanes }),
       physicalConfiguration,
     });
   });
-  return Object.freeze({ records: Object.freeze(prepared) });
+  const preparedById = new Map(prepared.map((entry) => [entry.record.id, entry]));
+  let validatedCopperWires: readonly EntityCopperWire[] | undefined;
+  if (copperWires !== undefined) {
+    if (copperWires.length === 0) {
+      const source = records[0]?.provenance.source;
+      if (source !== undefined) fail('Empty copper wire collection must be omitted.', source);
+      throw new Error('Empty copper wire collection must be omitted.');
+    }
+    let previous = '';
+    const seen = new Set<string>();
+    validatedCopperWires = Object.freeze(
+      copperWires.map((wire) => {
+        const validateEndpoint = (endpoint: EntityCopperWire['from']) => {
+          if (!isNativeCopperWireConnectorId(endpoint.nativeWireConnectorId)) {
+            fail('Copper wire has an unsupported endpoint ID.', wire.provenance.source);
+          }
+          const entity = preparedById.get(endpoint.entityId);
+          if (entity === undefined)
+            fail('Copper wire references an unknown Entity.', wire.provenance.source);
+          if (!entity.copperWireConnectorIds?.includes(endpoint.nativeWireConnectorId)) {
+            fail(
+              'Trusted Entity profile does not authorize this copper endpoint.',
+              wire.provenance.source,
+            );
+          }
+        };
+        validateEndpoint(wire.from);
+        validateEndpoint(wire.to);
+        if (wire.from.entityId === wire.to.entityId) {
+          fail(
+            'Copper wires between endpoints on the same Entity are unsupported.',
+            wire.provenance.source,
+          );
+        }
+        const key = JSON.stringify([
+          wire.from.entityId,
+          wire.from.nativeWireConnectorId,
+          wire.to.entityId,
+          wire.to.nativeWireConnectorId,
+        ]);
+        if (seen.has(key) || (previous !== '' && previous >= key)) {
+          fail('Copper wires must be unique and canonically sorted.', wire.provenance.source);
+        }
+        seen.add(key);
+        previous = key;
+        return freeze(structuredClone(wire));
+      }),
+    );
+  }
+  return Object.freeze({
+    records: Object.freeze(prepared),
+    ...(validatedCopperWires === undefined ? {} : { copperWires: validatedCopperWires }),
+  });
 }
 
 /** Substitutes validated plan names after topology execution and freezes physical records. */
@@ -235,6 +296,7 @@ export function lowerPreparedEntityRecords(
       ({
         record,
         prototypeName,
+        copperWireConnectorIds,
         nativeWireConnectorIds,
         sharedConnectorLanes,
         physicalConfiguration,
@@ -333,6 +395,7 @@ export function lowerPreparedEntityRecords(
               ? {}
               : { configuration: physicalConfiguration }),
             prototypeName,
+            ...(copperWireConnectorIds === undefined ? {} : { copperWireConnectorIds }),
             connectorBindings,
           }),
         ) as EntityPhysicalRecord;

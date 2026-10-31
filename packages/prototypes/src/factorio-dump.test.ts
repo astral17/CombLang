@@ -598,7 +598,76 @@ describe('Factorio data-raw-dump normalizer', () => {
       (candidate) => candidate.name === 'custom-power-switch',
     );
     expect(entity?.circuitConnectorTopology).toBe('single-shared');
+    expect(entity?.copperWireConnectorIds).toEqual([5, 6]);
   });
+
+  test('derives pole copper capability only when every orientation has a direct copper point', () => {
+    const dump = dumpFixture() as MutableRawDump;
+    dump['electric-pole'] = {
+      'complete-pole': {
+        type: 'electric-pole',
+        name: 'complete-pole',
+        connection_points: Array.from({ length: 4 }, () => ({
+          wire: { red: [1, 2], green: [3, 4], copper: [5, 6] },
+          shadow: { copper: [7, 8] },
+        })),
+      },
+    };
+
+    const entity = normalizeFactorioDataDump(dump, metadata).database.entities.find(
+      (candidate) => candidate.name === 'complete-pole',
+    );
+    expect(entity?.circuitConnectorTopology).toBe('single-shared');
+    expect(entity?.copperWireConnectorIds).toEqual([5]);
+  });
+
+  test.each([
+    ['missing orientation copper', [{ wire: { copper: [1, 2] } }, { wire: {} }]],
+    ['shadow-only copper', [{ shadow: { copper: [1, 2] } }]],
+  ] as const)('does not infer pole copper capability from %s', (_label, connection_points) => {
+    const dump = dumpFixture() as MutableRawDump;
+    dump['electric-pole'] = {
+      'unknown-copper-pole': {
+        type: 'electric-pole',
+        name: 'unknown-copper-pole',
+        connection_points,
+      },
+    };
+
+    const entity = normalizeFactorioDataDump(dump, metadata).database.entities.find(
+      (candidate) => candidate.name === 'unknown-copper-pole',
+    );
+    expect(entity).not.toHaveProperty('copperWireConnectorIds');
+  });
+
+  test.each([
+    [
+      'pole copper vector',
+      'electric-pole',
+      { connection_points: [{ wire: { copper: [1] } }] },
+      'electric-pole.bad-copper-entity.connection_points[0].wire.copper',
+    ],
+    [
+      'switch right copper vector',
+      'power-switch',
+      {
+        left_wire_connection_point: { wire: { copper: [1, 2] } },
+        right_wire_connection_point: { wire: { copper: [3, Number.NaN] } },
+      },
+      'power-switch.bad-copper-entity.right_wire_connection_point.wire.copper[1]',
+    ],
+  ] as const)(
+    'rejects malformed raw %s with a precise path',
+    (_label, type, fields, expectedPath) => {
+      const dump = dumpFixture() as MutableRawDump;
+      dump[type] = {
+        'bad-copper-entity': { type, name: 'bad-copper-entity', ...fields },
+      };
+      expect(() => normalizeFactorioDataDump(dump, metadata)).toThrowError(
+        expect.objectContaining({ code: 'PD1001', path: expectedPath }),
+      );
+    },
+  );
 
   test.each([
     [

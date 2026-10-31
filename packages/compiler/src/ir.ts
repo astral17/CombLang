@@ -1,7 +1,12 @@
 import type { CircuitValue, ConstantConfiguration, SignalId } from '@comblang/factorio';
 import type { NetworkId, ProducerId, SourceSpan } from '@comblang/shared';
 import type { DeciderOutputOrigin } from './direct-plan-schema.js';
-import type { EntityId, EntityPhysicalRecord, EntityReplayContextRef } from './entity.js';
+import type {
+  EntityCopperWire,
+  EntityId,
+  EntityPhysicalRecord,
+  EntityReplayContextRef,
+} from './entity.js';
 
 export type CircuitColor = 'red' | 'green';
 
@@ -195,6 +200,7 @@ export interface ElaborationGraph {
   readonly producers: readonly CircuitProducerNode[];
   readonly attachments: readonly CircuitAttachment[];
   readonly entities: readonly EntityPhysicalRecord[];
+  readonly copperWires?: readonly EntityCopperWire[];
 }
 
 export interface ResolvedCircuitNetworkNode extends CircuitNetworkNode {
@@ -207,4 +213,5 @@ export interface NativeCircuitIr {
   readonly networks: readonly ResolvedCircuitNetworkNode[];
   readonly producers: readonly CircuitProducerNode[];
   readonly entities: readonly EntityPhysicalRecord[];
+  readonly copperWires?: readonly EntityCopperWire[];
 }

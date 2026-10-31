@@ -395,6 +395,31 @@ machine.bind(${greenSelector}, green);`);
     expect(error).not.toHaveBeenCalled();
   });
 
+  test('exports equivalent native-name and defines copper selectors through the CLI provider', async () => {
+    const { prototypes } = await loadPrototypeDatabase(builtinPrototypeDatabase);
+    const log = vi.spyOn(console, 'log').mockImplementation(() => undefined);
+    const error = vi.spyOn(console, 'error').mockImplementation(() => undefined);
+    const exportWith = async (poleSelector: string, switchSelector: string) => {
+      const path = await sourceFile(`const pole = Entity('small-electric-pole');
+const sw = Entity('power-switch');
+pole.bind(${poleSelector}, sw.port(${switchSelector}));`);
+      expect(await run(['blueprint', 'export', '--json', path], { prototypes })).toBe(0);
+      const response = JSON.parse(String(log.mock.calls.at(-1)?.[0]));
+      expect(response.ok).toBe(true);
+      return response.document.blueprint;
+    };
+
+    const named = await exportWith("'pole_copper'", "'power_switch_right_copper'");
+    const defined = await exportWith(
+      'defines.wire_connector_id.pole_copper',
+      'defines.wire_connector_id.power_switch_right_copper',
+    );
+    expect(defined.wires).toEqual(named.wires);
+    expect(named.wires).toHaveLength(1);
+    expect(named.wires[0]?.slice(1)).toEqual([5, 2, 6]);
+    expect(error).not.toHaveBeenCalled();
+  });
+
   test('exports a shared big electric pole as one circuit-only Entity', async () => {
     const { prototypes } = await loadPrototypeDatabase(builtinPrototypeDatabase);
     const path = await sourceFile(`const A = Signal('virtual', 'signal-A');

@@ -1,21 +1,28 @@
 /** Concrete Factorio circuit wire connector IDs, not API enum order values. */
 export type NativeCircuitWireConnectorId = 1 | 2 | 3 | 4;
+/** Concrete Factorio copper wire connector IDs, not API enum order values. */
+export type NativeCopperWireConnectorId = 5 | 6;
+/** Concrete wire endpoint IDs accepted by the source selector table. */
+export type NativeWireConnectorId = NativeCircuitWireConnectorId | NativeCopperWireConnectorId;
 
-/** Native circuit endpoint names supported by Entity source selectors. */
-export const nativeCircuitWireConnectorIdsByName = Object.freeze({
+/** Native wire endpoint names supported by Entity source selectors. */
+export const nativeWireConnectorIdsByName = Object.freeze({
   circuit_red: 1,
   circuit_green: 2,
   combinator_input_red: 1,
   combinator_input_green: 2,
   combinator_output_red: 3,
   combinator_output_green: 4,
+  pole_copper: 5,
+  power_switch_left_copper: 5,
+  power_switch_right_copper: 6,
 } as const);
 
-export type NativeCircuitWireConnectorName = keyof typeof nativeCircuitWireConnectorIdsByName;
+export type NativeWireConnectorName = keyof typeof nativeWireConnectorIdsByName;
 
-/** Frozen source global; this deliberately exposes only circuit wire selectors. */
-export const nativeCircuitWireConnectorSourceDefines = Object.freeze({
-  wire_connector_id: nativeCircuitWireConnectorIdsByName,
+/** Frozen source global containing the supported concrete circuit and copper selectors. */
+export const nativeWireConnectorSourceDefines = Object.freeze({
+  wire_connector_id: nativeWireConnectorIdsByName,
 });
 
 export type CircuitWireColor = 'red' | 'green';
@@ -27,15 +34,27 @@ export function isNativeCircuitWireConnectorId(
   return value === 1 || value === 2 || value === 3 || value === 4;
 }
 
-/** Normalizes an exact native name or supported numeric ID without coercion. */
-export function nativeCircuitWireConnectorIdFromSelector(
+/** Checks a concrete copper connector ID without widening circuit helpers. */
+export function isNativeCopperWireConnectorId(
   value: unknown,
-): NativeCircuitWireConnectorId | undefined {
-  if (isNativeCircuitWireConnectorId(value)) return value;
-  if (typeof value !== 'string' || !Object.hasOwn(nativeCircuitWireConnectorIdsByName, value)) {
+): value is NativeCopperWireConnectorId {
+  return value === 5 || value === 6;
+}
+
+/** Checks every concrete connector ID supported by the shared selector table. */
+export function isNativeWireConnectorId(value: unknown): value is NativeWireConnectorId {
+  return isNativeCircuitWireConnectorId(value) || isNativeCopperWireConnectorId(value);
+}
+
+/** Normalizes an exact native name or supported numeric ID without coercion. */
+export function nativeWireConnectorIdFromSelector(
+  value: unknown,
+): NativeWireConnectorId | undefined {
+  if (isNativeWireConnectorId(value)) return value;
+  if (typeof value !== 'string' || !Object.hasOwn(nativeWireConnectorIdsByName, value)) {
     return undefined;
   }
-  return nativeCircuitWireConnectorIdsByName[value as NativeCircuitWireConnectorName];
+  return nativeWireConnectorIdsByName[value as NativeWireConnectorName];
 }
 
 /** Returns the signal color encoded by a concrete circuit wire connector ID. */

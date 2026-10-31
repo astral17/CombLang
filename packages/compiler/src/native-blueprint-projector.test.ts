@@ -3,7 +3,12 @@ import type { NetworkId, ProducerId, SourceFileId } from '@comblang/shared';
 import { describe, expect, test } from 'vitest';
 
 import { syntheticZeroPortEntityProfile } from './entity-fixtures.js';
-import type { EntityConnectorKey, EntityLaneKey, EntityPhysicalRecord } from './entity.js';
+import type {
+  EntityConnectorKey,
+  EntityCopperWire,
+  EntityLaneKey,
+  EntityPhysicalRecord,
+} from './entity.js';
 import type { NativeCircuitIr } from './ir.js';
 import { buildNativeBlueprintFcir } from './native-blueprint-projector.js';
 
@@ -44,6 +49,79 @@ function physicalEntity(
 }
 
 describe('NativeCircuitIr to blueprint FCIR projection', () => {
+  test('projects exact copper IDs and maps linked physical Entities without duplicate devices', () => {
+    const first = {
+      ...physicalEntity(
+        1,
+        { mode: 'constant', value: { isOn: true, sections: [] } },
+        [],
+        { x: 0.5, y: 0.5 },
+        'small-electric-pole',
+      ),
+      copperWireConnectorIds: [5] as const,
+    };
+    const second = {
+      ...physicalEntity(2, undefined, [], { x: 2.5, y: 0.5 }, 'big-electric-pole'),
+      copperWireConnectorIds: [5] as const,
+    };
+    const powerSwitch = {
+      ...physicalEntity(3, undefined, [], { x: 1.5, y: 1.5 }, 'power-switch'),
+      copperWireConnectorIds: [5, 6] as const,
+    };
+    const copperWires: readonly EntityCopperWire[] = [
+      {
+        from: { entityId: first.id, nativeWireConnectorId: 5 },
+        to: { entityId: second.id, nativeWireConnectorId: 5 },
+        provenance: { source, instancePath: [], operationOrdinal: 1 },
+      },
+      {
+        from: { entityId: first.id, nativeWireConnectorId: 5 },
+        to: { entityId: powerSwitch.id, nativeWireConnectorId: 6 },
+        provenance: { source, instancePath: [], operationOrdinal: 2 },
+      },
+    ];
+    const ir: NativeCircuitIr = {
+      format: 'comblang-ncir',
+      networks: [],
+      producers: [
+        {
+          id: producer(1),
+          kind: 'constant',
+          entityId: first.id,
+          config: { configuration: { isOn: true, sections: [] } },
+          destinations: [],
+          provenance,
+        },
+      ],
+      entities: [first, second, powerSwitch],
+      copperWires,
+    };
+
+    const fcir = buildNativeBlueprintFcir(ir, {
+      label: 'copper endpoints',
+      maxDeciderConditionRows: 1024,
+    });
+    expect(fcir.entities.map(({ entityNumber, native }) => [entityNumber, native.name])).toEqual([
+      [1, 'small-electric-pole'],
+      [3, 'big-electric-pole'],
+      [4, 'power-switch'],
+    ]);
+    expect(
+      fcir.wires.map(({ from, to }) => [
+        from.entityNumber,
+        from.connector,
+        to.entityNumber,
+        to.connector,
+      ]),
+    ).toEqual([
+      [1, 5, 3, 5],
+      [1, 5, 4, 6],
+    ]);
+    expect(fcir.wires.every(({ source: wireSource }) => wireSource?.fileId === source.fileId)).toBe(
+      true,
+    );
+  });
+
   test('preserves linked and raw Entities, placements, numbering, and ordered physical wires', () => {
     const constantConfiguration = {
       isOn: true,

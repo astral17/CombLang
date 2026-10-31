@@ -1,6 +1,7 @@
 import type {
   EntityPlanConnectorBinding,
   EntityConnectorKey,
+  EntityCopperWire,
   EntityId,
   EntityLaneEndpoint,
   EntityLaneKey,
@@ -27,7 +28,11 @@ import type { Diagnostic, SourceSpan } from '@comblang/shared';
 
 import type { DirectElaborationPlan } from '@comblang/compiler/direct-plan-schema';
 import type { DirectPlanProducer } from '@comblang/compiler/direct-plan-schema';
-import { canonicalizeConstantConfiguration, ConstantConfigurationError } from '@comblang/factorio';
+import {
+  canonicalizeConstantConfiguration,
+  ConstantConfigurationError,
+  isNativeCopperWireConnectorId,
+} from '@comblang/factorio';
 import { validateDirectPlanEnvelope } from './direct-plan-validation.js';
 import {
   CanonicalEntityAssociationError,
@@ -930,6 +935,107 @@ function parseEntity(
   });
 }
 
+function parseCopperWires(
+  value: unknown,
+  path: string,
+  entities: readonly EntityPlanRecord[],
+  context: TrustedEntityReplayContext,
+): readonly EntityCopperWire[] | undefined {
+  if (value === undefined) return undefined;
+  const entries = dataArray(value, path);
+  if (entries.length === 0)
+    invalid('RT3003', path, 'omit copperWires when the collection is empty.');
+  const profiles = new Map(
+    entities.map((entity) => [entity.id, resolveEntityReplayProfile(entity.profile, context)]),
+  );
+  const endpoint = (candidate: unknown, endpointPath: string): EntityCopperWire['from'] => {
+    const record = dataRecord(candidate, endpointPath);
+    exactKeys(record, ['entityId', 'nativeWireConnectorId'], endpointPath);
+    const entityId = text(record.entityId, `${endpointPath}.entityId`) as EntityId;
+    const connectorId = record.nativeWireConnectorId;
+    if (!isNativeCopperWireConnectorId(connectorId)) {
+      invalid(
+        'RT3003',
+        `${endpointPath}.nativeWireConnectorId`,
+        'expected copper connector ID 5 or 6.',
+      );
+    }
+    const profile = profiles.get(entityId);
+    if (profile === undefined)
+      invalid('RT3003', `${endpointPath}.entityId`, 'copper wire references an unknown Entity.');
+    if (!profile.copperWireConnectorIds?.includes(connectorId)) {
+      invalid(
+        'RT3003',
+        `${endpointPath}.nativeWireConnectorId`,
+        'trusted Entity profile does not authorize this copper endpoint.',
+      );
+    }
+    return Object.freeze({ entityId, nativeWireConnectorId: connectorId });
+  };
+  const compareEndpoints = (
+    left: EntityCopperWire['from'],
+    right: EntityCopperWire['to'],
+  ): number =>
+    left.entityId !== right.entityId
+      ? left.entityId < right.entityId
+        ? -1
+        : 1
+      : left.nativeWireConnectorId - right.nativeWireConnectorId;
+  let previousKey: string | undefined;
+  const parsed = entries.map((entry, index): EntityCopperWire => {
+    const entryPath = `${path}[${index}]`;
+    const record = dataRecord(entry, entryPath);
+    exactKeys(record, ['from', 'to', 'provenance'], entryPath);
+    const from = endpoint(record.from, `${entryPath}.from`);
+    const to = endpoint(record.to, `${entryPath}.to`);
+    if (from.entityId === to.entityId) {
+      invalid(
+        'RT3003',
+        entryPath,
+        'copper wires between endpoints on the same Entity are unsupported.',
+      );
+    }
+    if (compareEndpoints(from, to) >= 0) {
+      invalid('RT3003', entryPath, 'copper wire endpoints must use canonical undirected order.');
+    }
+    const provenanceRecord = dataRecord(record.provenance, `${entryPath}.provenance`);
+    exactKeys(
+      provenanceRecord,
+      ['source', 'instancePath', 'operationOrdinal'],
+      `${entryPath}.provenance`,
+    );
+    const provenance = Object.freeze({
+      source: parseSource(provenanceRecord.source, `${entryPath}.provenance.source`),
+      instancePath: stringArray(
+        provenanceRecord.instancePath,
+        `${entryPath}.provenance.instancePath`,
+      ),
+      operationOrdinal: positive(
+        provenanceRecord.operationOrdinal,
+        `${entryPath}.provenance.operationOrdinal`,
+      ),
+    });
+    const key = JSON.stringify([
+      from.entityId,
+      from.nativeWireConnectorId,
+      to.entityId,
+      to.nativeWireConnectorId,
+    ]);
+    if (previousKey !== undefined && previousKey >= key) {
+      invalid(
+        'RT3003',
+        entryPath,
+        previousKey === key
+          ? 'duplicate copper wire edge.'
+          : 'copper wires must be canonically sorted.',
+      );
+    }
+    previousKey = key;
+    return Object.freeze({ from, to, provenance });
+  });
+  return Object.freeze(parsed);
+}
+
 function deepFreeze<T>(value: T): T {
   if (value !== null && typeof value === 'object') {
     for (const child of Object.values(value as Record<string, unknown>)) deepFreeze(child);
@@ -1168,6 +1274,7 @@ function validateValue(value: unknown, context: TrustedEntityReplayContext): Val
       'debugInstances',
       'producers',
       'entities',
+      'copperWires',
       'diagnostics',
     ],
     '$',
@@ -1218,6 +1325,7 @@ function validateValue(value: unknown, context: TrustedEntityReplayContext): Val
   if (new Set(ordinals).size !== ordinals.length)
     invalid('RT3003', '$.entities', 'Entity ordinals must be unique.');
   const entityIds = new Set(ids);
+  const copperWires = parseCopperWires(record.copperWires, '$.copperWires', entities, context);
   const debugInstances = parseEntityDebugInstances(
     record.debugInstances,
     '$.debugInstances',
@@ -1229,6 +1337,7 @@ function validateValue(value: unknown, context: TrustedEntityReplayContext): Val
     context: contextReference,
     networks,
     entities: Object.freeze([...entities].sort((left, right) => left.ordinal - right.ordinal)),
+    ...(copperWires === undefined ? {} : { copperWires }),
     ...(debugInstances === undefined ? {} : { debugInstances }),
   });
   try {

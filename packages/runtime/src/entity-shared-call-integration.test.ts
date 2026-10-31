@@ -41,6 +41,22 @@ function extractExamplesFromHeading(page: string, heading: string): string[] {
 }
 
 describe('provider-backed shared Entity calls', () => {
+  test('keeps the documented copper endpoint example aligned with bundled provider facts', async () => {
+    const page = readFileSync(new URL('../../../docs/api/entity.md', import.meta.url), 'utf8');
+    const [example] = extractExamplesFromHeading(page, 'Explicit copper wiring');
+    expect(example).toBeDefined();
+    const { compilation } = await compileBundledSource(
+      'entity-api-explicit-copper-wiring.factorio.ts',
+      example!,
+    );
+    expect(compilation.pipelineDiagnostics.filter(({ severity }) => severity === 'error')).toEqual(
+      [],
+    );
+    const blueprint = generateBlueprintJson(compilation.resolvedCircuit!.ir).blueprint;
+    expect(blueprint.wires).toHaveLength(1);
+    expect(blueprint.wires[0]?.slice(1)).toEqual([5, 2, 5]);
+  });
+
   test.each([
     {
       path: '../../../docs/api/entity.md',

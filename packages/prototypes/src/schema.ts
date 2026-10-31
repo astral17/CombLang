@@ -207,6 +207,8 @@ export interface EntityPrototype {
   readonly blueprintEligible?: boolean;
   /** One physical circuit connector has shared red/green lanes; omission is unknown. */
   readonly circuitConnectorTopology?: 'single-shared';
+  /** Concrete copper endpoints proven by direct raw wire geometry; omission is unknown. */
+  readonly copperWireConnectorIds?: readonly (5 | 6)[];
   /** Omission means the raw source did not provide an ordinary placement footprint. */
   readonly tileWidth?: number;
   readonly tileHeight?: number;
