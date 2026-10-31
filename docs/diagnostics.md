@@ -184,6 +184,7 @@ available. This is an export failure, not an error in source execution; see
 | `RT2027` | incompatible executed Decider output mode, or unavailable Entity capability / invalid configuration         |
 | `RT2028` | a third distinct output connection was requested from one physical combinator                               |
 | `RT2030` | repeated invocation of one physical Entity, or conflicting Entity connector binding                         |
+| `RT2031` | invalid, unsupported, or profile-unauthorized Entity circuit endpoint or binding role                       |
 
 For a repeated callable Entity invocation, `RT2030` points at the second call and
 relates the first successful invocation, even through aliases or returned views.

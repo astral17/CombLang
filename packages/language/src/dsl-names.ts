@@ -46,4 +46,5 @@ export const reservedDslValueNames: ReadonlySet<string> = new Set([
   ...freeDslFunctionNames,
   ...Object.keys(wildcardDslNames),
   'prototypes',
+  'defines',
 ]);

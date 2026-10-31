@@ -582,11 +582,12 @@ new Network(1);
 const { Any } = values;
 function configure(All: number) { return All; }
 const EACH = 5;
-const prototypes = {};`,
+const prototypes = {};
+const defines = {};`,
     });
 
     const reserved = validateDslSemantics(parsed).filter(({ code }) => code === 'CL1045');
-    expect(reserved).toHaveLength(17);
+    expect(reserved).toHaveLength(18);
     expect(
       reserved.map(({ span }) =>
         span === undefined ? undefined : parsed.text.slice(span.start, span.end),
@@ -609,6 +610,7 @@ const prototypes = {};`,
       'All',
       'EACH',
       'prototypes',
+      'defines',
     ]);
   });
 

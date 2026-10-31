@@ -177,8 +177,17 @@ export function transformElaborationModule(
           dslCall(factory, 'prototypeEnvironment', [spanLiteral(factory, node.name)]),
         );
       }
+      if (ts.isShorthandPropertyAssignment(node) && node.name.text === 'defines') {
+        return factory.createPropertyAssignment(
+          node.name,
+          dslCall(factory, 'sourceDefines', [spanLiteral(factory, node.name)]),
+        );
+      }
       if (ts.isIdentifier(node) && node.text === 'prototypes' && !isNonReferenceIdentifier(node)) {
         return dslCall(factory, 'prototypeEnvironment', [spanLiteral(factory, node)]);
+      }
+      if (ts.isIdentifier(node) && node.text === 'defines' && !isNonReferenceIdentifier(node)) {
+        return dslCall(factory, 'sourceDefines', [spanLiteral(factory, node)]);
       }
       if (ts.isVariableDeclaration(node)) {
         return bindingTransform.transformVariableDeclaration(node);

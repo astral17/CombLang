@@ -3,6 +3,8 @@ import {
   canonicalizeConstantConfiguration,
   constantConfigurationFromOutputs,
   formatSignalRef,
+  nativeCircuitWireConnectorIdFromSelector,
+  nativeCircuitWireConnectorSourceDefines,
   parseSignalRef,
   sameSignal,
   Signal,
@@ -840,31 +842,24 @@ class ElaborationRecorder {
         };
         if (this.#isEntity(receiver)) {
           operations.port = (...values) => {
-            if (values.length !== 2) {
+            if (values.length !== 1) {
               throw new ElaborationExecutionError(
-                'Entity.port(connector, lane) requires exactly two arguments.',
+                'Entity.port(endpoint) requires exactly one argument.',
                 this.#span(rawSpan),
                 'RT2027',
               );
             }
-            return this.api.entityFacet(receiver, values[0], values[1], rawSpan);
+            return this.api.entityNativeFacet(receiver, values[0], rawSpan);
           };
           operations.bind = (...values) => {
-            if (values.length !== 4) {
+            if (values.length < 2 || values.length > 3) {
               throw new ElaborationExecutionError(
-                'Entity.bind(connector, lane, network, direction) requires exactly four arguments.',
+                'Entity.bind(endpoint, network, role?) requires two or three arguments.',
                 this.#span(rawSpan),
                 'RT2027',
               );
             }
-            return this.api.bindEntity(
-              receiver,
-              values[0],
-              values[1],
-              values[2],
-              values[3],
-              rawSpan,
-            );
+            return this.api.bindNativeEntity(receiver, values[0], values[1], values[2], rawSpan);
           };
         }
         const operation =
@@ -1095,12 +1090,17 @@ class ElaborationRecorder {
       arguments_: readonly CallArgument[],
       rawSpan: RawSpan,
     ): NativeConditionValue => this.#constructNativeCondition(arguments_, rawSpan),
+    sourceDefines: (_rawSpan: RawSpan) => nativeCircuitWireConnectorSourceDefines,
     entityFacet: (
       value: unknown,
       connector: unknown,
       lane: unknown,
       rawSpan: RawSpan,
     ): NetworkValue => this.#projectEntity(value, connector, lane, rawSpan),
+    entityNativeFacet: (value: unknown, selector: unknown, rawSpan: RawSpan): NetworkValue => {
+      const { connector, lane } = this.#nativeEntityEndpoint(value, selector, this.#span(rawSpan));
+      return this.#projectEntity(value, connector.key, lane.key, rawSpan);
+    },
     bindEntity: (
       value: unknown,
       connector: unknown,
@@ -1109,6 +1109,17 @@ class ElaborationRecorder {
       direction: unknown,
       rawSpan: RawSpan,
     ): EntityValue => this.#bindEntity(value, connector, lane, network, direction, rawSpan),
+    bindNativeEntity: (
+      value: unknown,
+      selector: unknown,
+      network: unknown,
+      role: unknown,
+      rawSpan: RawSpan,
+    ): EntityValue => {
+      const { connector, lane } = this.#nativeEntityEndpoint(value, selector, this.#span(rawSpan));
+      const direction = role === undefined ? this.#projectionDirection(connector) : role;
+      return this.#bindEntity(value, connector.key, lane.key, network, direction, rawSpan);
+    },
     wildcardToken: (value: WildcardName): WildcardTokenValue =>
       this.#runtimeValue({
         kind: 'wildcard-token',
@@ -7689,6 +7700,77 @@ class ElaborationRecorder {
       );
     }
     return authority;
+  }
+
+  #nativeEntityEndpoint(
+    value: unknown,
+    selector: unknown,
+    source: SourceSpan,
+  ): {
+    readonly authority: EntityAuthorityView;
+    readonly profile: EntityProfile;
+    readonly connector: EntityConnectorProfile;
+    readonly lane: EntityProfile['connectors'][number]['lanes'][number];
+  } {
+    const authority = this.#entityAuthority(value, source);
+    const nativeId = nativeCircuitWireConnectorIdFromSelector(selector);
+    if (nativeId === undefined) {
+      const selectorLabel =
+        typeof selector === 'string'
+          ? JSON.stringify(selector)
+          : typeof selector === 'number'
+            ? String(selector)
+            : selector === null
+              ? 'null'
+              : `<${typeof selector}>`;
+      const message =
+        typeof selector === 'string' && selector.toLowerCase().includes('copper')
+          ? `Copper endpoint ${selectorLabel} is not supported by the circuit-only Entity API.`
+          : `Unsupported Entity circuit endpoint selector ${selectorLabel}; use a supported native endpoint name or ID.`;
+      throw new ElaborationExecutionError(message, source, 'RT2031');
+    }
+    const context = this.#entityContext;
+    const registry = this.#entityRegistry;
+    if (context === undefined || registry === undefined) {
+      throw new ElaborationExecutionError(
+        'Entity operation requires a trusted replay context and prototype resolver.',
+        source,
+        'RT2027',
+      );
+    }
+    let profile: EntityProfile;
+    try {
+      profile = resolveEntityReplayProfile(registry.record(authority.entity).profile, context);
+    } catch (error) {
+      throw new ElaborationExecutionError(
+        error instanceof Error ? error.message : 'Entity profile is unavailable.',
+        source,
+        'RT2027',
+        undefined,
+        { cause: error },
+      );
+    }
+    const matches = profile.connectors.flatMap((connector) =>
+      connector.lanes.flatMap((lane) => {
+        const native = lane.nativeEndpoint;
+        return native?.nativeWireConnectorId === nativeId &&
+          native.endpoint.connector === connector.key &&
+          native.endpoint.lane === lane.key &&
+          native.endpoint.color === lane.color
+          ? [{ connector, lane }]
+          : [];
+      }),
+    );
+    if (matches.length !== 1) {
+      throw new ElaborationExecutionError(
+        matches.length === 0
+          ? `Entity profile does not authorize native circuit endpoint ID ${nativeId}.`
+          : `Entity profile has an ambiguous native circuit endpoint ID ${nativeId}.`,
+        source,
+        'RT2031',
+      );
+    }
+    return { authority, profile, ...matches[0]! };
   }
 
   #entityEndpoint(

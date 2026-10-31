@@ -105,6 +105,49 @@ describe('provider-backed Lamp connector support', () => {
     },
   );
 
+  test('resolves native-name and defines selectors from the bundled Lamp profile', async () => {
+    const { prototypes, trustedEntityReplayContext, entityPrototypeResolver } =
+      await bundledProvider();
+    const compilation = compileSourceProgram(
+      {
+        path: 'small-lamp-native-circuit-selectors.factorio.ts',
+        text: `const A = Signal('virtual', 'signal-A');
+const lamp = Lamp('small-lamp');
+const red = lamp.port('circuit_red');
+const redAlias = lamp.port('combinator_input_red');
+const green = lamp.port(defines.wire_connector_id.circuit_green);
+if (!Object.is(red, redAlias)) throw new Error('red aliases split the Lamp facet');
+red += CC(1 * A);
+green += CC(2 * A);`,
+      },
+      { prototypes, trustedEntityReplayContext, entityPrototypeResolver },
+    );
+
+    expect(compilation.pipelineDiagnostics.filter(({ severity }) => severity === 'error')).toEqual(
+      [],
+    );
+    const ir = compilation.resolvedCircuit?.ir;
+    if (ir === undefined) throw new Error('Expected selector-backed Lamp endpoints to resolve.');
+    const physical = ir.entities.find(({ prototypeName }) => prototypeName === 'small-lamp')!;
+    expect(
+      physical.connectorBindings
+        .map(({ nativeWireConnectorId }) => nativeWireConnectorId)
+        .sort((left, right) => (left ?? 0) - (right ?? 0)),
+    ).toEqual([1, 2]);
+    const blueprint = generateBlueprintJson(ir).blueprint;
+    expect(blueprint.wires).toHaveLength(2);
+    const entityNumber = blueprint.entities.find(
+      ({ name }) => name === 'small-lamp',
+    )?.entity_number;
+    expect(
+      blueprint.wires
+        .flatMap(([from, fromConnector, to, toConnector]) =>
+          from === entityNumber ? [fromConnector] : to === entityNumber ? [toConnector] : [],
+        )
+        .sort((left, right) => (left ?? 0) - (right ?? 0)),
+    ).toEqual([1, 2]);
+  });
+
   test('compiles the documented bundled Lamp example', async () => {
     const page = readFileSync(new URL('../../../docs/api/entity.md', import.meta.url), 'utf8');
     const [example] = extractExamplesFromHeading(page, 'Callable Lamp');

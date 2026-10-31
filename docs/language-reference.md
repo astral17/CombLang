@@ -28,6 +28,14 @@ CLI project profiles and `--prototypes`, plus browser-local JSON selection, prov
 that environment. The browser also offers the integrity-checked bundled first-run
 profile.
 
+The reserved read-only `defines` value currently exposes only
+`defines.wire_connector_id`, with the six supported circuit endpoint names and
+numeric IDs documented in the [Entity API](api/entity.md#connections-and-readable-projections).
+The namespace is deeply frozen. It does not imply that every native endpoint is
+available on every Entity; each selector is checked against that Entity's
+trusted profile. Copper endpoints and other `defines` categories are not
+supported here.
+
 The source value returned by `Signal(...)` is a nominal handle registered to the current elaboration session. A plain JavaScript object with `type` and `name` fields remains an ordinary object and is not accepted as a Signal operand or Network selection. Once a valid handle enters a direct plan, its identity is serialized as the structural `{ type, name, quality? }` Signal ID used by IR, simulation, and blueprint JSON. Name-only `network["chest"]` remains an explicit shorthand and does not require constructing a handle first.
 
 Source Signal handles can also become ordinary JavaScript computed-property keys:
@@ -66,8 +74,8 @@ const machine = Entity('assembling-machine-3');
 const canonical = Entity('entity:assembling-machine-3');
 const fromTable = Entity(prototypes.entity['assembling-machine-3']);
 
-machine.bind('circuit', 'red', input, 'input');
-const redPort = machine.port('circuit', 'red');
+machine.bind('circuit_red', input);
+const redPort = machine.port('circuit_red');
 ```
 
 Unknown-topology profiles support `Entity(...)` construction and `.at(...)`
@@ -354,11 +362,14 @@ connector's two-wire capacity. Unknown profiles and never-connected shared
 Entities do not gain an implicit read; profiles without `single-shared` keep
 their existing declared `defaultReadProjection` behavior.
 
-`machine.port(connector, lane)` selects an explicit connector lane. The exact
-four-argument `machine.bind(connector, lane, network, direction)` form binds
-that lane to an existing Network, with `direction` equal to `input` or
-`output`. Both operations preserve source spans, physical Entity identity, and
-Network ownership validation. `entity.at(x, y, direction?)` accepts finite
+`machine.port(endpoint)` selects an exact native circuit endpoint by supported
+name or numeric ID. `machine.bind(endpoint, network, role?)` binds that endpoint
+to an existing Network. Fixed input/output profiles infer the role;
+bidirectional profiles default to `input`, and explicit `output` retains the
+existing writable destination checks. Aliases with the same numeric ID select
+the same facet. Both operations require the endpoint in the trusted profile and
+preserve source spans, physical Entity identity, and Network ownership
+validation. `entity.at(x, y, direction?)` accepts finite
 numeric coordinates and an integer direction from `0` through `15`, mutates
 the existing physical record, and returns the same live Entity view. Fixed-lane
 host profiles may declare an explicit input/output `callProjection`:

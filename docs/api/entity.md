@@ -11,13 +11,14 @@ enables the bounded shared-call wiring described below.
 
 ## Signatures
 
-Source fragments; endpoint/rule names are profile-defined, not universal defaults:
+Source fragments; native circuit endpoint selectors are resolved through the
+selected Entity profile:
 
 ```text
 Entity(nameOrCanonicalKeyOrExactProviderRecord, configuration?) -> Entity
 entity.at(x, y, direction?) -> same Entity
-entity.port(connector: string, lane: string) -> Network facet
-entity.bind(connector: string, lane: string, network, 'input' | 'output') -> same Entity
+entity.port(endpoint: native name or ID) -> Network facet
+entity.bind(endpoint: native name or ID, network, role?: 'input' | 'output') -> same Entity
 entity(readableNetworkOrCombinator, ...moreReadableInputs) -> same Entity
 destinationNetwork += entity -> bind declared callable output
 ```
@@ -100,12 +101,29 @@ One Lab Entity, zero producers; explicit `false` is preserved in the export.
 ## Connections and readable projections
 
 `.at` takes finite numeric coordinates and optional integer direction `0..15`.
-`.bind` requires an existing live Network and a direction permitted by that
-connector; output binding requires a writable destination. It returns the same
-Entity. `.port` chooses an exact lane, returning its existing Network facet or
-creating a logical Network when that endpoint has not yet been bound. It does
-not create a combinator or permanently bind a second incompatible owner.
-Network access still follows ownership/capability rules.
+`.port` takes exactly one native circuit endpoint name or numeric ID. `.bind`
+takes an endpoint and existing live Network, with an optional `input`/`output`
+role. For fixed input/output profiles the role is inferred; bidirectional
+profiles default to `input`. An explicit `output` keeps the existing writable
+destination checks. Both methods return the same Entity or its existing Network
+facet and preserve source spans, physical identity, and Network ownership rules.
+
+`defines.wire_connector_id` exposes this bounded circuit subset:
+
+| ID  | Accepted native names                     |
+| --- | ----------------------------------------- |
+| 1   | `circuit_red`, `combinator_input_red`     |
+| 2   | `circuit_green`, `combinator_input_green` |
+| 3   | `combinator_output_red`                   |
+| 4   | `combinator_output_green`                 |
+
+Names that share an ID select the same physical endpoint and return the same
+facet. A supported name or ID is still accepted only when that exact endpoint
+exists in the selected trusted profile. Unknown and zero-port profiles do not
+gain inferred connectors. The namespace is read-only and contains no other
+Factorio `defines` categories. Copper endpoints are not supported by this
+circuit-only API. The retired `port(connector, lane)` and
+`bind(connector, lane, network, role)` forms report a located arity error.
 
 A fixed callable profile may still declare one input and one output endpoint.
 For provider prototypes whose normalized topology is `single-shared`, provisioning

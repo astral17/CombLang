@@ -131,4 +131,52 @@ const input = lab + 0;`,
     );
     expect(read.resolvedCircuit).toBeUndefined();
   });
+
+  test('resolves native circuit selectors from the bundled Lab profile', async () => {
+    const { prototypes } = await loadPrototypeDatabase(builtinPrototypeDatabase);
+    const provisioned = new EntityProvisioningService().provision(
+      prototypes,
+      conservativeEntityProvisioningPolicy,
+    );
+    const compilation = compileSourceProgram(
+      {
+        path: 'lab-native-circuit-selectors.factorio.ts',
+        text: `const A = Signal('virtual', 'signal-A');
+const lab = Entity('entity:lab');
+const red = lab.port('circuit_red');
+const redAlias = lab.port('combinator_input_red');
+const green = lab.port(defines.wire_connector_id.combinator_input_green);
+if (!Object.is(red, redAlias)) throw new Error('red aliases split the Lab facet');
+red += CC(1 * A);
+green += CC(2 * A);`,
+      },
+      {
+        prototypes,
+        trustedEntityReplayContext: provisioned.trustedEntityReplayContext,
+        entityPrototypeResolver: provisioned.entityPrototypeResolver,
+      },
+    );
+
+    expect(compilation.pipelineDiagnostics.filter(({ severity }) => severity === 'error')).toEqual(
+      [],
+    );
+    const ir = compilation.resolvedCircuit?.ir;
+    if (ir === undefined) throw new Error('Expected selector-backed Lab endpoints to resolve.');
+    const physical = ir.entities.find(({ prototypeName }) => prototypeName === 'lab')!;
+    expect(
+      physical.connectorBindings
+        .map(({ nativeWireConnectorId }) => nativeWireConnectorId)
+        .sort((left, right) => (left ?? 0) - (right ?? 0)),
+    ).toEqual([1, 2]);
+    const blueprint = generateBlueprintJson(ir).blueprint;
+    expect(blueprint.wires).toHaveLength(2);
+    const entityNumber = blueprint.entities.find(({ name }) => name === 'lab')?.entity_number;
+    expect(
+      blueprint.wires
+        .flatMap(([from, fromConnector, to, toConnector]) =>
+          from === entityNumber ? [fromConnector] : to === entityNumber ? [toConnector] : [],
+        )
+        .sort((left, right) => (left ?? 0) - (right ?? 0)),
+    ).toEqual([1, 2]);
+  });
 });

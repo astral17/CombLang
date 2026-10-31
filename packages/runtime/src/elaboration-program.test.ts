@@ -14,6 +14,8 @@ import {
 } from '@comblang/prototypes';
 import { sourceFileId } from '@comblang/shared';
 import { canonicalizeEntityProfile } from '@comblang/compiler/entity-profile';
+import { syntheticCombinatorIoEntityProfile } from '@comblang/compiler/entity-fixtures';
+import type { EntityProfile } from '@comblang/compiler/entity';
 import { describe, expect, test } from 'vitest';
 
 import {
@@ -38,13 +40,18 @@ for (let i = 0; i < 10; i++) {
   output += IF(input < i, 1 * SIGNAL_A);
 }`;
 
-function syntheticEntityExecutionContext() {
+function syntheticEntityExecutionContext(
+  profiles: readonly EntityProfile[] = [
+    syntheticZeroPortEntityProfile,
+    syntheticSharedTwoColorEntityProfile,
+  ],
+) {
   return createTrustedEntityReplayContext({
     database: syntheticZeroPortEntityProfile.ref.database,
     source: 'synthetic',
     evidenceIdentity: 'comblang-synthetic-evidence-v1',
     policyIdentity: 'comblang-entity-policy-v1',
-    profiles: [syntheticZeroPortEntityProfile, syntheticSharedTwoColorEntityProfile],
+    profiles,
   });
 }
 
@@ -69,12 +76,15 @@ function sharedCallEntityExecutionContext() {
   });
 }
 
-function syntheticEntityResolver(type = 'container') {
+function syntheticEntityResolver(
+  type = 'container',
+  profiles: readonly EntityProfile[] = [
+    syntheticZeroPortEntityProfile,
+    syntheticSharedTwoColorEntityProfile,
+  ],
+) {
   const database = syntheticZeroPortEntityProfile.ref.database;
-  const prototypeKeys = new Set([
-    syntheticZeroPortEntityProfile.ref.prototypeKey,
-    syntheticSharedTwoColorEntityProfile.ref.prototypeKey,
-  ]);
+  const prototypeKeys = new Set(profiles.map(({ ref }) => ref.prototypeKey));
   return {
     database,
     getEntity(nameOrKey: string): EntityPrototype | undefined {
@@ -982,6 +992,32 @@ const source = CC(prototypes.item['iron-plate'].stackSize * PLATE);`,
     ]);
   });
 
+  test('exposes a frozen circuit-only defines namespace without changing ordinary properties', () => {
+    const parsed = parseFile({
+      path: 'source-defines.factorio.ts',
+      text: `const ids = defines.wire_connector_id;
+const forwarded = { defines };
+const ordinary = { defines: 17 };
+if (ids.circuit_red !== 1 || ids.circuit_green !== 2 ||
+    ids.combinator_input_red !== 1 || ids.combinator_input_green !== 2 ||
+    ids.combinator_output_red !== 3 || ids.combinator_output_green !== 4) {
+  throw new Error('native circuit endpoint IDs changed');
+}
+if (!Object.isFrozen(defines) || !Object.isFrozen(ids) ||
+    forwarded.defines !== defines || ordinary.defines !== 17) {
+  throw new Error('source globals or ordinary properties changed');
+}
+const A = Signal('virtual', 'signal-A');
+const output = CC(ids.circuit_red * A);`,
+    });
+    expect(validateDslSemantics(parsed)).toEqual([]);
+
+    const plan = executeElaborationProgram(transformElaborationModule(parsed));
+    expect(plan.producers).toMatchObject([
+      { kind: 'constant', outputs: [{ signal: { type: 'virtual', name: 'signal-A' }, value: 1 }] },
+    ]);
+  });
+
   test('finalizes executed Entity constructions from one session-local registry', () => {
     const context = createTrustedEntityReplayContext({
       database: syntheticZeroPortEntityProfile.ref.database,
@@ -1248,6 +1284,182 @@ if (!Object.is(first, entity)) {
     });
   });
 
+  test('selects the same trusted Entity facet through native-name and numeric aliases', () => {
+    const context = syntheticEntityExecutionContext();
+    const parsed = parseFile({
+      path: 'native-entity-port-aliases.factorio.ts',
+      text: `const entity = Entity('entity:synthetic-shared-two-color');
+const red = entity.port('circuit_red');
+const redAlias = entity.port('combinator_input_red');
+const green = entity.port(defines.wire_connector_id.circuit_green);
+const greenAlias = entity.port(2);
+if (!Object.is(red, redAlias) || !Object.is(green, greenAlias)) {
+  throw new Error('native aliases created different facets');
+}`,
+    });
+    expect(validateDslSemantics(parsed)).toEqual([]);
+
+    const plan = executeElaborationProgram(transformElaborationModule(parsed), {
+      trustedEntityReplayContext: context,
+      entityPrototypeResolver: syntheticEntityResolver(),
+    });
+    const execution = elaborateDirectPlan(plan, context);
+    expect(
+      execution
+        .entity(1)
+        .connectorBindings.map(({ nativeWireConnectorId }) => nativeWireConnectorId)
+        .sort((left, right) => (left ?? 0) - (right ?? 0)),
+    ).toEqual([1, 2]);
+    expect(plan.networks).toHaveLength(2);
+    expect(
+      plan.entities[0]?.connectorBindings.map(({ endpoint, direction }) => ({
+        endpoint,
+        direction,
+      })),
+    ).toEqual([
+      { endpoint: { connector: 'circuit', lane: 'red', color: 'red' }, direction: 'input' },
+      { endpoint: { connector: 'circuit', lane: 'green', color: 'green' }, direction: 'input' },
+    ]);
+  });
+
+  test('binds all four native combinator endpoints with inferred and explicit roles', () => {
+    const profiles = [syntheticZeroPortEntityProfile, syntheticCombinatorIoEntityProfile];
+    const context = syntheticEntityExecutionContext(profiles);
+    const parsed = parseFile({
+      path: 'native-combinator-endpoint-bindings.factorio.ts',
+      text: `const A = Signal('virtual', 'signal-A');
+const inputRed = new Network<R>();
+const inputGreen = new Network<G>();
+const outputRed = new Network<R>();
+const outputGreen = new Network<G>();
+inputRed += CC(1 * A);
+inputGreen += CC(2 * A);
+outputRed += CC(3 * A);
+outputGreen += CC(4 * A);
+const io = Entity('entity:synthetic-combinator-io');
+io.bind(defines.wire_connector_id.circuit_red, inputRed);
+io.bind('combinator_input_green', inputGreen);
+io.bind('combinator_output_red', outputRed, 'output');
+io.bind(4, outputGreen);`,
+    });
+    expect(validateDslSemantics(parsed)).toEqual([]);
+
+    const plan = executeElaborationProgram(transformElaborationModule(parsed), {
+      trustedEntityReplayContext: context,
+      entityPrototypeResolver: syntheticEntityResolver('arithmetic-combinator', profiles),
+    });
+    const execution = elaborateDirectPlan(plan, context);
+    const physical = execution.entity(1);
+    expect(
+      physical.connectorBindings
+        .map(({ nativeWireConnectorId, direction }) => [nativeWireConnectorId, direction])
+        .sort(([left], [right]) => Number(left) - Number(right)),
+    ).toEqual([
+      [1, 'input'],
+      [2, 'input'],
+      [3, 'output'],
+      [4, 'output'],
+    ]);
+    const blueprint = generateBlueprintJson(execution.circuit.ir).blueprint;
+    const entityNumber = blueprint.entities.find(
+      ({ name }) => name === 'synthetic-combinator-io',
+    )?.entity_number;
+    const endpointIds = blueprint.wires
+      .flatMap(([from, fromConnector, to, toConnector]) =>
+        from === entityNumber ? [fromConnector] : to === entityNumber ? [toConnector] : [],
+      )
+      .sort((left, right) => left - right);
+    expect(endpointIds).toEqual([1, 2, 3, 4]);
+  });
+
+  test.each([
+    { selector: "'pole_copper'", message: /copper.*not supported/i },
+    { selector: "'unknown_endpoint'", message: /unsupported.*circuit endpoint/i },
+    { selector: '5', message: /unsupported.*circuit endpoint/i },
+    { selector: '1.5', message: /unsupported.*circuit endpoint/i },
+    {
+      selector: "({ get hostile() { throw new Error('selector getter invoked'); } })",
+      message: /unsupported.*circuit endpoint/i,
+    },
+  ])(
+    'rejects unsupported native Entity selector $selector at its source span',
+    ({ selector, message }) => {
+      const path = 'unsupported-native-entity-selector.factorio.ts';
+      const call = `entity.port(${selector})`;
+      const parsed = parseFile({
+        path,
+        text: `const entity = Entity('entity:synthetic-shared-two-color');\n${call};`,
+      });
+      const context = syntheticEntityExecutionContext();
+
+      try {
+        executeElaborationProgram(transformElaborationModule(parsed), {
+          trustedEntityReplayContext: context,
+          entityPrototypeResolver: syntheticEntityResolver(),
+        });
+        expect.fail('Expected unsupported endpoint selector to fail.');
+      } catch (error) {
+        const start = parsed.text.indexOf(call);
+        expect(error).toMatchObject({
+          code: 'RT2031',
+          message,
+          span: { fileId: sourceFileId(path), start, end: start + call.length },
+        });
+      }
+    },
+  );
+
+  test.each(["entity.port('circuit', 'red')", "entity.bind('circuit', 'red', input, 'input')"])(
+    'rejects the retired Entity selector arity at %s',
+    (call) => {
+      const path = 'retired-native-entity-arity.factorio.ts';
+      const parsed = parseFile({
+        path,
+        text: `const input = new Network();\nconst entity = Entity('entity:synthetic-shared-two-color');\n${call};`,
+      });
+      const context = syntheticEntityExecutionContext();
+
+      try {
+        executeElaborationProgram(transformElaborationModule(parsed), {
+          trustedEntityReplayContext: context,
+          entityPrototypeResolver: syntheticEntityResolver(),
+        });
+        expect.fail('Expected the retired arity to fail.');
+      } catch (error) {
+        const start = parsed.text.indexOf(call);
+        expect(error).toMatchObject({
+          code: 'RT2027',
+          span: { fileId: sourceFileId(path), start, end: start + call.length },
+        });
+      }
+    },
+  );
+
+  test('does not synthesize native endpoints for a trusted zero-port Entity profile', () => {
+    const path = 'native-endpoint-on-zero-port-entity.factorio.ts';
+    const call = "entity.port('circuit_red')";
+    const parsed = parseFile({
+      path,
+      text: `const entity = Entity('entity:synthetic-zero-port');\n${call};`,
+    });
+    const context = syntheticEntityExecutionContext();
+
+    try {
+      executeElaborationProgram(transformElaborationModule(parsed), {
+        trustedEntityReplayContext: context,
+        entityPrototypeResolver: syntheticEntityResolver(),
+      });
+      expect.fail('Expected the zero-port profile to reject endpoint selection.');
+    } catch (error) {
+      const start = parsed.text.indexOf(call);
+      expect(error).toMatchObject({
+        code: 'RT2031',
+        message: expect.stringContaining('does not authorize'),
+        span: { fileId: sourceFileId(path), start, end: start + call.length },
+      });
+    }
+  });
+
   test('preserves a fixed Entity facet after its attached Network is consumed by Move', () => {
     const context = syntheticEntityExecutionContext();
     const compilation = compileSourceProgram(
@@ -1256,7 +1468,7 @@ if (!Object.is(first, entity)) {
         text: `function Drop(input: Move<Network>): void {}
 const input = new Network();
 const entity = Entity('entity:synthetic-shared-two-color');
-entity.bind('circuit', 'red', input, 'input');
+entity.bind('circuit_red', input);
 Drop(input);`,
       },
       {
@@ -1712,7 +1924,7 @@ const doubled = entity * 2;`;
     const source = `const input = new Network();
 const output = new Network();
 const entity = Entity('entity:synthetic-shared-two-color');
-entity.bind('circuit', 'red', output, 'output');
+entity.bind('circuit_red', output, 'output');
 entity(input);
 const doubled = entity * 2;
 const sink = new Network();
@@ -1739,7 +1951,7 @@ sink += doubled;`;
     const source = `function Build(): Network {
   const output = new Network();
   const entity = Entity('entity:synthetic-shared-two-color');
-  entity.bind('circuit', 'red', output, 'output');
+  entity.bind('circuit_red', output, 'output');
   return output;
 }
 const output = Build();
@@ -1801,7 +2013,7 @@ output += result;`,
       text: `const input = new Network();
 const output = new Network();
 const entity = Entity('entity:synthetic-shared-two-color');
-entity.bind('circuit', 'red', input, 'output');
+entity.bind('circuit_red', input, 'output');
 entity(input);
 output += entity;`,
     });
@@ -2096,19 +2308,19 @@ output += entity;`,
 const output = new Network();
 const argument = Entity('entity:synthetic-shared-two-color');
 const entity = Entity('entity:synthetic-shared-two-color');
-entity.bind('circuit', 'red', input, 'input');
-entity.bind('circuit', 'red', input, 'input');
+entity.bind('circuit_red', input);
+entity.bind('circuit_red', input);
 try { entity(argument); throw new Error('conflicting projection accepted'); } catch (error) {
   if (error.code !== 'RT2030') throw error;
 }
-${rebind ? "argument.bind('circuit', 'red', input, 'input');" : ''}
+${rebind ? "argument.bind('circuit_red', input);" : ''}
 entity(input);
 try { entity(output); throw new Error('repeated call accepted'); } catch (error) {
   if (error.code !== 'RT2030') throw error;
 }
 output += entity;
-entity.bind('circuit', 'green', output, 'output');
-entity.bind('circuit', 'green', output, 'output');`,
+entity.bind('circuit_green', output, 'output');
+entity.bind('circuit_green', output, 'output');`,
       });
       const plan = executeElaborationProgram(transformElaborationModule(parsed), {
         trustedEntityReplayContext: syntheticEntityExecutionContext(),
@@ -2139,7 +2351,7 @@ const producer = CC(2 * A);
 const input = new Network();
 const other = new Network();
 const entity = Entity('entity:synthetic-shared-two-color');
-entity.bind('circuit', 'red', input, 'input');
+entity.bind('circuit_red', input);
 for (const candidate of [producer, other]) {
   try { entity(candidate); throw new Error('conflict accepted'); } catch (error) {
     if (error.code !== 'RT2030') throw error;
@@ -2397,7 +2609,7 @@ second += entity;`,
       path: 'entity-explicit-output-readonly.factorio.ts',
       text: `const entity = Entity('entity:synthetic-shared-two-color');
 function Attach(input: Readonly<Network>) {
-  entity.bind('circuit', 'green', input, 'output');
+  entity.bind('circuit_green', input, 'output');
 }
 Attach(new Network());`,
     });

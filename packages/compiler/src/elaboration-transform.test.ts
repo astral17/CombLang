@@ -68,6 +68,32 @@ const forwarded = { prototypes };`,
     expect(code).toContain('prototypes: __dsl.prototypeEnvironment(');
   });
 
+  test('routes the reserved defines value through the hygienic runtime bridge', () => {
+    const source = parseFile({
+      path: 'defines-access.factorio.ts',
+      text: `const red = defines.wire_connector_id.circuit_red;
+const forwarded = { defines };`,
+    });
+    const code = transformElaborationModule(source).code;
+
+    expect(code).toContain('__dsl.sourceDefines({ start:');
+    expect(code).toContain('defines: __dsl.sourceDefines(');
+    expect(code).not.toMatch(/\bdefines\.wire_connector_id\b/);
+  });
+
+  test('keeps ordinary defines property names while transforming value references', () => {
+    const source = parseFile({
+      path: 'defines-property.factorio.ts',
+      text: `const metadata = { defines: 'ordinary property' };
+const value = metadata.defines;`,
+    });
+    const code = transformElaborationModule(source).code;
+
+    expect(code).toContain("defines: 'ordinary property'");
+    expect(code).toContain('metadata.defines');
+    expect(code).not.toContain('__dsl.sourceDefines(');
+  });
+
   test('keeps wildcard spellings in member names and transforms only value references', () => {
     const source = parseFile({
       path: 'wildcard-properties.factorio.ts',

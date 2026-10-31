@@ -1146,6 +1146,68 @@ b += x;`,
     expect(structuredClone(response)).toEqual(response);
   });
 
+  test('compiles equivalent native-name and defines Entity selectors through the Worker', async () => {
+    const runtime = new CompilerWorkerRuntime();
+    const compile = async (redSelector: string, greenSelector: string, revision: number) =>
+      runtime.handle({
+        kind: 'parse',
+        revision,
+        file: {
+          path: `worker-native-entity-selectors-${revision}.factorio.ts`,
+          text: `const A = Signal('virtual', 'signal-A');
+const red = new Network<R>();
+const green = new Network<G>();
+red += CC(1 * A);
+green += CC(2 * A);
+const machine = Entity('assembling-machine-3');
+machine.bind(${redSelector}, red);
+machine.bind(${greenSelector}, green);`,
+        },
+        prototypeProfile: {
+          kind: 'builtin',
+          source: builtinPrototypeDatabaseSource,
+          assetManifest: JSON.stringify(builtinPrototypeManifest),
+          expectedIdentity: builtinPrototypeManifest.databaseIdentity,
+        },
+      });
+
+    const named = await compile("'circuit_red'", "'circuit_green'", 78);
+    const defined = await compile(
+      'defines.wire_connector_id.combinator_input_red',
+      'defines.wire_connector_id.combinator_input_green',
+      79,
+    );
+    expect(named.result.compilerDiagnostics).toEqual([]);
+    expect(defined.result.compilerDiagnostics).toEqual([]);
+    const namedIr = named.result.resolvedCircuit?.ir;
+    const definedIr = defined.result.resolvedCircuit?.ir;
+    if (namedIr === undefined || definedIr === undefined) {
+      throw new Error('Expected Worker native Entity selector compilations to resolve.');
+    }
+    const namedMachine = namedIr.entities.find(
+      ({ prototypeName }) => prototypeName === 'assembling-machine-3',
+    )!;
+    const definedMachine = definedIr.entities.find(
+      ({ prototypeName }) => prototypeName === 'assembling-machine-3',
+    )!;
+    expect(
+      namedMachine.connectorBindings
+        .map(({ nativeWireConnectorId }) => nativeWireConnectorId)
+        .sort((left, right) => (left ?? 0) - (right ?? 0)),
+    ).toEqual([1, 2]);
+    expect(
+      definedMachine.connectorBindings
+        .map(({ nativeWireConnectorId }) => nativeWireConnectorId)
+        .sort((left, right) => (left ?? 0) - (right ?? 0)),
+    ).toEqual([1, 2]);
+    const namedBlueprint = generateBlueprintJson(namedIr).blueprint;
+    const definedBlueprint = generateBlueprintJson(definedIr).blueprint;
+    expect(definedBlueprint.wires).toEqual(namedBlueprint.wires);
+    expect(namedBlueprint.wires).toHaveLength(2);
+    expect(structuredClone(named)).toEqual(named);
+    expect(structuredClone(defined)).toEqual(defined);
+  });
+
   test('provisions a selected provider when routing kind is omitted, including warm identity use', async () => {
     const generated = await generatePrototypeAsset(rawSource, rawMetadata);
     const runtime = new CompilerWorkerRuntime();
