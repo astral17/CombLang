@@ -183,7 +183,7 @@ function checkHeaderNodeBudget(sectionCount: number, path: string): void {
   }
 }
 
-/** Decodes only the current exporter's explicit Constant control_behavior shape. */
+/** Decodes the current Constant control_behavior shape and its native empty defaults. */
 export function decodeBlueprintConstantControlBehavior(
   value: LosslessJsonValue | undefined,
   options?: DecodeBlueprintConstantControlBehaviorOptions,
@@ -191,48 +191,58 @@ export function decodeBlueprintConstantControlBehavior(
   const resolved = resolveOptions(options);
   checkAborted(resolved.signal);
 
-  if (!isObjectNode(value)) {
+  if (value !== undefined && !isObjectNode(value)) {
     return blocked('Expected a control_behavior object.', resolved.path);
   }
-  const rootUnknown = unknownField(value, ['is_on', 'sections'], resolved.path, resolved.signal);
-  if (rootUnknown !== undefined) {
-    const diagnostics: readonly [BlueprintConstantImportDiagnostic] = Object.freeze([rootUnknown]);
-    return Object.freeze({
-      state: 'blocked',
-      configuration: undefined,
-      diagnostics,
-    });
+  if (value !== undefined) {
+    const rootUnknown = unknownField(value, ['is_on', 'sections'], resolved.path, resolved.signal);
+    if (rootUnknown !== undefined) {
+      const diagnostics: readonly [BlueprintConstantImportDiagnostic] = Object.freeze([
+        rootUnknown,
+      ]);
+      return Object.freeze({
+        state: 'blocked',
+        configuration: undefined,
+        diagnostics,
+      });
+    }
   }
 
   const isOnPath = `${resolved.path}.is_on`;
-  const isOnValue = value.get('is_on');
+  const isOnValue = value === undefined ? undefined : value.get('is_on');
   const isOn = isOnValue === undefined ? true : isOnValue;
   if (typeof isOn !== 'boolean') return blocked('Expected a boolean.', isOnPath);
 
   const sectionsPath = `${resolved.path}.sections`;
-  const sectionsValue = value.get('sections');
-  if (!isObjectNode(sectionsValue)) {
-    return blocked('Expected a sections wrapper object.', sectionsPath);
-  }
-  const wrapperUnknown = unknownField(sectionsValue, ['sections'], sectionsPath, resolved.signal);
-  if (wrapperUnknown !== undefined) {
-    const diagnostics: readonly [BlueprintConstantImportDiagnostic] = Object.freeze([
-      wrapperUnknown,
-    ]);
-    return Object.freeze({
-      state: 'blocked',
-      configuration: undefined,
-      diagnostics,
-    });
-  }
-
   const sectionRowsPath = `${sectionsPath}.sections`;
-  const sectionRows = sectionsValue.get('sections');
-  if (sectionRows === undefined) {
-    return blocked('Required sections array is missing.', sectionRowsPath);
-  }
-  if (!isArrayNode(sectionRows)) {
-    return blocked('Expected a sections array.', sectionRowsPath);
+  let sectionRows: LosslessJsonArray;
+  if (value === undefined) {
+    sectionRows = new LosslessJsonArray([]);
+  } else {
+    const sectionsValue = value.get('sections');
+    if (!isObjectNode(sectionsValue)) {
+      return blocked('Expected a sections wrapper object.', sectionsPath);
+    }
+    const wrapperUnknown = unknownField(sectionsValue, ['sections'], sectionsPath, resolved.signal);
+    if (wrapperUnknown !== undefined) {
+      const diagnostics: readonly [BlueprintConstantImportDiagnostic] = Object.freeze([
+        wrapperUnknown,
+      ]);
+      return Object.freeze({
+        state: 'blocked',
+        configuration: undefined,
+        diagnostics,
+      });
+    }
+
+    const configuredRows = sectionsValue.get('sections');
+    if (configuredRows === undefined) {
+      sectionRows = new LosslessJsonArray([]);
+    } else if (!isArrayNode(configuredRows)) {
+      return blocked('Expected a sections array.', sectionRowsPath);
+    } else {
+      sectionRows = configuredRows;
+    }
   }
   checkHeaderNodeBudget(sectionRows.items.length, sectionRowsPath);
 

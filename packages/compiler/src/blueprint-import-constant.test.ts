@@ -232,6 +232,46 @@ describe('inverse Constant control_behavior conversion', () => {
     }
   });
 
+  test('defaults omitted empty Constant envelope layers without mutating the lossless input', () => {
+    const cases: readonly [string, unknown][] = [
+      ['{"sections":{}}', { isOn: true, sections: [] }],
+      ['{"sections":{"sections":[]}}', { isOn: true, sections: [] }],
+      [
+        '{"sections":{"sections":[{"index":1}]}}',
+        { isOn: true, sections: [{ active: true, multiplier: 1, filters: [] }] },
+      ],
+    ];
+
+    const absentBehavior = decodeBlueprintConstantControlBehavior(undefined);
+    expect(absentBehavior.state).toBe('complete');
+    expect(absentBehavior.configuration).toEqual({ isOn: true, sections: [] });
+
+    for (const [source, expected] of cases) {
+      const input = parseLosslessJson(source);
+      const before = stringifyLosslessJson(input);
+      const result = decodeBlueprintConstantControlBehavior(input);
+      expect(result.state, source).toBe('complete');
+      expect(result.configuration, source).toEqual(expected);
+      expect(stringifyLosslessJson(input), source).toBe(before);
+    }
+  });
+
+  test('keeps malformed present Constant envelopes and unsupported fields blocked', () => {
+    const cases: readonly [string, string][] = [
+      ['null', '$'],
+      ['[]', '$'],
+      ['{}', '$.sections'],
+      ['{"is_on":false}', '$.sections'],
+      ['{"sections":null}', '$.sections'],
+      ['{"sections":[]}', '$.sections'],
+      ['{"sections":{"sections":null}}', '$.sections.sections'],
+      ['{"sections":{"sections":{}}}', '$.sections.sections'],
+      ['{"sections":{"trash_not_requested":false}}', '$.sections.trash_not_requested'],
+      ['{"future_native_field":true}', '$.future_native_field'],
+    ];
+    for (const [source, path] of cases) expectBlocked(source, path);
+  });
+
   test('rejects present null or wrongly typed defaultable fields at their paths', () => {
     const cases: readonly [string, string][] = [
       ['{"sections":{"sections":[{"index":1,"filters":null}]}}', '$.sections.sections[0].filters'],
@@ -323,8 +363,7 @@ describe('inverse Constant control_behavior conversion', () => {
     const missingComparator = clone(behavior([section(1, [filter({ comparator: undefined })])]));
     const missingCount = clone(behavior([section(1, [filter({ count: undefined })])]));
     const cases: readonly [unknown, string][] = [
-      [{ is_on: true }, '$.sections'],
-      [{ is_on: true, sections: {} }, '$.sections.sections'],
+      [{ is_on: true, sections: { sections: null } }, '$.sections.sections'],
       [missingSectionIndex, '$.sections.sections[0].index'],
       [missingFilterIndex, '$.sections.sections[0].filters[0].index'],
       [missingFilterName, '$.sections.sections[0].filters[0].name'],
@@ -480,7 +519,8 @@ describe('inverse Constant control_behavior conversion', () => {
     const absent = decodeBlueprintConstantControlBehavior(undefined, {
       path: '$.native.control_behavior',
     });
-    expect(absent.diagnostics[0]?.path).toBe('$.native.control_behavior');
+    expect(absent.state).toBe('complete');
+    expect(absent.configuration).toEqual({ isOn: true, sections: [] });
   });
 
   test('keeps the converter private to its direct compiler module', async () => {
