@@ -1,4 +1,8 @@
-import type { ConstantConfiguration, SignalId } from '@comblang/factorio';
+import type {
+  ConstantConfiguration,
+  NativeCircuitWireConnectorId,
+  SignalId,
+} from '@comblang/factorio';
 import type { Brand, NetworkId, SourceSpan } from '@comblang/shared';
 
 import type { EntityPlacement } from './ir.js';
@@ -67,7 +71,7 @@ export interface EntityLaneEndpoint {
 
 export interface EntityNativeEndpoint {
   readonly endpoint: EntityLaneEndpoint;
-  readonly nativeConnector: number;
+  readonly nativeWireConnectorId: NativeCircuitWireConnectorId;
 }
 
 export interface EntityLaneProfile {
@@ -216,8 +220,11 @@ export interface EntityPlanSharedConnectorAttachment {
 /** Lowered graph binding whose optional Network reference is an allocated physical ID. */
 export type EntityPhysicalConnectorBinding = EntityConnectorBindingBase &
   (
-    | { readonly network: NetworkId; readonly nativeConnector: number }
-    | { readonly network?: never; readonly nativeConnector?: never }
+    | {
+        readonly network: NetworkId;
+        readonly nativeWireConnectorId: NativeCircuitWireConnectorId;
+      }
+    | { readonly network?: never; readonly nativeWireConnectorId?: never }
   );
 
 export interface EntityProvenance {

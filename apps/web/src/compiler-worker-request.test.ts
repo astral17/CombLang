@@ -1135,7 +1135,10 @@ b += x;`,
       new Set(physicalMachine?.connectorBindings.map(({ endpoint }) => endpoint.color)),
     ).toEqual(new Set(['red', 'green']));
     expect(
-      physicalMachine?.connectorBindings.every(({ nativeConnector }) => nativeConnector === 1),
+      physicalMachine?.connectorBindings.every(
+        ({ endpoint, nativeWireConnectorId }) =>
+          nativeWireConnectorId === (endpoint.color === 'red' ? 1 : 2),
+      ),
     ).toBe(true);
     const blueprint = generateBlueprintJson(ir!).blueprint;
     expect(blueprint.entities).toHaveLength(3);

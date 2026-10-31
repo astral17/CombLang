@@ -1,3 +1,7 @@
+import {
+  nativeCircuitWireConnectorIdMatchesColor,
+  type NativeCircuitWireConnectorId,
+} from '@comblang/factorio';
 import type {
   EntityPlanRecord,
   EntityPlanSharedConnectorAttachment,
@@ -30,11 +34,11 @@ function freeze<T>(value: T): T {
 interface PreparedEntityRecord {
   readonly record: EntityPlanRecord;
   readonly prototypeName: string;
-  readonly nativeConnectors: readonly (number | undefined)[];
+  readonly nativeWireConnectorIds: readonly (NativeCircuitWireConnectorId | undefined)[];
   readonly sharedConnectorLanes?: readonly {
     readonly key: import('@comblang/compiler/entity').EntityLaneKey;
     readonly color: 'red' | 'green';
-    readonly nativeConnector: number;
+    readonly nativeWireConnectorId: NativeCircuitWireConnectorId;
   }[];
   readonly physicalConfiguration: EntityPhysicalRecord['configuration'];
 }
@@ -133,7 +137,7 @@ export function prepareEntityRecords(
         throw error;
       }
     }
-    const nativeConnectors = record.connectorBindings.map((binding) => {
+    const nativeWireConnectorIds = record.connectorBindings.map((binding) => {
       const endpoint = binding.endpoint;
       const connector = profile.connectors.find(({ key }) => key === endpoint.connector);
       const lane = connector?.lanes.find(({ key }) => key === endpoint.lane);
@@ -147,15 +151,14 @@ export function prepareEntityRecords(
         native.endpoint.connector !== endpoint.connector ||
         native.endpoint.lane !== endpoint.lane ||
         native.endpoint.color !== endpoint.color ||
-        !Number.isSafeInteger(native.nativeConnector) ||
-        native.nativeConnector < 1
+        !nativeCircuitWireConnectorIdMatchesColor(native.nativeWireConnectorId, endpoint.color)
       ) {
         fail(
-          'Bound Entity lane requires a matching trusted native endpoint with a positive connector ordinal.',
+          'Bound Entity lane requires a matching trusted native circuit wire endpoint.',
           binding.provenance.source,
         );
       }
-      return native.nativeConnector;
+      return native.nativeWireConnectorId;
     });
     const sharedConnectorLanes =
       profile.sharedCallConnector === undefined
@@ -189,15 +192,17 @@ export function prepareEntityRecords(
                   native.endpoint.connector !== connector.key ||
                   native.endpoint.lane !== lane.key ||
                   native.endpoint.color !== lane.color ||
-                  !Number.isSafeInteger(native.nativeConnector) ||
-                  native.nativeConnector < 1
+                  !nativeCircuitWireConnectorIdMatchesColor(
+                    native.nativeWireConnectorId,
+                    lane.color,
+                  )
                 ) {
                   fail('Shared Entity connector lane requires a matching native endpoint.', source);
                 }
                 return Object.freeze({
                   key: lane.key,
                   color: lane.color,
-                  nativeConnector: native.nativeConnector,
+                  nativeWireConnectorId: native.nativeWireConnectorId,
                 });
               }),
             );
@@ -211,7 +216,7 @@ export function prepareEntityRecords(
     return Object.freeze({
       record,
       prototypeName: key.slice('entity:'.length),
-      nativeConnectors: Object.freeze(nativeConnectors),
+      nativeWireConnectorIds: Object.freeze(nativeWireConnectorIds),
       ...(sharedConnectorLanes === undefined ? {} : { sharedConnectorLanes }),
       physicalConfiguration,
     });
@@ -230,7 +235,7 @@ export function lowerPreparedEntityRecords(
       ({
         record,
         prototypeName,
-        nativeConnectors,
+        nativeWireConnectorIds,
         sharedConnectorLanes,
         physicalConfiguration,
       }) => {
@@ -247,8 +252,8 @@ export function lowerPreparedEntityRecords(
               span: binding.provenance.source,
             });
           }
-          const nativeConnector = nativeConnectors[index];
-          if (nativeConnector === undefined) {
+          const nativeWireConnectorId = nativeWireConnectorIds[index];
+          if (nativeWireConnectorId === undefined) {
             throw new RuntimeDiagnosticError({
               code: 'RT1099',
               severity: 'error',
@@ -256,7 +261,7 @@ export function lowerPreparedEntityRecords(
               span: binding.provenance.source,
             });
           }
-          return { ...rest, network: handle.id, nativeConnector };
+          return { ...rest, network: handle.id, nativeWireConnectorId };
         });
         const sharedBindings = resolvedSharedConnectorAttachmentGroups(record, networks).map(
           ({ attachment, network: handle }) => {
@@ -281,7 +286,7 @@ export function lowerPreparedEntityRecords(
                 color,
               },
               network: handle.id,
-              nativeConnector: lane.nativeConnector,
+              nativeWireConnectorId: lane.nativeWireConnectorId,
               generation: attachment.generation,
               direction: attachment.direction,
               provenance: attachment.provenance,

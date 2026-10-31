@@ -56,7 +56,7 @@ export const syntheticSharedTwoColorEntityProfile: EntityProfile = deepFreeze({
           color: 'red',
           nativeEndpoint: {
             endpoint: { connector: connector('circuit'), lane: lane('red'), color: 'red' },
-            nativeConnector: 1,
+            nativeWireConnectorId: 1,
           },
         },
         {
@@ -68,7 +68,7 @@ export const syntheticSharedTwoColorEntityProfile: EntityProfile = deepFreeze({
               lane: lane('green'),
               color: 'green',
             },
-            nativeConnector: 1,
+            nativeWireConnectorId: 2,
           },
         },
       ],
@@ -134,7 +134,7 @@ export const syntheticCombinatorIoEntityProfile: EntityProfile = deepFreeze({
               lane: lane('red'),
               color: 'red',
             },
-            nativeConnector: 1,
+            nativeWireConnectorId: 1,
           },
         },
         {
@@ -146,7 +146,7 @@ export const syntheticCombinatorIoEntityProfile: EntityProfile = deepFreeze({
               lane: lane('green'),
               color: 'green',
             },
-            nativeConnector: 1,
+            nativeWireConnectorId: 2,
           },
         },
       ],
@@ -164,7 +164,7 @@ export const syntheticCombinatorIoEntityProfile: EntityProfile = deepFreeze({
               lane: lane('red'),
               color: 'red',
             },
-            nativeConnector: 2,
+            nativeWireConnectorId: 3,
           },
         },
         {
@@ -176,7 +176,7 @@ export const syntheticCombinatorIoEntityProfile: EntityProfile = deepFreeze({
               lane: lane('green'),
               color: 'green',
             },
-            nativeConnector: 2,
+            nativeWireConnectorId: 4,
           },
         },
       ],

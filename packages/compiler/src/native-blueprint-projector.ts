@@ -1,4 +1,5 @@
 import type { NetworkId, ProducerId, SourceSpan } from '@comblang/shared';
+import { nativeCircuitWireConnectorIdMatchesColor } from '@comblang/factorio';
 
 import { lowerNativeBlueprintConfig, BlueprintJsonError } from './blueprint-native-config.js';
 import {
@@ -324,14 +325,9 @@ export function buildNativeBlueprintFcir(
       failEntity('Invalid physical Entity prototype name.');
     for (const binding of entity.connectorBindings) {
       if (binding.network === undefined) continue;
-      const ordinal = binding.nativeConnector;
-      if (
-        ordinal === undefined ||
-        !Number.isSafeInteger(ordinal) ||
-        ordinal < 1 ||
-        !Number.isSafeInteger(ordinal * 2)
-      )
-        failEntity('Missing or invalid native Entity connector ordinal.');
+      const nativeWireConnectorId = binding.nativeWireConnectorId;
+      if (!nativeCircuitWireConnectorIdMatchesColor(nativeWireConnectorId, binding.endpoint.color))
+        failEntity('Missing or invalid native Entity circuit wire endpoint.');
       if (lowered.networkColors.get(binding.network) !== binding.endpoint.color)
         failEntity('Entity endpoint requires a matching resolved Network color.');
       const linkedProducer = ir.producers.find(
@@ -342,7 +338,7 @@ export function buildNativeBlueprintFcir(
           linkedProducer === undefined
             ? ir.producers.length + index + 1
             : numbers.get(linkedProducer.id)!,
-        connector: ordinal! * 2 - (binding.endpoint.color === 'red' ? 1 : 0),
+        connector: nativeWireConnectorId,
         source: binding.provenance.source,
       });
     }

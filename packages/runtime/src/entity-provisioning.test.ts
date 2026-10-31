@@ -107,8 +107,8 @@ describe('host Entity provisioning service', () => {
           {
             direction: 'bidirectional',
             lanes: [
-              { color: 'green', nativeEndpoint: { nativeConnector: 1 } },
-              { color: 'red', nativeEndpoint: { nativeConnector: 1 } },
+              { color: 'green', nativeEndpoint: { nativeWireConnectorId: 2 } },
+              { color: 'red', nativeEndpoint: { nativeWireConnectorId: 1 } },
             ],
           },
         ],

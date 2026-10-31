@@ -43,11 +43,11 @@ describe('Lab Entity support boundary', () => {
     expect(
       profile?.connectors[0]?.lanes.map(({ color, nativeEndpoint }) => ({
         color,
-        nativeConnector: nativeEndpoint?.nativeConnector,
+        nativeWireConnectorId: nativeEndpoint?.nativeWireConnectorId,
       })),
     ).toEqual([
-      { color: 'green', nativeConnector: 1 },
-      { color: 'red', nativeConnector: 1 },
+      { color: 'green', nativeWireConnectorId: 2 },
+      { color: 'red', nativeWireConnectorId: 1 },
     ]);
     expect(profile).not.toHaveProperty('callProjection');
     if (profile === undefined) throw new Error('Expected the provisioned Lab profile.');

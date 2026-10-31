@@ -69,7 +69,7 @@ describe('NativeCircuitIr to blueprint FCIR projection', () => {
         color: 'red',
       },
       network: network(1),
-      nativeConnector: 2,
+      nativeWireConnectorId: 1,
       generation: 0,
       direction: 'input',
       provenance: { source, instancePath: [], operationOrdinal: 1 },
@@ -82,6 +82,7 @@ describe('NativeCircuitIr to blueprint FCIR projection', () => {
         color: 'green',
       },
       network: network(2),
+      nativeWireConnectorId: 2,
       provenance: { source, instancePath: [], operationOrdinal: 2 },
     };
     const raw = physicalEntity(
@@ -195,8 +196,8 @@ describe('NativeCircuitIr to blueprint FCIR projection', () => {
       ]),
     ).toEqual([
       [1, 1, 2, 1],
-      [2, 1, 4, 3],
-      [2, 2, 4, 4],
+      [2, 1, 4, 1],
+      [2, 2, 4, 2],
     ]);
     expect(fcir.wires[1]?.source).toEqual(source);
   });

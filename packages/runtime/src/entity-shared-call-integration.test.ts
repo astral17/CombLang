@@ -136,11 +136,11 @@ describe('provider-backed shared Entity calls', () => {
           : { control_behavior: { circuit_read_hand_contents: true } }),
       });
       const entityNumber = exportedDevice?.entity_number;
-      const nativeConnectorIds = blueprint.wires.flatMap(
+      const nativeWireConnectorIds = blueprint.wires.flatMap(
         ([from, fromConnector, to, toConnector]) =>
           from === entityNumber ? [fromConnector] : to === entityNumber ? [toConnector] : [],
       );
-      expect(nativeConnectorIds.sort()).toEqual([1, 2]);
+      expect(nativeWireConnectorIds.sort()).toEqual([1, 2]);
     },
   );
 
@@ -186,10 +186,11 @@ describe('provider-backed shared Entity calls', () => {
     expect(exportedDevice).toMatchObject({ name, position: { x: 4, y: 5 }, direction: 8 });
     expect(exportedDevice).not.toHaveProperty('connections');
     const entityNumber = exportedDevice?.entity_number;
-    const nativeConnectorIds = blueprint.wires.flatMap(([from, fromConnector, to, toConnector]) =>
-      from === entityNumber ? [fromConnector] : to === entityNumber ? [toConnector] : [],
+    const nativeWireConnectorIds = blueprint.wires.flatMap(
+      ([from, fromConnector, to, toConnector]) =>
+        from === entityNumber ? [fromConnector] : to === entityNumber ? [toConnector] : [],
     );
-    expect(nativeConnectorIds.sort()).toEqual([1, 2]);
+    expect(nativeWireConnectorIds.sort()).toEqual([1, 2]);
   });
 
   test.each([
@@ -1192,9 +1193,27 @@ a += machine;`,
     for (const binding of physicalMachine.connectorBindings) {
       binding.endpoint.lane = otherLane.key;
       binding.endpoint.color = otherColor;
-      binding.nativeConnector = otherLane.nativeEndpoint!.nativeConnector;
+      binding.nativeWireConnectorId = otherLane.nativeEndpoint!.nativeWireConnectorId;
     }
     expect(() => executeResolvedDirectPlan(plan, tamperedColor)).toThrow();
+
+    const duplicateNativeEndpoint = structuredClone(resolved) as any;
+    const duplicateBindings = duplicateNativeEndpoint.ir.entities[0].connectorBindings;
+    duplicateBindings[1].nativeWireConnectorId = duplicateBindings[0].nativeWireConnectorId;
+    duplicateBindings[1].endpoint = {
+      connector: 'different-connector',
+      lane: 'different-lane',
+      color: duplicateBindings[0].endpoint.color,
+    };
+    expect(() => executeResolvedDirectPlan(plan, duplicateNativeEndpoint)).toThrow(
+      /connectorBindings\[1\]\.nativeWireConnectorId/,
+    );
+
+    const retiredOrdinalField = structuredClone(resolved) as any;
+    const retiredOrdinalBinding = retiredOrdinalField.ir.entities[0].connectorBindings[0];
+    delete retiredOrdinalBinding.nativeWireConnectorId;
+    retiredOrdinalBinding.nativeConnector = 1;
+    expect(() => executeResolvedDirectPlan(plan, retiredOrdinalField)).toThrow(/nativeConnector/);
 
     const missingRole = structuredClone(resolved) as any;
     missingRole.ir.entities[0].connectorBindings.pop();
@@ -1309,7 +1328,7 @@ output += machine(input);`,
     const networkColors = new Map(ir!.networks.map(({ id, color }) => [id, color]));
     for (const binding of machine.connectorBindings) {
       expect(binding.endpoint.connector).toBe('circuit');
-      expect(binding.nativeConnector).toBe(1);
+      expect(binding.nativeWireConnectorId).toBe(binding.endpoint.color === 'red' ? 1 : 2);
       expect(networkColors.get(binding.network!)).toBe(binding.endpoint.color);
     }
     expect(new Set(machine.connectorBindings.map(({ network }) => network))).toEqual(
@@ -1411,9 +1430,11 @@ b += x;`,
         ({ name }) => name === 'assembling-machine-3',
       )?.entity_number;
       expect(entityNumber).toBeDefined();
+      expect(
+        machine.connectorBindings.map(({ nativeWireConnectorId }) => nativeWireConnectorId).sort(),
+      ).toEqual([1, 1, 2, 2]);
       for (const binding of machine.connectorBindings) {
-        const connectorId =
-          binding.nativeConnector! * 2 - (binding.endpoint.color === 'red' ? 1 : 0);
+        const connectorId = binding.nativeWireConnectorId;
         expect(
           blueprint.wires.filter(
             ([fromEntity, fromConnector, toEntity, toConnector]) =>
@@ -1463,8 +1484,11 @@ output += machine(input);`,
     )?.entity_number;
     expect(entityNumber).toBeDefined();
     expect(blueprint.wires).toHaveLength(2);
+    expect(bindings.map(({ nativeWireConnectorId }) => nativeWireConnectorId).sort()).toEqual([
+      1, 2,
+    ]);
     for (const binding of bindings) {
-      const connectorId = binding.nativeConnector! * 2 - (binding.endpoint.color === 'red' ? 1 : 0);
+      const connectorId = binding.nativeWireConnectorId;
       const entityWire = blueprint.wires.filter(
         ([fromEntity, fromConnector, toEntity, toConnector]) =>
           (fromEntity === entityNumber && fromConnector === connectorId) ||

@@ -260,7 +260,7 @@ describe('Entity capability profile boundary', () => {
           lane: 'red-copy',
           color: 'red',
         },
-        nativeConnector: 1,
+        nativeWireConnectorId: 1,
       },
     });
     expect(() => canonicalizeEntityProfile(duplicateEndpoint)).toThrowError(
@@ -268,10 +268,10 @@ describe('Entity capability profile boundary', () => {
     );
 
     const crossConnectorEndpoint = jsonCopy(syntheticCombinatorIoEntityProfile);
-    // The output group cannot claim native connector ordinal 1 from the input group.
+    // The output group cannot reuse the input red wire endpoint.
     crossConnectorEndpoint.connectors[1].lanes[0].nativeEndpoint = {
       endpoint: { connector: 'combinator_output', lane: 'red', color: 'red' },
-      nativeConnector: 1,
+      nativeWireConnectorId: 1,
     };
     expect(() => canonicalizeEntityProfile(crossConnectorEndpoint)).toThrowError(
       expect.objectContaining({
@@ -284,6 +284,7 @@ describe('Entity capability profile boundary', () => {
   test('rejects invalid mappings and missing profile-level default metadata', () => {
     const invalidMapping = jsonCopy(syntheticSharedTwoColorEntityProfile);
     invalidMapping.connectors[0].lanes[0].nativeEndpoint.endpoint.color = 'green';
+    invalidMapping.connectors[0].lanes[0].nativeEndpoint.nativeWireConnectorId = 2;
     expect(() => canonicalizeEntityProfile(invalidMapping)).toThrowError(
       expect.objectContaining({
         code: 'EP1002',
@@ -296,26 +297,26 @@ describe('Entity capability profile boundary', () => {
       combinatorIo.connectors.map(({ key, direction, lanes }) => ({
         key,
         direction,
-        nativeConnectors: lanes.map(({ key: laneKey, nativeEndpoint }) => [
+        nativeWireConnectorIds: lanes.map(({ key: laneKey, nativeEndpoint }) => [
           laneKey,
-          nativeEndpoint?.nativeConnector,
+          nativeEndpoint?.nativeWireConnectorId,
         ]),
       })),
     ).toEqual([
       {
         key: 'combinator_input',
         direction: 'input',
-        nativeConnectors: [
-          ['green', 1],
+        nativeWireConnectorIds: [
+          ['green', 2],
           ['red', 1],
         ],
       },
       {
         key: 'combinator_output',
         direction: 'output',
-        nativeConnectors: [
-          ['green', 2],
-          ['red', 2],
+        nativeWireConnectorIds: [
+          ['green', 4],
+          ['red', 3],
         ],
       },
     ]);
@@ -339,6 +340,40 @@ describe('Entity capability profile boundary', () => {
     ];
     expect(() => canonicalizeEntityProfile(verifiedSynthetic)).toThrowError(
       expect.objectContaining({ code: 'EP1003', path: '$.configurationRules[0].evidence.status' }),
+    );
+  });
+
+  test('validates concrete native wire IDs, color matches, and the retired field', () => {
+    const wrongColor = jsonCopy(syntheticSharedTwoColorEntityProfile);
+    wrongColor.connectors[0].lanes[0].nativeEndpoint.nativeWireConnectorId = 2;
+    expect(() => canonicalizeEntityProfile(wrongColor)).toThrowError(
+      expect.objectContaining({
+        code: 'EP1002',
+        path: '$.connectors[0].lanes[0].nativeEndpoint.nativeWireConnectorId',
+      }),
+    );
+
+    for (const nativeWireConnectorId of [0, 5, 1.5, Number.MAX_SAFE_INTEGER]) {
+      const unsupported = jsonCopy(syntheticSharedTwoColorEntityProfile);
+      unsupported.connectors[0].lanes[0].nativeEndpoint.nativeWireConnectorId =
+        nativeWireConnectorId;
+      expect(() => canonicalizeEntityProfile(unsupported)).toThrowError(
+        expect.objectContaining({
+          code: 'EP1001',
+          path: '$.connectors[0].lanes[0].nativeEndpoint.nativeWireConnectorId',
+        }),
+      );
+    }
+
+    const legacyField = jsonCopy(syntheticSharedTwoColorEntityProfile);
+    const legacyEndpoint = legacyField.connectors[0].lanes[0].nativeEndpoint;
+    delete legacyEndpoint.nativeWireConnectorId;
+    legacyEndpoint.nativeConnector = 1;
+    expect(() => canonicalizeEntityProfile(legacyField)).toThrowError(
+      expect.objectContaining({
+        code: 'EP1000',
+        path: '$.connectors[0].lanes[0].nativeEndpoint.nativeConnector',
+      }),
     );
   });
 

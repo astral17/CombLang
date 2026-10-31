@@ -90,7 +90,7 @@ describe('Entity construction provisioning contract', () => {
             color: 'green',
             nativeEndpoint: {
               endpoint: { connector: 'circuit', lane: 'green', color: 'green' },
-              nativeConnector: 1,
+              nativeWireConnectorId: 2,
             },
           },
           {
@@ -98,7 +98,7 @@ describe('Entity construction provisioning contract', () => {
             color: 'red',
             nativeEndpoint: {
               endpoint: { connector: 'circuit', lane: 'red', color: 'red' },
-              nativeConnector: 1,
+              nativeWireConnectorId: 1,
             },
           },
         ],

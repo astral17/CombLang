@@ -5,7 +5,7 @@ import { generateBlueprintJson } from '@comblang/compiler/blueprint-json';
 import {
   syntheticZeroPortEntityProfile as zero,
   syntheticSharedTwoColorEntityProfile as shared,
-  syntheticCombinatorIoEntityProfile as ambiguous,
+  syntheticCombinatorIoEntityProfile as combinatorIo,
 } from '@comblang/compiler/entity-fixtures';
 import {
   createTrustedEntityReplayContext,
@@ -92,7 +92,7 @@ const feedbackProfile: EntityProfile = {
               lane: 'feedback-input-red' as EntityProfile['connectors'][number]['lanes'][number]['key'],
               color: 'red',
             },
-            nativeConnector: 2,
+            nativeWireConnectorId: 1,
           },
         },
         {
@@ -104,7 +104,7 @@ const feedbackProfile: EntityProfile = {
               lane: 'feedback-output-red' as EntityProfile['connectors'][number]['lanes'][number]['key'],
               color: 'red',
             },
-            nativeConnector: 1,
+            nativeWireConnectorId: 3,
           },
         },
       ],
@@ -161,9 +161,9 @@ describe('physical Entity preview vertical slice', () => {
     expect(
       execution
         .entity(2)
-        .connectorBindings.map((b) => [b.endpoint.color, b.network, b.nativeConnector]),
+        .connectorBindings.map((b) => [b.endpoint.color, b.network, b.nativeWireConnectorId]),
     ).toEqual([
-      ['green', execution.network('green').id, 1],
+      ['green', execution.network('green').id, 2],
       ['red', execution.network('input').id, 1],
     ]);
     expect(execution.network('input').id).not.toBe('input');
@@ -192,6 +192,21 @@ describe('physical Entity preview vertical slice', () => {
       [1, 2, 3, 2],
     ]);
     expect(execution.circuit.createSimulation()).toBeDefined();
+  });
+
+  test('keeps unbound Entity views free of native wire endpoint IDs', () => {
+    const { plan, context } = fixture();
+    const { network: _network, ...unboundBinding } = binding('red', 'input');
+    const execution = elaborateDirectPlan(
+      {
+        ...plan,
+        entities: [entity(), { ...entity(shared, 2), connectorBindings: [unboundBinding] }],
+      },
+      context,
+    );
+
+    expect(execution.entity(2).connectorBindings).toHaveLength(1);
+    expect(execution.entity(2).connectorBindings[0]).not.toHaveProperty('nativeWireConnectorId');
   });
 
   test('projects bound lanes into deterministic connector descriptors', () => {
@@ -683,7 +698,7 @@ describe('physical Entity preview vertical slice', () => {
     expect(result.diagnostics[0]).toMatchObject({
       code: 'RT3010',
       span: source,
-      message: expect.stringContaining('native endpoint'),
+      message: expect.stringContaining('native circuit wire endpoint'),
     });
   });
 
@@ -760,7 +775,7 @@ describe('physical Entity preview vertical slice', () => {
   });
 
   test('requires explicit usable endpoints on a profile without a default projection', () => {
-    const missingNativeEndpoint = JSON.parse(JSON.stringify(ambiguous)) as any;
+    const missingNativeEndpoint = JSON.parse(JSON.stringify(combinatorIo)) as any;
     const input = missingNativeEndpoint.connectors[0];
     const lane = input.lanes.find(({ key }: { key: string }) => key === 'red');
     delete lane.nativeEndpoint;
@@ -1018,27 +1033,67 @@ describe('physical Entity preview vertical slice', () => {
     ).toThrow(/canonical entity/);
   });
 
-  test('encodes native connector ordinal two as red 3 and green 4', () => {
-    const profile = {
-      ...shared,
-      connectors: shared.connectors.map((c) => ({
-        ...c,
-        lanes: c.lanes.map((lane) => ({
-          ...lane,
-          nativeEndpoint: { ...lane.nativeEndpoint!, nativeConnector: 2 },
-        })),
-      })),
+  test('projects combinator input/output lanes to fixed native wire connector IDs', () => {
+    const context = contextFor([zero, combinatorIo]);
+    const networks: DirectElaborationPlan['networks'] = [
+      { name: 'input-red', fixedColor: 'red', generation: 0, source, instancePath: [] },
+      { name: 'input-green', fixedColor: 'green', generation: 0, source, instancePath: [] },
+      { name: 'output-red', fixedColor: 'red', generation: 0, source, instancePath: [] },
+      { name: 'output-green', fixedColor: 'green', generation: 0, source, instancePath: [] },
+    ];
+    const producer = (value: number, destinations: readonly string[]) => ({
+      kind: 'constant' as const,
+      outputs: [{ signal: signal('virtual', 'signal-A'), value }],
+      destinations: destinations.map((network) => ({ network, source, instancePath: [] })),
+      source,
+      instancePath: [],
+    });
+    const bind = (
+      connector: string,
+      lane: string,
+      network: string,
+      direction: 'input' | 'output',
+      operationOrdinal: number,
+    ) => ({
+      ...profileBinding(combinatorIo, connector, lane, network, direction),
+      provenance: { source, instancePath: [], operationOrdinal },
+    });
+    const plan: DirectElaborationPlan = {
+      format: 'comblang-direct-plan',
+      context: entityReplayContextRef(context),
+      networks,
+      producers: [
+        producer(2, ['input-red', 'input-green']),
+        producer(3, ['output-red', 'output-green']),
+      ],
+      entities: [
+        entity(),
+        {
+          ...entity(combinatorIo, 2),
+          connectorBindings: [
+            bind('combinator_input', 'red', 'input-red', 'input', 1),
+            bind('combinator_input', 'green', 'input-green', 'input', 2),
+            bind('combinator_output', 'red', 'output-red', 'output', 3),
+            bind('combinator_output', 'green', 'output-green', 'output', 4),
+          ],
+          placement: { x: 8, y: 3, direction: 8 },
+        },
+      ],
     };
-    const context = contextFor([zero, profile]);
-    const { plan } = fixture();
-    const execution = elaborateDirectPlan(
-      { ...plan, context: entityReplayContextRef(context) },
-      context,
-    );
-    expect(generateBlueprintJson(execution.circuit.ir).blueprint.wires).toEqual([
-      [1, 1, 3, 3],
-      [1, 2, 3, 4],
-    ]);
+    const blueprint = generateBlueprintJson(
+      elaborateDirectPlan(plan, context).circuit.ir,
+    ).blueprint;
+    const entityNumber = blueprint.entities.find(
+      ({ name }) => name === 'synthetic-combinator-io',
+    )?.entity_number;
+    expect(entityNumber).toBeDefined();
+    expect(blueprint.wires).toHaveLength(4);
+    const entityWireConnectorIds = blueprint.wires
+      .flatMap(([from, fromConnector, to, toConnector]) =>
+        from === entityNumber ? [fromConnector] : to === entityNumber ? [toConnector] : [],
+      )
+      .sort((left, right) => left - right);
+    expect(entityWireConnectorIds).toEqual([1, 2, 3, 4]);
   });
 
   test('automatic placement skips occupied producer and explicit Entity positions', () => {
@@ -1071,17 +1126,17 @@ describe('physical Entity preview vertical slice', () => {
     expect(execution.entity(1)).not.toBe(plan.entities[0]);
     const ir = execution.circuit.ir;
     const wired = execution.entity(2);
-    for (const nativeConnector of [0, -1, 1.5, Number.MAX_SAFE_INTEGER]) {
+    for (const nativeWireConnectorId of [0, -1, 1.5, 5, Number.MAX_SAFE_INTEGER]) {
       const corrupt = {
         ...wired,
         connectorBindings: wired.connectorBindings.map((b) => ({
           ...b,
           network: execution.network(b.endpoint.color === 'red' ? 'input' : 'green').id,
-          nativeConnector,
+          nativeWireConnectorId: nativeWireConnectorId as never,
         })),
       };
       expect(() => generateBlueprintJson({ ...ir, entities: [corrupt] })).toThrow(
-        /connector ordinal/,
+        /circuit wire endpoint/,
       );
     }
     expect(() => generateBlueprintJson({ ...ir, entities: [wired, wired] })).toThrow(

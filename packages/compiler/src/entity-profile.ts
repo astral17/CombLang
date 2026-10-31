@@ -1,3 +1,8 @@
+import {
+  isNativeCircuitWireConnectorId,
+  nativeCircuitWireConnectorIdMatchesColor,
+} from '@comblang/factorio';
+
 import type {
   EntityConnectorDirection,
   EntityConnectorKey,
@@ -172,9 +177,24 @@ function compare(left: string, right: string): number {
 
 function parseNativeEndpoint(value: unknown, path: string): EntityNativeEndpoint {
   const record = dataRecord(value, path);
-  exactKeys(record, ['endpoint', 'nativeConnector'], path);
+  exactKeys(record, ['endpoint', 'nativeWireConnectorId'], path);
   const endpointRecord = dataRecord(record.endpoint, `${path}.endpoint`);
   exactKeys(endpointRecord, ['connector', 'lane', 'color'], `${path}.endpoint`);
+  const endpointColor = color(endpointRecord.color, `${path}.endpoint.color`);
+  if (!isNativeCircuitWireConnectorId(record.nativeWireConnectorId)) {
+    invalid(
+      'EP1001',
+      `${path}.nativeWireConnectorId`,
+      'expected a supported native circuit wire connector ID.',
+    );
+  }
+  if (!nativeCircuitWireConnectorIdMatchesColor(record.nativeWireConnectorId, endpointColor)) {
+    invalid(
+      'EP1002',
+      `${path}.nativeWireConnectorId`,
+      'native circuit wire connector ID does not match endpoint color.',
+    );
+  }
   return {
     endpoint: {
       connector: stableIdentifier(
@@ -182,9 +202,9 @@ function parseNativeEndpoint(value: unknown, path: string): EntityNativeEndpoint
         `${path}.endpoint.connector`,
       ) as EntityConnectorKey,
       lane: stableIdentifier(endpointRecord.lane, `${path}.endpoint.lane`) as EntityLaneKey,
-      color: color(endpointRecord.color, `${path}.endpoint.color`),
+      color: endpointColor,
     },
-    nativeConnector: positiveSafeInteger(record.nativeConnector, `${path}.nativeConnector`),
+    nativeWireConnectorId: record.nativeWireConnectorId,
   };
 }
 
@@ -232,15 +252,18 @@ function parseConnector(value: unknown, path: string): EntityConnectorProfile {
     `${path}.lanes`,
     'lane keys',
   );
-  const nativeEndpoints = new Set<string>();
+  const nativeEndpoints = new Set<number>();
   for (const lane of lanes) {
-    const nativeConnector = lane.nativeEndpoint?.nativeConnector;
-    if (nativeConnector === undefined) continue;
-    const endpointKey = `${nativeConnector}:${lane.color}`;
-    if (nativeEndpoints.has(endpointKey)) {
-      invalid('EP1000', `${path}.lanes`, `duplicate native endpoint ${endpointKey}.`);
+    const nativeWireConnectorId = lane.nativeEndpoint?.nativeWireConnectorId;
+    if (nativeWireConnectorId === undefined) continue;
+    if (nativeEndpoints.has(nativeWireConnectorId)) {
+      invalid(
+        'EP1000',
+        `${path}.lanes`,
+        'duplicate native wire connector ID ' + nativeWireConnectorId + '.',
+      );
     }
-    nativeEndpoints.add(endpointKey);
+    nativeEndpoints.add(nativeWireConnectorId);
   }
   return {
     key,
@@ -534,20 +557,19 @@ export function canonicalizeEntityProfile(value: unknown): EntityProfile {
     '$.connectors',
     'connector keys',
   );
-  const nativeEndpoints = new Set<string>();
+  const nativeEndpoints = new Set<number>();
   connectors.forEach((connector, connectorIndex) => {
     connector.lanes.forEach((lane, laneIndex) => {
-      const nativeConnector = lane.nativeEndpoint?.nativeConnector;
-      if (nativeConnector === undefined) return;
-      const endpointKey = `${nativeConnector}:${lane.color}`;
-      if (nativeEndpoints.has(endpointKey)) {
+      const nativeWireConnectorId = lane.nativeEndpoint?.nativeWireConnectorId;
+      if (nativeWireConnectorId === undefined) return;
+      if (nativeEndpoints.has(nativeWireConnectorId)) {
         invalid(
           'EP1000',
           `$.connectors[${connectorIndex}].lanes[${laneIndex}].nativeEndpoint`,
-          `duplicate native endpoint ${endpointKey} across the profile.`,
+          'duplicate native wire connector ID ' + nativeWireConnectorId + ' across the profile.',
         );
       }
-      nativeEndpoints.add(endpointKey);
+      nativeEndpoints.add(nativeWireConnectorId);
     });
   });
   const connectorMap = new Map(connectors.map((connector) => [connector.key, connector]));

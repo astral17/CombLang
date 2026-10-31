@@ -51,7 +51,7 @@ const planBinding: EntityPlanConnectorBinding = {
 const physicalBinding: EntityPhysicalConnectorBinding = {
   endpoint,
   network: 'network:1' as NetworkId,
-  nativeConnector: 1,
+  nativeWireConnectorId: 1,
   generation: 0,
   direction: 'input',
   provenance,
@@ -133,9 +133,9 @@ describe('compiler-owned Entity vocabulary', () => {
     const connector = syntheticSharedTwoColorEntityProfile.connectors[0]!;
     expect(connector.key).toBe('circuit');
     expect(connector.lanes.map(({ color }) => color)).toEqual(['red', 'green']);
-    expect(connector.lanes.map(({ nativeEndpoint }) => nativeEndpoint?.nativeConnector)).toEqual([
-      1, 1,
-    ]);
+    expect(
+      connector.lanes.map(({ nativeEndpoint }) => nativeEndpoint?.nativeWireConnectorId),
+    ).toEqual([1, 2]);
     expect(syntheticSharedTwoColorEntityProfile.features[0]?.defaultLane).toBe('red');
     expect(syntheticSharedTwoColorEntityProfile.defaultReadProjection).toEqual({
       feature: 'read',

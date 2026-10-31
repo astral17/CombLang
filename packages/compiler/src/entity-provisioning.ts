@@ -188,7 +188,7 @@ export function createEntityFallbackProfile(
                 color: 'red',
                 nativeEndpoint: {
                   endpoint: { connector, lane: red, color: 'red' },
-                  nativeConnector: 1,
+                  nativeWireConnectorId: 1,
                 },
               },
               {
@@ -196,7 +196,7 @@ export function createEntityFallbackProfile(
                 color: 'green',
                 nativeEndpoint: {
                   endpoint: { connector, lane: green, color: 'green' },
-                  nativeConnector: 1,
+                  nativeWireConnectorId: 2,
                 },
               },
             ],

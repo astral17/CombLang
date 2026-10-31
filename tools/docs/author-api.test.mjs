@@ -999,11 +999,11 @@ Attach(input);`);
     expect(
       labProfile.connectors[0].lanes.map(({ color, nativeEndpoint }) => ({
         color,
-        nativeConnector: nativeEndpoint.nativeConnector,
+        nativeWireConnectorId: nativeEndpoint.nativeWireConnectorId,
       })),
     ).toEqual([
-      { color: 'green', nativeConnector: 1 },
-      { color: 'red', nativeConnector: 1 },
+      { color: 'green', nativeWireConnectorId: 2 },
+      { color: 'red', nativeWireConnectorId: 1 },
     ]);
     expect(labProfile).not.toHaveProperty('callProjection');
     const raw = compile(blocks('entity')[1], environment);

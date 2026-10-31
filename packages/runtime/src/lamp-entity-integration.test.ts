@@ -81,7 +81,7 @@ describe('provider-backed Lamp connector support', () => {
       expect(physical.connectorBindings[0]).toMatchObject({
         endpoint: { connector: 'circuit', color: expected },
         direction: 'input',
-        nativeConnector: 1,
+        nativeWireConnectorId: expected === 'red' ? 1 : 2,
       });
 
       const replayed = executeResolvedDirectPlan(plan, resolved);

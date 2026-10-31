@@ -2,6 +2,8 @@ import {
   Signal,
   canonicalizeConstantConfiguration,
   constantConfigurationFromOutputs,
+  isNativeCircuitWireConnectorId,
+  nativeCircuitWireConnectorIdMatchesColor,
   type SignalId,
   type SignalType,
 } from '@comblang/factorio';
@@ -773,32 +775,32 @@ function binding(value: unknown, path: string, networkIds: ReadonlySet<string>) 
   const record = dataRecord(value, path);
   exactKeys(
     record,
-    ['endpoint', 'network', 'nativeConnector', 'generation', 'direction', 'provenance'],
+    ['endpoint', 'network', 'nativeWireConnectorId', 'generation', 'direction', 'provenance'],
     path,
   );
   const network =
     record.network === undefined ? undefined : text(record.network, `${path}.network`);
   if (network !== undefined && !networkIds.has(network))
     invalid(`${path}.network`, 'unknown Network ID.');
-  const nativeConnector = record.nativeConnector;
+  const parsedEndpoint = endpoint(record.endpoint, `${path}.endpoint`);
+  const nativeWireConnectorId = record.nativeWireConnectorId;
   if (network === undefined) {
-    if (nativeConnector !== undefined)
-      invalid(`${path}.nativeConnector`, 'unbound connector cannot have a native connector.');
-  } else {
-    if (
-      typeof nativeConnector !== 'number' ||
-      !Number.isSafeInteger(nativeConnector) ||
-      nativeConnector < 1
-    ) {
+    if (nativeWireConnectorId !== undefined)
       invalid(
-        `${path}.nativeConnector`,
-        'bound connector needs a positive native connector ordinal.',
+        `${path}.nativeWireConnectorId`,
+        'unbound connector cannot carry a native wire connector ID.',
+      );
+  } else {
+    if (!isNativeCircuitWireConnectorId(nativeWireConnectorId)) {
+      invalid(
+        `${path}.nativeWireConnectorId`,
+        'bound connector needs a supported native circuit wire connector ID.',
       );
     }
-    if (!Number.isSafeInteger(nativeConnector * 2)) {
+    if (!nativeCircuitWireConnectorIdMatchesColor(nativeWireConnectorId, parsedEndpoint.color)) {
       invalid(
-        `${path}.nativeConnector`,
-        'native connector ordinal is too large for blueprint color mapping.',
+        `${path}.nativeWireConnectorId`,
+        'native circuit wire connector ID does not match endpoint color.',
       );
     }
   }
@@ -811,9 +813,9 @@ function binding(value: unknown, path: string, networkIds: ReadonlySet<string>) 
     `${path}.provenance`,
   );
   return Object.freeze({
-    endpoint: endpoint(record.endpoint, `${path}.endpoint`),
+    endpoint: parsedEndpoint,
     ...(network === undefined ? {} : { network: network as never }),
-    ...(nativeConnector === undefined ? {} : { nativeConnector }),
+    ...(nativeWireConnectorId === undefined ? {} : { nativeWireConnectorId }),
     generation: nonNegative(record.generation, `${path}.generation`),
     direction: record.direction,
     provenance: Object.freeze({
@@ -867,7 +869,7 @@ function entity(
         first.network === undefined ||
         candidate.network === undefined ||
         first.network !== candidate.network ||
-        first.nativeConnector !== candidate.nativeConnector ||
+        first.nativeWireConnectorId !== candidate.nativeWireConnectorId ||
         first.direction === candidate.direction
       ) {
         invalid(
@@ -879,6 +881,24 @@ function entity(
     previous.push(candidate);
     bindingsByEndpoint.set(endpointKey, previous);
   }
+  const bindingsByNativeWireConnectorId = new Map<number, (typeof bindings)[number]>();
+  bindings.forEach((candidate, index) => {
+    const nativeWireConnectorId = candidate.nativeWireConnectorId;
+    if (nativeWireConnectorId === undefined) return;
+    const first = bindingsByNativeWireConnectorId.get(nativeWireConnectorId);
+    if (
+      first !== undefined &&
+      (first.endpoint.connector !== candidate.endpoint.connector ||
+        first.endpoint.lane !== candidate.endpoint.lane ||
+        first.endpoint.color !== candidate.endpoint.color)
+    ) {
+      invalid(
+        `${path}.connectorBindings[${index}].nativeWireConnectorId`,
+        'duplicate native wire connector ID on a different endpoint.',
+      );
+    }
+    bindingsByNativeWireConnectorId.set(nativeWireConnectorId, first ?? candidate);
+  });
   return Object.freeze({
     id: text(record.id, `${path}.id`) as EntityPhysicalRecord['id'],
     profile: profileRef,

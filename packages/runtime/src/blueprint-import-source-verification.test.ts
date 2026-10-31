@@ -563,7 +563,7 @@ describe('ordinary runtime compilation of assembled blueprints through round-tri
         color: 'red' as const,
       },
       network: extraNetwork,
-      nativeConnector: 1,
+      nativeWireConnectorId: 1 as const,
       generation: 0,
       direction: 'output' as const,
       provenance: {
