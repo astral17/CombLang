@@ -13,21 +13,32 @@ not historical generator releases.
 
 ## Database shape and ordering
 
-| Field                                | Content                                                                                                                                           |
-| ------------------------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `environment`                        | Factorio version, expansions, exact mod names/versions, generator identifier, optional startup-settings label/values and informational timestamp. |
-| `capabilities`                       | Coverage flags for item stack sizes, fluids, recipes, entities, circuit facts, qualities, recipe categories and virtual signals.                  |
-| `items`, `fluids`                    | Canonical key/name; items may include stack size.                                                                                                 |
-| `recipes`                            | Categories, energy, ingredients/products, main product and supported recipe flags.                                                                |
-| `entities`                           | Name/type, optional blueprint eligibility, footprint, crafting and circuit facts.                                                                 |
-| `qualities`                          | Name, level and optional explicit chain link/end.                                                                                                 |
-| `recipeCategories`, `virtualSignals` | Canonical key/name.                                                                                                                               |
-| `indexes.recipesByProduct`           | Canonical item/fluid key to recipe keys, consistent with recipe products.                                                                         |
+| Field                                | Content                                                                                                                                                            |
+| ------------------------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `environment`                        | Factorio version, expansions, exact mod names/versions, generator identifier, optional startup-settings label/values and informational timestamp.                  |
+| `capabilities`                       | Coverage flags for item stack sizes, fluids, recipes, entities, circuit facts, qualities, recipe categories, virtual signals, space locations and asteroid chunks. |
+| `items`, `fluids`                    | Canonical key/name; items may include stack size.                                                                                                                  |
+| `recipes`                            | Categories, energy, ingredients/products, main product and supported recipe flags.                                                                                 |
+| `entities`                           | Name/type, optional blueprint eligibility, footprint, crafting and circuit facts.                                                                                  |
+| `qualities`                          | Name, level and optional explicit chain link/end.                                                                                                                  |
+| `recipeCategories`, `virtualSignals` | Canonical key/name.                                                                                                                                                |
+| `spaceLocations`, `asteroidChunks`   | Canonical key/name; locations merge raw `planet` and `space-location` names.                                                                                       |
+| `indexes.recipesByProduct`           | Canonical item/fluid key to recipe keys, consistent with recipe products.                                                                                          |
+
+Schema version 1 databases created before these two collections may omit their
+arrays and capability flags. Omission means unavailable; validation supplies
+empty readonly arrays while keeping each capability false. A present empty array
+with a true capability means the category was captured and contained no records.
+The raw importer marks space-location coverage available only when both `planet`
+and `space-location` tables are present; `asteroid-chunk` coverage follows that
+table's presence. A present malformed table is an error, not an empty collection.
 
 Canonical keys include `item:iron-plate`, `fluid:water`,
 `recipe:iron-gear-wheel`, `entity:assembling-machine-3`, `quality:normal`,
 `recipe-category:crafting` and `virtual:signal-A`. They are record identifiers,
-not the short names used to index the singular provider tables.
+`space-location:nauvis` and `asteroid-chunk:metallic-asteroid-chunk`. They are
+record identifiers, not the short names used to index the singular provider
+tables. The location/chunk records contain only these keys and their names.
 
 Prototype arrays, expansions, mods, categories and derived indexes use
 deterministic locale-free UTF-16 code-unit ordering. Recipe ingredient/product

@@ -280,6 +280,95 @@ decision += Decider({ condition: input[Signal('virtual', 'signal-A')] > input[Si
     expect(() => sourceApi.bindSourceCompilationCircuit(compilation)).not.toThrow();
   });
 
+  test('enumerates captured space locations and asteroid chunks for source Signals and native export', async () => {
+    const { database } = await loadBundledPrototypes();
+    const { prototypes } = await loadPrototypeDatabase({
+      ...database,
+      capabilities: {
+        ...database.capabilities,
+        spaceLocations: true,
+        asteroidChunks: true,
+      },
+      spaceLocations: [
+        ...database.spaceLocations,
+        { key: 'space-location:modded-orbit', name: 'modded-orbit' },
+      ],
+      asteroidChunks: [
+        ...database.asteroidChunks,
+        { key: 'asteroid-chunk:modded-chunk', name: 'modded-chunk' },
+      ],
+    });
+    const compilation = compileWithProvider(
+      `const locations = Object.keys(prototypes.space_location).sort();
+const chunks = Object.keys(prototypes.asteroid_chunk).sort();
+const location = prototypes.getSpaceLocation('space-location:modded-orbit');
+const chunk = prototypes.getAsteroidChunk('asteroid-chunk:modded-chunk');
+if (locations.indexOf('modded-orbit') < 0 || chunks.indexOf('modded-chunk') < 0 || location === undefined || chunk === undefined) throw new Error('prototype enumeration failed');
+const amount = Param.number('Amount', 5);
+const output = new Network();
+output += Constant({ sections: [{ filters: [
+  { signal: Signal('space-location', location.name), value: amount },
+  { signal: Signal('asteroid-chunk', chunk.name), value: amount }
+] }] });`,
+      prototypes,
+    );
+
+    const document = emitNativeBlueprintJson(
+      sourceApi.exportSourceCompilationNativeBlueprint(compilation, options),
+    );
+    expect(document.blueprint.entities[0]?.control_behavior).toMatchObject({
+      sections: {
+        sections: [
+          {
+            filters: [
+              { type: 'space-location', name: 'modded-orbit', count: 5 },
+              { type: 'asteroid-chunk', name: 'modded-chunk', count: 5 },
+            ],
+          },
+        ],
+      },
+    });
+  });
+
+  test.each([
+    { type: 'space-location', name: 'missing-orbit', key: 'space-location:missing-orbit' },
+    { type: 'asteroid-chunk', name: 'missing-chunk', key: 'asteroid-chunk:missing-chunk' },
+  ])(
+    'rejects an uncaptured $type Signal when that namespace has coverage',
+    async ({ type, name }) => {
+      const { database } = await loadBundledPrototypes();
+      const { prototypes } = await loadPrototypeDatabase({
+        ...database,
+        capabilities: {
+          ...database.capabilities,
+          spaceLocations: true,
+          asteroidChunks: true,
+        },
+        spaceLocations: [
+          ...database.spaceLocations,
+          { key: 'space-location:known-orbit', name: 'known-orbit' },
+        ],
+        asteroidChunks: [
+          ...database.asteroidChunks,
+          { key: 'asteroid-chunk:known-chunk', name: 'known-chunk' },
+        ],
+      });
+      const compilation = compileWithProvider(
+        `const amount = Param.number('Amount', 5);
+const output = new Network();
+output += Constant({ sections: [{ filters: [{ signal: Signal('${type}', '${name}'), value: amount }] }] });`,
+        prototypes,
+      );
+
+      const error = exportFailure(compilation);
+      expect(error).toMatchObject({
+        code: 'CP1002',
+        path: '$.blueprint.entities[0].control_behavior.sections.sections[0].filters[0]',
+      });
+      expect(error.message).toContain(`${type}:${name}`);
+    },
+  );
+
   test('checks item, fluid and virtual namespaces against the selected provider', async () => {
     const { prototypes } = await loadBundledPrototypes();
     const cases = [

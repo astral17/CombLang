@@ -7,6 +7,8 @@ export type EntityPrototypeKey = `entity:${string}`;
 export type QualityPrototypeKey = `quality:${string}`;
 export type RecipeCategoryPrototypeKey = `recipe-category:${string}`;
 export type VirtualSignalPrototypeKey = `virtual:${string}`;
+export type SpaceLocationPrototypeKey = `space-location:${string}`;
+export type AsteroidChunkPrototypeKey = `asteroid-chunk:${string}`;
 export type ProductPrototypeKey = ItemPrototypeKey | FluidPrototypeKey;
 export type PrototypeKey =
   | ProductPrototypeKey
@@ -14,7 +16,9 @@ export type PrototypeKey =
   | EntityPrototypeKey
   | QualityPrototypeKey
   | RecipeCategoryPrototypeKey
-  | VirtualSignalPrototypeKey;
+  | VirtualSignalPrototypeKey
+  | SpaceLocationPrototypeKey
+  | AsteroidChunkPrototypeKey;
 
 export interface PrototypeMod {
   readonly name: string;
@@ -53,6 +57,8 @@ export interface PrototypeDatabaseCapabilities {
   readonly qualities: boolean;
   readonly recipeCategories: boolean;
   readonly virtualSignals: boolean;
+  readonly spaceLocations: boolean;
+  readonly asteroidChunks: boolean;
 }
 
 export interface ItemPrototype {
@@ -235,6 +241,18 @@ export interface VirtualSignalPrototype {
   readonly name: string;
 }
 
+/** Names captured from the raw `planet` and `space-location` categories. */
+export interface SpaceLocationPrototype {
+  readonly key: SpaceLocationPrototypeKey;
+  readonly name: string;
+}
+
+/** Names captured from the raw `asteroid-chunk` category. */
+export interface AsteroidChunkPrototype {
+  readonly key: AsteroidChunkPrototypeKey;
+  readonly name: string;
+}
+
 export interface PrototypeIndexes {
   readonly recipesByProduct: Readonly<Record<ProductPrototypeKey, readonly RecipePrototypeKey[]>>;
 }
@@ -250,5 +268,7 @@ export interface PrototypeDatabaseV1 {
   readonly qualities: readonly QualityPrototype[];
   readonly recipeCategories: readonly RecipeCategoryPrototype[];
   readonly virtualSignals: readonly VirtualSignalPrototype[];
+  readonly spaceLocations: readonly SpaceLocationPrototype[];
+  readonly asteroidChunks: readonly AsteroidChunkPrototype[];
   readonly indexes: PrototypeIndexes;
 }

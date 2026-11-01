@@ -1,4 +1,5 @@
 import {
+  type AsteroidChunkPrototype,
   prototypeSchemaVersion,
   type EntityCircuitCapabilities,
   type EntityCraftingCapabilities,
@@ -20,6 +21,7 @@ import {
   type RecipeProduct,
   type RecipePrototype,
   type RecipePrototypeKey,
+  type SpaceLocationPrototype,
   type VirtualSignalPrototype,
 } from './schema.js';
 
@@ -212,7 +214,35 @@ function parseEnvironment(value: unknown): PrototypeEnvironment {
   });
 }
 
-function parseCapabilities(value: unknown): PrototypeDatabaseCapabilities {
+function optionalCollectionCapability(
+  input: JsonObject,
+  key: 'spaceLocations' | 'asteroidChunks',
+  collectionPresent: boolean,
+  collectionHasRecords: boolean,
+): boolean {
+  const path = `capabilities.${key}`;
+  const value = input[key];
+  if (value === undefined) return collectionPresent;
+  const capability = boolean(value, path);
+  if ((capability && !collectionPresent) || (!capability && collectionHasRecords)) {
+    invalid(
+      'PT1004',
+      path,
+      capability
+        ? 'complete coverage requires the corresponding collection array.'
+        : 'prototype records cannot be present when coverage is unavailable.',
+    );
+  }
+  return capability;
+}
+
+function parseCapabilities(
+  value: unknown,
+  spaceLocationsPresent: boolean,
+  spaceLocationsHaveRecords: boolean,
+  asteroidChunksPresent: boolean,
+  asteroidChunksHaveRecords: boolean,
+): PrototypeDatabaseCapabilities {
   const input = object(value, 'capabilities');
   return Object.freeze({
     itemStackSizes: boolean(input.itemStackSizes, 'capabilities.itemStackSizes'),
@@ -226,6 +256,18 @@ function parseCapabilities(value: unknown): PrototypeDatabaseCapabilities {
     qualities: boolean(input.qualities, 'capabilities.qualities'),
     recipeCategories: boolean(input.recipeCategories, 'capabilities.recipeCategories'),
     virtualSignals: boolean(input.virtualSignals, 'capabilities.virtualSignals'),
+    spaceLocations: optionalCollectionCapability(
+      input,
+      'spaceLocations',
+      spaceLocationsPresent,
+      spaceLocationsHaveRecords,
+    ),
+    asteroidChunks: optionalCollectionCapability(
+      input,
+      'asteroidChunks',
+      asteroidChunksPresent,
+      asteroidChunksHaveRecords,
+    ),
   });
 }
 
@@ -707,6 +749,20 @@ function parseNamedPrototypes<T extends { readonly key: string; readonly name: s
   );
 }
 
+function parseOptionalNamedPrototypes<T extends { readonly key: string; readonly name: string }>(
+  value: unknown,
+  path: string,
+  prefix: string,
+): { readonly prototypes: readonly T[]; readonly present: boolean } {
+  if (value === undefined) {
+    return Object.freeze({ prototypes: Object.freeze([]), present: false });
+  }
+  return Object.freeze({
+    prototypes: parseNamedPrototypes<T>(value, path, prefix),
+    present: true,
+  });
+}
+
 export function buildPrototypeIndexes(recipes: readonly RecipePrototype[]): PrototypeIndexes {
   const mutable = new Map<ProductPrototypeKey, Set<RecipePrototypeKey>>();
   for (const recipe of recipes) {
@@ -856,7 +912,23 @@ export function validatePrototypeDatabase(value: unknown): PrototypeDatabaseV1 {
     );
   }
   const recipes = parseRecipes(input.recipes);
-  const capabilities = parseCapabilities(input.capabilities);
+  const optionalSpaceLocations = parseOptionalNamedPrototypes<SpaceLocationPrototype>(
+    input.spaceLocations,
+    'spaceLocations',
+    'space-location',
+  );
+  const optionalAsteroidChunks = parseOptionalNamedPrototypes<AsteroidChunkPrototype>(
+    input.asteroidChunks,
+    'asteroidChunks',
+    'asteroid-chunk',
+  );
+  const capabilities = parseCapabilities(
+    input.capabilities,
+    optionalSpaceLocations.present,
+    optionalSpaceLocations.prototypes.length > 0,
+    optionalAsteroidChunks.present,
+    optionalAsteroidChunks.prototypes.length > 0,
+  );
   const database: PrototypeDatabaseV1 = Object.freeze({
     schemaVersion: prototypeSchemaVersion,
     environment: parseEnvironment(input.environment),
@@ -876,6 +948,8 @@ export function validatePrototypeDatabase(value: unknown): PrototypeDatabaseV1 {
       'virtualSignals',
       'virtual',
     ),
+    spaceLocations: optionalSpaceLocations.prototypes,
+    asteroidChunks: optionalAsteroidChunks.prototypes,
     indexes: parseIndexes(input.indexes, recipes),
   });
   if (

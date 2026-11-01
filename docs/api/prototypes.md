@@ -20,6 +20,8 @@ prototypes.getRecipeCategory(nameOrKey: string) -> RecipeCategoryPrototype | und
 prototypes.getEntity(nameOrKey: string) -> EntityPrototype | undefined
 prototypes.getQuality(nameOrKey: string) -> QualityPrototype | undefined
 prototypes.getVirtualSignal(nameOrKey: string) -> VirtualSignalPrototype | undefined
+prototypes.getSpaceLocation(nameOrKey: string) -> SpaceLocationPrototype | undefined
+prototypes.getAsteroidChunk(nameOrKey: string) -> AsteroidChunkPrototype | undefined
 prototypes.stackSize(item: string) -> number
 prototypes.recipesProducing(product: 'item:NAME' | 'fluid:NAME') -> readonly RecipePrototype[]
 prototypes.entityCircuitCapabilities(entity: string) -> EntityCircuitCapabilities
@@ -28,17 +30,19 @@ prototypes.isBasicCraftingCompatible(entity: string, recipe: string) -> boolean
 
 ## Tables and names
 
-Seven singular tables are indexed by **short prototype name**, not canonical key:
+Nine singular tables are indexed by **short prototype name**, not canonical key:
 
-| Table             | Example canonical record key  |
-| ----------------- | ----------------------------- |
-| `item`            | `item:iron-plate`             |
-| `fluid`           | `fluid:water`                 |
-| `recipe`          | `recipe:iron-gear-wheel`      |
-| `recipe_category` | `recipe-category:crafting`    |
-| `entity`          | `entity:assembling-machine-3` |
-| `quality`         | `quality:normal`              |
-| `virtual_signal`  | `virtual:signal-A`            |
+| Table             | Example canonical record key             |
+| ----------------- | ---------------------------------------- |
+| `item`            | `item:iron-plate`                        |
+| `fluid`           | `fluid:water`                            |
+| `recipe`          | `recipe:iron-gear-wheel`                 |
+| `recipe_category` | `recipe-category:crafting`               |
+| `entity`          | `entity:assembling-machine-3`            |
+| `quality`         | `quality:normal`                         |
+| `virtual_signal`  | `virtual:signal-A`                       |
+| `space_location`  | `space-location:nauvis`                  |
+| `asteroid_chunk`  | `asteroid-chunk:metallic-asteroid-chunk` |
 
 For example `prototypes.item['iron-plate']` and
 `prototypes.getItem('item:iron-plate')` return the same record. An unknown table
@@ -54,7 +58,17 @@ helpers requiring unavailable data throw instead of guessing.
 snapshot. Environment includes Factorio version, expansions, mod versions and
 startup-setting metadata, not the running game state. Capabilities record coverage:
 `itemStackSizes`, `fluids`, `recipes`, `entities`, `entityCircuitCapabilities`,
-`qualities`, `recipeCategories`, `virtualSignals`.
+`qualities`, `recipeCategories`, `virtualSignals`, `spaceLocations`,
+`asteroidChunks`.
+
+`space_location` combines the raw `planet` and `space-location` categories;
+`asteroid_chunk` comes from `asteroid-chunk`. Each new collection captures only
+canonical `key` and short `name`. Their tables and `getSpaceLocation` /
+`getAsteroidChunk` lookups support enumeration and identity checks when the
+corresponding capability is true. Older normalized databases without these
+collections report the capability as unavailable. These names do not establish
+which Signal/quality combinations Factorio accepts, nor do they expose the full
+Lua prototype objects. Other Lua prototype collections are not implied to exist.
 
 | Collection                               | Index and value                                      |
 | ---------------------------------------- | ---------------------------------------------------- |

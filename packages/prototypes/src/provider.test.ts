@@ -28,6 +28,8 @@ type MutableDatabase = {
   qualities: Record<string, unknown>[];
   recipeCategories: Record<string, unknown>[];
   virtualSignals: Record<string, unknown>[];
+  spaceLocations?: Record<string, unknown>[];
+  asteroidChunks?: Record<string, unknown>[];
   indexes: { recipesByProduct: Record<string, string[]> };
 };
 
@@ -128,6 +130,110 @@ describe('PrototypeDatabase v1', () => {
     } finally {
       collation.mockRestore();
     }
+  });
+
+  test('exposes immutable space-location and asteroid-chunk tables with name-or-key lookup', async () => {
+    const raw = mutableFixture();
+    raw.capabilities.spaceLocations = true;
+    raw.capabilities.asteroidChunks = true;
+    raw.spaceLocations = [
+      { key: 'space-location:z-mod-orbit', name: 'z-mod-orbit' },
+      { key: 'space-location:a-mod-world', name: 'a-mod-world' },
+    ];
+    raw.asteroidChunks = [
+      { key: 'asteroid-chunk:z-mod-chunk', name: 'z-mod-chunk' },
+      { key: 'asteroid-chunk:a-mod-chunk', name: 'a-mod-chunk' },
+    ];
+
+    const { database, prototypes } = await loadPrototypeDatabase(raw);
+    expect(database.spaceLocations.map(({ name }) => name)).toEqual(['a-mod-world', 'z-mod-orbit']);
+    expect(database.asteroidChunks.map(({ name }) => name)).toEqual(['a-mod-chunk', 'z-mod-chunk']);
+    expect(Object.keys(prototypes.space_location)).toEqual(['a-mod-world', 'z-mod-orbit']);
+    expect(Object.keys(prototypes.asteroid_chunk)).toEqual(['a-mod-chunk', 'z-mod-chunk']);
+    expect(prototypes.getSpaceLocation('a-mod-world')).toBe(
+      prototypes.space_location['a-mod-world'],
+    );
+    expect(prototypes.getSpaceLocation('space-location:z-mod-orbit')).toBe(
+      prototypes.space_location['z-mod-orbit'],
+    );
+    expect(prototypes.getAsteroidChunk('a-mod-chunk')).toBe(
+      prototypes.asteroid_chunk['a-mod-chunk'],
+    );
+    expect(prototypes.getAsteroidChunk('asteroid-chunk:z-mod-chunk')).toBe(
+      prototypes.asteroid_chunk['z-mod-chunk'],
+    );
+    expect(prototypes.collections.all['space-location:a-mod-world']).toBe(
+      prototypes.space_location['a-mod-world'],
+    );
+    expect(Object.isFrozen(prototypes.space_location)).toBe(true);
+    expect(Object.isFrozen(prototypes.space_location['a-mod-world'])).toBe(true);
+    expect(Object.isFrozen(database.spaceLocations)).toBe(true);
+  });
+
+  test('preserves unavailable versus captured-empty prototype namespaces for old normalized input', async () => {
+    const old = mutableFixture();
+    delete old.capabilities.spaceLocations;
+    delete old.capabilities.asteroidChunks;
+    delete old.spaceLocations;
+    delete old.asteroidChunks;
+    const legacyIdentity = (await loadPrototypeDatabase(old)).prototypes.identity;
+    const unavailable = (await loadPrototypeDatabase(old)).prototypes;
+
+    expect(unavailable.capabilities.spaceLocations).toBe(false);
+    expect(unavailable.capabilities.asteroidChunks).toBe(false);
+    expect(unavailable.space_location).toEqual({});
+    expect(unavailable.asteroid_chunk).toEqual({});
+    expect(() => unavailable.getSpaceLocation('nauvis')).toThrow(
+      'Prototype database does not provide spaceLocations data.',
+    );
+    expect(() => unavailable.getAsteroidChunk('metallic-asteroid-chunk')).toThrow(
+      'Prototype database does not provide asteroidChunks data.',
+    );
+
+    const capturedEmpty = mutableFixture();
+    capturedEmpty.capabilities.spaceLocations = true;
+    capturedEmpty.capabilities.asteroidChunks = true;
+    capturedEmpty.spaceLocations = [];
+    capturedEmpty.asteroidChunks = [];
+    const empty = (await loadPrototypeDatabase(capturedEmpty)).prototypes;
+    expect(empty.capabilities.spaceLocations).toBe(true);
+    expect(empty.capabilities.asteroidChunks).toBe(true);
+    expect(empty.getSpaceLocation('nauvis')).toBeUndefined();
+    expect(empty.getAsteroidChunk('metallic-asteroid-chunk')).toBeUndefined();
+    expect(empty.identity).not.toBe(legacyIdentity);
+  });
+
+  test('rejects contradictory, malformed, and duplicate optional prototype collections', () => {
+    const missingCollection = mutableFixture();
+    delete missingCollection.spaceLocations;
+    missingCollection.capabilities.spaceLocations = true;
+    expect(() => validatePrototypeDatabase(missingCollection)).toThrowError(
+      expect.objectContaining({ code: 'PT1004', path: 'capabilities.spaceLocations' }),
+    );
+
+    const unavailableWithRecords = mutableFixture();
+    unavailableWithRecords.capabilities.spaceLocations = false;
+    unavailableWithRecords.spaceLocations = [{ key: 'space-location:partial', name: 'partial' }];
+    expect(() => validatePrototypeDatabase(unavailableWithRecords)).toThrowError(
+      expect.objectContaining({ code: 'PT1004', path: 'capabilities.spaceLocations' }),
+    );
+
+    const malformed = mutableFixture();
+    malformed.capabilities.asteroidChunks = true;
+    (malformed as unknown as { asteroidChunks: unknown }).asteroidChunks = {};
+    expect(() => validatePrototypeDatabase(malformed)).toThrowError(
+      expect.objectContaining({ code: 'PT1001', path: 'asteroidChunks' }),
+    );
+
+    const duplicate = mutableFixture();
+    duplicate.capabilities.spaceLocations = true;
+    duplicate.spaceLocations = [
+      { key: 'space-location:overlap', name: 'overlap' },
+      { key: 'space-location:overlap', name: 'overlap' },
+    ];
+    expect(() => validatePrototypeDatabase(duplicate)).toThrowError(
+      expect.objectContaining({ code: 'PT1003', path: 'spaceLocations' }),
+    );
   });
 
   test('keeps empty-output recipes out of product indexes without dropping the recipe', async () => {

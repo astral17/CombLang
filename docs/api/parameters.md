@@ -899,6 +899,14 @@ remains opaque: local binding does not parse or evaluate it.
 
 ### Bounded native Signal export
 
+Factorio 2.1.24 import/re-export retained the tested Constant, Arithmetic,
+Decider and Selector parameter fields across four blueprints: 17 devices and
+9 wires, including weighted values, copied and constant Decider branch outputs,
+Arithmetic `.as(parameter)` chains, numeric originals, formula-only dependencies
+and formula metadata. This verifies serialized retention of those cases;
+parameter-dialog substitution, formula evaluation and placement were not tested
+by that collection.
+
 The native exporter supports concrete item, fluid, or virtual Signal defaults
 with omitted or normal quality when their parameter handles occupy Constant
 filter `signal`, exact Arithmetic `first_signal`, `second_signal` or

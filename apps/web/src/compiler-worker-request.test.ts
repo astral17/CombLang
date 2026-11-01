@@ -464,6 +464,57 @@ const output = Scale(input[A]);`,
     expect(request).not.toHaveProperty('prototypes');
   });
 
+  test('transports space-location and asteroid-chunk collections through the Worker provider', async () => {
+    const database = structuredClone(syntheticPrototypeDatabase()) as {
+      capabilities: Record<string, boolean>;
+      spaceLocations: { key: string; name: string }[];
+      asteroidChunks: { key: string; name: string }[];
+    };
+    database.capabilities.spaceLocations = true;
+    database.capabilities.asteroidChunks = true;
+    database.spaceLocations = [{ key: 'space-location:worker-orbit', name: 'worker-orbit' }];
+    database.asteroidChunks = [{ key: 'asteroid-chunk:worker-chunk', name: 'worker-chunk' }];
+    const response = await handleCompilerWorkerRequest({
+      kind: 'parse',
+      revision: 84,
+      file: {
+        path: 'worker-space-location-signals.factorio.ts',
+        text: `const locations = Object.keys(prototypes.space_location).sort();
+const chunks = Object.keys(prototypes.asteroid_chunk).sort();
+if (locations[0] !== 'worker-orbit' || chunks[0] !== 'worker-chunk') throw new Error('prototype profile missing collections');
+const output = CC(1 * Signal('space-location', locations[0]), 2 * Signal('asteroid-chunk', chunks[0]));`,
+      },
+      prototypeProfile: { source: JSON.stringify(database) },
+      blueprintExport: { parameters: false, label: 'Worker namespace coverage' },
+    });
+
+    expect(response.prototypeEnvironment?.capabilities).toMatchObject({
+      spaceLocations: true,
+      asteroidChunks: true,
+    });
+    expect(
+      response.result.pipelineDiagnostics.filter(({ severity }) => severity === 'error'),
+    ).toEqual([]);
+    expect(response.result.blueprintExport).toMatchObject({ ok: true });
+    if (response.result.blueprintExport?.ok !== true) {
+      throw new Error('Expected Worker Blueprint export to succeed.');
+    }
+    expect(
+      response.result.blueprintExport.document.blueprint.entities[0]?.control_behavior,
+    ).toMatchObject({
+      sections: {
+        sections: [
+          {
+            filters: [
+              { type: 'space-location', name: 'worker-orbit' },
+              { type: 'asteroid-chunk', name: 'worker-chunk' },
+            ],
+          },
+        ],
+      },
+    });
+  });
+
   test('exports a lazily inferred shared Entity output through the Worker boundary', async () => {
     const response = await handleCompilerWorkerRequest({
       kind: 'parse',

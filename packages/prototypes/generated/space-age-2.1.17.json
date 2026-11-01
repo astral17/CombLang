@@ -1,5 +1,68 @@
 {
+  "asteroidChunks": [
+    {
+      "key": "asteroid-chunk:asteroid-chunk-unknown",
+      "name": "asteroid-chunk-unknown"
+    },
+    {
+      "key": "asteroid-chunk:carbonic-asteroid-chunk",
+      "name": "carbonic-asteroid-chunk"
+    },
+    {
+      "key": "asteroid-chunk:metallic-asteroid-chunk",
+      "name": "metallic-asteroid-chunk"
+    },
+    {
+      "key": "asteroid-chunk:oxide-asteroid-chunk",
+      "name": "oxide-asteroid-chunk"
+    },
+    {
+      "key": "asteroid-chunk:parameter-0",
+      "name": "parameter-0"
+    },
+    {
+      "key": "asteroid-chunk:parameter-1",
+      "name": "parameter-1"
+    },
+    {
+      "key": "asteroid-chunk:parameter-2",
+      "name": "parameter-2"
+    },
+    {
+      "key": "asteroid-chunk:parameter-3",
+      "name": "parameter-3"
+    },
+    {
+      "key": "asteroid-chunk:parameter-4",
+      "name": "parameter-4"
+    },
+    {
+      "key": "asteroid-chunk:parameter-5",
+      "name": "parameter-5"
+    },
+    {
+      "key": "asteroid-chunk:parameter-6",
+      "name": "parameter-6"
+    },
+    {
+      "key": "asteroid-chunk:parameter-7",
+      "name": "parameter-7"
+    },
+    {
+      "key": "asteroid-chunk:parameter-8",
+      "name": "parameter-8"
+    },
+    {
+      "key": "asteroid-chunk:parameter-9",
+      "name": "parameter-9"
+    },
+    {
+      "key": "asteroid-chunk:promethium-asteroid-chunk",
+      "name": "promethium-asteroid-chunk"
+    }
+  ],
   "capabilities": {
+    "asteroidChunks": true,
     "entities": true,
     "entityCircuitCapabilities": false,
     "fluids": true,
@@ -7,6 +70,7 @@
     "qualities": true,
     "recipeCategories": true,
     "recipes": true,
+    "spaceLocations": true,
     "virtualSignals": true
   },
   "entities": [
@@ -7520,7 +7584,7 @@
       "space-age"
     ],
     "factorioVersion": "2.1.17",
-    "generatorVersion": "comblang-factorio-data-dump-v1.12",
+    "generatorVersion": "comblang-factorio-data-dump-v1.13",
     "mods": [
       {
         "name": "base",
@@ -31395,6 +31459,40 @@
     }
   ],
   "schemaVersion": 1,
+  "spaceLocations": [
+    {
+      "key": "space-location:aquilo",
+      "name": "aquilo"
+    },
+    {
+      "key": "space-location:fulgora",
+      "name": "fulgora"
+    },
+    {
+      "key": "space-location:gleba",
+      "name": "gleba"
+    },
+    {
+      "key": "space-location:nauvis",
+      "name": "nauvis"
+    },
+    {
+      "key": "space-location:shattered-planet",
+      "name": "shattered-planet"
+    },
+    {
+      "key": "space-location:solar-system-edge",
+      "name": "solar-system-edge"
+    },
+    {
+      "key": "space-location:space-location-unknown",
+      "name": "space-location-unknown"
+    },
+    {
+      "key": "space-location:vulcanus",
+      "name": "vulcanus"
+    }
+  ],
   "virtualSignals": [
     {
       "key": "virtual:down-arrow",

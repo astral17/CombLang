@@ -3089,7 +3089,14 @@ export function exportSourceCompilationNativeBlueprint(
       const name = field?.name;
       const type = field?.type ?? 'item';
       if (typeof name !== 'string' || typeof type !== 'string') return;
-      if (type !== 'item' && type !== 'fluid' && type !== 'virtual') return;
+      if (
+        type !== 'item' &&
+        type !== 'fluid' &&
+        type !== 'virtual' &&
+        type !== 'space-location' &&
+        type !== 'asteroid-chunk'
+      )
+        return;
       if (type === 'item' && allocatedNativeSignalNames.has(name)) return;
       if (type === 'virtual' && nativeSignalWildcards.has(name)) return;
 
@@ -3100,9 +3107,19 @@ export function exportSourceCompilationNativeBlueprint(
             ? provider.capabilities.fluids
               ? provider.getFluid(name) !== undefined
               : undefined
-            : provider.capabilities.virtualSignals
-              ? provider.getVirtualSignal(name) !== undefined
-              : undefined;
+            : type === 'virtual'
+              ? provider.capabilities.virtualSignals
+                ? provider.getVirtualSignal(name) !== undefined
+                : undefined
+              : type === 'space-location'
+                ? provider.capabilities.spaceLocations
+                  ? provider.getSpaceLocation(name) !== undefined
+                  : undefined
+                : type === 'asteroid-chunk'
+                  ? provider.capabilities.asteroidChunks
+                    ? provider.getAsteroidChunk(name) !== undefined
+                    : undefined
+                  : undefined;
       if (exists === false) {
         reject(path, `Signal ${type}:${name} was not found in ${profile}.`, source);
       }

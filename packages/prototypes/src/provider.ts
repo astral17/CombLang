@@ -1,6 +1,7 @@
 import { prototypeDatabaseIdentity } from './identity.js';
 import { compareCanonicalString } from './canonical.js';
 import type {
+  AsteroidChunkPrototype,
   EntityCircuitCapabilities,
   EntityPrototype,
   FluidPrototype,
@@ -13,12 +14,15 @@ import type {
   QualityPrototype,
   RecipeCategoryPrototype,
   RecipePrototype,
+  SpaceLocationPrototype,
   VirtualSignalPrototype,
 } from './schema.js';
 import { parsePrototypeDatabaseJson, validatePrototypeDatabase } from './validation.js';
 
 export type AnyPrototype =
   | ItemPrototype
+  | SpaceLocationPrototype
+  | AsteroidChunkPrototype
   | FluidPrototype
   | RecipePrototype
   | RecipeCategoryPrototype
@@ -50,6 +54,8 @@ export interface PrototypeProvider {
   readonly entity: PrototypeTable<EntityPrototype>;
   readonly quality: PrototypeTable<QualityPrototype>;
   readonly virtual_signal: PrototypeTable<VirtualSignalPrototype>;
+  readonly space_location: PrototypeTable<SpaceLocationPrototype>;
+  readonly asteroid_chunk: PrototypeTable<AsteroidChunkPrototype>;
   readonly collections: PrototypeCollections;
   getItem(nameOrKey: string): ItemPrototype | undefined;
   getFluid(nameOrKey: string): FluidPrototype | undefined;
@@ -58,6 +64,8 @@ export interface PrototypeProvider {
   getEntity(nameOrKey: string): EntityPrototype | undefined;
   getQuality(nameOrKey: string): QualityPrototype | undefined;
   getVirtualSignal(nameOrKey: string): VirtualSignalPrototype | undefined;
+  getSpaceLocation(nameOrKey: string): SpaceLocationPrototype | undefined;
+  getAsteroidChunk(nameOrKey: string): AsteroidChunkPrototype | undefined;
   recipesProducing(product: ProductPrototypeKey): readonly RecipePrototype[];
   /** Category/fluid prefilter only, never proof of native craftability. Missing facts throw. */
   isBasicCraftingCompatible(entity: string, recipe: string): boolean;
@@ -124,6 +132,12 @@ function createPrototypeProvider(
   const availableVirtualSignals = database.capabilities.virtualSignals
     ? database.virtualSignals
     : [];
+  const availableSpaceLocations = database.capabilities.spaceLocations
+    ? database.spaceLocations
+    : [];
+  const availableAsteroidChunks = database.capabilities.asteroidChunks
+    ? database.asteroidChunks
+    : [];
   const item = table(database.items);
   const fluid = table(availableFluids);
   const recipe = table(availableRecipes);
@@ -131,6 +145,8 @@ function createPrototypeProvider(
   const entity = table(availableEntities);
   const quality = table(availableQualities);
   const virtualSignal = table(availableVirtualSignals);
+  const spaceLocation = table(availableSpaceLocations);
+  const asteroidChunk = table(availableAsteroidChunks);
   const items = lookup(database.items);
   const fluids = lookup(database.fluids);
   const recipes = lookup(database.recipes);
@@ -138,10 +154,14 @@ function createPrototypeProvider(
   const entities = lookup(database.entities);
   const qualities = lookup(database.qualities);
   const virtualSignals = lookup(database.virtualSignals);
+  const spaceLocations = lookup(database.spaceLocations);
+  const asteroidChunks = lookup(database.asteroidChunks);
 
   const all = Object.create(null) as Record<PrototypeKey, AnyPrototype>;
   for (const value of [
     ...database.items,
+    ...availableSpaceLocations,
+    ...availableAsteroidChunks,
     ...availableFluids,
     ...availableRecipes,
     ...availableRecipeCategories,
@@ -194,6 +214,8 @@ function createPrototypeProvider(
     entity,
     quality,
     virtual_signal: virtualSignal,
+    space_location: spaceLocation,
+    asteroid_chunk: asteroidChunk,
     collections,
     getItem(nameOrKey: string) {
       return items.get(nameOrKey);
@@ -221,6 +243,14 @@ function createPrototypeProvider(
     getVirtualSignal(nameOrKey: string) {
       if (!database.capabilities.virtualSignals) unavailable('virtualSignals');
       return virtualSignals.get(nameOrKey);
+    },
+    getSpaceLocation(nameOrKey: string) {
+      if (!database.capabilities.spaceLocations) unavailable('spaceLocations');
+      return spaceLocations.get(nameOrKey);
+    },
+    getAsteroidChunk(nameOrKey: string) {
+      if (!database.capabilities.asteroidChunks) unavailable('asteroidChunks');
+      return asteroidChunks.get(nameOrKey);
     },
     recipesProducing(product: ProductPrototypeKey) {
       if (!database.capabilities.recipes) unavailable('recipes');

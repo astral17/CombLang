@@ -73,6 +73,10 @@ function records(dump: JsonObject, table: string): readonly JsonObject[] {
   });
 }
 
+function recordsIfPresent(dump: JsonObject, table: string): readonly JsonObject[] | undefined {
+  return Object.hasOwn(dump, table) ? records(dump, table) : undefined;
+}
+
 function nonEmptyString(value: unknown, path: string): string {
   if (typeof value !== 'string' || value.length === 0) {
     throw new FactorioDumpError(path, 'expected a non-empty string.');
@@ -888,6 +892,37 @@ export function normalizeFactorioDataDump(
     return { key: `virtual:${name}` as const, name };
   });
 
+  const planetRecords = recordsIfPresent(dump, 'planet');
+  const spaceLocationRecords = recordsIfPresent(dump, 'space-location');
+  const spaceLocationsAvailable = planetRecords !== undefined && spaceLocationRecords !== undefined;
+  const spaceLocations: { key: `space-location:${string}`; name: string }[] = [];
+  if (spaceLocationsAvailable) {
+    const names = new Set<string>();
+    for (const [table, source] of [
+      ['planet', planetRecords ?? []],
+      ['space-location', spaceLocationRecords ?? []],
+    ] as const) {
+      for (const record of source) {
+        const name = nonEmptyString(record.name, `${table}.${String(record.name)}.name`);
+        if (names.has(name)) {
+          throw new FactorioDumpError(
+            `${table}.${name}`,
+            'duplicate name collides with another space-location category.',
+          );
+        }
+        names.add(name);
+        spaceLocations.push({ key: `space-location:${name}`, name });
+      }
+    }
+  }
+
+  const asteroidChunkRecords = recordsIfPresent(dump, 'asteroid-chunk');
+  const asteroidChunksAvailable = asteroidChunkRecords !== undefined;
+  const asteroidChunks = (asteroidChunkRecords ?? []).map((record) => {
+    const name = nonEmptyString(record.name, `asteroid-chunk.${String(record.name)}.name`);
+    return { key: `asteroid-chunk:${name}` as const, name };
+  });
+
   const qualities = records(dump, 'quality').map((record) => {
     const name = record.name as string;
     return {
@@ -1019,7 +1054,7 @@ export function normalizeFactorioDataDump(
 
   const environment: PrototypeEnvironment = {
     ...metadata,
-    generatorVersion: 'comblang-factorio-data-dump-v1.12',
+    generatorVersion: 'comblang-factorio-data-dump-v1.13',
   };
   const candidate = {
     schemaVersion: 1,
@@ -1033,6 +1068,8 @@ export function normalizeFactorioDataDump(
       qualities: true,
       recipeCategories: true,
       virtualSignals: true,
+      spaceLocations: spaceLocationsAvailable,
+      asteroidChunks: asteroidChunksAvailable,
     },
     items,
     fluids,
@@ -1041,6 +1078,8 @@ export function normalizeFactorioDataDump(
     qualities,
     recipeCategories,
     virtualSignals,
+    spaceLocations,
+    asteroidChunks,
     indexes: buildPrototypeIndexes(recipes),
   };
   return Object.freeze({

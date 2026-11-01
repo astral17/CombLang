@@ -207,6 +207,81 @@ function malformedIngredientOrderDump(mutate: (dump: RawDumpFixture) => void): R
 }
 
 describe('Factorio data-raw-dump normalizer', () => {
+  test('imports dynamic planet, space-location, and asteroid-chunk names as minimal records', () => {
+    const dump = dumpFixture() as MutableRawDump;
+    dump.planet = {
+      'modded-planet-z': { type: 'planet', name: 'modded-planet-z', radius: 5000 },
+      'modded-planet-a': { type: 'planet', name: 'modded-planet-a', radius: 4000 },
+    };
+    dump['space-location'] = {
+      'modded-orbit': { type: 'space-location', name: 'modded-orbit', distance: 12 },
+    };
+    dump['asteroid-chunk'] = {
+      'modded-chunk': { type: 'asteroid-chunk', name: 'modded-chunk', order: 'x' },
+    };
+
+    const { database } = normalizeFactorioDataDump(dump, metadata);
+    expect(database.capabilities.spaceLocations).toBe(true);
+    expect(database.capabilities.asteroidChunks).toBe(true);
+    expect(database.spaceLocations).toEqual([
+      { key: 'space-location:modded-orbit', name: 'modded-orbit' },
+      { key: 'space-location:modded-planet-a', name: 'modded-planet-a' },
+      { key: 'space-location:modded-planet-z', name: 'modded-planet-z' },
+    ]);
+    expect(database.asteroidChunks).toEqual([
+      { key: 'asteroid-chunk:modded-chunk', name: 'modded-chunk' },
+    ]);
+  });
+
+  test('distinguishes complete empty raw collections from absent tables', () => {
+    const absent = normalizeFactorioDataDump(dumpFixture(), metadata).database;
+    expect(absent.capabilities.spaceLocations).toBe(false);
+    expect(absent.capabilities.asteroidChunks).toBe(false);
+    expect(absent.spaceLocations).toEqual([]);
+    expect(absent.asteroidChunks).toEqual([]);
+
+    const emptyDump = dumpFixture() as MutableRawDump;
+    emptyDump.planet = {};
+    emptyDump['space-location'] = {};
+    emptyDump['asteroid-chunk'] = {};
+    const empty = normalizeFactorioDataDump(emptyDump, metadata).database;
+    expect(empty.capabilities.spaceLocations).toBe(true);
+    expect(empty.capabilities.asteroidChunks).toBe(true);
+    expect(empty.spaceLocations).toEqual([]);
+    expect(empty.asteroidChunks).toEqual([]);
+
+    const partialDump = dumpFixture() as MutableRawDump;
+    partialDump.planet = {
+      nauvis: { type: 'planet', name: 'nauvis' },
+    };
+    const partial = normalizeFactorioDataDump(partialDump, metadata).database;
+    expect(partial.capabilities.spaceLocations).toBe(false);
+    expect(partial.spaceLocations).toEqual([]);
+  });
+
+  test('rejects malformed optional raw tables and duplicate planet/location names', () => {
+    const malformed = dumpFixture() as MutableRawDump;
+    (malformed as unknown as Record<string, unknown>)['asteroid-chunk'] = [];
+    expect(() => normalizeFactorioDataDump(malformed, metadata)).toThrowError(
+      expect.objectContaining({ code: 'PD1001', path: 'asteroid-chunk' }),
+    );
+
+    const mismatched = dumpFixture() as MutableRawDump;
+    mismatched.planet = { nauvis: { type: 'space-location', name: 'nauvis' } };
+    expect(() => normalizeFactorioDataDump(mismatched, metadata)).toThrowError(
+      expect.objectContaining({ code: 'PD1001', path: 'planet.nauvis' }),
+    );
+
+    const collision = dumpFixture() as MutableRawDump;
+    collision.planet = { shared: { type: 'planet', name: 'shared' } };
+    collision['space-location'] = {
+      shared: { type: 'space-location', name: 'shared' },
+    };
+    expect(() => normalizeFactorioDataDump(collision, metadata)).toThrowError(
+      expect.objectContaining({ code: 'PD1001', path: 'space-location.shared' }),
+    );
+  });
+
   test('normalizes only complete reviewed connector shapes across orientations', () => {
     const dump = dumpFixture() as MutableRawDump;
     const orientations = () => Array.from({ length: 4 }, wireConnector);
@@ -1763,7 +1838,7 @@ describe('Factorio data-raw-dump normalizer', () => {
     const normalized = normalizeFactorioDataDump(dumpFixture(), metadata);
     const { database, prototypes } = await loadPrototypeDatabase(normalized.database);
 
-    expect(database.environment.generatorVersion).toBe('comblang-factorio-data-dump-v1.12');
+    expect(database.environment.generatorVersion).toBe('comblang-factorio-data-dump-v1.13');
     expect(prototypes.item.grenade?.stackSize).toBe(100);
     expect(prototypes.recipe['iron-plate']).toMatchObject({
       categories: ['crafting'],

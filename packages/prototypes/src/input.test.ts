@@ -93,6 +93,14 @@ describe('shared prototype input loader', () => {
     );
   });
 
+  test('recognizes new raw prototype categories when companion metadata is missing', async () => {
+    await expect(
+      loadPrototypeInputJson(
+        JSON.stringify({ planet: { modded: { type: 'planet', name: 'modded' } } }),
+      ),
+    ).rejects.toEqual(expect.objectContaining({ code: 'PI1002', path: 'factorioDumpMetadata' }));
+  });
+
   test('keeps raw validation errors distinct from unsupported JSON', async () => {
     await expect(
       loadPrototypeInputJson(JSON.stringify({ recipe: null }), {

@@ -34,6 +34,8 @@ const fixture: PrototypeDatabaseV1 = {
     qualities: true,
     recipeCategories: true,
     virtualSignals: true,
+    spaceLocations: false,
+    asteroidChunks: false,
   },
   items: [
     { key: 'item:copper-plate', name: 'copper-plate', stackSize: 100 },
@@ -102,6 +104,8 @@ const fixture: PrototypeDatabaseV1 = {
     { key: 'virtual:signal-A', name: 'signal-A' },
     { key: 'virtual:signal-each', name: 'signal-each' },
   ],
+  spaceLocations: [],
+  asteroidChunks: [],
   indexes: {
     recipesByProduct: {
       'fluid:water': ['recipe:water-cycle'],

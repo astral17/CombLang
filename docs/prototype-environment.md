@@ -112,6 +112,18 @@ permission to fill them with invented values. See the
 [normalization reference](prototype-normalization.md) for retained fields,
 defaults and diagnostics.
 
+## Prototype coverage
+
+The normalized provider exposes item, fluid, recipe, recipe-category, entity,
+quality and virtual-signal tables, plus `space_location` and `asteroid_chunk`.
+The latter two contain only canonical keys and names: `space_location` merges
+raw `planet` and `space-location` names, and `asteroid_chunk` reads the raw
+`asteroid-chunk` category. Their capability flags distinguish unavailable data
+from a captured empty category. These are selected-profile facts for source
+enumeration and Signal namespace checks; they do not describe full Lua prototype
+objects or prove native Signal/quality compatibility. The provider does not
+claim coverage of every Lua prototype collection.
+
 ## Loading and identity
 
 The CLI loads normalized JSON explicitly:

@@ -1069,6 +1069,33 @@ const output = CC(prototypes.item['iron-plate'].stackSize * PLATE);`,
     });
   });
 
+  test('serializes space-location and asteroid-chunk collections into CLI source evaluation', async () => {
+    const database = structuredClone(syntheticPrototypeDatabase()) as {
+      capabilities: Record<string, boolean>;
+      spaceLocations: { key: string; name: string }[];
+      asteroidChunks: { key: string; name: string }[];
+    };
+    database.capabilities.spaceLocations = true;
+    database.capabilities.asteroidChunks = true;
+    database.spaceLocations = [{ key: 'space-location:cli-orbit', name: 'cli-orbit' }];
+    database.asteroidChunks = [{ key: 'asteroid-chunk:cli-chunk', name: 'cli-chunk' }];
+    const profile = await profileFile(JSON.stringify(database));
+    const source =
+      await sourceFile(`const locations = Object.keys(prototypes.space_location).sort();
+const chunks = Object.keys(prototypes.asteroid_chunk).sort();
+if (locations[0] !== 'cli-orbit' || chunks[0] !== 'cli-chunk') throw new Error('prototype profile missing collections');
+const output = CC(1 * Signal('space-location', locations[0]), 2 * Signal('asteroid-chunk', chunks[0]));`);
+    const log = vi.spyOn(console, 'log').mockImplementation(() => undefined);
+
+    expect(await run(['check', '--json', '--prototypes', profile, source])).toBe(0);
+    expect(JSON.parse(String(log.mock.calls[0]?.[0]))).toMatchObject({
+      producerCount: 1,
+      prototypeEnvironment: {
+        capabilities: { spaceLocations: true, asteroidChunks: true },
+      },
+    });
+  });
+
   test('accepts distinct modified profiles without sharing global state', async () => {
     const original = validatePrototypeDatabase(syntheticPrototypeDatabase());
     const modified = {

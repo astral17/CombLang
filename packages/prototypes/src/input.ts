@@ -18,6 +18,9 @@ const rawTableNames = new Set([
   'recipe',
   'recipe-category',
   'virtual-signal',
+  'planet',
+  'space-location',
+  'asteroid-chunk',
   ...factorioEntityPrototypeTypes,
 ]);
 

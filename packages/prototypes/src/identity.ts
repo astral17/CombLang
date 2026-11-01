@@ -12,10 +12,19 @@ function canonicalJson(value: unknown): string {
 
 function identityPayload(database: PrototypeDatabaseV1): unknown {
   const { generatedAt: _generatedAt, ...environment } = database.environment;
+  const {
+    spaceLocations: hasSpaceLocations,
+    asteroidChunks: hasAsteroidChunks,
+    ...legacyCapabilities
+  } = database.capabilities;
   return {
     schemaVersion: database.schemaVersion,
     environment,
-    capabilities: database.capabilities,
+    capabilities: {
+      ...legacyCapabilities,
+      ...(hasSpaceLocations ? { spaceLocations: true } : {}),
+      ...(hasAsteroidChunks ? { asteroidChunks: true } : {}),
+    },
     items: database.items,
     fluids: database.fluids,
     recipes: database.recipes,
@@ -23,6 +32,8 @@ function identityPayload(database: PrototypeDatabaseV1): unknown {
     qualities: database.qualities,
     recipeCategories: database.recipeCategories,
     virtualSignals: database.virtualSignals,
+    ...(hasSpaceLocations ? { spaceLocations: database.spaceLocations } : {}),
+    ...(hasAsteroidChunks ? { asteroidChunks: database.asteroidChunks } : {}),
     indexes: database.indexes,
   };
 }
