@@ -5,6 +5,7 @@ import type {
   PlanNetworkRef,
 } from '@comblang/compiler/direct-plan-schema';
 import type { ArithmeticOperation } from '@comblang/compiler/ir';
+import type { BlueprintSignalParameterHandle } from '../../compiler/src/blueprint-parameters.js';
 import { circuitConstant, type SignalId } from '@comblang/factorio';
 import type { SourceSpan } from '@comblang/shared';
 
@@ -30,6 +31,10 @@ export interface ElaborationOperatorDispatchContext<Source> {
   isSignalId(value: unknown): value is SignalId;
   isSelected(value: unknown): value is SelectedValue;
   selectedSelection(value: SelectedValue): SignalId | WildcardName;
+  selectedComparisonSelection(
+    value: SelectedValue,
+  ): SignalId | BlueprintSignalParameterHandle | WildcardName;
+  isSignalParameter(value: unknown): value is BlueprintSignalParameterHandle;
   isNetwork(value: unknown): value is NetworkValue;
   networkFacet(value: unknown): NetworkValue | undefined;
   readableNetworkFacet(value: unknown, source: Source): NetworkValue | undefined;
@@ -86,7 +91,7 @@ export interface ElaborationOperatorPolicy {
 export type DeciderConstantComparisonHead =
   | ({
       readonly kind: 'compare-signal';
-      readonly signal: SignalId;
+      readonly signal: SignalId | BlueprintSignalParameterHandle;
       readonly comparator: PlanComparator;
     } & PlanNetworkRef)
   | ({
@@ -245,10 +250,10 @@ function normalizeConstantComparisonHead<Source>(
 ): DeciderConstantComparisonHead | undefined {
   const selected = context.isSelected(left) ? left : context.isSelected(right) ? right : undefined;
   if (selected !== undefined) {
-    const selection = context.selectedSelection(selected);
+    const selection = context.selectedComparisonSelection(selected);
     const normalized = context.isSelected(left) ? comparator : reverseComparators[comparator];
     const reference = context.planNetworkRef(selected);
-    if (context.isSignalId(selection)) {
+    if (context.isSignalId(selection) || context.isSignalParameter(selection)) {
       return { kind: 'compare-signal', ...reference, signal: selection, comparator: normalized };
     }
     if (selection === 'each') {
@@ -331,9 +336,9 @@ function dispatchComparison<Source>(
   type ComparisonInput = Extract<PlanDeciderCondition, { kind: 'compare-inputs' }>['left'];
   const comparisonInput = (value: unknown): ComparisonInput | undefined => {
     if (context.isSelected(value)) {
-      const selection = context.selectedSelection(value);
-      return context.isSignalId(selection)
-        ? { kind: 'signal', signal: selection, ...context.planNetworkRef(value) }
+      const selection = context.selectedComparisonSelection(value);
+      return context.isSignalId(selection) || context.isSignalParameter(selection)
+        ? { kind: 'signal', signal: selection as SignalId, ...context.planNetworkRef(value) }
         : { kind: 'wildcard', wildcard: selection, ...context.planNetworkRef(value) };
     }
     const network = context.isPair(value) ? value : context.readableNetworkFacet(value, source);

@@ -18,6 +18,7 @@ import {
 import {
   bindSourceCompilationCircuit,
   listSourceCompilationParameters,
+  sourceCompilationParameterBindingSource,
 } from './source-compilation.js';
 import type {
   BoundSourceCompilationCircuit,
@@ -54,6 +55,7 @@ export interface SourceParameterBindingSession {
 interface PrivateDeclaration {
   readonly handle: BlueprintParameterHandle;
   readonly descriptor: SourceParameterDescriptor;
+  readonly bindingSource?: SourceSpan;
 }
 
 function fail(path: string, detail: string, source?: SourceSpan): never {
@@ -142,7 +144,7 @@ function readOverrides(
             : canonicalizeBlueprintParameterSignal(
                 rawValue,
                 valuePath,
-                declaration.descriptor.source,
+                declaration.bindingSource ?? declaration.descriptor.source,
               );
         bindings.push({ parameter: declaration.handle, value: canonicalValue });
       } finally {
@@ -174,6 +176,12 @@ export function createSourceParameterBindingSession(
   const declarations = Object.freeze(
     listed.map((parameter, id): PrivateDeclaration => {
       const source = copySource(parameter.source);
+      const capturedBindingSource = sourceCompilationParameterBindingSource(
+        compilation,
+        parameter.parameter,
+      );
+      const bindingSource =
+        capturedBindingSource === undefined ? undefined : copySource(capturedBindingSource);
       let descriptor: SourceParameterDescriptor;
       if (parameter.kind === 'number') {
         if (parameter.defaultValue === undefined) {
@@ -207,7 +215,11 @@ export function createSourceParameterBindingSession(
               }),
         });
       }
-      return Object.freeze({ handle: parameter.parameter, descriptor });
+      return Object.freeze({
+        handle: parameter.parameter,
+        descriptor,
+        ...(bindingSource === undefined ? {} : { bindingSource }),
+      });
     }),
   );
   const parameters = Object.freeze(declarations.map(({ descriptor }) => descriptor));

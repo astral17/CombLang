@@ -538,6 +538,80 @@ output += Decider({ condition: input[A] > 0, outputs: [amount * ANYTHING, ANY * 
     }
   });
 
+  test('exports and binds a Decider condition Signal through the CLI', async () => {
+    const { environment } = await parameterHost();
+    const key = '__comblang_cli_decider_condition_signal_runs';
+    const globals = globalThis as Record<string, unknown>;
+    const previous = globals[key];
+    globals[key] = 0;
+    const path = await sourceFile(`globalThis.${key} = Number(globalThis.${key} ?? 0) + 1;
+const channel = Param.signal('Channel', Signal('virtual', 'signal-A'));
+const A = Signal('virtual', 'signal-A');
+const input = new Network();
+const output = new Network();
+input += CC(7 * A);
+output += Decider({ condition: input[channel] > 0, outputs: [2 * A] });`);
+    const overridesPath = await temporaryFile(
+      'decider-condition-signal-overrides.json',
+      '[{"id":0,"value":{"type":"virtual","name":"signal-B"}}]',
+    );
+    const resetPath = await temporaryFile('decider-condition-signal-reset.json', '[]');
+    const log = vi.spyOn(console, 'log').mockImplementation(() => undefined);
+    const error = vi.spyOn(console, 'error').mockImplementation(() => undefined);
+    try {
+      const nativeExit = await run(
+        ['blueprint', 'export', '--parameters', '--json', path],
+        environment,
+      );
+      if (nativeExit !== 0) throw new Error(String(log.mock.calls[0]?.[0]));
+      const template = JSON.parse(String(log.mock.calls[0]?.[0])).document.blueprint;
+      expect(template.parameters).toEqual([
+        {
+          type: 'id',
+          id: 'parameter-0',
+          name: 'Channel',
+          'quality-condition': { quality: 'normal', comparator: '=' },
+        },
+      ]);
+      expect(
+        template.entities.find((entity: { name: string }) => entity.name === 'decider-combinator')
+          .control_behavior.decider_conditions,
+      ).toMatchObject({
+        conditions: [{ first_signal: { name: 'parameter-0' }, constant: 0 }],
+      });
+      expect(globals[key]).toBe(1);
+
+      const exportSignal = async (overridesFile: string) => {
+        log.mockClear();
+        expect(
+          await run(
+            ['blueprint', 'export', '--json', '--overrides', overridesFile, path],
+            environment,
+          ),
+        ).toBe(0);
+        return JSON.parse(String(log.mock.calls[0]?.[0])).document.blueprint;
+      };
+      const overridden = await exportSignal(overridesPath);
+      expect(
+        overridden.entities.find((entity: { name: string }) => entity.name === 'decider-combinator')
+          .control_behavior.decider_conditions,
+      ).toMatchObject({ conditions: [{ first_signal: { name: 'signal-B' }, constant: 0 }] });
+      expect(overridden).not.toHaveProperty('parameters');
+      expect(globals[key]).toBe(2);
+
+      const reset = await exportSignal(resetPath);
+      expect(
+        reset.entities.find((entity: { name: string }) => entity.name === 'decider-combinator')
+          .control_behavior.decider_conditions,
+      ).toMatchObject({ conditions: [{ first_signal: { name: 'signal-A' }, constant: 0 }] });
+      expect(globals[key]).toBe(3);
+      expect(error).not.toHaveBeenCalled();
+    } finally {
+      if (previous === undefined) delete globals[key];
+      else globals[key] = previous;
+    }
+  });
+
   test('prints empty listings and warnings plainly, and never returns a partial listing on compile errors', async () => {
     const warningSource = await sourceFile(`function Double(input) { return input * 2; }
 function Triple(input: Network) { return input * 3; }

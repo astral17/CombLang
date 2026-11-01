@@ -341,6 +341,127 @@ test('omitted values restore source defaults', ({ network, tick, expectSignal })
     }
   });
 
+  test('binds Decider condition Signal inputs in independent browser test cases', async () => {
+    const key = '__worker_decider_condition_signal_runs';
+    const globals = globalThis as Record<string, unknown>;
+    const previous = globals[key];
+    globals[key] = 0;
+    try {
+      const runtime = parameterRuntime();
+      const parsed = structuredClone(
+        await runtime.handle(
+          parseRequest(90, {
+            file: {
+              path: 'worker-decider-condition-signal.factorio.ts',
+              text: `globalThis.${key} = Number(globalThis.${key} ?? 0) + 1;
+const channel = Param.signal('Channel', Signal('virtual', 'signal-A'));
+const A = Signal('virtual', 'signal-A');
+const result = Signal('virtual', 'signal-result');
+const input = new Network();
+const output = new Network();
+input += CC(7 * A);
+output += Decider({ condition: input[channel] > 0, outputs: [1 * result] });`,
+            },
+            parameterBinding: true,
+            blueprintExport: { parameters: true },
+          }),
+        ),
+      );
+      expect(parsed.result.pipelineDiagnostics).toEqual([]);
+      expect(parsed.result.blueprintExport).toMatchObject({ ok: true });
+      if (
+        parsed.result.blueprintExport?.ok !== true ||
+        parsed.parameterBinding?.ok !== true ||
+        parsed.parameterBinding.token === undefined ||
+        parsed.result.plan === undefined ||
+        parsed.result.resolvedCircuit === undefined
+      ) {
+        throw new Error('Expected a concrete preview and retained Decider Signal parameter.');
+      }
+      expect(parsed.parameterBinding.parameters).toMatchObject([
+        {
+          id: 0,
+          kind: 'signal',
+          label: 'Channel',
+          defaultValue: { type: 'virtual', name: 'signal-A' },
+        },
+      ]);
+      expect(parsed.result.blueprintExport.document.blueprint.parameters).toEqual([
+        {
+          type: 'id',
+          id: 'parameter-0',
+          name: 'Channel',
+          'quality-condition': { quality: 'normal', comparator: '=' },
+        },
+      ]);
+      expect(
+        parsed.result.blueprintExport.document.blueprint.entities.find(
+          ({ name }) => name === 'decider-combinator',
+        )?.control_behavior,
+      ).toMatchObject({
+        decider_conditions: {
+          conditions: [{ first_signal: { name: 'parameter-0' }, constant: 0 }],
+        },
+      });
+
+      const binding = parsed.parameterBinding;
+      const before = structuredClone({
+        plan: parsed.result.plan,
+        resolvedCircuit: parsed.result.resolvedCircuit,
+        export: parsed.result.blueprintExport,
+        parameters: binding.parameters,
+      });
+      let revision = parsed.revision;
+      const snapshots: unknown[] = [];
+      const tests = await runWebTestsWithExecutionResolver(
+        async (parameters) => {
+          snapshots.push(parameters === undefined ? undefined : structuredClone(parameters));
+          const response = structuredClone(
+            runtime.handleBinding({
+              kind: 'bind-parameters',
+              revision: ++revision,
+              sourceRevision: parsed.revision,
+              token: binding.token!,
+              overrides: parameters ?? [],
+            }),
+          );
+          if (!response.result.ok) {
+            throw new Error(response.result.diagnostics[0]?.message ?? 'Worker binding failed.');
+          }
+          return {
+            plan: response.result.plan,
+            resolvedCircuit: response.result.resolvedCircuit,
+          };
+        },
+        `const result = Signal('virtual', 'signal-result');
+test('binds the first condition input', ({ network, tick, expectSignal }) => {
+  tick(2);
+  expectSignal(network('output'), result).toBe(1);
+}, { parameters: [{ id: 0, value: { type: 'virtual', name: 'signal-A' } }] });
+test('binds a different condition input', ({ network, tick, expectSignal }) => {
+  tick(2);
+  expectSignal(network('output'), result).toBe(0);
+}, { parameters: [{ id: 0, value: { type: 'virtual', name: 'signal-B' } }] });`,
+      );
+
+      expect(tests).toMatchObject({ passed: 2, failed: 0 });
+      expect(snapshots).toEqual([
+        [{ id: 0, value: { type: 'virtual', name: 'signal-A' } }],
+        [{ id: 0, value: { type: 'virtual', name: 'signal-B' } }],
+      ]);
+      expect(globals[key]).toBe(1);
+      expect({
+        plan: parsed.result.plan,
+        resolvedCircuit: parsed.result.resolvedCircuit,
+        export: parsed.result.blueprintExport,
+        parameters: binding.parameters,
+      }).toEqual(before);
+    } finally {
+      if (previous === undefined) delete globals[key];
+      else globals[key] = previous;
+    }
+  });
+
   test('routes symbolic Constant, Arithmetic and Selector cases through cloneable per-case bindings', async () => {
     const sourceRunsKey = '__worker_symbolic_per_case_source_runs';
     const defaultGetterKey = '__worker_symbolic_per_case_default_getters';

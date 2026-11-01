@@ -624,6 +624,13 @@ Operand order and comparator are preserved. Right-side `Anything` and
 Signal retain the existing exclusion of that Signal from their candidate set.
 Boolean normalization does not allocate extra combinators.
 
+A concrete condition input may use a source Signal parameter as
+`input[channel]` on either side of a comparison. Local bindings resolve that
+selection per compilation case. Native parameter export accepts those exact
+condition input slots for item, fluid or virtual Signal defaults with normal
+quality; Decider output Signal slots remain unsupported. A bare `channel` is
+not a comparison operand.
+
 Constant-count Each output is a decider output specification, not multiplication hardware:
 
 ```ts

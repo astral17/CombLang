@@ -1,6 +1,7 @@
 import { Signal, type SignalId } from '@comblang/factorio';
 import { sourceFileId, sourceSpan } from '@comblang/shared';
 import { describe, expect, test } from 'vitest';
+import type { BlueprintSignalParameterHandle } from '../../compiler/src/blueprint-parameters.js';
 
 import {
   elaborationOperatorPolicy as operators,
@@ -68,6 +69,8 @@ function dispatchFixture() {
       }
       return state.selection;
     },
+    selectedComparisonSelection: (value) => registry.selectedState(value)!.selection,
+    isSignalParameter: (value): value is BlueprintSignalParameterHandle => false,
     isNetwork: (value): value is NetworkValue => registry.hasKind(value, 'network'),
     networkFacet: (value) => (registry.hasKind(value, 'network') ? value : undefined),
     readableNetworkFacet: (value) => (registry.hasKind(value, 'network') ? value : undefined),

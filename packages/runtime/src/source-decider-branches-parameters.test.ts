@@ -59,6 +59,23 @@ function compile(text: string) {
 }
 
 describe('parameterized Decider branch construction', () => {
+  test('compiles the documented Signal parameter condition input example', () => {
+    const documentation = readFileSync(
+      new URL('../../../docs/api/decider.md', import.meta.url),
+      'utf8',
+    );
+    const example = documentation.match(
+      /### Signal parameters in condition inputs[\s\S]*?```ts\r?\n([\s\S]*?)```/,
+    )?.[1];
+    if (example === undefined) throw new Error('Expected the Decider Signal parameter example.');
+    const compilation = compile(example);
+    expect(compilation.pipelineDiagnostics).toEqual([]);
+    expect(listSourceCompilationParameters(compilation)).toMatchObject([
+      { kind: 'signal', label: 'Channel' },
+    ]);
+    expect(compilation.requiredParameterIds).toEqual([0]);
+  });
+
   test('compiles the documented parameterized fluent threshold example', () => {
     const documentation = readFileSync(
       new URL('../../../docs/api/decider.md', import.meta.url),

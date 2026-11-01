@@ -74,16 +74,31 @@ function host(
   };
 }
 
-function compile(text, trusted = false, warnings = []) {
+function compile(
+  text,
+  trusted = false,
+  warnings = [],
+  context = 'documented source',
+  deferredSignalBinding = false,
+) {
   const compilation = compileSourceProgram(
     { path: 'combinator-api.factorio.ts', text },
     trusted ? host() : {},
   );
-  expect(compilation.pipelineDiagnostics.map(({ code, severity }) => ({ code, severity }))).toEqual(
-    warnings.map((code) => ({ code, severity: 'warning' })),
-  );
-  expect(compilation.execution).toBeDefined();
-  expect(compilation.resolvedCircuit).toBeDefined();
+  expect(
+    compilation.pipelineDiagnostics.map(({ code, severity }) => ({ code, severity })),
+    context,
+  ).toEqual(warnings.map((code) => ({ code, severity: 'warning' })));
+  if (deferredSignalBinding) {
+    expect(compilation.execution, context).toBeUndefined();
+    expect(compilation.resolvedCircuit, context).toBeUndefined();
+  } else {
+    expect(
+      compilation.execution,
+      `${context}: ${JSON.stringify(compilation.compilerDiagnostics)}`,
+    ).toBeDefined();
+    expect(compilation.resolvedCircuit, context).toBeDefined();
+  }
   return compilation;
 }
 
@@ -109,8 +124,8 @@ describe('combinator API documentation', () => {
     ['arithmetic', [3, 6, 2, 2], [false, false, true, true]],
     [
       'decider',
-      [1, 2, 1, 1, 1, 2, 2, 2, 2],
-      [false, true, true, true, true, false, false, true, false],
+      [1, 2, 3, 1, 1, 1, 2, 2, 2, 2],
+      [false, true, true, true, true, true, false, false, true, false],
     ],
     ['constant', [1, 1, 1, 1, 1], [false, false, true, true, true]],
     ['selector', [4, 3, 3], [true, true, true]],
@@ -121,7 +136,18 @@ describe('combinator API documentation', () => {
       expect(examples).toHaveLength(counts.length);
       for (const [index, count] of counts.entries()) {
         expect(examples[index]).not.toMatch(/\bimport\s/);
-        const compilation = compile(examples[index], trusted[index]);
+        const deferredSignalBinding = /Param\.signal\(\s*['"][^'"]+['"]\s*\)/.test(examples[index]);
+        const compilation = compile(
+          examples[index],
+          trusted[index],
+          [],
+          `Decider doc block ${index}`,
+          deferredSignalBinding,
+        );
+        if (deferredSignalBinding) {
+          expect(compilation.requiredParameterIds, `Decider doc block ${index}`).toEqual([0]);
+          continue;
+        }
         expect(compilation.resolvedCircuit.ir.producers).toHaveLength(count);
       }
     },

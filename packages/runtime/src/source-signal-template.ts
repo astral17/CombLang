@@ -20,6 +20,7 @@ import { inspectBlueprintRecipeIngredientReference } from '../../compiler/src/bl
 import {
   inspectDeciderConfigurationTemplate,
   type DeciderConfigurationTemplate,
+  type DeciderTemplateCondition,
 } from '../../compiler/src/decider-configuration-template.js';
 import {
   inspectSelectorConfigurationTemplate,
@@ -51,6 +52,9 @@ export interface SourceSignalTemplateContext {
   ): readonly { readonly parameter: BlueprintParameterHandle; readonly value: SignalId }[];
   bindingsForArithmeticTemplate(
     template: ArithmeticConfigurationTemplate,
+  ): readonly { readonly parameter: BlueprintParameterHandle; readonly value: SignalId }[];
+  bindingsForDeciderTemplate(
+    template: DeciderConfigurationTemplate,
   ): readonly { readonly parameter: BlueprintParameterHandle; readonly value: SignalId }[];
   placeholderFor(parameter: BlueprintParameterHandle): string | undefined;
 }
@@ -130,8 +134,8 @@ function collectSignalParameters(
 
 /**
  * Allocates the one native ID placeholder pool for this source owner. Missing-default
- * Signal declarations are accepted only in direct Constant filter and Selector
- * parameter slots; their
+ * Signal declarations are accepted only in direct Constant filter, Arithmetic
+ * Signal, Selector Signal, and concrete Decider condition input slots; their
  * placeholders materialize the private template base and are never defaults.
  */
 export function createSourceSignalTemplateContext(
@@ -149,6 +153,7 @@ export function createSourceSignalTemplateContext(
   const directConstantSignalSlots = new Set<BlueprintParameterHandle>();
   const directSelectorSignalSlots = new Set<BlueprintParameterHandle>();
   const directArithmeticSignalSlots = new Set<BlueprintParameterHandle>();
+  const directDeciderConditionSignalSlots = new Set<BlueprintParameterHandle>();
   const unsupportedSignalUses = new Set<BlueprintParameterHandle>();
 
   for (const capture of templates.constants) {
@@ -196,9 +201,28 @@ export function createSourceSignalTemplateContext(
     if (inspected.session !== session) {
       fail('$.decider', 'template belongs to a different parameter session.', capture.source);
     }
+    const conditionSignals = new Set<BlueprintParameterHandle>();
+    const collectConditionSignals = (condition: DeciderTemplateCondition): void => {
+      if (condition.kind === 'and' || condition.kind === 'or') {
+        condition.conditions.forEach(collectConditionSignals);
+        return;
+      }
+      for (const input of [condition.left, condition.right]) {
+        if (input.kind !== 'signal') continue;
+        const parameter = canonicalBlueprintParameterHandle(input.signal);
+        if (parameter?.kind === 'signal') conditionSignals.add(parameter);
+      }
+    };
+    collectConditionSignals(capture.template.condition);
+    const outputSignals = new Set<BlueprintParameterHandle>();
+    collectSignalParameters(capture.template.outputs, outputSignals, new WeakSet());
+    collectSignalParameters(capture.template.elseOutputs, outputSignals, new WeakSet());
     for (const parameter of inspected.usedParameters) {
-      if (parameter.kind === 'signal') {
-        usedSignals.add(parameter);
+      if (parameter.kind !== 'signal') continue;
+      usedSignals.add(parameter);
+      if (conditionSignals.has(parameter) && !outputSignals.has(parameter)) {
+        directDeciderConditionSignalSlots.add(parameter);
+      } else {
         unsupportedSignalUses.add(parameter);
       }
     }
@@ -233,6 +257,10 @@ export function createSourceSignalTemplateContext(
               rawTemplate === producer.pendingConfiguration && ownerDescriptor === producer,
           )
         : undefined;
+    const matchingDeciderCapture =
+      producer.kind === 'decider' && 'pendingConfiguration' in producer
+        ? templates.deciders.find(({ template }) => template === producer.pendingConfiguration)
+        : undefined;
     if (
       matchingSelectorCapture !== undefined &&
       producer.kind === 'selector' &&
@@ -255,6 +283,17 @@ export function createSourceSignalTemplateContext(
       if (right.kind !== 'signal-parameter') {
         collectSignalParameters(right, unsupported, new WeakSet());
       }
+    } else if (
+      matchingDeciderCapture !== undefined &&
+      producer.kind === 'decider' &&
+      'pendingConfiguration' in producer
+    ) {
+      const {
+        pendingConfiguration: _pendingConfiguration,
+        condition: _condition,
+        ...descriptor
+      } = producer;
+      collectSignalParameters(descriptor, unsupported, new WeakSet());
     } else {
       collectSignalParameters(producer, unsupported, new WeakSet());
     }
@@ -277,13 +316,14 @@ export function createSourceSignalTemplateContext(
     if (
       (!directConstantSignalSlots.has(handle) &&
         !directSelectorSignalSlots.has(handle) &&
-        !directArithmeticSignalSlots.has(handle)) ||
+        !directArithmeticSignalSlots.has(handle) &&
+        !directDeciderConditionSignalSlots.has(handle)) ||
       unsupportedSignalUses.has(handle) ||
       registration.source === undefined
     ) {
       fail(
         '$.parameters',
-        `Signal declaration "${registration.label}" without a default is supported only in a direct Constant filter signal/ingredient slot, Selector select-index, Selector count-output, or Arithmetic first/second/output Signal slot.`,
+        `Signal declaration "${registration.label}" without a default is supported only in a direct Constant filter signal/ingredient slot, Selector select-index, Selector count-output, Arithmetic first/second/output Signal slot, or Decider condition Signal slot.`,
         registration.source,
       );
     }
@@ -413,6 +453,18 @@ export function createSourceSignalTemplateContext(
       const inspected = inspectArithmeticConfigurationTemplate(template, '$.arithmetic');
       if (inspected.session !== session) {
         fail('$.arithmetic', 'template belongs to a different parameter session.');
+      }
+      return Object.freeze(
+        inspected.usedParameters.flatMap((parameter) => {
+          const value = bindings.get(parameter);
+          return value === undefined ? [] : [Object.freeze({ parameter, value })];
+        }),
+      );
+    },
+    bindingsForDeciderTemplate(template: DeciderConfigurationTemplate) {
+      const inspected = inspectDeciderConfigurationTemplate(template, '$.decider');
+      if (inspected.session !== session) {
+        fail('$.decider', 'template belongs to a different parameter session.');
       }
       return Object.freeze(
         inspected.usedParameters.flatMap((parameter) => {

@@ -6046,6 +6046,133 @@ destinationOutput[B] += input[channel] - 1;`);
     ]);
   });
 
+  test('exports default-free Decider condition Signals in both native input slots', () => {
+    const compilation = compile(`const channel = Param.signal('Condition channel');
+const A = Signal('virtual', 'signal-A');
+const input = new Network();
+const other = new Network();
+const output = new Network();
+output += Decider({ condition: input[channel] > 0, outputs: [input[A]] });
+output += IF(input[A] < other[channel], 1 * A);
+output += when(input[channel] < Each(other)).then(input[A]);`);
+
+    expect(compilation.requiredParameterIds).toEqual([0]);
+    const native = sourceApi.exportSourceCompilationNativeBlueprint(compilation, options);
+    const document = emitNativeBlueprintJson(native).blueprint;
+    expect(native.parameters).toMatchObject([
+      {
+        type: 'id',
+        id: 'parameter-0',
+        name: 'Condition channel',
+        'quality-condition': { quality: 'normal', comparator: '=' },
+      },
+    ]);
+    expect(document.entities.map(({ control_behavior }) => control_behavior)).toMatchObject([
+      {
+        decider_conditions: {
+          conditions: [{ first_signal: { name: 'parameter-0' }, constant: 0 }],
+        },
+      },
+      {
+        decider_conditions: {
+          conditions: [
+            {
+              first_signal: { name: 'signal-A' },
+              second_signal: { name: 'parameter-0' },
+            },
+          ],
+        },
+      },
+      {
+        decider_conditions: {
+          conditions: [
+            {
+              first_signal: { name: 'signal-each' },
+              comparator: '>',
+              second_signal: { name: 'parameter-0' },
+            },
+          ],
+        },
+      },
+    ]);
+  });
+
+  test('shares one default-free Signal placeholder across Constant and Decider condition slots', () => {
+    const compilation = compile(`const channel = Param.signal('Shared channel');
+const A = Signal('virtual', 'signal-A');
+const input = new Network();
+const output = new Network();
+input += Constant({ sections: [{ filters: [{ signal: channel, value: 5 }] }] });
+output += Decider({ condition: input[channel] > 0, outputs: [input[A]] });`);
+
+    expect(compilation.requiredParameterIds).toEqual([0]);
+    const native = sourceApi.exportSourceCompilationNativeBlueprint(compilation, options);
+    const document = emitNativeBlueprintJson(native).blueprint;
+    expect(native.parameters).toMatchObject([
+      {
+        type: 'id',
+        id: 'parameter-0',
+        name: 'Shared channel',
+        'quality-condition': { quality: 'normal', comparator: '=' },
+      },
+    ]);
+    expect(document.entities).toHaveLength(2);
+    expect(document.entities.map(({ control_behavior }) => control_behavior)).toMatchObject([
+      {
+        sections: {
+          sections: [{ filters: [{ name: 'parameter-0', count: 5 }] }],
+        },
+      },
+      {
+        decider_conditions: {
+          conditions: [{ first_signal: { name: 'parameter-0' }, constant: 0 }],
+        },
+      },
+    ]);
+  });
+
+  test.each([
+    ['item', 'iron-plate'],
+    ['fluid', 'water'],
+    ['virtual', 'signal-C'],
+  ] as const)('exports a defaulted Decider condition Signal in the %s namespace', (type, name) => {
+    const compilation =
+      compile(`const channel = Param.signal('Channel', Signal('${type}', '${name}'));
+const input = new Network();
+const output = new Network();
+output += Decider({ condition: input[channel] > 0, outputs: [input[Signal('virtual', 'signal-A')]] });`);
+    const native = sourceApi.exportSourceCompilationNativeBlueprint(compilation, options);
+    const document = emitNativeBlueprintJson(native).blueprint;
+
+    expect(native.parameters).toMatchObject([
+      {
+        type: 'id',
+        id: 'parameter-0',
+        name: 'Channel',
+        'quality-condition': { quality: 'normal', comparator: '=' },
+      },
+    ]);
+    expect(document.entities[0]?.control_behavior).toMatchObject({
+      decider_conditions: {
+        conditions: [{ first_signal: { name: 'parameter-0' }, constant: 0 }],
+      },
+    });
+  });
+
+  test('keeps the normal-quality namespace check for defaulted Decider condition Signals', () => {
+    const compilation =
+      compile(`const channel = Param.signal('Channel', Signal('virtual', 'signal-A', 'rare'));
+const input = new Network();
+const output = new Network();
+output += Decider({ condition: input[channel] > 0, outputs: [input[Signal('virtual', 'signal-B')]] });`);
+
+    expect(exportFailure(compilation)).toMatchObject({
+      code: 'CP1002',
+      path: '$.parameters[0].defaultValue',
+      message: expect.stringContaining('omitted or normal quality'),
+    });
+  });
+
   test('uses bundled item prototypes for every default-free native Signal placeholder role', async () => {
     const { prototypes } = await loadPrototypeDatabase(builtinPrototypeDatabase);
     const provisioned = new EntityProvisioningService().provision(

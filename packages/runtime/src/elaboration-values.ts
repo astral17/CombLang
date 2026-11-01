@@ -258,7 +258,17 @@ type PendingCountSelectorDescriptor = Omit<CompleteCountSelectorDescriptor, 'out
 
 type PendingSelectorDescriptor = PendingSelectSelectorDescriptor | PendingCountSelectorDescriptor;
 
-/** Numeric RHS slots are represented without placeholder values until installation. */
+type PendingDeciderComparisonInput =
+  | ({
+      readonly kind: 'signal';
+      readonly signal: SignalId | BlueprintSignalParameterHandle;
+    } & PlanNetworkRef)
+  | ({
+      readonly kind: 'wildcard';
+      readonly wildcard: 'each' | 'anything' | 'everything';
+    } & PlanNetworkRef);
+
+/** Symbolic Decider slots are represented without concrete defaults until installation. */
 export type PendingDeciderCondition =
   | ({
       readonly kind: 'compare-each';
@@ -267,9 +277,11 @@ export type PendingDeciderCondition =
     } & PlanNetworkRef)
   | ({
       readonly kind: 'compare-signal';
-      readonly signal: Extract<PlanDeciderCondition, { kind: 'compare-signal' }>['signal'];
+      readonly signal:
+        | Extract<PlanDeciderCondition, { kind: 'compare-signal' }>['signal']
+        | BlueprintSignalParameterHandle;
       readonly comparator: Extract<PlanDeciderCondition, { kind: 'compare-signal' }>['comparator'];
-      readonly constant: { readonly kind: 'constant' };
+      readonly constant: number | { readonly kind: 'constant' };
     } & PlanNetworkRef)
   | ({
       readonly kind: 'compare-wildcard';
@@ -280,7 +292,12 @@ export type PendingDeciderCondition =
       >['comparator'];
       readonly constant: { readonly kind: 'constant' };
     } & PlanNetworkRef)
-  | Extract<PlanDeciderCondition, { kind: 'compare-inputs' }>
+  | {
+      readonly kind: 'compare-inputs';
+      readonly left: PendingDeciderComparisonInput;
+      readonly comparator: Extract<PlanDeciderCondition, { kind: 'compare-inputs' }>['comparator'];
+      readonly right: PendingDeciderComparisonInput;
+    }
   | {
       readonly kind: 'and';
       readonly conditions: readonly PendingDeciderCondition[];

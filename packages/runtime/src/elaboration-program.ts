@@ -529,6 +529,8 @@ interface TopologySnapshot {
   readonly linkedProducersLength: number;
   readonly pendingCombinatorInstallationsLength: number;
   readonly pendingDeciderConditions: ReadonlyMap<object, RuntimeDeciderCondition>;
+  readonly unconsumedSignalParameterConditions: ReadonlyMap<object, SourceSpan>;
+  readonly signalParameterConditionUseSources: ReadonlyMap<BlueprintParameterHandle, SourceSpan>;
 }
 
 interface EntityFacetAuthority {
@@ -727,6 +729,8 @@ class ElaborationRecorder {
     object,
     BlueprintNumberParameterHandle | BlueprintNumericExpression
   >();
+  readonly #unconsumedSignalParameterConditions = new Map<object, SourceSpan>();
+  readonly #signalParameterConditionUseSources = new Map<BlueprintParameterHandle, SourceSpan>();
   readonly #combinatorByOutput = new Map<NetworkOwnershipState, CombinatorValue>();
   readonly #runtimeValues = new RuntimeValueRegistry();
   readonly #deciderMemberAliases = new WeakMap<
@@ -790,6 +794,9 @@ class ElaborationRecorder {
     isSignalId,
     isSelected: (value): value is SelectedValue => this.#isSelected(value),
     selectedSelection: (value) => this.#selectedSelection(value),
+    selectedComparisonSelection: (value) => this.#selectedComparisonSelection(value),
+    isSignalParameter: (value): value is BlueprintSignalParameterHandle =>
+      canonicalBlueprintParameterHandle(value)?.kind === 'signal',
     isNetwork: (value): value is NetworkValue => this.#isNetwork(value),
     networkFacet: (value) => this.#networkFacet(value),
     readableNetworkFacet: (value, source) => this.#readableNetworkFacet(value, source),
@@ -2300,12 +2307,16 @@ class ElaborationRecorder {
           result = operators.constantComparisonCondition(head, value, this.#operatorContext);
         }
         this.#deciderParameterSlots.set(result.condition as object, prepared.root);
+        this.#trackSignalParameterCondition(result.condition, rawSpan);
         return result;
       }
       try {
-        return this.#withEntityReadOperandsTransaction(left, right, rawSpan, () =>
+        const result = this.#withEntityReadOperandsTransaction(left, right, rawSpan, () =>
           operators.dispatchComparison(operator, left, right, rawSpan, this.#operatorContext),
         );
+        if (this.#isCondition(result))
+          this.#trackSignalParameterCondition(result.condition, rawSpan);
+        return result;
       } catch (error) {
         if (error instanceof CopperEndpointCoercionError) {
           throw new ElaborationExecutionError(
@@ -3297,6 +3308,15 @@ class ElaborationRecorder {
       throw new Error('The elaboration runtime has already been sealed.');
     }
     try {
+      const unconsumedCondition = this.#unconsumedSignalParameterConditions.values().next()
+        .value as SourceSpan | undefined;
+      if (unconsumedCondition !== undefined) {
+        throw new ElaborationExecutionError(
+          'A Signal parameter comparison is supported only as a Decider condition input.',
+          unconsumedCondition,
+          'RT2027',
+        );
+      }
       const hasLinkedDecider = this.#linkedProducers.some(
         ({ association }) =>
           association.kind === 'decider' || association.kind === 'pending-decider',
@@ -3675,6 +3695,10 @@ class ElaborationRecorder {
 
   resolvedSignalTemplates(): SourceSignalTemplateContext | undefined {
     return this.#resolvedSignalTemplateContext;
+  }
+
+  signalParameterConditionUseSources(): ReadonlyMap<BlueprintParameterHandle, SourceSpan> {
+    return new Map(this.#signalParameterConditionUseSources);
   }
 
   executionApi(): typeof this.api {
@@ -4536,11 +4560,14 @@ class ElaborationRecorder {
         let boundConfiguration: ReturnType<typeof bindDeciderConfigurationTemplate> | undefined;
         if (pending.template !== undefined) {
           try {
-            boundConfiguration = bindDeciderConfigurationTemplate(
-              pending.template,
-              this.#resolvedNumberDefaultContext?.bindingsForDeciderTemplate(pending.template) ??
-                [],
-            );
+            boundConfiguration = bindDeciderConfigurationTemplate(pending.template, [
+              ...(this.#resolvedNumberDefaultContext?.bindingsForDeciderTemplate(
+                pending.template,
+              ) ?? []),
+              ...(this.#resolvedSignalTemplateContext?.bindingsForDeciderTemplate(
+                pending.template,
+              ) ?? []),
+            ]);
           } catch (error) {
             const parameterError =
               error instanceof BlueprintParameterError
@@ -4941,7 +4968,9 @@ class ElaborationRecorder {
       );
     if (
       descriptor.kind === 'decider' &&
-      (this.#conditionHasNumberParameter(descriptor.condition) || hasParameterizedDeciderOutput)
+      (this.#conditionHasNumberParameter(descriptor.condition) ||
+        this.#conditionHasSignalParameter(descriptor.condition) ||
+        hasParameterizedDeciderOutput)
     ) {
       const conditionTemplate = this.#deciderConditionTemplate(descriptor.condition);
       if (
@@ -4949,6 +4978,12 @@ class ElaborationRecorder {
         !conditionTemplate.hasNumberParameter
       ) {
         throw new Error('Parameterized Decider condition lost its captured numeric root.');
+      }
+      if (
+        this.#conditionHasSignalParameter(descriptor.condition) &&
+        !conditionTemplate.hasSignalParameter
+      ) {
+        throw new Error('Parameterized Decider condition lost its captured Signal slot.');
       }
       const session = this.#parameterCapture?.session;
       if (session === undefined) {
@@ -5109,6 +5144,9 @@ class ElaborationRecorder {
       });
     } else if (pendingConfiguration?.kind === 'arithmetic') {
       throw new Error('A concrete Arithmetic cannot retain a pending configuration cache.');
+    }
+    if (descriptor.kind === 'decider') {
+      this.#consumeSignalParameterCondition(descriptor.condition);
     }
     return value;
   }
@@ -5675,6 +5713,8 @@ class ElaborationRecorder {
       linkedProducersLength: this.#linkedProducers.length,
       pendingCombinatorInstallationsLength: this.#pendingCombinatorInstallations.length,
       pendingDeciderConditions: new Map(this.#pendingDeciderConditions),
+      unconsumedSignalParameterConditions: new Map(this.#unconsumedSignalParameterConditions),
+      signalParameterConditionUseSources: new Map(this.#signalParameterConditionUseSources),
     };
   }
 
@@ -5755,6 +5795,14 @@ class ElaborationRecorder {
     this.#pendingDeciderConditions.clear();
     for (const [identity, condition] of snapshot.pendingDeciderConditions) {
       this.#pendingDeciderConditions.set(identity, condition);
+    }
+    this.#unconsumedSignalParameterConditions.clear();
+    for (const [condition, source] of snapshot.unconsumedSignalParameterConditions) {
+      this.#unconsumedSignalParameterConditions.set(condition, source);
+    }
+    this.#signalParameterConditionUseSources.clear();
+    for (const [parameter, source] of snapshot.signalParameterConditionUseSources) {
+      this.#signalParameterConditionUseSources.set(parameter, source);
     }
   }
 
@@ -6892,7 +6940,23 @@ class ElaborationRecorder {
   #deciderConditionTemplate(condition: RuntimeDeciderCondition): {
     readonly value: DeciderTemplateCondition;
     readonly hasNumberParameter: boolean;
+    readonly hasSignalParameter: boolean;
   } {
+    const templateSignal = (
+      value: SignalId | BlueprintSignalParameterHandle,
+    ): SignalId | BlueprintSignalParameterHandle => {
+      const parameter = canonicalBlueprintParameterHandle(value);
+      if (parameter === undefined) return this.#signalSnapshot(value as SignalId);
+      const session = this.#parameterCapture?.session;
+      if (parameter.kind !== 'signal' || session === undefined) {
+        throw new Error('Decider condition Signal is not an owning Signal parameter.');
+      }
+      const slot = lookupBlueprintParameterSlot(parameter, 'signal', session, '$.condition.signal');
+      if (slot === undefined) {
+        throw new Error('Decider condition Signal parameter is not registered in this session.');
+      }
+      return slot.handle as BlueprintSignalParameterHandle;
+    };
     const networkReference = (value: PlanNetworkRef) =>
       value.refKind === 'single'
         ? { refKind: 'single' as const, network: value.network as NetworkId }
@@ -6905,9 +6969,15 @@ class ElaborationRecorder {
       return {
         value: { kind: condition.kind, conditions: children.map(({ value }) => value) },
         hasNumberParameter: children.some(({ hasNumberParameter }) => hasNumberParameter),
+        hasSignalParameter: children.some(({ hasSignalParameter }) => hasSignalParameter),
       };
     }
     if (condition.kind === 'compare-inputs') {
+      const hasSignalParameter = [condition.left, condition.right].some(
+        (input) =>
+          input.kind === 'signal' &&
+          canonicalBlueprintParameterHandle(input.signal)?.kind === 'signal',
+      );
       return {
         value: {
           kind: 'compare',
@@ -6915,7 +6985,7 @@ class ElaborationRecorder {
             condition.left.kind === 'signal'
               ? {
                   kind: 'signal',
-                  signal: this.#signalSnapshot(condition.left.signal),
+                  signal: templateSignal(condition.left.signal),
                   ...networkReference(condition.left),
                 }
               : {
@@ -6928,7 +6998,7 @@ class ElaborationRecorder {
             condition.right.kind === 'signal'
               ? {
                   kind: 'signal',
-                  signal: this.#signalSnapshot(condition.right.signal),
+                  signal: templateSignal(condition.right.signal),
                   ...networkReference(condition.right),
                 }
               : {
@@ -6938,6 +7008,7 @@ class ElaborationRecorder {
                 },
         },
         hasNumberParameter: false,
+        hasSignalParameter,
       };
     }
     const slot = this.#deciderParameterSlots.get(condition as object);
@@ -6955,7 +7026,7 @@ class ElaborationRecorder {
         : condition.kind === 'compare-signal'
           ? {
               kind: 'signal' as const,
-              signal: this.#signalSnapshot(condition.signal),
+              signal: templateSignal(condition.signal),
               ...networkReference(condition),
             }
           : {
@@ -6974,11 +7045,14 @@ class ElaborationRecorder {
         },
       },
       hasNumberParameter: slot !== undefined,
+      hasSignalParameter:
+        condition.kind === 'compare-signal' &&
+        canonicalBlueprintParameterHandle(condition.signal)?.kind === 'signal',
     };
   }
 
   #requireConcreteDeciderCondition(condition: RuntimeDeciderCondition): PlanDeciderCondition {
-    if (hasPendingDeciderConstant(condition)) {
+    if (hasPendingDeciderConstant(condition) || this.#conditionHasSignalParameter(condition)) {
       throw new Error('A pending Decider condition reached concrete configuration handling.');
     }
     return condition as PlanDeciderCondition;
@@ -8466,6 +8540,16 @@ class ElaborationRecorder {
           { cause: error },
         );
       }
+    } else if (
+      concreteSignal === undefined &&
+      !isWildcard &&
+      (findBlueprintParameterHandle(signal) !== undefined || isBlueprintParameterShaped(signal))
+    ) {
+      throw new ElaborationExecutionError(
+        'Signal parameter selection requires an owning parameter session.',
+        this.#span(rawSpan),
+        'RT2027',
+      );
     }
     if (concreteSignal === undefined && !isWildcard && parameterSlot === undefined) {
       throw new Error('Network selection requires a Signal or wildcard.');
@@ -8571,6 +8655,42 @@ class ElaborationRecorder {
       );
     }
     return state.selection;
+  }
+
+  #selectedComparisonSelection(
+    value: SelectedValue,
+  ): SignalHandle | BlueprintSignalParameterHandle | WildcardName {
+    const state = this.#selectedState(value);
+    if (state.kind !== 'parameter') return state.selection;
+    const session = this.#parameterCapture?.session;
+    if (session === undefined || state.parameterSession !== session) {
+      throw new ElaborationExecutionError(
+        'Signal parameter selection belongs to a different parameter session.',
+        state.selectionSource,
+        'RT2027',
+        state.parameterSource === undefined
+          ? undefined
+          : [{ message: 'Signal parameter declared here.', span: state.parameterSource }],
+      );
+    }
+    const slot = lookupBlueprintParameterSlot(
+      state.selection,
+      'signal',
+      session,
+      '$.deciderCondition.signal',
+    );
+    if (slot === undefined) {
+      throw new ElaborationExecutionError(
+        'Decider condition Signal has no authenticated parameter registration.',
+        state.selectionSource,
+        'RT2027',
+      );
+    }
+    const handle = slot.handle as BlueprintSignalParameterHandle;
+    if (!this.#signalParameterConditionUseSources.has(handle)) {
+      this.#signalParameterConditionUseSources.set(handle, state.selectionSource);
+    }
+    return handle;
   }
 
   #selectedNetwork(value: SelectedValue): NetworkValue {
@@ -8762,13 +8882,52 @@ class ElaborationRecorder {
     return this.#deciderParameterSlots.has(condition as object);
   }
 
+  #conditionHasSignalParameter(condition: RuntimeDeciderCondition): boolean {
+    if (condition.kind === 'and' || condition.kind === 'or') {
+      return condition.conditions.some((child) => this.#conditionHasSignalParameter(child));
+    }
+    if (condition.kind === 'compare-signal') {
+      return canonicalBlueprintParameterHandle(condition.signal)?.kind === 'signal';
+    }
+    if (condition.kind !== 'compare-inputs') return false;
+    return [condition.left, condition.right].some(
+      (input) =>
+        input.kind === 'signal' &&
+        canonicalBlueprintParameterHandle(input.signal)?.kind === 'signal',
+    );
+  }
+
+  #trackSignalParameterCondition(condition: RuntimeDeciderCondition, rawSpan: RawSpan): void {
+    if (!this.#conditionHasSignalParameter(condition)) return;
+    const source = this.#span(rawSpan);
+    const visit = (candidate: RuntimeDeciderCondition): void => {
+      if (candidate.kind === 'and' || candidate.kind === 'or') {
+        candidate.conditions.forEach(visit);
+      } else if (this.#conditionHasSignalParameter(candidate)) {
+        this.#unconsumedSignalParameterConditions.set(candidate as object, source);
+      }
+    };
+    visit(condition);
+  }
+
+  #consumeSignalParameterCondition(condition: RuntimeDeciderCondition): void {
+    if (condition.kind === 'and' || condition.kind === 'or') {
+      condition.conditions.forEach((child) => this.#consumeSignalParameterCondition(child));
+    } else {
+      this.#unconsumedSignalParameterConditions.delete(condition as object);
+    }
+  }
+
   #assertNoParameterizedNegatedCondition(
     condition: RuntimeDeciderCondition,
     rawSpan: RawSpan,
   ): void {
-    if (this.#conditionHasNumberParameter(condition)) {
+    if (
+      this.#conditionHasNumberParameter(condition) ||
+      this.#conditionHasSignalParameter(condition)
+    ) {
       throw new ElaborationExecutionError(
-        'Source number parameters and derived numeric expressions are not supported in negated Decider conditions.',
+        'Source parameters and derived numeric expressions are not supported in negated Decider conditions.',
         this.#span(rawSpan),
         'RT2027',
       );
@@ -9192,6 +9351,7 @@ function executeElaborationProgramInternal(
   readonly plan: DirectElaborationPlan;
   readonly resolvedNumberDefaults?: SourceResolvedNumberDefaultContext;
   readonly resolvedSignalTemplates?: SourceSignalTemplateContext;
+  readonly signalParameterConditionUseSources: ReadonlyMap<BlueprintParameterHandle, SourceSpan>;
   readonly arithmeticTemplates: readonly CapturedArithmeticConfigurationTemplate[];
   readonly boundArithmeticOutputCaptureIds: readonly string[];
   readonly constantTemplates: readonly CapturedConstantConfigurationTemplate[];
@@ -9235,6 +9395,7 @@ function executeElaborationProgramInternal(
     plan,
     ...(resolvedNumberDefaults === undefined ? {} : { resolvedNumberDefaults }),
     ...(resolvedSignalTemplates === undefined ? {} : { resolvedSignalTemplates }),
+    signalParameterConditionUseSources: recorder.signalParameterConditionUseSources(),
     arithmeticTemplates: recorder.arithmeticTemplates(),
     boundArithmeticOutputCaptureIds: recorder.arithmeticOutputBindingCaptureIds(),
     constantTemplates: recorder.constantTemplates(),
@@ -9258,6 +9419,7 @@ export interface ExecutedElaborationWithBlueprintParameters {
   readonly parameters: readonly CapturedBlueprintParameter[];
   readonly resolvedNumberDefaults?: SourceResolvedNumberDefaultContext;
   readonly resolvedSignalTemplates?: SourceSignalTemplateContext;
+  readonly signalParameterConditionUseSources: ReadonlyMap<BlueprintParameterHandle, SourceSpan>;
   readonly arithmeticTemplates: readonly CapturedArithmeticConfigurationTemplate[];
   readonly boundArithmeticOutputCaptureIds: readonly string[];
   readonly constantTemplates: readonly CapturedConstantConfigurationTemplate[];

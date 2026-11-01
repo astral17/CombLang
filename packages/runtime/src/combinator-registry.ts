@@ -670,28 +670,86 @@ function sameTemplateSignal(value: unknown, expected: SignalId): boolean {
   return isSignalId(value) && sameSignal(value, expected);
 }
 
+function pendingSignalMatchesConcrete(pending: unknown, concrete: SignalId): boolean {
+  const parameter = canonicalBlueprintParameterHandle(pending);
+  if (parameter !== undefined) return parameter.kind === 'signal';
+  return isSignalId(pending) && sameSignal(pending, concrete);
+}
+
+function pendingSignalMatchesTemplate(pending: unknown, template: unknown): boolean {
+  const pendingParameter = canonicalBlueprintParameterHandle(pending);
+  const templateParameter = canonicalBlueprintParameterHandle(template);
+  if (pendingParameter !== undefined || templateParameter !== undefined) {
+    return (
+      pendingParameter !== undefined &&
+      pendingParameter.kind === 'signal' &&
+      pendingParameter === templateParameter
+    );
+  }
+  return isSignalId(pending) && sameTemplateSignal(template, pending);
+}
+
 type PlanComparisonInput =
   | Extract<PlanDeciderCondition, { kind: 'compare-inputs' }>['left']
   | Extract<PlanDeciderCondition, { kind: 'compare-inputs' }>['right'];
+type PendingComparisonInput =
+  | Extract<PendingDeciderCondition, { kind: 'compare-inputs' }>['left']
+  | Extract<PendingDeciderCondition, { kind: 'compare-inputs' }>['right'];
 type TemplateComparisonInput =
   | Extract<DeciderTemplateCondition, { kind: 'compare' }>['left']
   | Extract<DeciderTemplateCondition, { kind: 'compare' }>['right'];
 
-function sameComparisonInput(left: PlanComparisonInput, right: PlanComparisonInput): boolean {
+function sameComparisonInput(
+  left: PlanComparisonInput | PendingComparisonInput,
+  right: PlanComparisonInput | PendingComparisonInput,
+): boolean {
   if (left.kind !== right.kind || !sameNetworkRef(left, right)) return false;
-  return left.kind === 'signal'
-    ? right.kind === 'signal' && sameSignal(left.signal, right.signal)
-    : right.kind === 'wildcard' && left.wildcard === right.wildcard;
+  if (left.kind === 'wildcard') {
+    return right.kind === 'wildcard' && left.wildcard === right.wildcard;
+  }
+  if (right.kind !== 'signal') return false;
+  const leftParameter = canonicalBlueprintParameterHandle(left.signal);
+  const rightParameter = canonicalBlueprintParameterHandle(right.signal);
+  if (leftParameter !== undefined || rightParameter !== undefined) {
+    return leftParameter !== undefined && leftParameter === rightParameter;
+  }
+  return sameSignal(left.signal as SignalId, right.signal as SignalId);
+}
+
+function matchesPendingComparisonInput(
+  pending: PendingComparisonInput,
+  concrete: PlanComparisonInput,
+): boolean {
+  if (pending.kind !== concrete.kind || !sameNetworkRef(pending, concrete)) return false;
+  if (pending.kind === 'wildcard') {
+    return concrete.kind === 'wildcard' && pending.wildcard === concrete.wildcard;
+  }
+  if (concrete.kind !== 'signal') return false;
+  const parameter = canonicalBlueprintParameterHandle(pending.signal);
+  return parameter !== undefined
+    ? parameter.kind === 'signal'
+    : sameSignal(pending.signal as SignalId, concrete.signal);
 }
 
 function matchesTemplateComparisonInput(
-  input: PlanComparisonInput,
+  input: PendingComparisonInput,
   template: TemplateComparisonInput,
 ): boolean {
   if (input.kind !== template.kind || !sameNetworkRef(input, template)) return false;
-  return input.kind === 'signal'
-    ? template.kind === 'signal' && sameTemplateSignal(template.signal, input.signal)
-    : template.kind === 'wildcard' && template.value === input.wildcard;
+  if (input.kind === 'wildcard') {
+    return template.kind === 'wildcard' && template.value === input.wildcard;
+  }
+  if (template.kind !== 'signal') return false;
+  const inputParameter = canonicalBlueprintParameterHandle(input.signal);
+  const templateParameter = canonicalBlueprintParameterHandle(template.signal);
+  if (inputParameter !== undefined || templateParameter !== undefined) {
+    return (
+      inputParameter !== undefined &&
+      inputParameter.kind === 'signal' &&
+      inputParameter === templateParameter
+    );
+  }
+  return sameTemplateSignal(template.signal, input.signal as SignalId);
 }
 
 function sameTemplateArithmeticOutput(
@@ -738,7 +796,8 @@ function samePendingDeciderTopology(
       hasPendingConstantMarker(left.constant) &&
       hasPendingConstantMarker(right.constant) &&
       (left.kind !== 'compare-signal' ||
-        (right.kind === 'compare-signal' && sameSignal(left.signal, right.signal))) &&
+        (right.kind === 'compare-signal' &&
+          pendingSignalMatchesTemplate(left.signal, right.signal))) &&
       (left.kind !== 'compare-wildcard' ||
         (right.kind === 'compare-wildcard' && left.wildcard === right.wildcard))
     );
@@ -779,7 +838,8 @@ function matchesPendingDeciderCondition(
       hasPendingConstantMarker(pending.constant) &&
       typeof concrete.constant === 'number' &&
       (pending.kind !== 'compare-signal' ||
-        (concrete.kind === 'compare-signal' && sameSignal(pending.signal, concrete.signal))) &&
+        (concrete.kind === 'compare-signal' &&
+          pendingSignalMatchesConcrete(pending.signal, concrete.signal))) &&
       (pending.kind !== 'compare-wildcard' ||
         (concrete.kind === 'compare-wildcard' && pending.wildcard === concrete.wildcard))
     );
@@ -788,8 +848,8 @@ function matchesPendingDeciderCondition(
     pending.kind === 'compare-inputs' &&
     concrete.kind === 'compare-inputs' &&
     pending.comparator === concrete.comparator &&
-    sameComparisonInput(pending.left, concrete.left) &&
-    sameComparisonInput(pending.right, concrete.right)
+    matchesPendingComparisonInput(pending.left, concrete.left) &&
+    matchesPendingComparisonInput(pending.right, concrete.right)
   );
 }
 
@@ -823,7 +883,7 @@ function matchesPendingDeciderTemplate(
         ? template.left.kind === 'wildcard' && template.left.value === 'each'
         : pending.kind === 'compare-signal'
           ? template.left.kind === 'signal' &&
-            sameTemplateSignal(template.left.signal, pending.signal)
+            pendingSignalMatchesTemplate(pending.signal, template.left.signal)
           : template.left.kind === 'wildcard' && template.left.value === pending.wildcard;
     return (
       leftMatches &&

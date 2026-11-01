@@ -410,8 +410,10 @@ Native export projects registered read parameters into the exact
 `parameter-0` through `parameter-9` pool with Constant and Selector slots. This
 is compiler-side placeholder projection; it does not establish Factorio
 placement, edit/save/reopen, quality substitution or runtime acceptance.
-Decider Signal slots, parameterized destinations, `.as(channel)` and a bare
-Signal parameter used as a numeric or circuit operand remain unsupported.
+Decider condition input Signal slots now accept a selected `Network[parameter]`
+on either comparison side. Decider output Signal slots, parameterized
+destinations, `.as(channel)` and a bare Signal parameter used as a numeric or
+circuit operand remain unsupported.
 
 ### Bounded native Signal parameters
 
@@ -420,13 +422,13 @@ default is a concrete item, fluid, or virtual Signal with omitted or normal
 quality and its handle occupies a Constant filter Signal slot, an exact
 Arithmetic `first`, `second` or `output` Signal slot, Selector `select.index`
 Signal or Selector `count.output` slot. Default-free handles are also supported
-in these direct slots. For example,
+in these direct slots and concrete Decider condition input slots. For example,
 `Param.signal('Material', Signal('iron-plate'))` and
 `Param.signal('Coolant', Signal('fluid', 'water', 'normal'))` use the same
 bounded projection as a virtual Signal. Its handle must occupy one of those
-supported Constant, Arithmetic or Selector slots. Linked Decider producers may
-also coexist as concrete replacement targets; their condition and output fields
-do not capture `Param.signal` handles. Every physical Entity must be linked to a
+supported Constant, Arithmetic, Selector or concrete Decider condition input
+slots. Decider output fields still do not capture `Param.signal` handles. Every
+physical Entity must be linked to a
 producer. The example uses the existing exact Constant and Arithmetic
 provisioning capabilities:
 
@@ -631,8 +633,10 @@ evaluation and placement of function formulas are not verified. Formula mode
 accepts only linked Constant, Arithmetic, Decider and Selector producers,
 while native Signal export accepts linked Constant, Arithmetic, Selector and
 Decider producers with handles limited to Constant filter, Arithmetic
-first/second/output and the two Selector Signal slots. Decider fields are concrete replacement
-targets only. A Signal declaration's explicit default is also its
+first/second/output, the two Selector Signal slots, and concrete Decider
+condition input slots. Decider condition inputs can hold the declared handle;
+other matching concrete Decider fields remain native replacement targets.
+A Signal declaration's explicit default is also its
 native original and must be an integer
 in [-2147483648, 2147483647]; it is not
 wrapped, rounded or allocated automatically. A zero count remains an explicit

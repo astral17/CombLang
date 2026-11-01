@@ -45,6 +45,7 @@ import {
 import { materializeCapturedPlan } from './source-configuration-materialization.js';
 import { executeResolvedDirectPlan } from './direct-plan.js';
 import {
+  canonicalizeBlueprintParameterSignal,
   readBlueprintParameterBindings,
   type BlueprintParameterBinding,
 } from '../../compiler/src/blueprint-parameter-validation.js';
@@ -347,13 +348,56 @@ export function listSourceCompilationParameters(
   );
 }
 
+/** Internal host-only provenance for validating one concrete source parameter binding. */
+export function sourceCompilationParameterBindingSource(
+  compilation: LocalSourceCompilation,
+  parameter: BlueprintParameterHandle,
+): SourceSpan | undefined {
+  return capturedParametersByCompilation
+    .get(compilation)
+    ?.source.signalParameterConditionUseSources.get(parameter);
+}
+
+function readSourceParameterBindings(
+  source: ExecutedElaborationWithBlueprintParameters,
+  bindings: readonly BlueprintParameterBinding[],
+): ReturnType<typeof readBlueprintParameterBindings> {
+  try {
+    return readBlueprintParameterBindings(source.session, bindings);
+  } catch (error) {
+    if (error instanceof BlueprintParameterError && error.span !== undefined) {
+      const declaration = source.parameters.find(
+        ({ handle, registration }) =>
+          registration.kind === 'signal' &&
+          registration.source?.fileId === error.span!.fileId &&
+          registration.source.start === error.span!.start &&
+          registration.source.end === error.span!.end &&
+          source.signalParameterConditionUseSources.get(handle) !== undefined,
+      );
+      const useSource =
+        declaration === undefined
+          ? undefined
+          : source.signalParameterConditionUseSources.get(declaration.handle);
+      if (useSource !== undefined) {
+        const detail = error.message.startsWith(`${error.path}: `)
+          ? error.message.slice(error.path.length + 2)
+          : error.message;
+        throw new BlueprintParameterError(error.code, error.path, detail, useSource);
+      }
+    }
+    throw error;
+  }
+}
+
 function effectiveSourceParameterBindings(
   source: ExecutedElaborationWithBlueprintParameters,
   bindings: readonly BlueprintParameterBinding[],
 ): readonly BlueprintParameterBinding[] {
+  const overrides = readSourceParameterBindings(source, bindings);
   const resolvedDefaults = source.resolvedNumberDefaults;
-  if (resolvedDefaults === undefined) return bindings;
-  const overrides = readBlueprintParameterBindings(source.session, bindings);
+  if (resolvedDefaults === undefined) {
+    return overrides.map(({ parameter, value }) => ({ parameter, value }));
+  }
   const overridden = new Set(overrides.map(({ parameter }) => parameter));
   const automaticDefaults = source.parameters.flatMap(({ handle, registration }) => {
     if (registration.kind !== 'number' || registration.defaultValue !== undefined) return [];
@@ -371,7 +415,7 @@ function concreteSourceParameterBindings(
   bindings: readonly BlueprintParameterBinding[],
 ): readonly BlueprintParameterBinding[] {
   const effective = effectiveSourceParameterBindings(source, bindings);
-  const validated = readBlueprintParameterBindings(source.session, effective);
+  const validated = effective;
   const bound = new Set(validated.map(({ parameter }) => parameter));
   for (const parameter of source.resolvedSignalTemplates?.requiredParameters ?? []) {
     if (bound.has(parameter)) continue;
@@ -381,11 +425,32 @@ function concreteSourceParameterBindings(
       'CP1002',
       `$.parameters[${index}].value`,
       `Signal parameter "${registration?.label ?? parameter.label}" requires an explicit binding.`,
-      registration?.source,
+      source.signalParameterConditionUseSources.get(parameter) ?? registration?.source,
     );
   }
   return Object.freeze(
-    validated.map(({ parameter, value }) => Object.freeze({ parameter, value })),
+    validated.map(({ parameter, value }) => {
+      if (parameter.kind !== 'signal') return Object.freeze({ parameter, value });
+      const declarationIndex = source.parameters.findIndex(({ handle }) => handle === parameter);
+      const bindingSource = source.signalParameterConditionUseSources.get(parameter);
+      if (bindingSource === undefined) return Object.freeze({ parameter, value });
+      const canonical = canonicalizeBlueprintParameterSignal(
+        value,
+        `$.parameters[${declarationIndex}].value`,
+        bindingSource,
+      );
+      try {
+        signalKey(canonical);
+      } catch {
+        throw new BlueprintParameterError(
+          'CP1000',
+          `$.parameters[${declarationIndex}].value`,
+          'Decider condition Signal parameters require a concrete Signal identity.',
+          bindingSource,
+        );
+      }
+      return Object.freeze({ parameter, value: canonical });
+    }),
   );
 }
 
@@ -477,7 +542,7 @@ export function exportSourceCompilationNativeBlueprint(
         if (placeholder === undefined) {
           reject(
             `$.parameters[${index}]`,
-            'default-free Signal declaration has no authenticated Constant, Selector, or Arithmetic first/second/output template allocation.',
+            'default-free Signal declaration has no authenticated Constant, Arithmetic, Selector, or Decider condition input template allocation.',
             declaration.source,
           );
         }
@@ -782,6 +847,12 @@ export function exportSourceCompilationNativeBlueprint(
         parameter: BlueprintParameterHandle;
       }
     | {
+        kind: 'decider-condition-signal';
+        conditionPath: readonly number[];
+        side: 'left' | 'right';
+        parameter: BlueprintSignalParameterHandle;
+      }
+    | {
         kind: 'decider-threshold-expression';
         conditionPath: readonly number[];
         measured: MeasuredNativeNumericFormula;
@@ -1022,6 +1093,31 @@ export function exportSourceCompilationNativeBlueprint(
         );
         return;
       }
+      for (const side of ['left', 'right'] as const) {
+        const input = condition[side];
+        if (input.kind !== 'signal') continue;
+        const parameter = canonicalBlueprintParameterHandle(input.signal);
+        if (parameter === undefined) continue;
+        const operandPath = `${conditionSourcePath}.${side}.signal`;
+        if (parameter.kind !== 'signal' || !signalInfoByParameter.has(parameter)) {
+          reject(
+            operandPath,
+            'native source export supports only declared Signal parameters in exact Decider condition input slots.',
+            capture.source,
+          );
+        }
+        accepted.add(parameter);
+        used.add(parameter);
+        occurrences.push({
+          kind: 'decider-condition-signal',
+          conditionPath,
+          side,
+          captureId: capture.captureId,
+          parameter: parameter as BlueprintSignalParameterHandle,
+          path: operandPath,
+          source: capture.source,
+        });
+      }
       if (condition.right.kind !== 'constant') return;
       const operandPath = `${conditionSourcePath}.right.value`;
       if (isRegisteredBlueprintNumericExpression(condition.right.value)) {
@@ -1091,7 +1187,7 @@ export function exportSourceCompilationNativeBlueprint(
     if (registration.usedParameters.some((parameter) => !accepted.has(parameter))) {
       reject(
         `${path}.condition`,
-        'native source export supports only direct numeric Decider right thresholds.',
+        'native source export supports only direct numeric Decider right thresholds and declared Signal parameters in condition input slots.',
         capture.source,
       );
     }
@@ -1602,7 +1698,7 @@ export function exportSourceCompilationNativeBlueprint(
     if (info === undefined) {
       reject(
         `$.parameters[${index}]`,
-        'native Signal declaration has no authenticated Constant, Arithmetic or Selector slot use.',
+        'native Signal declaration has no authenticated Constant, Arithmetic, Selector, or Decider condition input slot use.',
         declaration.source,
       );
     }
@@ -2095,12 +2191,13 @@ export function exportSourceCompilationNativeBlueprint(
     }
     if (
       occurrence.kind === 'decider-threshold' ||
-      occurrence.kind === 'decider-threshold-expression'
+      occurrence.kind === 'decider-threshold-expression' ||
+      occurrence.kind === 'decider-condition-signal'
     ) {
       const behavior = entity?.native.control_behavior as
         | {
             readonly decider_conditions?: {
-              readonly conditions?: readonly { readonly constant?: number }[];
+              readonly conditions?: readonly Readonly<Record<string, unknown>>[];
             };
           }
         | undefined;
@@ -2136,6 +2233,48 @@ export function exportSourceCompilationNativeBlueprint(
         leaf = leaf?.kind === 'compare' ? undefined : leaf?.conditions[index];
       }
       const rows = leaf?.kind === 'compare' ? indices.get(leaf) : undefined;
+      if (occurrence.kind === 'decider-condition-signal') {
+        const info = signalInfoByParameter.get(occurrence.parameter);
+        const placeholder = allocatedSignalNames.get(occurrence.parameter);
+        const input = leaf?.kind === 'compare' ? leaf[occurrence.side] : undefined;
+        const expectedKey =
+          info?.key ??
+          (placeholder === undefined ? undefined : signalKey(signal('item', placeholder)));
+        let sourceKey: string | undefined;
+        if (input?.kind === 'signal') {
+          try {
+            sourceKey = signalKey(input.signal as SignalId);
+          } catch {
+            sourceKey = undefined;
+          }
+        }
+        const nativeSide =
+          leaf?.kind === 'compare' &&
+          occurrence.side === 'left' &&
+          leaf.left.kind === 'signal' &&
+          leaf.right.kind === 'wildcard' &&
+          leaf.right.value === 'each'
+            ? 'second'
+            : occurrence.side === 'left'
+              ? 'first'
+              : 'second';
+        const field = `${nativeSide}_signal`;
+        if (
+          rows === undefined ||
+          rows.length === 0 ||
+          input?.kind !== 'signal' ||
+          expectedKey === undefined ||
+          sourceKey !== expectedKey ||
+          rows.some((index) => nativeSignalKey(conditions?.[index]?.[field]) !== expectedKey)
+        ) {
+          reject(
+            occurrence.path,
+            `marked Decider ${nativeSide} condition Signal did not survive authenticated native projection in its normalized slot.`,
+            occurrence.source,
+          );
+        }
+        continue;
+      }
       const expected =
         occurrence.kind === 'decider-threshold-expression'
           ? occurrence.measured.defaultValue

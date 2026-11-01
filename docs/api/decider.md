@@ -146,6 +146,35 @@ it meets that mode's dependency and metadata requirements. This is structural
 template projection only: it does not establish Factorio formula evaluation or
 placement acceptance. Unsupported shapes remain a located `CP1002`.
 
+### Signal parameters in condition inputs
+
+An owning `Param.signal` may select a concrete condition operand as
+`network[channel]`, on either comparison side. This works in exact `Decider`,
+`IF`, and fluent `when` conditions, including a concrete Signal compared with
+`Each` on the other side. One declaration can serve multiple condition slots.
+Defaulted Signals use their declared value until overridden; a default-free
+Signal requires an explicit binding for each case. Binding resolves the
+condition locally without rerunning source or changing the physical Decider
+topology.
+
+```ts
+const channel = Param.signal('Channel');
+const A = Signal('virtual', 'signal-A');
+const input = new Network();
+const other = new Network();
+const output = new Network();
+output += when(input[channel] > 0).then(1 * A);
+output += IF(input[A] < other[channel], 1 * A);
+output += when(input[channel] < Each(other)).then(input[A]);
+```
+
+Native parameter templates accept these condition input slots in the existing
+item, fluid, and virtual Signal matrix with omitted or normal quality. The
+parameter ID and projected condition rows are structural export results; this
+does not establish in-game parameter editing or evaluation. Decider output
+Signal parameters, wildcard-bound parameters, `.as(channel)`, and a bare Signal
+parameter used as a numeric or circuit operand remain unsupported.
+
 Decider constant output rows accept a direct number parameter with a concrete
 Signal or the unqualified `EACH`, `ANYTHING`, and `EVERYTHING` tokens; `ANY` and
 `ALL` are aliases for the latter two. This works in exact, fluent, and `IF`

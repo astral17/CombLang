@@ -5,6 +5,7 @@ import type { NetworkId } from '@comblang/shared';
 import { bindDeciderConfigurationTemplate } from '../../compiler/src/decider-configuration-binding.js';
 import { type BlueprintNumericExpression } from '../../compiler/src/blueprint-numeric-expression.js';
 import {
+  canonicalBlueprintParameterHandle,
   BlueprintParameterError,
   findBlueprintParameterHandle,
   type BlueprintNumberParameterHandle,
@@ -128,7 +129,12 @@ function templateCondition(
     head.kind === 'compare-signal'
       ? {
           kind: 'signal',
-          signal: context.snapshotSignal(head.signal),
+          signal: (() => {
+            const parameter = canonicalBlueprintParameterHandle(head.signal);
+            return parameter?.kind === 'signal'
+              ? parameter
+              : context.snapshotSignal(head.signal as SignalId);
+          })(),
           ...reference,
         }
       : {
