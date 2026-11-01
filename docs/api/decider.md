@@ -146,6 +146,30 @@ it meets that mode's dependency and metadata requirements. This is structural
 template projection only: it does not establish Factorio formula evaluation or
 placement acceptance. Unsupported shapes remain a located `CP1002`.
 
+### Signal parameters in copied outputs
+
+A `Param.signal` may select the Signal in a copy row when written as a readable
+Network selection. The selection retains its input Network and branch row
+while bindings change the copied Signal identity:
+
+```ts
+const channel = Param.signal('Channel', Signal('virtual', 'signal-A'));
+const input = new Network();
+const alternate = new Network();
+const output = new Network();
+output += when(input[channel] > 0)
+  .then(input[channel])
+  .else(alternate[channel]);
+```
+
+Exact `Decider`, `IF`, and fluent `when(...).then(...).else(...)` forms use the
+same rule, including false-only builders. Default-free declarations require a
+Signal binding in every case. Native templates support normal-quality item,
+fluid, and virtual Signal IDs in these copy rows and reuse the shared
+`parameter-0` through `parameter-9` pool. Weighted constant output rows such as
+`amount * channel`, bare `channel` output values, and `.as(channel)` on Deciders
+remain unsupported.
+
 ### Signal parameters in condition inputs
 
 An owning `Param.signal` may select a concrete condition operand as

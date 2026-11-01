@@ -410,10 +410,10 @@ Native export projects registered read parameters into the exact
 `parameter-0` through `parameter-9` pool with Constant and Selector slots. This
 is compiler-side placeholder projection; it does not establish Factorio
 placement, edit/save/reopen, quality substitution or runtime acceptance.
-Decider condition input Signal slots now accept a selected `Network[parameter]`
-on either comparison side. Decider output Signal slots, parameterized
-destinations, `.as(channel)` on non-Arithmetic values, and a bare Signal
-parameter used as a numeric or circuit operand remain unsupported.
+Decider condition input Signal slots and copied Decider output rows now accept
+a selected `Network[parameter]`. Weighted constant output Signal rows,
+parameterized destinations, `.as(channel)` on non-Arithmetic values, and a bare
+Signal parameter used as a numeric or circuit operand remain unsupported.
 
 ### Bounded native Signal parameters
 
@@ -465,7 +465,8 @@ Decider condition/then/else fields with the allocated first-free
 `first_signal`, `second_signal`, `outputs[].signal`, and
 `else_outputs[].signal`; wildcard-tagged fields are skipped. This includes Constant
 filters, Arithmetic `first_signal`, `second_signal`, and `output_signal`,
-Selector `select.index_signal`, and Selector `count.count_signal`;
+Selector `select.index_signal`, Selector `count.count_signal`, and copied
+Decider output Signal fields in `outputs[].signal` and `else_outputs[].signal`;
 ordinary concrete fields matching a declared default are replaced too. A
 matching placeholder omits its original `type`; explicit normal quality and
 every other filter/section/arithmetic/entity field remain unchanged.
@@ -478,7 +479,7 @@ Existing eligible Constant, Arithmetic, Selector and linked Decider Signal
 names across types/qualities reserve placeholder names.
 Exhaustion, unused Signal declarations, distinct handles with the same
 normalized original, a same-name namespace/quality conflict, non-normal
-qualities, virtual wildcards, symbolic Decider Signal outputs and Signal use in
+qualities, virtual wildcards, weighted constant Decider Signal outputs and Signal use in
 another native slot fail atomically with
 located `CP1002`. Other producer families or an unlinked physical Entity also
 reject a source compilation that declares a Signal parameter.
@@ -633,8 +634,9 @@ evaluation and placement of function formulas are not verified. Formula mode
 accepts only linked Constant, Arithmetic, Decider and Selector producers,
 while native Signal export accepts linked Constant, Arithmetic, Selector and
 Decider producers with handles limited to Constant filter, Arithmetic
-first/second/output, the two Selector Signal slots, and concrete Decider
-condition input slots. Decider condition inputs can hold the declared handle;
+first/second/output, the two Selector Signal slots, concrete Decider
+condition input slots, and copied Decider output Signal slots. Decider condition and
+copied output fields can hold the declared handle;
 other matching concrete Decider fields remain native replacement targets.
 A Signal declaration's explicit default is also its
 native original and must be an integer
@@ -649,7 +651,7 @@ are rejected at the second declaration, with a reference to the first.
 
 For valid captured compilations, unsupported declarations or uses fail
 atomically with `CP1002`, a declaration or device-call source span, and a
-semantic path. Unused parameters, symbolic Decider Signal outputs (including
+semantic path. Unused parameters, weighted constant Decider Signal outputs (including
 else outputs), unsupported Selector slots, and
 symbolic multipliers remain outside this subset and fail with `CP1002` even
 when their local results are constant-equivalent. A marked Selector numeric formula is authenticated at

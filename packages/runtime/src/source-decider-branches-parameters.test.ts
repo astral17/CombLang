@@ -76,6 +76,46 @@ describe('parameterized Decider branch construction', () => {
     expect(compilation.requiredParameterIds).toEqual([0]);
   });
 
+  test('runs the documented copied Decider output Signal example and case binding', () => {
+    const documentation = readFileSync(
+      new URL('../../../docs/api/parameters.md', import.meta.url),
+      'utf8',
+    );
+    const section = documentation.match(
+      /^#### Copied Decider output Signal parameters\r?\n([\s\S]*?)(?=^#### |^## |$(?![\s\S]))/m,
+    )?.[1];
+    const examples = [...(section ?? '').matchAll(/```javascript\r?\n([\s\S]*?)```/g)].map(
+      (match) => match[1]!,
+    );
+    if (examples.length !== 2)
+      throw new Error('Expected the copied-output source and per-case documentation examples.');
+
+    const compilation = compile(examples[0]!);
+    expect(compilation.pipelineDiagnostics).toEqual([]);
+    expect(listSourceCompilationParameters(compilation)).toHaveLength(1);
+    const parameter = listSourceCompilationParameters(compilation)[0]!.parameter;
+    const caseSignal = examples[1]!.match(/id:\s*0,\s*value:\s*(Signal\([^)]*\))\s*}/)?.[1];
+    expect(caseSignal).toBe("Signal('virtual', 'signal-B')");
+    const boundSignal = signal('virtual', 'signal-B');
+    const defaults = bindSourceCompilationCircuit(compilation);
+    const overridden = bindSourceCompilationCircuit(compilation, [
+      { parameter, value: boundSignal },
+    ]);
+    const observe = (pair: ReturnType<typeof bindSourceCompilationCircuit>) => {
+      const replay = executeResolvedDirectPlan(pair.plan, pair.resolvedCircuit);
+      const session = replay.createTestSession();
+      session.tick(3);
+      const bus = session.read(replay.network('output'));
+      return {
+        a: bus.get(signal('virtual', 'signal-A')) ?? 0,
+        b: bus.get(boundSignal) ?? 0,
+      };
+    };
+
+    expect(observe(defaults)).toEqual({ a: 5, b: 0 });
+    expect(observe(overridden)).toEqual({ a: 0, b: 9 });
+  });
+
   test('compiles the documented parameterized fluent threshold example', () => {
     const documentation = readFileSync(
       new URL('../../../docs/api/decider.md', import.meta.url),

@@ -530,7 +530,7 @@ interface TopologySnapshot {
   readonly pendingCombinatorInstallationsLength: number;
   readonly pendingDeciderConditions: ReadonlyMap<object, RuntimeDeciderCondition>;
   readonly unconsumedSignalParameterConditions: ReadonlyMap<object, SourceSpan>;
-  readonly signalParameterConditionUseSources: ReadonlyMap<BlueprintParameterHandle, SourceSpan>;
+  readonly signalParameterUseSources: ReadonlyMap<BlueprintParameterHandle, SourceSpan>;
 }
 
 interface EntityFacetAuthority {
@@ -730,7 +730,7 @@ class ElaborationRecorder {
     BlueprintNumberParameterHandle | BlueprintNumericExpression
   >();
   readonly #unconsumedSignalParameterConditions = new Map<object, SourceSpan>();
-  readonly #signalParameterConditionUseSources = new Map<BlueprintParameterHandle, SourceSpan>();
+  readonly #signalParameterUseSources = new Map<BlueprintParameterHandle, SourceSpan>();
   readonly #combinatorByOutput = new Map<NetworkOwnershipState, CombinatorValue>();
   readonly #runtimeValues = new RuntimeValueRegistry();
   readonly #deciderMemberAliases = new WeakMap<
@@ -3775,8 +3775,8 @@ class ElaborationRecorder {
     return this.#resolvedSignalTemplateContext;
   }
 
-  signalParameterConditionUseSources(): ReadonlyMap<BlueprintParameterHandle, SourceSpan> {
-    return new Map(this.#signalParameterConditionUseSources);
+  signalParameterUseSources(): ReadonlyMap<BlueprintParameterHandle, SourceSpan> {
+    return new Map(this.#signalParameterUseSources);
   }
 
   executionApi(): typeof this.api {
@@ -5053,7 +5053,8 @@ class ElaborationRecorder {
     const hasParameterizedDeciderOutput =
       descriptor.kind === 'decider' &&
       [...deciderOutputRows, ...(descriptor.elseOutputs ?? [])].some(
-        (output) => output.kind === 'parameter-signal-constant',
+        (output) =>
+          output.kind === 'parameter-signal-constant' || output.kind === 'parameter-signal-copy',
       );
     if (
       descriptor.kind === 'decider' &&
@@ -5255,7 +5256,9 @@ class ElaborationRecorder {
         ? true
         : this.#conditionHasNumberParameter(descriptor.condition) ||
           [...outputs, ...(descriptor.elseOutputs ?? [])].some(
-            (output) => output.kind === 'parameter-signal-constant',
+            (output) =>
+              output.kind === 'parameter-signal-constant' ||
+              output.kind === 'parameter-signal-copy',
           );
     if (profile === undefined) {
       if (hasNumberParameter) {
@@ -5803,7 +5806,7 @@ class ElaborationRecorder {
       pendingCombinatorInstallationsLength: this.#pendingCombinatorInstallations.length,
       pendingDeciderConditions: new Map(this.#pendingDeciderConditions),
       unconsumedSignalParameterConditions: new Map(this.#unconsumedSignalParameterConditions),
-      signalParameterConditionUseSources: new Map(this.#signalParameterConditionUseSources),
+      signalParameterUseSources: new Map(this.#signalParameterUseSources),
     };
   }
 
@@ -5889,9 +5892,9 @@ class ElaborationRecorder {
     for (const [condition, source] of snapshot.unconsumedSignalParameterConditions) {
       this.#unconsumedSignalParameterConditions.set(condition, source);
     }
-    this.#signalParameterConditionUseSources.clear();
-    for (const [parameter, source] of snapshot.signalParameterConditionUseSources) {
-      this.#signalParameterConditionUseSources.set(parameter, source);
+    this.#signalParameterUseSources.clear();
+    for (const [parameter, source] of snapshot.signalParameterUseSources) {
+      this.#signalParameterUseSources.set(parameter, source);
     }
   }
 
@@ -7148,7 +7151,7 @@ class ElaborationRecorder {
   }
 
   #requireConcreteDeciderOutput(output: RuntimeDeciderOutput): PlanDeciderOutput {
-    if (output.kind === 'parameter-signal-constant') {
+    if (output.kind === 'parameter-signal-constant' || output.kind === 'parameter-signal-copy') {
       throw new Error('A pending Decider output reached concrete configuration handling.');
     }
     return output;
@@ -7203,6 +7206,19 @@ class ElaborationRecorder {
             ? { kind: 'signal', signal: this.#signalSnapshot(output.selection.signal) }
             : { kind: 'wildcard', value: output.selection.kind },
         value: output.value,
+      };
+    }
+    if (output.kind === 'parameter-signal-copy') {
+      return {
+        mode: 'copy',
+        signal: { kind: 'signal', signal: output.parameter },
+        input:
+          output.refKind === 'single'
+            ? { refKind: 'single', network: output.network as NetworkId }
+            : {
+                refKind: 'pair',
+                networks: [output.networks[0] as NetworkId, output.networks[1] as NetworkId],
+              },
       };
     }
     const input =
@@ -8776,8 +8792,42 @@ class ElaborationRecorder {
       );
     }
     const handle = slot.handle as BlueprintSignalParameterHandle;
-    if (!this.#signalParameterConditionUseSources.has(handle)) {
-      this.#signalParameterConditionUseSources.set(handle, state.selectionSource);
+    if (!this.#signalParameterUseSources.has(handle)) {
+      this.#signalParameterUseSources.set(handle, state.selectionSource);
+    }
+    return handle;
+  }
+
+  #selectedDeciderCopyParameter(value: SelectedValue): BlueprintSignalParameterHandle | undefined {
+    const state = this.#selectedState(value);
+    if (state.kind !== 'parameter') return undefined;
+    const session = this.#parameterCapture?.session;
+    if (session === undefined || state.parameterSession !== session) {
+      throw new ElaborationExecutionError(
+        'Signal parameter selection belongs to a different parameter session.',
+        state.selectionSource,
+        'RT2027',
+        state.parameterSource === undefined
+          ? undefined
+          : [{ message: 'Signal parameter declared here.', span: state.parameterSource }],
+      );
+    }
+    const slot = lookupBlueprintParameterSlot(
+      state.selection,
+      'signal',
+      session,
+      '$.deciderOutput.signal',
+    );
+    if (slot === undefined) {
+      throw new ElaborationExecutionError(
+        'Copied Decider output Signal has no authenticated parameter registration.',
+        state.selectionSource,
+        'RT2027',
+      );
+    }
+    const handle = slot.handle as BlueprintSignalParameterHandle;
+    if (!this.#signalParameterUseSources.has(handle)) {
+      this.#signalParameterUseSources.set(handle, state.selectionSource);
     }
     return handle;
   }
@@ -9100,7 +9150,8 @@ class ElaborationRecorder {
     };
     const alreadyPending = 'pendingConfiguration' in state.descriptor;
     const hasParameterizedOutput = [...normal.outputs, ...alternate.outputs].some(
-      (output) => output.kind === 'parameter-signal-constant',
+      (output) =>
+        output.kind === 'parameter-signal-constant' || output.kind === 'parameter-signal-copy',
     );
     if (!alreadyPending && hasParameterizedOutput) {
       const session = this.#parameterCapture?.session;
@@ -9242,6 +9293,9 @@ class ElaborationRecorder {
     )
       return 'explicit-constant';
     if (this.#isSelected(output)) {
+      if (this.#selectedDeciderCopyParameter(output) !== undefined) {
+        return 'implicit-concrete-copy';
+      }
       const selection = this.#selectedSelection(output);
       return isSignalId(selection)
         ? 'implicit-concrete-copy'
@@ -9276,6 +9330,14 @@ class ElaborationRecorder {
     }
     if (this.#isSelected(output)) {
       this.#assertReadableValue(output, rawSpan);
+      const parameter = this.#selectedDeciderCopyParameter(output);
+      if (parameter !== undefined) {
+        return {
+          kind: 'parameter-signal-copy',
+          parameter,
+          ...this.#planNetworkRef(output),
+        };
+      }
       const selection = this.#selectedSelection(output);
       return isSignalId(selection)
         ? { kind: 'signal', ...this.#planNetworkRef(output), signal: selection }
@@ -9457,7 +9519,7 @@ function executeElaborationProgramInternal(
   readonly plan: DirectElaborationPlan;
   readonly resolvedNumberDefaults?: SourceResolvedNumberDefaultContext;
   readonly resolvedSignalTemplates?: SourceSignalTemplateContext;
-  readonly signalParameterConditionUseSources: ReadonlyMap<BlueprintParameterHandle, SourceSpan>;
+  readonly signalParameterUseSources: ReadonlyMap<BlueprintParameterHandle, SourceSpan>;
   readonly arithmeticTemplates: readonly CapturedArithmeticConfigurationTemplate[];
   readonly boundArithmeticOutputCaptureIds: readonly string[];
   readonly constantTemplates: readonly CapturedConstantConfigurationTemplate[];
@@ -9501,7 +9563,7 @@ function executeElaborationProgramInternal(
     plan,
     ...(resolvedNumberDefaults === undefined ? {} : { resolvedNumberDefaults }),
     ...(resolvedSignalTemplates === undefined ? {} : { resolvedSignalTemplates }),
-    signalParameterConditionUseSources: recorder.signalParameterConditionUseSources(),
+    signalParameterUseSources: recorder.signalParameterUseSources(),
     arithmeticTemplates: recorder.arithmeticTemplates(),
     boundArithmeticOutputCaptureIds: recorder.arithmeticOutputBindingCaptureIds(),
     constantTemplates: recorder.constantTemplates(),
@@ -9525,7 +9587,7 @@ export interface ExecutedElaborationWithBlueprintParameters {
   readonly parameters: readonly CapturedBlueprintParameter[];
   readonly resolvedNumberDefaults?: SourceResolvedNumberDefaultContext;
   readonly resolvedSignalTemplates?: SourceSignalTemplateContext;
-  readonly signalParameterConditionUseSources: ReadonlyMap<BlueprintParameterHandle, SourceSpan>;
+  readonly signalParameterUseSources: ReadonlyMap<BlueprintParameterHandle, SourceSpan>;
   readonly arithmeticTemplates: readonly CapturedArithmeticConfigurationTemplate[];
   readonly boundArithmeticOutputCaptureIds: readonly string[];
   readonly constantTemplates: readonly CapturedConstantConfigurationTemplate[];

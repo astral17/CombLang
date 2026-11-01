@@ -270,12 +270,14 @@ test('nonempty is rejected', () => globalThis.__scenarioNoDeclarationBody(), { p
     }
   });
 
-  test('requires each used default-free Signal binding without blocking a later valid case', () => {
+  test('binds default-free copied Decider output Signals per case without blocking later cases', () => {
     const globals = globalThis as typeof globalThis & { [requiredSignalCallbackKey]?: string[] };
     globals[requiredSignalCallbackKey] = [];
     const source = `const channel = Param.signal('Required channel');
+const input = new Network();
 const output = new Network();
-output += Constant({ sections: [{ filters: [{ signal: channel, value: 5 }] }] });`;
+input += Constant({ sections: [{ filters: [{ signal: channel, value: 5 }] }] });
+output += Decider({ condition: input[channel] > 0, outputs: [input[channel]] });`;
     const compilation = compileSourceProgram(
       { path: 'default-free-signal-runner.factorio.ts', text: source },
       canonicalEntityHost(),
@@ -288,17 +290,17 @@ output += Constant({ sections: [{ filters: [{ signal: channel, value: 5 }] }] })
       const result = runSourceCompilationTests(
         compilation,
         `test('explicit item binding', ({ network, expectSignal, tick }) => {
-  tick();
+  tick(2);
   expectSignal(network('output'), Signal('item', 'iron-plate', 'uncommon')).toBe(5);
 }, { parameters: [{ id: 0, value: Signal('item', 'iron-plate', 'uncommon') }] });
 test('missing binding', () => globalThis.${requiredSignalCallbackKey}.push('missing'));
 test('empty snapshot', () => globalThis.${requiredSignalCallbackKey}.push('empty'), { parameters: [] });
 test('explicit fluid binding', ({ network, expectSignal, tick }) => {
-  tick();
+  tick(2);
   expectSignal(network('output'), Signal('fluid', 'water', 'rare')).toBe(5);
 }, { parameters: [{ id: 0, value: Signal('fluid', 'water', 'rare') }] });
 test('explicit virtual binding', ({ network, expectSignal, tick }) => {
-  tick();
+  tick(2);
   expectSignal(network('output'), Signal('virtual', 'signal-B', 'legendary')).toBe(5);
 }, { parameters: [{ id: 0, value: Signal('virtual', 'signal-B', 'legendary') }] });`,
       );

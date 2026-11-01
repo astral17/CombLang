@@ -277,6 +277,317 @@ output += when(input[channel] < Each(other)).then(1 * Signal('virtual', 'signal-
     });
   });
 
+  test.each([
+    [
+      'fluent then/else with an aliased builder',
+      `const channel = Param.signal('Output channel', Signal('virtual', 'signal-A'));`,
+      `const gate = when(input[A] > 0);
+const alias = gate;
+output += gate;
+alias.then(input[channel]);
+alias.else(alternate[channel]);`,
+    ],
+    [
+      'exact Decider output arrays',
+      `const channel = Param.signal('Output channel', Signal('virtual', 'signal-A'));`,
+      `output += Decider({ condition: input[A] > 0, outputs: [input[channel]], elseOutputs: [alternate[channel]] });`,
+    ],
+    [
+      'IF output branches',
+      `const channel = Param.signal('Output channel', Signal('virtual', 'signal-A'));`,
+      `output += IF(input[A] > 0, [input[channel]], { fallback: alternate[channel] });`,
+    ],
+    [
+      'false-only fluent branch',
+      `const channel = Param.signal('Output channel', Signal('virtual', 'signal-A'));`,
+      `output += when(input[A] > 0).else(alternate[channel]);`,
+    ],
+  ])('captures Signal parameters in copied Decider outputs: %s', (_form, declaration, body) => {
+    const text = `${declaration}
+const A = Signal('virtual', 'signal-A');
+const input = new Network(), alternate = new Network(), output = new Network();
+${body}`;
+    const compilation = compileSourceProgram(
+      { path: 'decider-copy-output-signal-parameters.factorio.ts', text },
+      parameterHost(),
+    );
+
+    expect(compilation.pipelineDiagnostics).toEqual([]);
+    const bound = bindSourceCompilationCircuit(compilation);
+    const decider = bound.plan.producers.find((producer) => producer.kind === 'decider');
+    if (decider?.kind !== 'decider') throw new Error('Expected one captured Decider.');
+    const falseOnly = _form === 'false-only fluent branch';
+    expect(decider.outputs).toEqual(
+      falseOnly
+        ? []
+        : [
+            {
+              kind: 'signal',
+              refKind: 'single',
+              network: 'input',
+              signal: signal('virtual', 'signal-A'),
+            },
+          ],
+    );
+    expect(decider.elseOutputs ?? []).toEqual(
+      _form === 'fluent then/else with an aliased builder' ||
+        _form === 'exact Decider output arrays' ||
+        _form === 'IF output branches' ||
+        falseOnly
+        ? [
+            {
+              kind: 'signal',
+              refKind: 'single',
+              network: 'alternate',
+              signal: signal('virtual', 'signal-A'),
+            },
+          ]
+        : [],
+    );
+  });
+
+  test('binds copied Decider outputs with exact rows, branch masks, quality, reset, and one source run', () => {
+    let sourceExecutions = 0;
+    const text = `const channel = Param.signal('Copy channel', Signal('virtual', 'signal-A'));
+const A = Signal('virtual', 'signal-A');
+const B = Signal('virtual', 'signal-B');
+const uncommonIron = Signal('item', 'iron-plate', 'uncommon');
+const input = new Network(), alternate = new Network(), output = new Network();
+input += CC(5 * A, 12 * uncommonIron);
+alternate += CC(9 * B);
+const gate = when(input[channel] > 0).then(input[channel]).else(alternate[channel]);
+output += gate;`;
+    const compilation = compileSourceProgram(
+      { path: 'decider-copy-output-signal-binding.factorio.ts', text },
+      parameterHost(),
+      [],
+      (stage) => {
+        if (stage === 'execute') sourceExecutions += 1;
+      },
+    );
+    expect(compilation.pipelineDiagnostics).toEqual([]);
+    const originalArtifact = structuredClone(sourceCompilationArtifact(compilation));
+    const channel = listSourceCompilationParameters(compilation)[0]!;
+    const defaults = bindSourceCompilationCircuit(compilation);
+    const byB = bindSourceCompilationCircuit(compilation, [
+      { parameter: channel.parameter, value: signal('virtual', 'signal-B') },
+    ]);
+    const byQuality = bindSourceCompilationCircuit(compilation, [
+      { parameter: channel.parameter, value: signal('item', 'iron-plate', 'uncommon') },
+    ]);
+    const missing = bindSourceCompilationCircuit(compilation, [
+      { parameter: channel.parameter, value: signal('virtual', 'signal-C') },
+    ]);
+    const deciderFor = (pair: ReturnType<typeof bindSourceCompilationCircuit>) => {
+      const decider = pair.plan.producers.find((producer) => producer.kind === 'decider');
+      if (decider?.kind !== 'decider') throw new Error('Expected one bound Decider.');
+      return decider;
+    };
+    for (const pair of [defaults, byB, byQuality, missing]) {
+      expect(pair.plan.producers).toHaveLength(3);
+      expect(pair.plan.entities).toHaveLength(3);
+      expect(deciderFor(pair).outputs).toHaveLength(1);
+      expect(deciderFor(pair).elseOutputs).toHaveLength(1);
+    }
+    expect(deciderFor(defaults)).toMatchObject({
+      condition: { kind: 'compare-signal', signal: signal('virtual', 'signal-A') },
+      outputs: [{ kind: 'signal', signal: signal('virtual', 'signal-A'), network: 'input' }],
+      elseOutputs: [
+        { kind: 'signal', signal: signal('virtual', 'signal-A'), network: 'alternate' },
+      ],
+    });
+    expect(deciderFor(byB)).toMatchObject({
+      condition: { kind: 'compare-signal', signal: signal('virtual', 'signal-B') },
+      outputs: [{ kind: 'signal', signal: signal('virtual', 'signal-B'), network: 'input' }],
+      elseOutputs: [
+        { kind: 'signal', signal: signal('virtual', 'signal-B'), network: 'alternate' },
+      ],
+    });
+    expect(deciderFor(byQuality)).toMatchObject({
+      condition: { kind: 'compare-signal', signal: signal('item', 'iron-plate', 'uncommon') },
+      outputs: [
+        { kind: 'signal', signal: signal('item', 'iron-plate', 'uncommon'), network: 'input' },
+      ],
+      elseOutputs: [
+        { kind: 'signal', signal: signal('item', 'iron-plate', 'uncommon'), network: 'alternate' },
+      ],
+    });
+    const observe = (
+      pair: ReturnType<typeof bindSourceCompilationCircuit>,
+      selected: SignalId,
+    ): number => {
+      const replay = executeResolvedDirectPlan(pair.plan, pair.resolvedCircuit);
+      const session = replay.createTestSession();
+      session.tick(4);
+      return session.read(replay.network('output')).get(selected) ?? 0;
+    };
+    expect(observe(defaults, signal('virtual', 'signal-A'))).toBe(5);
+    expect(observe(byB, signal('virtual', 'signal-B'))).toBe(9);
+    expect(observe(byQuality, signal('item', 'iron-plate', 'uncommon'))).toBe(12);
+    expect(observe(missing, signal('virtual', 'signal-C'))).toBe(0);
+    expect(bindSourceCompilationCircuit(compilation)).toEqual(defaults);
+    expect(sourceExecutions).toBe(1);
+    expect(sourceCompilationArtifact(compilation)).toEqual(originalArtifact);
+  });
+
+  test('preserves copied Decider output row order and duplicate selections after binding', () => {
+    const compilation = compileSourceProgram(
+      {
+        path: 'decider-copy-output-row-order.factorio.ts',
+        text: `const channel = Param.signal('Copy channel', Signal('virtual', 'signal-A'));
+const A = Signal('virtual', 'signal-A');
+const input = new Network(), alternate = new Network(), output = new Network();
+output += Decider({
+  condition: input[A] > 0,
+  outputs: [input[channel], input[A], input[channel]],
+  elseOutputs: [alternate[channel], alternate[A], alternate[channel]],
+});`,
+      },
+      parameterHost(),
+    );
+    expect(compilation.pipelineDiagnostics).toEqual([]);
+    const parameter = listSourceCompilationParameters(compilation)[0]!.parameter;
+    const bound = bindSourceCompilationCircuit(compilation, [
+      { parameter, value: signal('virtual', 'signal-B') },
+    ]);
+    const decider = bound.plan.producers.find((producer) => producer.kind === 'decider');
+    if (decider?.kind !== 'decider') throw new Error('Expected one bound Decider.');
+
+    expect(decider.outputs).toEqual([
+      {
+        kind: 'signal',
+        refKind: 'single',
+        network: 'input',
+        signal: signal('virtual', 'signal-B'),
+      },
+      {
+        kind: 'signal',
+        refKind: 'single',
+        network: 'input',
+        signal: signal('virtual', 'signal-A'),
+      },
+      {
+        kind: 'signal',
+        refKind: 'single',
+        network: 'input',
+        signal: signal('virtual', 'signal-B'),
+      },
+    ]);
+    expect(decider.elseOutputs).toEqual([
+      {
+        kind: 'signal',
+        refKind: 'single',
+        network: 'alternate',
+        signal: signal('virtual', 'signal-B'),
+      },
+      {
+        kind: 'signal',
+        refKind: 'single',
+        network: 'alternate',
+        signal: signal('virtual', 'signal-A'),
+      },
+      {
+        kind: 'signal',
+        refKind: 'single',
+        network: 'alternate',
+        signal: signal('virtual', 'signal-B'),
+      },
+    ]);
+    expect(decider.outputs?.[0]).toEqual(decider.outputs?.[2]);
+    expect(decider.elseOutputs?.[0]).toEqual(decider.elseOutputs?.[2]);
+  });
+
+  test('requires a concrete default-free copied Decider output binding at its selection use', () => {
+    const text = `const channel = Param.signal('Copy channel');
+const A = Signal('virtual', 'signal-A');
+const input = new Network(), output = new Network();
+input += CC(5 * A);
+output += when(input[A] > 0).then(input[channel]);`;
+    const compilation = compileSourceProgram(
+      { path: 'default-free-decider-copy-output.factorio.ts', text },
+      parameterHost(),
+    );
+    expect(compilation.pipelineDiagnostics).toEqual([]);
+    const useStart = text.lastIndexOf('input[channel]');
+    let missing: unknown;
+    try {
+      bindSourceCompilationCircuit(compilation);
+    } catch (error) {
+      missing = error;
+    }
+    expect(missing).toMatchObject({ code: 'CP1002' });
+    const span = (missing as { span?: { start: number; end: number } }).span;
+    expect(span?.start).toBeGreaterThanOrEqual(useStart);
+    expect(span?.end).toBeLessThanOrEqual(useStart + 'input[channel]'.length);
+    let wildcard: unknown;
+    try {
+      bindSourceCompilationCircuit(compilation, [
+        {
+          parameter: listSourceCompilationParameters(compilation)[0]!.parameter,
+          value: { type: 'virtual', name: 'signal-each' } as SignalId,
+        },
+      ]);
+    } catch (error) {
+      wildcard = error;
+    }
+    expect(wildcard).toMatchObject({ code: 'CP1000' });
+    const wildcardSpan = (wildcard as { span?: { start: number; end: number } }).span;
+    expect(wildcardSpan?.start).toBeGreaterThanOrEqual(useStart);
+    expect(wildcardSpan?.end).toBeLessThanOrEqual(useStart + 'input[channel]'.length);
+  });
+
+  test.each(['foreign Signal', 'wrong-kind number'] as const)(
+    'locates a %s selection error in a copied Decider output',
+    (kind) => {
+      const globals = globalThis as Record<string, unknown>;
+      const key = '__comblang_decider_copy_foreign_signal';
+      const previous = globals[key];
+      const had = Object.hasOwn(globals, key);
+      try {
+        if (kind === 'foreign Signal') {
+          const foreign = compileSourceProgram(
+            {
+              path: 'foreign-decider-copy-signal.factorio.ts',
+              text: `globalThis.${key} = Param.signal('Foreign', Signal('virtual', 'signal-A'));`,
+            },
+            parameterHost(),
+          );
+          expect(foreign.pipelineDiagnostics).toEqual([]);
+        }
+        const selection =
+          kind === 'foreign Signal' ? `globalThis.${key}` : `Param.number('Count', 5)`;
+        const text = `const A = Signal('virtual', 'signal-A');
+const input = new Network(), output = new Network();
+output += when(input[A] > 0).then(input[${selection}]);`;
+        const compilation = compileSourceProgram(
+          { path: 'invalid-decider-copy-signal.factorio.ts', text },
+          parameterHost(),
+        );
+        expect(compilation.pipelineDiagnostics).toMatchObject([
+          {
+            code: 'RT2027',
+            span: {
+              fileId: compilation.fileId,
+              start: expect.any(Number),
+              end: expect.any(Number),
+            },
+          },
+        ]);
+        const selectionStart =
+          text.indexOf('input[globalThis.') >= 0
+            ? text.indexOf('input[globalThis.')
+            : text.indexOf('input[Param.number');
+        const diagnostic = compilation.pipelineDiagnostics[0];
+        if (diagnostic?.span === undefined) throw new Error('Expected a located output error.');
+        expect(diagnostic.span.start).toBeGreaterThanOrEqual(selectionStart);
+        expect(diagnostic.span.start).toBeLessThan(text.indexOf(']);'));
+      } finally {
+        if (had) globals[key] = previous;
+        else delete globals[key];
+      }
+    },
+  );
+
   test('binds defaulted Decider condition Signals with numeric thresholds without rerunning source', () => {
     let sourceExecutions = 0;
     const text = `const channel = Param.signal('Channel', Signal('virtual', 'signal-C'));

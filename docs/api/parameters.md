@@ -54,6 +54,7 @@ expressions described below:
 | `Constant`                            | `sections[].multiplier`                                                                                     | Number or local numeric expression         |
 | `Decider`, `when`, or `IF`            | Right-hand numeric comparison threshold in `condition`, including nested conditions                         | Number or local numeric expression         |
 | `Decider`, `when`, or `IF`            | Concrete Signal operand in either comparison input slot, selected as `network[signalParameter]`             | `Param.signal(...)`                        |
+| `Decider`, `when`, or `IF`            | Copied output Signal selected from a readable Network, such as `input[channel]`                             | `Param.signal(...)`                        |
 | `Decider`, `when`, or `IF`            | Constant output row written as `number * Signal`, `EACH`, `ANYTHING`, or `EVERYTHING` (`ANY`/`ALL` aliases) | Number or local numeric expression         |
 | `Selector` with `operation: 'select'` | `index`                                                                                                     | Number, Signal or local numeric expression |
 | `Selector` with `operation: 'count'`  | `output`                                                                                                    | Signal                                     |
@@ -72,8 +73,9 @@ threshold of an exact Decider/`when`/`IF`, numeric `index` of a Selector
 section multipliers remain local binding only. A direct number parameter in a
 Decider constant output is exported as its native original count. Native Signal placeholders are a separate bounded feature
 for Constant filter `signal`, Arithmetic `first_signal`, `second_signal` and
-`output_signal`, Selector Signal `select.index`, Selector `count.output`, and
-the concrete left/right Signal operands of Decider conditions. In `select`, that Signal
+`output_signal`, Selector Signal `select.index`, Selector `count.output`,
+the concrete left/right Signal operands of Decider conditions, and copied
+Decider output Signal rows. In `select`, that Signal
 provides the numeric index from the input network; it does not name the selected
 output. In `count`, it names the Signal that receives the count. A referenced
 number declaration is retained
@@ -82,8 +84,8 @@ truly unreferenced declarations remain unsupported.
 
 Default-free Signal construction supports these direct slots:
 `Constant` filter `signal`, Arithmetic `first`/`second`/`output`, `Selector`
-select `index`, `Selector` count `output`, and both concrete Signal operands in
-Decider conditions. Arithmetic input slots accept a
+select `index`, `Selector` count `output`, both concrete Signal operands in
+Decider conditions, and copied Decider output Signal rows. Arithmetic input slots accept a
 Signal parameter only through a readable selection such as `input[channel]`;
 the bare `channel` handle is not an operand. In a select operation, the bound Signal is read
 from the input network as the numeric index; it does not name the selected
@@ -146,10 +148,53 @@ output += (input[channel] + 1).as(Signal('virtual', 'signal-result'));
 ```
 
 Each case using a default-free channel still needs an explicit Signal binding.
-Decider output Signal slots, `.as(channel)` on non-Arithmetic values, and a bare
-`channel` as a numeric or circuit operand remain unsupported. Browser case
+Decider constant rows such as `amount * channel`, `.as(channel)` on
+non-Arithmetic values, and a bare `channel` as a numeric or circuit operand
+remain unsupported. Browser case
 controls, broader producer slots and public ingredient/property dependencies
 remain pending.
+
+#### Copied Decider output Signal parameters
+
+A selected read such as `input[channel]` can supply the Signal field of a Decider
+copy output. This works in exact `Decider`, `IF`, and fluent
+`when(...).then(...).else(...)` forms, including an else-only builder. The
+selected Network stays attached to its branch row, and binding changes the
+selected Signal without rerunning source.
+
+```javascript
+const channel = Param.signal('Channel', Signal('virtual', 'signal-A'));
+const A = Signal('virtual', 'signal-A');
+const B = Signal('virtual', 'signal-B');
+const input = new Network();
+const alternate = new Network();
+const output = new Network();
+input += CC(5 * A);
+alternate += CC(9 * B);
+output += when(input[channel] > 0)
+  .then(input[channel])
+  .else(alternate[channel]);
+```
+
+The default binding copies A=5 on the true branch. A test case bound to B sees
+no B on `input`, so the false branch copies B=9 from `alternate`:
+
+```javascript
+test(
+  'copies the selected Signal',
+  ({ network, expectSignal, tick }) => {
+    tick(2);
+    expectSignal(network('output'), Signal('virtual', 'signal-B')).toBe(9);
+  },
+  { parameters: [{ id: 0, value: Signal('virtual', 'signal-B') }] },
+);
+```
+
+Default-free declarations use the same explicit per-case binding rule. Native
+templates use the existing shared `parameter-0` through `parameter-9` pool for
+condition and copied-output occurrences. Weighted constant rows such as
+`amount * channel`, bare `channel` output values, wildcard-bound Signals and
+Decider `.as(channel)` remain unsupported.
 
 #### Recipe ingredient binding groundwork
 
@@ -294,14 +339,15 @@ to the downstream read and inferred output. It uses the same required-Signal
 snapshot and shared native placeholder pool as Constant and Selector. CLI, Worker,
 and source-aware host tests accept explicit per-case bindings; native metadata
 export remains distinct from concrete export. A placeholder is never a test
-default. Decider output Signal slots remain unsupported.
+default. Copied Decider output Signal rows use the same shared native placeholder
+pool; weighted constant rows and bare Signal parameter values remain unsupported.
 
-This nominal Signal slot matrix includes concrete Decider condition inputs but
-not Decider output Signal slots. Once a Signal handle is authenticated in one
-of the supported slots, native projection also replaces equal concrete Signal
-identities in linked Decider condition and then/else output fields. Local
-binding remains nominal for the selected condition input; Decider output
-Signal parameters are unsupported.
+This nominal Signal slot matrix includes concrete Decider condition inputs and
+copied Decider output Signal fields in `outputs` and `elseOutputs`. Once a Signal
+handle is authenticated in one of the supported slots, native projection also
+replaces equal concrete Signal identities in linked Decider condition and
+then/else output fields. Local binding remains nominal for each selected
+condition or copied-output Signal.
 
 Arithmetic constants, Constant filter counts, Decider thresholds and numeric
 Selector indices require finite safe integers, then normalize to signed int32.
@@ -945,16 +991,19 @@ devices remain representable; no native aggregation rule is inferred.
 
 This slice accepts direct Constant filter Signal slots, exact Arithmetic
 `first_signal`, `second_signal` and `output_signal` slots, Selector select-index Signal slots, Selector count-output
-slots, and concrete Decider condition input Signal slots, in circuits whose producers are linked Constant, Arithmetic, Selector
+slots, concrete Decider condition input Signal slots, and copied Decider output
+Signal slots, in circuits whose producers are linked Constant, Arithmetic, Selector
 or Decider producers; any physical Entity must be linked to its producer. A
 Decider condition accepts a Signal parameter only as a concrete left or right
-`Network[parameter]` input; Decider output Signal fields remain unsupported. A Signal parameter may
+`Network[parameter]` input. A copied Decider output accepts a Signal parameter
+only through a readable selection such as `outputs: [input[channel]]`; symbolic
+Signal parameters in constant output rows remain unsupported. A Signal parameter may
 select an Arithmetic read as `input[channel]`; a bare handle is not an operand
 or destination. Numeric
 Selector index parameters and formulas keep their existing numeric path.
 Non-normal qualities, virtual wildcards, source defaults named `parameter-N`,
 placeholder-pool exhaustion, unused declarations, other unlinked producer
-families, symbolic Decider Signal outputs and Signal handles in any other native slot
+families, symbolic weighted Decider Signal outputs and Signal handles in any other native slot
 reject atomically with located `CP1002`. No general native replacement, formula
 evaluation, or broader native acceptance is implied. A prior user-reported
 Factorio 2.1.21 placement example (mods unspecified) showed matching Constant

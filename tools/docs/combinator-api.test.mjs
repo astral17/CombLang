@@ -124,8 +124,8 @@ describe('combinator API documentation', () => {
     ['arithmetic', [3, 6, 2, 2], [false, false, true, true]],
     [
       'decider',
-      [1, 2, 3, 1, 1, 1, 2, 2, 2, 2],
-      [false, true, true, true, true, true, false, false, true, false],
+      [1, 2, 1, 3, 1, 1, 1, 2, 2, 2, 2],
+      [false, true, true, true, true, true, true, false, false, true, false],
     ],
     ['constant', [1, 1, 1, 1, 1], [false, false, true, true, true]],
     ['selector', [4, 3, 3], [true, true, true]],

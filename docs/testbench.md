@@ -243,8 +243,10 @@ not a chosen value. Listing exposes no Signal default, and an omitted binding or
 
 Default-free Signal support covers direct Constant filter `signal`, Arithmetic
 `first_signal`, `second_signal` and `output_signal`, Selector select `index`,
-Selector count `output`, and concrete Decider condition input Signal slots.
-Decider output Signal slots remain unsupported. CLI and host runtime routes support per-case snapshots for these slots, including
+Selector count `output`, concrete Decider condition input Signal slots, and
+copied Decider output Signal slots selected as `input[channel]`. Weighted
+Decider constant output rows and bare Signal parameter values remain unsupported.
+CLI and host runtime routes support per-case snapshots for these slots, including
 parameter-selected Arithmetic reads combined with numeric defaults or overrides.
 The native `parameter-N` output
 is only a template identity; each test case must provide its own Signal value.

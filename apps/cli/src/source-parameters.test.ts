@@ -382,6 +382,89 @@ output += Constant({ sections: [{ filters: [
     }
   });
 
+  test('exports and binds selected Signal parameters in copied Decider output rows', async () => {
+    const { environment } = await parameterHost();
+    const key = '__comblang_cli_decider_copy_signal_runs';
+    const globals = globalThis as Record<string, unknown>;
+    const previous = globals[key];
+    globals[key] = 0;
+    const path = await sourceFile(`globalThis.${key} = Number(globalThis.${key} ?? 0) + 1;
+const channel = Param.signal('Channel', Signal('virtual', 'signal-A'));
+const A = Signal('virtual', 'signal-A');
+const B = Signal('virtual', 'signal-B');
+const input = new Network();
+const alternate = new Network();
+const output = new Network();
+input += CC(5 * A);
+alternate += CC(9 * B);
+output += Decider({ condition: input[channel] > 0, outputs: [input[channel]], elseOutputs: [alternate[channel]] });`);
+    const overridePath = await temporaryFile(
+      'decider-copy-signal-override.json',
+      '[{"id":0,"value":{"type":"virtual","name":"signal-B"}}]',
+    );
+    const resetPath = await temporaryFile('decider-copy-signal-reset.json', '[]');
+    const log = vi.spyOn(console, 'log').mockImplementation(() => undefined);
+    const error = vi.spyOn(console, 'error').mockImplementation(() => undefined);
+    const deciderRows = (blueprint: {
+      entities: Array<{ name: string; control_behavior: { decider_conditions: unknown } }>;
+    }) =>
+      blueprint.entities.find(({ name }) => name === 'decider-combinator')!.control_behavior
+        .decider_conditions;
+    try {
+      expect(await run(['blueprint', 'export', '--parameters', '--json', path], environment)).toBe(
+        0,
+      );
+      const template = JSON.parse(String(log.mock.calls[0]?.[0])).document.blueprint;
+      expect(template.parameters).toEqual([
+        {
+          type: 'id',
+          id: 'parameter-0',
+          name: 'Channel',
+          'quality-condition': { quality: 'normal', comparator: '=' },
+        },
+      ]);
+      expect(deciderRows(template)).toMatchObject({
+        conditions: [{ first_signal: { name: 'parameter-0' }, constant: 0 }],
+        outputs: [{ signal: { name: 'parameter-0' }, copy_count_from_input: true }],
+        else_outputs: [{ signal: { name: 'parameter-0' }, copy_count_from_input: true }],
+      });
+      expect(globals[key]).toBe(1);
+
+      log.mockClear();
+      expect(
+        await run(
+          ['blueprint', 'export', '--json', '--overrides', overridePath, path],
+          environment,
+        ),
+      ).toBe(0);
+      const overridden = JSON.parse(String(log.mock.calls[0]?.[0])).document.blueprint;
+      expect(deciderRows(overridden)).toMatchObject({
+        conditions: [{ first_signal: { type: 'virtual', name: 'signal-B' }, constant: 0 }],
+        outputs: [{ signal: { type: 'virtual', name: 'signal-B' }, copy_count_from_input: true }],
+        else_outputs: [
+          { signal: { type: 'virtual', name: 'signal-B' }, copy_count_from_input: true },
+        ],
+      });
+      expect(overridden).not.toHaveProperty('parameters');
+      expect(globals[key]).toBe(2);
+
+      log.mockClear();
+      expect(
+        await run(['blueprint', 'export', '--json', '--overrides', resetPath, path], environment),
+      ).toBe(0);
+      const reset = JSON.parse(String(log.mock.calls[0]?.[0])).document.blueprint;
+      expect(deciderRows(reset)).toMatchObject({
+        conditions: [{ first_signal: { type: 'virtual', name: 'signal-A' }, constant: 0 }],
+        outputs: [{ signal: { type: 'virtual', name: 'signal-A' }, copy_count_from_input: true }],
+      });
+      expect(globals[key]).toBe(3);
+      expect(error).not.toHaveBeenCalled();
+    } finally {
+      if (previous === undefined) delete globals[key];
+      else globals[key] = previous;
+    }
+  });
+
   test('exports operator Arithmetic formulas and isolates invalid overrides from retry and reset', async () => {
     const { environment } = await parameterHost();
     const key = '__comblang_cli_operator_arithmetic_runs';

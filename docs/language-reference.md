@@ -627,11 +627,12 @@ Signal retain the existing exclusion of that Signal from their candidate set.
 Boolean normalization does not allocate extra combinators.
 
 A concrete condition input may use a source Signal parameter as
-`input[channel]` on either side of a comparison. Local bindings resolve that
-selection per compilation case. Native parameter export accepts those exact
-condition input slots for item, fluid or virtual Signal defaults with normal
-quality; Decider output Signal slots remain unsupported. A bare `channel` is
-not a comparison operand.
+`input[channel]` on either side of a comparison. The same readable selection
+may be used as a Decider copy output in `outputs` or `elseOutputs`, including
+fluent `then`/`else` and `IF` branches. Local bindings resolve that selection
+per compilation case. Native parameter export accepts these exact condition
+and copy-output slots for item, fluid or virtual Signal defaults with normal
+quality. Weighted constant output rows and a bare `channel` are not supported.
 
 Constant-count Each output is a decider output specification, not multiplication hardware:
 

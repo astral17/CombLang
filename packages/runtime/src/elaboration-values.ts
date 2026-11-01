@@ -332,11 +332,16 @@ type PendingDeciderDescriptor = Omit<
   readonly pendingConfiguration: DeciderConfigurationTemplate;
 };
 
-export type PendingDeciderOutput = {
-  readonly kind: 'parameter-signal-constant';
-  readonly selection: ParameterDeciderOutputSelection;
-  readonly value: BlueprintNumberParameterHandle | BlueprintNumericExpression;
-};
+export type PendingDeciderOutput =
+  | {
+      readonly kind: 'parameter-signal-constant';
+      readonly selection: ParameterDeciderOutputSelection;
+      readonly value: BlueprintNumberParameterHandle | BlueprintNumericExpression;
+    }
+  | ({
+      readonly kind: 'parameter-signal-copy';
+      readonly parameter: BlueprintSignalParameterHandle;
+    } & PlanNetworkRef);
 type RuntimeDeciderOutput = CompleteDeciderDescriptor['output'] | PendingDeciderOutput;
 
 export type {

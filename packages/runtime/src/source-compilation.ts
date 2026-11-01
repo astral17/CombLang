@@ -355,7 +355,7 @@ export function sourceCompilationParameterBindingSource(
 ): SourceSpan | undefined {
   return capturedParametersByCompilation
     .get(compilation)
-    ?.source.signalParameterConditionUseSources.get(parameter);
+    ?.source.signalParameterUseSources.get(parameter);
 }
 
 function readSourceParameterBindings(
@@ -372,12 +372,12 @@ function readSourceParameterBindings(
           registration.source?.fileId === error.span!.fileId &&
           registration.source.start === error.span!.start &&
           registration.source.end === error.span!.end &&
-          source.signalParameterConditionUseSources.get(handle) !== undefined,
+          source.signalParameterUseSources.get(handle) !== undefined,
       );
       const useSource =
         declaration === undefined
           ? undefined
-          : source.signalParameterConditionUseSources.get(declaration.handle);
+          : source.signalParameterUseSources.get(declaration.handle);
       if (useSource !== undefined) {
         const detail = error.message.startsWith(`${error.path}: `)
           ? error.message.slice(error.path.length + 2)
@@ -425,14 +425,14 @@ function concreteSourceParameterBindings(
       'CP1002',
       `$.parameters[${index}].value`,
       `Signal parameter "${registration?.label ?? parameter.label}" requires an explicit binding.`,
-      source.signalParameterConditionUseSources.get(parameter) ?? registration?.source,
+      source.signalParameterUseSources.get(parameter) ?? registration?.source,
     );
   }
   return Object.freeze(
     validated.map(({ parameter, value }) => {
       if (parameter.kind !== 'signal') return Object.freeze({ parameter, value });
       const declarationIndex = source.parameters.findIndex(({ handle }) => handle === parameter);
-      const bindingSource = source.signalParameterConditionUseSources.get(parameter);
+      const bindingSource = source.signalParameterUseSources.get(parameter);
       if (bindingSource === undefined) return Object.freeze({ parameter, value });
       const canonical = canonicalizeBlueprintParameterSignal(
         value,
@@ -445,7 +445,7 @@ function concreteSourceParameterBindings(
         throw new BlueprintParameterError(
           'CP1000',
           `$.parameters[${declarationIndex}].value`,
-          'Decider condition Signal parameters require a concrete Signal identity.',
+          'Signal parameter bindings require a concrete Signal identity.',
           bindingSource,
         );
       }
@@ -869,6 +869,12 @@ export function exportSourceCompilationNativeBlueprint(
         outputIndex: number;
         measured: MeasuredNativeNumericFormula;
       }
+    | {
+        kind: 'decider-copy-output-signal';
+        branch: 'outputs' | 'elseOutputs';
+        outputIndex: number;
+        parameter: BlueprintSignalParameterHandle;
+      }
     | { kind: 'selector-index-signal'; parameter: BlueprintParameterHandle }
     | { kind: 'selector-count-output'; parameter: BlueprintParameterHandle }
   ))[] = [];
@@ -995,15 +1001,32 @@ export function exportSourceCompilationNativeBlueprint(
     for (const key of ['outputs', 'elseOutputs'] as const) {
       capture.template[key]?.forEach((output, index) => {
         const outputPath = `${path}.${key}[${index}]`;
-        if (
-          output.signal.kind === 'signal' &&
-          canonicalBlueprintParameterHandle(output.signal.signal) !== undefined
-        ) {
-          reject(
-            `${outputPath}.signal`,
-            'native source export does not support symbolic Decider outputs.',
-            capture.source,
-          );
+        if (output.signal.kind === 'signal') {
+          const parameter = canonicalBlueprintParameterHandle(output.signal.signal);
+          if (parameter !== undefined) {
+            if (
+              output.mode !== 'copy' ||
+              parameter.kind !== 'signal' ||
+              !signalInfoByParameter.has(parameter)
+            ) {
+              reject(
+                `${outputPath}.signal`,
+                'native source export supports Signal parameters only in copied Decider output Signal slots.',
+                capture.source,
+              );
+            }
+            accepted.add(parameter);
+            used.add(parameter);
+            occurrences.push({
+              kind: 'decider-copy-output-signal',
+              captureId: capture.captureId,
+              branch: key,
+              outputIndex: index,
+              parameter: parameter as BlueprintSignalParameterHandle,
+              path: `${outputPath}.signal`,
+              source: capture.source,
+            });
+          }
         }
         if (output.mode !== 'constant' || typeof output.value === 'number') return;
         const valuePath = `${outputPath}.value`;
@@ -1860,7 +1883,7 @@ export function exportSourceCompilationNativeBlueprint(
   };
   for (const occurrence of occurrences) {
     let slot: string | undefined;
-    let expectedRelation: 'constant' | 'arithmetic' | 'selector' | undefined;
+    let expectedRelation: 'constant' | 'arithmetic' | 'selector' | 'decider' | undefined;
     let parameter: BlueprintParameterHandle | undefined;
     if (occurrence.kind === 'constant-signal') {
       slot = `constant:${occurrence.sectionIndex}:${occurrence.filterIndex}`;
@@ -1881,6 +1904,10 @@ export function exportSourceCompilationNativeBlueprint(
     } else if (occurrence.kind === 'selector-count-output') {
       slot = 'selector:count_signal';
       expectedRelation = 'selector';
+      parameter = occurrence.parameter;
+    } else if (occurrence.kind === 'decider-copy-output-signal') {
+      slot = `decider:${occurrence.branch}:${occurrence.outputIndex}:signal`;
+      expectedRelation = 'decider';
       parameter = occurrence.parameter;
     }
     if (slot === undefined || expectedRelation === undefined || parameter === undefined) continue;
@@ -2184,6 +2211,46 @@ export function exportSourceCompilationNativeBlueprint(
         reject(
           occurrence.path,
           `marked Selector ${expectedOperation === 'select' ? 'index' : 'count output'} Signal identity did not survive authenticated native projection unchanged.`,
+          occurrence.source,
+        );
+      }
+      continue;
+    }
+    if (occurrence.kind === 'decider-copy-output-signal') {
+      const producer = replacement.circuit.producers[relation.producerIndex];
+      if (producer?.kind !== 'decider' || entity === undefined) {
+        reject(occurrence.path, 'marked Decider producer is unavailable.', occurrence.source);
+      }
+      const sourceRows =
+        occurrence.branch === 'outputs' ? producer.config.outputs : producer.config.elseOutputs;
+      const sourceOutput = sourceRows?.[occurrence.outputIndex];
+      const behavior = readRecord(entity.native.control_behavior);
+      const decider = readRecord(behavior?.decider_conditions);
+      const nativeRows = decider?.[occurrence.branch === 'outputs' ? 'outputs' : 'else_outputs'];
+      const nativeOutput = Array.isArray(nativeRows)
+        ? readRecord(nativeRows[occurrence.outputIndex])
+        : undefined;
+      const info = signalInfoByParameter.get(occurrence.parameter);
+      const placeholder = allocatedSignalNames.get(occurrence.parameter);
+      const expectedKey =
+        info?.key ??
+        (placeholder === undefined ? undefined : signalKey(signal('item', placeholder)));
+      const inputNetwork = sourceOutput?.input;
+      if (
+        sourceRows === undefined ||
+        sourceOutput?.mode !== 'copy' ||
+        sourceOutput.signal.kind !== 'signal' ||
+        sourceOutput.input === undefined ||
+        inputNetwork === undefined ||
+        expectedKey === undefined ||
+        !Array.isArray(nativeRows) ||
+        nativeRows.length !== sourceRows.length ||
+        nativeOutput?.copy_count_from_input !== true ||
+        nativeSignalKey(nativeOutput.signal) !== expectedKey
+      ) {
+        reject(
+          occurrence.path,
+          'marked Decider copied output Signal did not survive authenticated branch/row projection with copy semantics.',
           occurrence.source,
         );
       }
@@ -2666,6 +2733,7 @@ export function exportSourceCompilationNativeBlueprint(
         nativeValue: unknown,
         sourceOutputs: typeof producer.config.outputs,
         branch: 'outputs' | 'else_outputs',
+        branchKey: 'outputs' | 'elseOutputs',
       ): readonly unknown[] | undefined => {
         if (!Array.isArray(nativeValue) || nativeValue.length !== sourceOutputs.length) {
           reject(
@@ -2686,11 +2754,23 @@ export function exportSourceCompilationNativeBlueprint(
             );
           }
           if (sourceOutput.signal.kind !== 'signal') return outputValue;
-          const replacement = replaceProjectedSignal(
-            output.signal,
-            sourceOutput.signal.signal,
-            `${branch}[${index}].signal`,
+          const exactParameter = directSignalParameterByNativeSlot.get(
+            `${producerIndex}:decider:${branchKey}:${index}:signal`,
           );
+          const replacement =
+            exactParameter === undefined
+              ? replaceProjectedSignal(
+                  output.signal,
+                  sourceOutput.signal.signal,
+                  `${branch}[${index}].signal`,
+                )
+              : exactSignalReplacement(
+                  exactParameter.parameter,
+                  output.signal,
+                  'Decider copied output',
+                  exactParameter.path,
+                  exactParameter.source,
+                );
           if (replacement === undefined) return outputValue;
           outputsChanged = true;
           return Object.freeze({ ...output, signal: replacement });
@@ -2699,11 +2779,21 @@ export function exportSourceCompilationNativeBlueprint(
         deciderChanged = true;
         return Object.freeze(nextOutputs);
       };
-      const nextOutputs = replaceOutputSignals(decider.outputs, producer.config.outputs, 'outputs');
+      const nextOutputs = replaceOutputSignals(
+        decider.outputs,
+        producer.config.outputs,
+        'outputs',
+        'outputs',
+      );
       const nextElseOutputs =
         producer.config.elseOutputs === undefined
           ? undefined
-          : replaceOutputSignals(decider.else_outputs, producer.config.elseOutputs, 'else_outputs');
+          : replaceOutputSignals(
+              decider.else_outputs,
+              producer.config.elseOutputs,
+              'else_outputs',
+              'elseOutputs',
+            );
       if (deciderChanged) {
         const nextDecider = Object.freeze({
           ...decider,

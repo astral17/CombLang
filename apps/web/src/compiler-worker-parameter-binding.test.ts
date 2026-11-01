@@ -341,7 +341,7 @@ test('omitted values restore source defaults', ({ network, tick, expectSignal })
     }
   });
 
-  test('binds Decider condition Signal inputs in independent browser test cases', async () => {
+  test('binds Decider condition and copied output Signal slots in independent browser test cases', async () => {
     const key = '__worker_decider_condition_signal_runs';
     const globals = globalThis as Record<string, unknown>;
     const previous = globals[key];
@@ -356,11 +356,13 @@ test('omitted values restore source defaults', ({ network, tick, expectSignal })
               text: `globalThis.${key} = Number(globalThis.${key} ?? 0) + 1;
 const channel = Param.signal('Channel', Signal('virtual', 'signal-A'));
 const A = Signal('virtual', 'signal-A');
-const result = Signal('virtual', 'signal-result');
+const B = Signal('virtual', 'signal-B');
 const input = new Network();
+const alternate = new Network();
 const output = new Network();
 input += CC(7 * A);
-output += Decider({ condition: input[channel] > 0, outputs: [1 * result] });`,
+alternate += CC(9 * B);
+output += Decider({ condition: input[channel] > 0, outputs: [input[channel]], elseOutputs: [alternate[channel]] });`,
             },
             parameterBinding: true,
             blueprintExport: { parameters: true },
@@ -401,6 +403,8 @@ output += Decider({ condition: input[channel] > 0, outputs: [1 * result] });`,
       ).toMatchObject({
         decider_conditions: {
           conditions: [{ first_signal: { name: 'parameter-0' }, constant: 0 }],
+          outputs: [{ signal: { name: 'parameter-0' }, copy_count_from_input: true }],
+          else_outputs: [{ signal: { name: 'parameter-0' }, copy_count_from_input: true }],
         },
       });
 
@@ -433,14 +437,15 @@ output += Decider({ condition: input[channel] > 0, outputs: [1 * result] });`,
             resolvedCircuit: response.result.resolvedCircuit,
           };
         },
-        `const result = Signal('virtual', 'signal-result');
-test('binds the first condition input', ({ network, tick, expectSignal }) => {
+        `const A = Signal('virtual', 'signal-A');
+const B = Signal('virtual', 'signal-B');
+test('copies the selected Signal on the true branch', ({ network, tick, expectSignal }) => {
   tick(2);
-  expectSignal(network('output'), result).toBe(1);
+  expectSignal(network('output'), A).toBe(7);
 }, { parameters: [{ id: 0, value: { type: 'virtual', name: 'signal-A' } }] });
-test('binds a different condition input', ({ network, tick, expectSignal }) => {
+test('copies the selected Signal on the false branch', ({ network, tick, expectSignal }) => {
   tick(2);
-  expectSignal(network('output'), result).toBe(0);
+  expectSignal(network('output'), B).toBe(9);
 }, { parameters: [{ id: 0, value: { type: 'virtual', name: 'signal-B' } }] });`,
       );
 

@@ -6146,15 +6146,23 @@ output += when(input[channel] < Each(other)).then(input[A]);`);
     ]);
   });
 
-  test('shares one default-free Signal placeholder across Constant and Decider condition slots', () => {
+  test('shares one default-free Signal placeholder across Constant, condition, and copied Decider output slots', () => {
     const compilation = compile(`const channel = Param.signal('Shared channel');
 const A = Signal('virtual', 'signal-A');
-const input = new Network();
+const input = new Network<R>();
+const alternate = new Network<G>();
 const output = new Network();
 input += Constant({ sections: [{ filters: [{ signal: channel, value: 5 }] }] });
-output += Decider({ condition: input[channel] > 0, outputs: [input[A]] });`);
+alternate += Constant({ sections: [{ filters: [{ signal: channel, value: 7 }] }] });
+output += Decider({ condition: input[channel] > 0,
+  outputs: [input[channel], input[A], input[channel]],
+  elseOutputs: [alternate[channel], alternate[A], alternate[channel]] });`);
 
     expect(compilation.requiredParameterIds).toEqual([0]);
+    const channel = sourceApi.listSourceCompilationParameters(compilation)[0]!.parameter;
+    const defaultPair = sourceApi.bindSourceCompilationCircuit(compilation, [
+      { parameter: channel, value: signal('virtual', 'signal-A') },
+    ]);
     const native = sourceApi.exportSourceCompilationNativeBlueprint(compilation, options);
     const document = emitNativeBlueprintJson(native).blueprint;
     expect(native.parameters).toMatchObject([
@@ -6165,7 +6173,7 @@ output += Decider({ condition: input[channel] > 0, outputs: [input[A]] });`);
         'quality-condition': { quality: 'normal', comparator: '=' },
       },
     ]);
-    expect(document.entities).toHaveLength(2);
+    expect(document.entities).toHaveLength(3);
     expect(document.entities.map(({ control_behavior }) => control_behavior)).toMatchObject([
       {
         sections: {
@@ -6173,40 +6181,63 @@ output += Decider({ condition: input[channel] > 0, outputs: [input[A]] });`);
         },
       },
       {
+        sections: {
+          sections: [{ filters: [{ name: 'parameter-0', count: 7 }] }],
+        },
+      },
+      {
         decider_conditions: {
           conditions: [{ first_signal: { name: 'parameter-0' }, constant: 0 }],
+          outputs: [
+            { signal: { name: 'parameter-0' }, copy_count_from_input: true },
+            { signal: { name: 'signal-A' }, copy_count_from_input: true },
+            { signal: { name: 'parameter-0' }, copy_count_from_input: true },
+          ],
+          else_outputs: [
+            { signal: { name: 'parameter-0' }, copy_count_from_input: true },
+            { signal: { name: 'signal-A' }, copy_count_from_input: true },
+            { signal: { name: 'parameter-0' }, copy_count_from_input: true },
+          ],
         },
       },
     ]);
+    expect(native.wires).toEqual(
+      buildNativeBlueprintFcir(defaultPair.resolvedCircuit.ir, options).wires,
+    );
   });
 
   test.each([
     ['item', 'iron-plate'],
     ['fluid', 'water'],
     ['virtual', 'signal-C'],
-  ] as const)('exports a defaulted Decider condition Signal in the %s namespace', (type, name) => {
-    const compilation =
-      compile(`const channel = Param.signal('Channel', Signal('${type}', '${name}'));
+  ] as const)(
+    'exports a defaulted Decider condition and copied-output Signal in the %s namespace',
+    (type, name) => {
+      const compilation =
+        compile(`const channel = Param.signal('Channel', Signal('${type}', '${name}'));
 const input = new Network();
 const output = new Network();
-output += Decider({ condition: input[channel] > 0, outputs: [input[Signal('virtual', 'signal-A')]] });`);
-    const native = sourceApi.exportSourceCompilationNativeBlueprint(compilation, options);
-    const document = emitNativeBlueprintJson(native).blueprint;
+output += Decider({ condition: input[channel] > 0, outputs: [input[channel]], elseOutputs: [input[channel]] });`);
+      const native = sourceApi.exportSourceCompilationNativeBlueprint(compilation, options);
+      const document = emitNativeBlueprintJson(native).blueprint;
 
-    expect(native.parameters).toMatchObject([
-      {
-        type: 'id',
-        id: 'parameter-0',
-        name: 'Channel',
-        'quality-condition': { quality: 'normal', comparator: '=' },
-      },
-    ]);
-    expect(document.entities[0]?.control_behavior).toMatchObject({
-      decider_conditions: {
-        conditions: [{ first_signal: { name: 'parameter-0' }, constant: 0 }],
-      },
-    });
-  });
+      expect(native.parameters).toMatchObject([
+        {
+          type: 'id',
+          id: 'parameter-0',
+          name: 'Channel',
+          'quality-condition': { quality: 'normal', comparator: '=' },
+        },
+      ]);
+      expect(document.entities[0]?.control_behavior).toMatchObject({
+        decider_conditions: {
+          conditions: [{ first_signal: { name: 'parameter-0' }, constant: 0 }],
+          outputs: [{ signal: { name: 'parameter-0' }, copy_count_from_input: true }],
+          else_outputs: [{ signal: { name: 'parameter-0' }, copy_count_from_input: true }],
+        },
+      });
+    },
+  );
 
   test('keeps the normal-quality namespace check for defaulted Decider condition Signals', () => {
     const compilation =
