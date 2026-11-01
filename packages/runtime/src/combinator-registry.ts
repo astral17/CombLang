@@ -12,6 +12,7 @@ import type {
   ArithmeticTemplateOperand,
   ArithmeticTemplateOutput,
 } from '../../compiler/src/arithmetic-configuration-template.js';
+import type { BlueprintSignalParameterHandle } from '../../compiler/src/blueprint-parameters.js';
 import type { DeciderTemplateCondition } from '../../compiler/src/decider-configuration-template.js';
 import type { SourceSpan } from '@comblang/shared';
 
@@ -41,9 +42,13 @@ export interface OutputPortState {
 }
 
 export interface CombinatorOutputBinding {
-  readonly output: LogicalArithmeticOutput;
+  readonly output: CombinatorOutputSelection;
   readonly source: SourceSpan;
 }
+
+export type CombinatorOutputSelection =
+  | LogicalArithmeticOutput
+  | { readonly kind: 'signal-parameter'; readonly parameter: BlueprintSignalParameterHandle };
 
 function sameArithmeticOutput(
   left: LogicalArithmeticOutput,
@@ -51,6 +56,34 @@ function sameArithmeticOutput(
 ): boolean {
   if (left.kind === 'each') return right.kind === 'each';
   return right.kind === 'signal' && sameSignal(left.signal, right.signal);
+}
+
+function sameOutputSelection(
+  left: CombinatorOutputSelection,
+  right: CombinatorOutputSelection,
+): boolean {
+  if (left.kind === 'signal-parameter' || right.kind === 'signal-parameter') {
+    return (
+      left.kind === 'signal-parameter' &&
+      right.kind === 'signal-parameter' &&
+      left.parameter === right.parameter
+    );
+  }
+  return sameArithmeticOutput(left, right);
+}
+
+function reapplyOutputBinding(
+  descriptor: CombinatorDescriptor,
+  binding: CombinatorOutputBinding,
+  source: SourceSpan,
+): CombinatorDescriptor {
+  if (binding.output.kind === 'signal-parameter') {
+    if (descriptor.kind !== 'arithmetic') {
+      throw new Error('A Signal parameter output binding requires Arithmetic.');
+    }
+    return descriptor;
+  }
+  return bindCombinatorOutputSelection(descriptor, binding.output, source);
 }
 
 /** Mutable execution state for one physical combinator. */
@@ -264,7 +297,7 @@ export class CombinatorRegistry {
     const rebound =
       state.outputBinding === undefined
         ? descriptor
-        : bindCombinatorOutputSelection(descriptor, state.outputBinding.output, source);
+        : reapplyOutputBinding(descriptor, state.outputBinding, source);
     state.descriptor = rebound;
   }
 
@@ -285,11 +318,7 @@ export class CombinatorRegistry {
     state.descriptor =
       state.outputBinding === undefined
         ? descriptor
-        : bindCombinatorOutputSelection(
-            descriptor,
-            state.outputBinding.output,
-            state.outputBinding.source,
-          );
+        : reapplyOutputBinding(descriptor, state.outputBinding, state.outputBinding.source);
   }
 
   installPendingConstant(value: CombinatorValue, configuration: ConstantConfiguration): void {
@@ -386,7 +415,10 @@ export class CombinatorRegistry {
     }
     const matchesOutputBinding =
       state.outputBinding !== undefined &&
-      sameArithmeticOutput(configuration.output, state.outputBinding.output);
+      (state.outputBinding.output.kind === 'signal-parameter'
+        ? template.output.kind === 'signal' &&
+          template.output.signal === state.outputBinding.output.parameter
+        : sameArithmeticOutput(configuration.output, state.outputBinding.output));
     if (
       !sameTemplateArithmeticOutput(template.output, configuration.output) &&
       !matchesOutputBinding
@@ -402,7 +434,9 @@ export class CombinatorRegistry {
       ...descriptor
     } = pending;
     const output =
-      state.outputBinding === undefined ? configuration.output : state.outputBinding.output;
+      state.outputBinding === undefined || state.outputBinding.output.kind === 'signal-parameter'
+        ? configuration.output
+        : state.outputBinding.output;
     state.descriptor = {
       ...descriptor,
       left: configuration.left,
@@ -481,7 +515,7 @@ export class CombinatorRegistry {
       : outputValue;
     const state = this.stateFor(value);
     const binding = state.outputBinding;
-    if (binding !== undefined && !sameArithmeticOutput(binding.output, output)) {
+    if (binding !== undefined && !sameOutputSelection(binding.output, output)) {
       const signalConflict = binding.output.kind === 'signal' && output.kind === 'signal';
       throw new ElaborationExecutionError(
         signalConflict
@@ -492,9 +526,11 @@ export class CombinatorRegistry {
         [
           {
             message:
-              binding.output.kind === 'signal'
-                ? 'Combinator output Signal was first bound here.'
-                : 'Combinator output selection was first bound here.',
+              binding.output.kind === 'signal-parameter'
+                ? 'Combinator output Signal parameter was first bound here.'
+                : binding.output.kind === 'signal'
+                  ? 'Combinator output Signal was first bound here.'
+                  : 'Combinator output selection was first bound here.',
             span: binding.source,
           },
           { message: 'Physical combinator was created here.', span: state.descriptor.source },
@@ -503,6 +539,39 @@ export class CombinatorRegistry {
     }
     const rebound = bindCombinatorOutputSelection(state.descriptor, output, source);
     state.descriptor = rebound;
+    if (binding === undefined) state.outputBinding = { output, source };
+  }
+
+  bindOutputParameter(
+    value: CombinatorValue,
+    parameter: BlueprintSignalParameterHandle,
+    source: SourceSpan,
+  ): void {
+    const state = this.stateFor(value);
+    if (state.descriptor.kind !== 'arithmetic') {
+      throw new Error('Only Arithmetic can bind a Signal parameter as its output.');
+    }
+    const output: CombinatorOutputSelection = { kind: 'signal-parameter', parameter };
+    const binding = state.outputBinding;
+    if (binding !== undefined && !sameOutputSelection(binding.output, output)) {
+      throw new ElaborationExecutionError(
+        'Combinator output Signal parameter conflicts with its first binding.',
+        source,
+        'RT2023',
+        [
+          {
+            message:
+              binding.output.kind === 'signal-parameter'
+                ? 'Combinator output Signal parameter was first bound here.'
+                : binding.output.kind === 'signal'
+                  ? 'Combinator output Signal was first bound here.'
+                  : 'Combinator output selection was first bound here.',
+            span: binding.source,
+          },
+          { message: 'Physical combinator was created here.', span: state.descriptor.source },
+        ],
+      );
+    }
     if (binding === undefined) state.outputBinding = { output, source };
   }
 
@@ -516,7 +585,7 @@ export class CombinatorRegistry {
       : outputValue;
     const state = this.stateFor(value);
     const binding = state.outputBinding;
-    if (binding !== undefined && !sameArithmeticOutput(binding.output, output)) {
+    if (binding !== undefined && !sameOutputSelection(binding.output, output)) {
       const signalConflict = binding.output.kind === 'signal' && output.kind === 'signal';
       throw new ElaborationExecutionError(
         signalConflict
@@ -527,9 +596,11 @@ export class CombinatorRegistry {
         [
           {
             message:
-              binding.output.kind === 'signal'
-                ? 'Combinator output Signal was first bound here.'
-                : 'Combinator output selection was first bound here.',
+              binding.output.kind === 'signal-parameter'
+                ? 'Combinator output Signal parameter was first bound here.'
+                : binding.output.kind === 'signal'
+                  ? 'Combinator output Signal was first bound here.'
+                  : 'Combinator output selection was first bound here.',
             span: binding.source,
           },
           { message: 'Physical combinator was created here.', span: state.descriptor.source },

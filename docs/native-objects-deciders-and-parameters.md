@@ -412,8 +412,8 @@ is compiler-side placeholder projection; it does not establish Factorio
 placement, edit/save/reopen, quality substitution or runtime acceptance.
 Decider condition input Signal slots now accept a selected `Network[parameter]`
 on either comparison side. Decider output Signal slots, parameterized
-destinations, `.as(channel)` and a bare Signal parameter used as a numeric or
-circuit operand remain unsupported.
+destinations, `.as(channel)` on non-Arithmetic values, and a bare Signal
+parameter used as a numeric or circuit operand remain unsupported.
 
 ### Bounded native Signal parameters
 

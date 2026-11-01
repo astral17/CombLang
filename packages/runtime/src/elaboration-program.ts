@@ -741,6 +741,7 @@ class ElaborationRecorder {
     }
   >();
   readonly #recipeIngredientMethods = new WeakMap<Function, BlueprintParameterHandle>();
+  readonly #arithmeticOutputParameterMethods = new WeakMap<Function, CombinatorValue>();
   readonly #ownership = createElaborationOwnershipPolicy((network) => this.#networkState(network));
   readonly #colors = new ElaborationColorConstraints();
   readonly #executionApiFrames: ExecutionApiFrame[] = [];
@@ -862,11 +863,19 @@ class ElaborationRecorder {
         if (property === 'then' || property === 'else') {
           return { callable: undefined, receiver, deciderBranch: property };
         }
+        const bindOutput = (...values: unknown[]) => this.api.bindOutput(receiver, values, rawSpan);
+        if (
+          property === 'as' &&
+          this.#isCombinator(receiver) &&
+          this.#combinators.stateFor(receiver).descriptor.kind === 'arithmetic'
+        ) {
+          this.#arithmeticOutputParameterMethods.set(bindOutput, receiver);
+        }
         const operations: Record<string, ((...values: unknown[]) => unknown) | undefined> = {
           to: (...values) => this.api.attachTo(receiver, ...values, rawSpan),
           take: (...values) => this.api.take(receiver, ...values, rawSpan),
           at: (...values) => this.api.place(receiver, ...values, rawSpan),
-          as: (...values) => this.api.bindOutput(receiver, values, rawSpan),
+          as: bindOutput,
           then: (...values) => this.api.appendDecider(receiver, 'then', values, rawSpan),
           else: (...values) => this.api.appendDecider(receiver, 'else', values, rawSpan),
         };
@@ -2705,6 +2714,70 @@ class ElaborationRecorder {
           );
         }
         const selection = values[0];
+        const parameter = canonicalBlueprintParameterHandle(selection);
+        if (parameter !== undefined) {
+          if (parameter.kind !== 'signal') {
+            throw new ElaborationExecutionError(
+              '.as(...) accepts only a Signal parameter in the Arithmetic output slot.',
+              source,
+              'RT2027',
+            );
+          }
+          const session = this.#parameterCapture?.session;
+          const slot =
+            session === undefined
+              ? undefined
+              : lookupBlueprintParameterSlot(selection, 'signal', session, '$.arithmetic.output');
+          if (slot === undefined || slot.handle !== parameter) {
+            throw new ElaborationExecutionError(
+              'Arithmetic output Signal parameter must belong to the current source parameter session.',
+              source,
+              'RT2027',
+            );
+          }
+          return this.#withTopologyTransaction(rawSpan, () => {
+            const signalParameter = slot.handle as BlueprintSignalParameterHandle;
+            this.#combinators.bindOutputParameter(producer, signalParameter, source);
+            const state = this.#combinators.stateFor(producer);
+            if (
+              !this.#arithmeticTemplates.some(({ producer: captured }) => captured === producer)
+            ) {
+              if (state.descriptor.kind !== 'arithmetic') {
+                throw new Error('A parameterized .as output lost its Arithmetic descriptor.');
+              }
+              const template =
+                'pendingConfiguration' in state.descriptor
+                  ? state.descriptor.pendingConfiguration
+                  : createArithmeticConfigurationTemplate(session!, {
+                      left: this.#arithmeticTemplateOperandFromPlan(state.descriptor.left),
+                      operation: state.descriptor.operation,
+                      right: this.#arithmeticTemplateOperandFromPlan(state.descriptor.right),
+                      output: { kind: 'signal', signal: signalParameter },
+                    });
+              const { captureId } = this.#combinators.capture(producer);
+              this.#captureArithmeticTemplate(producer, captureId, template);
+            }
+            const descriptor = this.#combinators.stateFor(producer).descriptor;
+            if (
+              slot.registration.defaultValue !== undefined &&
+              descriptor.kind === 'arithmetic' &&
+              !('pendingConfiguration' in descriptor)
+            ) {
+              this.#combinators.update(
+                producer,
+                {
+                  ...descriptor,
+                  output: {
+                    kind: 'signal',
+                    signal: this.#signalSnapshot(slot.registration.defaultValue as SignalId),
+                  },
+                },
+                source,
+              );
+            }
+            return producer;
+          });
+        }
         const output = this.#isSignal(selection)
           ? { kind: 'signal' as const, signal: this.#signalSnapshot(selection) }
           : this.#isWildcardToken(selection) && selection.value === 'each'
@@ -3594,23 +3667,28 @@ class ElaborationRecorder {
           operation: template.operation,
           right: template.right,
           output:
-            outputBinding.output.kind === 'each'
-              ? { kind: 'each' }
-              : {
-                  kind: 'signal',
-                  signal: Signal(
-                    outputBinding.output.signal.type,
-                    outputBinding.output.signal.name,
-                    outputBinding.output.signal.quality,
-                  ),
-                },
+            outputBinding.output.kind === 'signal-parameter'
+              ? { kind: 'signal', signal: outputBinding.output.parameter }
+              : outputBinding.output.kind === 'each'
+                ? { kind: 'each' }
+                : {
+                    kind: 'signal',
+                    signal: Signal(
+                      outputBinding.output.signal.type,
+                      outputBinding.output.signal.name,
+                      outputBinding.output.signal.quality,
+                    ),
+                  },
         });
   }
 
   arithmeticOutputBindingCaptureIds(): readonly string[] {
     return Object.freeze(
       this.#arithmeticTemplates
-        .filter(({ producer }) => this.#combinators.stateFor(producer).outputBinding !== undefined)
+        .filter(({ producer }) => {
+          const output = this.#combinators.stateFor(producer).outputBinding?.output;
+          return output !== undefined && output.kind !== 'signal-parameter';
+        })
         .map(({ captureId }) => captureId),
     );
   }
@@ -3847,6 +3925,17 @@ class ElaborationRecorder {
     rawSpan: RawSpan,
   ): unknown {
     if (typeof callable === 'function') {
+      const arithmeticOutputProducer = this.#arithmeticOutputParameterMethods.get(callable);
+      if (
+        arithmeticOutputProducer !== undefined &&
+        args.some(({ value }) => findBlueprintParameterHandle(value) !== undefined)
+      ) {
+        return this.api.bindOutput(
+          arithmeticOutputProducer,
+          args.map(({ value }) => value),
+          rawSpan,
+        );
+      }
       const ingredientParameter = this.#recipeIngredientMethods.get(callable);
       if (ingredientParameter !== undefined) {
         this.#recordDslCall();
@@ -8760,6 +8849,23 @@ class ElaborationRecorder {
     const state = this.#selectedState(value);
     const networks = state.kind === 'concrete' ? undefined : state.networks;
     return networks === undefined ? [state.network] : networks;
+  }
+
+  #arithmeticTemplateOperandFromPlan(operand: PlanArithmeticOperand): ArithmeticTemplateOperand {
+    if (operand.kind === 'constant') return { kind: 'constant', value: operand.value };
+    const reference =
+      operand.refKind === 'single'
+        ? { refKind: 'single' as const, network: operand.network as NetworkId }
+        : {
+            refKind: 'pair' as const,
+            networks: operand.networks.map((network) => network as NetworkId) as [
+              NetworkId,
+              NetworkId,
+            ],
+          };
+    return operand.kind === 'signal'
+      ? { kind: 'signal', signal: this.#signalSnapshot(operand.signal), ...reference }
+      : { kind: 'each', ...reference };
   }
 
   #arithmeticOperand(value: DslValue, rawSpan: RawSpan): PlanArithmeticOperand {

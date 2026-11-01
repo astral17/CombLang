@@ -547,13 +547,15 @@ Output Signal binding normally belongs to the attachment: use `out[SIGNAL] += ex
 `to(out)[SIGNAL] += expression`, or `expression.to(out, SIGNAL)`. A physical
 `ArithmeticCombinator` additionally supports `.as(SIGNAL)` and `.as(EACH)` to
 bind its existing output and return the same handle, including in an intermediate
-expression such as `(a + b).as(C) * 2 + d`. `.as(EACH)` requires an Each input
-operand. These bindings create no hardware or tick, and conflicting explicit
-bindings are reported. Anything/Everything are not `.as` output selections;
-`destination[EACH]` remains unsupported. `.as` is not available on other physical
-families, `Network`, `Entity`, or pair values; known invalid families report
-`CL1043`, and a runtime-only invalid receiver reports `RT2021`. Unknown generic
-receivers are checked at runtime rather than rejected statically.
+expression such as `(a + b).as(C) * 2 + d`. For that same output slot,
+`.as(signalParameter)` accepts a Signal parameter from the current source
+compilation session. `.as(EACH)` requires an Each input operand. These bindings
+create no hardware or tick, and conflicting explicit bindings are reported.
+Anything/Everything are not `.as` output selections; `destination[EACH]` remains
+unsupported. `.as` is not available on other physical families, `Network`,
+`Entity`, or pair values; known invalid families report `CL1043`, and a
+runtime-only invalid receiver reports `RT2021`. Unknown generic receivers are
+checked at runtime rather than rejected statically.
 
 ## Decider combinators
 

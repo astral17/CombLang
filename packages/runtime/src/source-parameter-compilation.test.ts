@@ -1014,6 +1014,302 @@ to(second)[B] += Arithmetic({ left: input[EACH], operation: 'multiply', right: a
     },
   );
 
+  test.each([
+    {
+      label: 'explicit-default',
+      declaration: "Param.signal('Result', Signal('virtual', 'signal-C'))",
+      defaultSignal: signal('virtual', 'signal-C'),
+    },
+    {
+      label: 'default-free',
+      declaration: "Param.signal('Result')",
+      defaultSignal: undefined,
+    },
+  ])(
+    'captures operator .as(SignalParameter) with downstream output inference ($label)',
+    ({ label, declaration, defaultSignal }) => {
+      const globals = globalThis as Record<string, unknown>;
+      const keyLabel = label.replaceAll('-', '_');
+      const keys = [
+        `__comblang_operator_as_${keyLabel}_exact_runs`,
+        `__comblang_operator_as_${keyLabel}_runs`,
+      ];
+      const previous = keys.map((key) => ({
+        had: Object.hasOwn(globals, key),
+        value: globals[key],
+      }));
+      keys.forEach((key) => (globals[key] = 0));
+      const sourceText = (operator: boolean, key: string): string => `globalThis.${key} += 1;
+const A = Signal('virtual', 'signal-A');
+const channel = ${declaration};
+const input = new Network();
+const output = new Network();
+input += CC(4 * A);
+const first = ${operator ? '(input[A] + 1).as(channel)' : "Arithmetic({ left: input[A], operation: 'add', right: 1, output: channel })"};
+output += first[channel] * 2;`;
+      const compile = (operator: boolean, key: string) =>
+        compileSourceProgram(
+          {
+            path: `operator-as-${label}-${operator ? 'operator' : 'exact'}.factorio.ts`,
+            text: sourceText(operator, key),
+          },
+          parameterHost(),
+        );
+      const assertBinding = (
+        compilation: ReturnType<typeof compileSourceProgram>,
+        selectedSignal: SignalId,
+      ) => {
+        const [parameter] = listSourceCompilationParameters(compilation);
+        const bound = bindSourceCompilationCircuit(compilation, [
+          { parameter: parameter!.parameter, value: selectedSignal },
+        ]);
+        expect(bound.plan.producers).toHaveLength(3);
+        const arithmetic = bound.plan.producers.filter(({ kind }) => kind === 'arithmetic');
+        expect(arithmetic).toMatchObject([
+          {
+            left: { kind: 'signal', signal: signal('virtual', 'signal-A') },
+            operation: 'add',
+            right: { kind: 'constant', value: 1 },
+            output: { kind: 'signal', signal: selectedSignal },
+          },
+          {
+            left: { kind: 'signal', signal: selectedSignal },
+            operation: 'multiply',
+            right: { kind: 'constant', value: 2 },
+            output: { kind: 'signal', signal: selectedSignal },
+          },
+        ]);
+        const replay = executeResolvedDirectPlan(bound.plan, bound.resolvedCircuit);
+        const simulation = replay.circuit.createSimulation();
+        let snapshot;
+        for (let tick = 0; tick < 4; tick++) snapshot = simulation.step();
+        expect(snapshot!.read(replay.network('output').id).get(selectedSignal)).toBe(10);
+      };
+
+      try {
+        const exact = compile(false, keys[0]!);
+        const operator = compile(true, keys[1]!);
+        expect(exact.pipelineDiagnostics).toEqual([]);
+        expect(operator.pipelineDiagnostics).toEqual([]);
+        if (defaultSignal === undefined) {
+          expect(exact.plan).toBeUndefined();
+          expect(operator.plan).toBeUndefined();
+        } else {
+          expect(exact.plan?.producers).toHaveLength(3);
+          expect(operator.plan?.producers).toHaveLength(3);
+        }
+        const parameters = listSourceCompilationParameters(operator);
+        expect(parameters).toHaveLength(1);
+        const original = structuredClone(sourceCompilationArtifact(operator));
+        if (defaultSignal !== undefined) {
+          expect(
+            operator.plan?.producers.filter(({ kind }) => kind === 'arithmetic'),
+          ).toMatchObject([
+            { output: { kind: 'signal', signal: defaultSignal } },
+            { output: { kind: 'signal', signal: defaultSignal } },
+          ]);
+        }
+
+        const selectedSignal = signal('virtual', 'signal-B');
+        assertBinding(exact, selectedSignal);
+        assertBinding(operator, selectedSignal);
+        assertBinding(operator, signal('fluid', 'water', 'rare'));
+        if (defaultSignal !== undefined) {
+          const parameter = parameters[0]!.parameter;
+          const reset = bindSourceCompilationCircuit(operator);
+          expect(reset.plan.producers.filter(({ kind }) => kind === 'arithmetic')).toMatchObject([
+            { output: { kind: 'signal', signal: defaultSignal } },
+            { output: { kind: 'signal', signal: defaultSignal } },
+          ]);
+          expect(() =>
+            bindSourceCompilationCircuit(operator, [{ parameter, value: selectedSignal }]),
+          ).not.toThrow();
+        } else {
+          expect(() => bindSourceCompilationCircuit(operator)).toThrowError(
+            expect.objectContaining({ code: 'CP1002' }),
+          );
+        }
+        expect(sourceCompilationArtifact(operator)).toEqual(original);
+        expect(globals[keys[0]!]).toBe(1);
+        expect(globals[keys[1]!]).toBe(1);
+      } finally {
+        keys.forEach((key, index) => {
+          const prior = previous[index]!;
+          if (prior.had) globals[key] = prior.value;
+          else delete globals[key];
+        });
+      }
+    },
+  );
+
+  test('uses operator .as(SignalParameter) directly in an unselected arithmetic chain', () => {
+    const compilation = compileSourceProgram(
+      {
+        path: 'operator-as-bare-chain.factorio.ts',
+        text: `const A = Signal('virtual', 'signal-A');
+const result = Param.signal('Result');
+const input = new Network(), output = new Network();
+input += CC(4 * A);
+output += (input[A] + 1).as(result) * 2;`,
+      },
+      parameterHost(),
+    );
+    expect(compilation.pipelineDiagnostics).toEqual([]);
+    const selected = signal('virtual', 'signal-B');
+    const parameter = listSourceCompilationParameters(compilation)[0]!.parameter;
+    const bound = bindSourceCompilationCircuit(compilation, [{ parameter, value: selected }]);
+    expect(bound.plan.producers).toHaveLength(3);
+    expect(bound.plan.producers.filter(({ kind }) => kind === 'arithmetic')).toMatchObject([
+      { output: { kind: 'signal', signal: selected } },
+      { left: { kind: 'each' }, right: { kind: 'constant', value: 2 }, output: { kind: 'each' } },
+    ]);
+    const replay = executeResolvedDirectPlan(bound.plan, bound.resolvedCircuit);
+    const simulation = replay.circuit.createSimulation();
+    let snapshot;
+    for (let tick = 0; tick < 4; tick++) snapshot = simulation.step();
+    expect(snapshot!.read(replay.network('output').id).get(selected)).toBe(10);
+  });
+
+  test.each(['as-before-at', 'at-before-as'])(
+    'keeps .as(SignalParameter) on one Arithmetic handle through aliases and placement (%s)',
+    (order) => {
+      const positioned =
+        order === 'as-before-at'
+          ? '(input[A] + 1).as(channel).at(2, 3)'
+          : '(input[A] + 1).at(2, 3).as(channel)';
+      const text = `const A = Signal('virtual', 'signal-A');
+const channel = Param.signal('Result');
+const input = new Network();
+const output = new Network();
+input += CC(4 * A);
+const first = ${positioned};
+const alias = first.as(channel);
+output += alias[channel] * 2;`;
+      const compilation = compileSourceProgram(
+        { path: `operator-as-placement-${order}.factorio.ts`, text },
+        parameterHost(),
+      );
+      expect(compilation.pipelineDiagnostics).toEqual([]);
+      const parameter = listSourceCompilationParameters(compilation)[0]!;
+      const selected = signal('item', 'iron-plate');
+      const bound = bindSourceCompilationCircuit(compilation, [
+        { parameter: parameter.parameter, value: selected },
+      ]);
+      expect(bound.plan.producers).toHaveLength(3);
+      const arithmetic = bound.plan.producers.filter(({ kind }) => kind === 'arithmetic');
+      expect(arithmetic).toMatchObject([
+        { output: { kind: 'signal', signal: selected } },
+        {
+          left: { kind: 'signal', signal: selected },
+          output: { kind: 'signal', signal: selected },
+        },
+      ]);
+      expect(bound.plan.entities[1]?.placement).toMatchObject({ x: 2, y: 3 });
+      const replay = executeResolvedDirectPlan(bound.plan, bound.resolvedCircuit);
+      const simulation = replay.circuit.createSimulation();
+      let snapshot;
+      for (let tick = 0; tick < 4; tick++) snapshot = simulation.step();
+      expect(snapshot!.read(replay.network('output').id).get(selected)).toBe(10);
+    },
+  );
+
+  test('rejects wrong-kind and conflicting concrete bindings for operator .as(SignalParameter)', () => {
+    const wrongKindText = `const amount = Param.number('Amount', 5);
+const A = Signal('virtual', 'signal-A');
+const input = new Network();
+const first = (input[A] + 1).as(amount);`;
+    const wrongKind = compileSourceProgram(
+      { path: 'operator-as-wrong-kind.factorio.ts', text: wrongKindText },
+      parameterHost(),
+    );
+    expect(wrongKind.pipelineDiagnostics).toEqual([
+      expect.objectContaining({
+        code: 'RT2027',
+        span: expect.objectContaining({
+          start: wrongKindText.indexOf('(input[A] + 1).as(amount)'),
+        }),
+      }),
+    ]);
+
+    const conflictText = `const channel = Param.signal('Result', Signal('virtual', 'signal-A'));
+const A = Signal('virtual', 'signal-A');
+const B = Signal('virtual', 'signal-B');
+const input = new Network();
+const output = new Network();
+input += CC(4 * A);
+const first = (input[A] + 1).as(channel);
+output[B] += first;`;
+    const conflict = compileSourceProgram(
+      { path: 'operator-as-concrete-conflict.factorio.ts', text: conflictText },
+      parameterHost(),
+    );
+    expect(conflict.pipelineDiagnostics).toEqual([
+      expect.objectContaining({
+        code: 'RT2023',
+        span: expect.objectContaining({ start: conflictText.indexOf('output[B]') }),
+      }),
+    ]);
+
+    const wrongArityText = `const channel = Param.signal('Result');
+const A = Signal('virtual', 'signal-A');
+const input = new Network();
+(input[A] + 1).as(channel, A);`;
+    const wrongArity = compileSourceProgram(
+      { path: 'operator-as-wrong-arity.factorio.ts', text: wrongArityText },
+      parameterHost(),
+    );
+    expect(wrongArity.pipelineDiagnostics).toContainEqual(
+      expect.objectContaining({
+        code: 'CL1031',
+        message: expect.stringContaining('requires exactly one output Signal'),
+        span: expect.objectContaining({
+          start: wrongArityText.indexOf('(input[A] + 1).as(channel, A)'),
+        }),
+      }),
+    );
+
+    const key = '__comblang_operator_as_foreign_parameter';
+    const globals = globalThis as Record<string, unknown>;
+    const had = Object.hasOwn(globals, key);
+    const previous = globals[key];
+    globals[key] = createBlueprintParameterSession().signal('Foreign', {
+      defaultValue: signal('virtual', 'signal-B'),
+    });
+    try {
+      const foreignText = `const A = Signal('virtual', 'signal-A');
+const input = new Network();
+(input[A] + 1).as(globalThis.${key});`;
+      const foreign = compileSourceProgram(
+        { path: 'operator-as-foreign-parameter.factorio.ts', text: foreignText },
+        parameterHost(),
+      );
+      expect(foreign.pipelineDiagnostics).toContainEqual(
+        expect.objectContaining({
+          code: 'RT2027',
+          message: expect.stringContaining('current source parameter session'),
+          span: expect.objectContaining({
+            start: foreignText.indexOf('(input[A] + 1).as(globalThis.'),
+          }),
+        }),
+      );
+    } finally {
+      if (had) globals[key] = previous;
+      else delete globals[key];
+    }
+
+    const nonArithmeticText = `const channel = Param.signal('Result');
+const A = Signal('virtual', 'signal-A');
+const value = CC(1 * A);
+value.as(channel);`;
+    const nonArithmetic = compileSourceProgram(
+      { path: 'operator-as-non-arithmetic.factorio.ts', text: nonArithmeticText },
+      parameterHost(),
+    );
+    expect(nonArithmetic.pipelineDiagnostics).toContainEqual(
+      expect.objectContaining({ code: 'CL1043' }),
+    );
+  });
+
   test('keeps .as(EACH) in the effective parameterized Arithmetic template and reset path', () => {
     const text = `const A = Signal('virtual', 'signal-A');
 const B = Signal('virtual', 'signal-B');

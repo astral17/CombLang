@@ -47,7 +47,8 @@ expressions described below:
 | `Arithmetic`                          | `left`, `right` as Signal operands                                                                          | Readable `Network[SignalParameter]`        |
 | Source Arithmetic operator            | Numeric operand opposite a readable circuit operand                                                         | Number or local numeric expression         |
 | Source Arithmetic operator            | Signal read operand                                                                                         | Readable `Network[SignalParameter]`        |
-| `Arithmetic`                          | `output`                                                                                                    | Signal                                     |
+| `Arithmetic`                          | `output`                                                                                                    | Signal or Signal parameter                 |
+| Source Arithmetic operator            | Existing output slot through `.as(...)`                                                                     | `Param.signal(...)`                        |
 | `Constant`                            | `sections[].filters[].value`                                                                                | Number or local numeric expression         |
 | `Constant`                            | `sections[].filters[].signal`                                                                               | Signal                                     |
 | `Constant`                            | `sections[].multiplier`                                                                                     | Number or local numeric expression         |
@@ -56,6 +57,13 @@ expressions described below:
 | `Decider`, `when`, or `IF`            | Constant output row written as `number * Signal`, `EACH`, `ANYTHING`, or `EVERYTHING` (`ANY`/`ALL` aliases) | Number or local numeric expression         |
 | `Selector` with `operation: 'select'` | `index`                                                                                                     | Number, Signal or local numeric expression |
 | `Selector` with `operation: 'count'`  | `output`                                                                                                    | Signal                                     |
+
+In addition to the `Arithmetic.output` constructor field, a Signal parameter can
+occupy the same output slot on an existing physical Arithmetic from source
+operators through `.as(parameter)`. It returns that same handle, adds no stage,
+and supports both defaulted and default-free Signal declarations. The parameter
+must belong to the current source compilation session; other receiver types do
+not gain `.as` support.
 
 For native typed-formula export, a registered expression in an exact or source
 operator Arithmetic constant operand, Constant filter `value`, constant-right
@@ -86,10 +94,10 @@ Signal-template allocation are independent: the numeric original remains a
 real number default, while the private native template uses an allocated
 `parameter-N` identity only for each Signal slot. A shared handle used by
 Constant, Arithmetic input/output, and Selector slots keeps one declaration
-and one placeholder. A concrete Arithmetic destination binding or `.as(SIGNAL)`
-shadows that operation's inferred/configured output only; any parameterized
-input read remains live and still requires its binding. Unreferenced declarations remain
-unsupported. The public compilation artifact contains no concrete plan or
+and one placeholder. A concrete Arithmetic destination binding, `.as(SIGNAL)`,
+or `.as(signalParameter)` shadows that operation's inferred/configured output
+only; any parameterized input read remains live and still requires its binding.
+Unreferenced declarations remain unsupported. The public compilation artifact contains no concrete plan or
 resolved circuit, and a Signal placeholder is never a test default. Parameter
 listing reports the chosen numeric default and omits
 `defaultValue` for each required Signal. Every test case that uses such a Signal
@@ -138,9 +146,10 @@ output += (input[channel] + 1).as(Signal('virtual', 'signal-result'));
 ```
 
 Each case using a default-free channel still needs an explicit Signal binding.
-Decider output Signal slots, `.as(channel)`, and a bare `channel` as a numeric or
-circuit operand remain unsupported. Browser case controls, broader producer
-slots and public ingredient/property dependencies remain pending.
+Decider output Signal slots, `.as(channel)` on non-Arithmetic values, and a bare
+`channel` as a numeric or circuit operand remain unsupported. Browser case
+controls, broader producer slots and public ingredient/property dependencies
+remain pending.
 
 #### Recipe ingredient binding groundwork
 
@@ -258,8 +267,12 @@ value. Circuit source (`main.factorio.ts`):
 ```javascript
 const result = Param.signal('Result');
 const amount = Param.number('Amount', 5);
+const A = Signal('virtual', 'signal-A');
+const input = new Network();
 const output = new Network();
-output += Arithmetic({ left: 2, operation: 'add', right: amount, output: result });
+input += CC(4 * A);
+const first = (input[A] + 1).as(result);
+output += first[result] * amount;
 ```
 
 Test file (`circuit.test.js`):
@@ -268,18 +281,20 @@ Test file (`circuit.test.js`):
 test(
   'bind the Arithmetic output channel',
   ({ network, expectSignal, tick }) => {
-    tick();
-    expectSignal(network('output'), Signal('item', 'iron-plate', 'uncommon')).toBe(7);
+    tick(3);
+    expectSignal(network('output'), Signal('item', 'iron-plate', 'uncommon')).toBe(25);
   },
   { parameters: [{ id: 0, value: Signal('item', 'iron-plate', 'uncommon') }] },
 );
 ```
 
-This slot uses the same required-Signal snapshot and shared native placeholder
-pool as Constant and Selector. CLI, Worker, and source-aware host tests accept
-explicit per-case bindings; native metadata export remains distinct from
-concrete export. A placeholder is never a test default. `.as(parameter)` and
-Decider output Signal slots remain unsupported.
+This operator keeps one Arithmetic device for its stage and returns the same
+physical handle. The required Signal occupies the existing output slot and flows
+to the downstream read and inferred output. It uses the same required-Signal
+snapshot and shared native placeholder pool as Constant and Selector. CLI, Worker,
+and source-aware host tests accept explicit per-case bindings; native metadata
+export remains distinct from concrete export. A placeholder is never a test
+default. Decider output Signal slots remain unsupported.
 
 This nominal Signal slot matrix includes concrete Decider condition inputs but
 not Decider output Signal slots. Once a Signal handle is authenticated in one

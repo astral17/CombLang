@@ -5975,6 +5975,55 @@ output += Arithmetic({ left: 2, operation: 'add', right: 5, output: channel });`
     expect(sourceApi.exportSourceCompilationNativeBlueprint(compilation, options)).toEqual(native);
   });
 
+  test('exports operator .as(SignalParameter) through one shared native output/input ID', () => {
+    const compilation = compile(`const A = Signal('virtual', 'signal-A');
+const result = Param.signal('Result');
+const input = new Network();
+const parameterSource = new Network();
+const output = new Network();
+input += CC(4 * A);
+parameterSource += Constant({ sections: [{ filters: [{ signal: result, value: 1 }] }] });
+const first = (input[A] + 1).as(result);
+output += first[result] * 2;`);
+    expect(compilation.requiredParameterIds).toEqual([0]);
+    const native = sourceApi.exportSourceCompilationNativeBlueprint(compilation, options);
+    expect(native.parameters).toMatchObject([{ id: 'parameter-0', name: 'Result' }]);
+    const document = emitNativeBlueprintJson(native).blueprint;
+    expect(document.entities[1]?.control_behavior).toMatchObject({
+      sections: { sections: [{ filters: [{ name: 'parameter-0' }] }] },
+    });
+    const arithmetic = document.entities.filter(({ name }) => name === 'arithmetic-combinator');
+    expect(arithmetic).toHaveLength(2);
+    expect(arithmetic[0]?.control_behavior).toMatchObject({
+      arithmetic_conditions: {
+        first_signal: { name: 'signal-A' },
+        output_signal: { name: 'parameter-0' },
+      },
+    });
+    expect(arithmetic[1]?.control_behavior).toMatchObject({
+      arithmetic_conditions: {
+        first_signal: { name: 'parameter-0' },
+        second_constant: 2,
+        output_signal: { name: 'parameter-0' },
+      },
+    });
+
+    const selected = signal('fluid', 'water', 'rare');
+    const bound = sourceApi.bindSourceCompilationCircuit(compilation, [
+      {
+        parameter: sourceApi.listSourceCompilationParameters(compilation)[0]!.parameter,
+        value: selected,
+      },
+    ]);
+    expect(bound.plan.producers.filter(({ kind }) => kind === 'arithmetic')).toMatchObject([
+      { output: { kind: 'signal', signal: selected } },
+      {
+        left: { kind: 'signal', signal: selected },
+        output: { kind: 'signal', signal: selected },
+      },
+    ]);
+  });
+
   test('exports default-free Arithmetic input Signals through exact native fields', () => {
     const shared = compile(`const channel = Param.signal('Shared channel');
 const input = new Network();

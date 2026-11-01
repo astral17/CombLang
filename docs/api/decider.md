@@ -172,8 +172,9 @@ Native parameter templates accept these condition input slots in the existing
 item, fluid, and virtual Signal matrix with omitted or normal quality. The
 parameter ID and projected condition rows are structural export results; this
 does not establish in-game parameter editing or evaluation. Decider output
-Signal parameters, wildcard-bound parameters, `.as(channel)`, and a bare Signal
-parameter used as a numeric or circuit operand remain unsupported.
+Signal parameters, wildcard-bound parameters, `.as(channel)` on a Decider or
+another non-Arithmetic value, and a bare Signal parameter used as a numeric or
+circuit operand remain unsupported.
 
 Decider constant output rows accept a direct number parameter with a concrete
 Signal or the unqualified `EACH`, `ANYTHING`, and `EVERYTHING` tokens; `ANY` and

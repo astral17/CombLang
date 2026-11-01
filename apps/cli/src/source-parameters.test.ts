@@ -612,6 +612,91 @@ output += Decider({ condition: input[channel] > 0, outputs: [2 * A] });`);
     }
   });
 
+  test('exports and binds operator .as(SignalParameter) through the CLI', async () => {
+    const { environment } = await parameterHost();
+    const key = '__comblang_cli_operator_as_signal_runs';
+    const globals = globalThis as Record<string, unknown>;
+    const previous = globals[key];
+    globals[key] = 0;
+    const path = await sourceFile(`globalThis.${key} = Number(globalThis.${key} ?? 0) + 1;
+const A = Signal('virtual', 'signal-A');
+const result = Param.signal('Result', Signal('virtual', 'signal-A'));
+const input = new Network();
+const output = new Network();
+input += CC(4 * A);
+const first = (input[A] + 1).as(result);
+output += first[result] * 2;`);
+    const overridesPath = await temporaryFile(
+      'operator-as-overrides.json',
+      '[{"id":0,"value":{"type":"item","name":"iron-plate","quality":"uncommon"}}]',
+    );
+    const resetPath = await temporaryFile('operator-as-reset.json', '[]');
+    const log = vi.spyOn(console, 'log').mockImplementation(() => undefined);
+    const error = vi.spyOn(console, 'error').mockImplementation(() => undefined);
+    try {
+      const templateExit = await run(
+        ['blueprint', 'export', '--parameters', '--json', path],
+        environment,
+      );
+      if (templateExit !== 0) throw new Error(String(log.mock.calls[0]?.[0]));
+      const template = JSON.parse(String(log.mock.calls[0]?.[0])).document.blueprint;
+      expect(template.parameters).toMatchObject([{ id: 'parameter-0', name: 'Result' }]);
+      const templateArithmetic = template.entities.filter(
+        (entity: { name: string }) => entity.name === 'arithmetic-combinator',
+      );
+      expect(templateArithmetic).toHaveLength(2);
+      expect(templateArithmetic[0].control_behavior.arithmetic_conditions).toMatchObject({
+        output_signal: { name: 'parameter-0' },
+      });
+      expect(templateArithmetic[1].control_behavior.arithmetic_conditions).toMatchObject({
+        first_signal: { name: 'parameter-0' },
+        output_signal: { name: 'parameter-0' },
+      });
+      expect(globals[key]).toBe(1);
+
+      const exportOverrides = async (overridesFile: string) => {
+        log.mockClear();
+        expect(
+          await run(
+            ['blueprint', 'export', '--json', '--overrides', overridesFile, path],
+            environment,
+          ),
+        ).toBe(0);
+        return JSON.parse(String(log.mock.calls[0]?.[0])).document.blueprint;
+      };
+      const overridden = await exportOverrides(overridesPath);
+      const boundArithmetic = overridden.entities.filter(
+        (entity: { name: string }) => entity.name === 'arithmetic-combinator',
+      );
+      expect(boundArithmetic[0].control_behavior.arithmetic_conditions).toMatchObject({
+        output_signal: { name: 'iron-plate', quality: 'uncommon' },
+      });
+      expect(boundArithmetic[1].control_behavior.arithmetic_conditions).toMatchObject({
+        first_signal: { name: 'iron-plate', quality: 'uncommon' },
+        output_signal: { name: 'iron-plate', quality: 'uncommon' },
+      });
+      expect(overridden).not.toHaveProperty('parameters');
+      expect(globals[key]).toBe(2);
+
+      const reset = await exportOverrides(resetPath);
+      const resetArithmetic = reset.entities.filter(
+        (entity: { name: string }) => entity.name === 'arithmetic-combinator',
+      );
+      expect(resetArithmetic[0].control_behavior.arithmetic_conditions).toMatchObject({
+        output_signal: { type: 'virtual', name: 'signal-A' },
+      });
+      expect(resetArithmetic[1].control_behavior.arithmetic_conditions).toMatchObject({
+        first_signal: { type: 'virtual', name: 'signal-A' },
+        output_signal: { type: 'virtual', name: 'signal-A' },
+      });
+      expect(globals[key]).toBe(3);
+      expect(error).not.toHaveBeenCalled();
+    } finally {
+      if (previous === undefined) delete globals[key];
+      else globals[key] = previous;
+    }
+  });
+
   test('prints empty listings and warnings plainly, and never returns a partial listing on compile errors', async () => {
     const warningSource = await sourceFile(`function Double(input) { return input * 2; }
 function Triple(input: Network) { return input * 3; }

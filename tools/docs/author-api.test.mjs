@@ -126,7 +126,11 @@ describe('author API documentation', () => {
     expect(compilation.requiredParameterIds).toEqual([0]);
     expect(compilation.plan).toBeUndefined();
     expect(compilation.execution).toBeUndefined();
-    expect(runSourceCompilationTests(compilation, examples[1])).toMatchObject({
+    const sourceTestRun = runSourceCompilationTests(compilation, examples[1]);
+    expect(
+      sourceTestRun,
+      sourceTestRun.results.map(({ message }) => message).join('\n'),
+    ).toMatchObject({
       passed: 1,
       failed: 0,
     });

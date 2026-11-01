@@ -90,13 +90,18 @@ combinator output acts as an Each operand; inference does not recover an earlier
 device's concrete label through that Network.
 
 A physical `ArithmeticCombinator` supports `.as(SIGNAL)` and `.as(EACH)` to bind
-its existing output and return the same handle. `.as(EACH)` requires an Each
-input operand. It changes neither hardware nor tick count; aliases and helpers
-that retain the physical Arithmetic type can use it too. A conflicting prior
-output binding is rejected. Anything/Everything tokens are not Arithmetic output
-selections. `.as(...)` is not available on Decider, Constant, Selector, Entity,
-Network, or pair values, and annotating a value as `Network` does not recover a
-physical handle. Writable `destination[EACH]` remains unsupported.
+its existing output and return the same handle. It also accepts a `Param.signal`
+handle in `.as(...)` for that same output slot; the parameter must belong to the
+current source compilation session. This does not add a device or tick, and the
+bound Signal continues through downstream input and output inference. `.as(EACH)`
+requires an Each input operand. Aliases and helpers that retain the physical
+Arithmetic type can use these methods too. A conflicting prior output binding
+is rejected. Anything/Everything tokens are not Arithmetic output selections.
+`.as(...)` is not available on Decider, Constant, Selector, Entity, Network, or
+pair values, and annotating a value as `Network` does not recover a physical
+handle. See [Signal parameter output bindings](parameters.md#default-free-arithmetic-output-signal-slot)
+for the separate test-binding interface. Writable `destination[EACH]` remains
+unsupported.
 
 ## Hardware and methods
 

@@ -2721,6 +2721,82 @@ output += Arithmetic({ left: 2, operation: 'add', right: amount, output: result 
     ]);
   });
 
+  test('exports and binds operator .as(SignalParameter) through the Worker session', async () => {
+    const runtime = parameterRuntime();
+    const parsed = structuredClone(
+      await runtime.handle(
+        parseRequest(60, {
+          file: {
+            path: 'worker-operator-as-signal-parameter.factorio.ts',
+            text: `const A = Signal('virtual', 'signal-A');
+const result = Param.signal('Result');
+const input = new Network();
+const output = new Network();
+input += CC(4 * A);
+const first = (input[A] + 1).as(result);
+output += first[result] * 2;`,
+          },
+          parameterBinding: true,
+          blueprintExport: { parameters: true },
+        }),
+      ),
+    );
+    expect(parsed.result.pipelineDiagnostics).toEqual([]);
+    const metadata = parsed.result.blueprintExport;
+    if (metadata?.ok !== true) {
+      throw new Error('Expected operator .as Signal parameter native export through the Worker.');
+    }
+    const blueprint = metadata.document.blueprint;
+    expect(blueprint.parameters).toEqual([
+      {
+        type: 'id',
+        id: 'parameter-0',
+        name: 'Result',
+        'quality-condition': { quality: 'normal', comparator: '=' },
+      },
+    ]);
+    const arithmetic = blueprint.entities.filter(({ name }) => name === 'arithmetic-combinator');
+    expect(arithmetic).toHaveLength(2);
+    expect(arithmetic[0]?.control_behavior).toMatchObject({
+      arithmetic_conditions: {
+        first_signal: { type: 'virtual', name: 'signal-A' },
+        second_constant: 1,
+        output_signal: { name: 'parameter-0' },
+      },
+    });
+    expect(arithmetic[1]?.control_behavior).toMatchObject({
+      arithmetic_conditions: {
+        first_signal: { name: 'parameter-0' },
+        second_constant: 2,
+        output_signal: { name: 'parameter-0' },
+      },
+    });
+
+    const binding = parsed.parameterBinding;
+    if (binding?.ok !== true || binding.token === undefined) {
+      throw new Error('Expected a retained Worker parameter binding session.');
+    }
+    expect(binding.parameters).toMatchObject([{ id: 0, kind: 'signal', label: 'Result' }]);
+    expect(binding.parameters[0]).not.toHaveProperty('defaultValue');
+    for (const name of ['signal-B', 'signal-C']) {
+      const bound = runtime.bindParameters(binding.token, parsed.revision, [
+        { id: 0, value: { type: 'virtual', name } },
+      ]);
+      expect(bound.plan.producers.filter(({ kind }) => kind === 'arithmetic')).toMatchObject([
+        {
+          left: { kind: 'signal', signal: { type: 'virtual', name: 'signal-A' } },
+          right: { kind: 'constant', value: 1 },
+          output: { kind: 'signal', signal: { type: 'virtual', name } },
+        },
+        {
+          left: { kind: 'signal', signal: { type: 'virtual', name } },
+          right: { kind: 'constant', value: 2 },
+          output: { kind: 'signal', signal: { type: 'virtual', name } },
+        },
+      ]);
+    }
+  });
+
   test('binds default-free Arithmetic read operands independently through the Worker session', async () => {
     const runtime = parameterRuntime();
     const parsed = structuredClone(
