@@ -6873,7 +6873,11 @@ class ElaborationRecorder {
         'Numeric expressions accept only finite numbers and owning number parameters.',
       );
     }
-    if (typeof slot.registration.defaultValue !== 'number') {
+    if (
+      slot.registration.defaultValue !== undefined &&
+      (typeof slot.registration.defaultValue !== 'number' ||
+        !Number.isFinite(slot.registration.defaultValue))
+    ) {
       throw new Error('Numeric expressions require a number parameter with a finite default.');
     }
     return { kind: 'parameter', parameter: slot.handle };

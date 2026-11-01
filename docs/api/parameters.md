@@ -521,9 +521,10 @@ Automatic allocation is accepted only when every live physical Entity in the
 source is accounted for by one of those supported exact producer families. An
 unsupported, generic or unlinked Entity causes a located `CP1002` rather than an
 unverified collision claim. Existing explicit-default-only source is not subject
-to this new whole-source gate. Derived expressions that depend on an automatic
-number still refuse with located `CP1002`; expressions whose parameters all
-have explicit defaults remain supported.
+to this new whole-source gate. Existing typed numeric expressions may also
+depend on automatically defaulted numbers in the supported source producer
+slots described below; this does not enable arbitrary JavaScript arithmetic or
+new parameterized fields.
 
 This complete example chooses 3: the implicit Constant multiplier reserves 1,
 and the explicit second filter reserves 2.
@@ -547,6 +548,36 @@ output += Constant({
 
 Listing and initial binding show Count = 3. Binding it to 9 changes only the
 first filter; Reset restores 3 without executing the source again.
+
+#### Typed expressions over automatic defaults
+
+The compiler chooses each automatic original once with the existing
+deterministic allocator, after reserving explicit originals and concrete or
+explicit-only expression values. It then evaluates registered typed numeric
+expressions with those chosen bindings. The compiler does not search for a
+different original to make an expression integral, finite, or collision-free.
+If the chosen value makes the final producer slot invalid, binding reports the
+existing located slot-domain error. Native formula projection also requires an
+explicit valid `metadata.variable` for every number dependency. If a generated
+formula original collides with another declared original or a reserved literal,
+native export reports its existing `CP1002`; it does not reselect defaults.
+Supplying an explicit default remains an escape hatch when an automatic choice
+does not fit the intended expression.
+
+This complete source uses an automatic original in both a direct Constant count
+and a registered expression. Count is 2 because the implicit section multiplier
+reserves 1; the expression produces 3. Local binding to 9 changes the two rows
+to 9 and 10, and Reset restores 2 and 3. Native export retains Count's original
+and emits the expression as a formula row. This is structural export, not proof
+that Factorio evaluates the formula:
+
+```javascript
+const A = Signal('virtual', 'signal-A');
+const B = Signal('virtual', 'signal-B');
+const count = Param.number('Count', undefined, { variable: 'count' });
+const output = new Network();
+output += CC(count * B, (count + 1) * A);
+```
 
 Direct Decider constant output rows (`amount * A`, `amount * EACH`,
 `amount * ANYTHING`, or `amount * EVERYTHING`; with `ANY`/`ALL` aliases) also

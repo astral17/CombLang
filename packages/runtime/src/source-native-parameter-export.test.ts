@@ -4028,6 +4028,238 @@ output += Constant({ sections: [{ filters: [
     }
   });
 
+  test('projects a typed formula over an automatic original and leaves literals unreserved inside it', () => {
+    const compilation =
+      compile(`const count = Param.number('Count', undefined, { variable: 'count' });
+const output = new Network();
+output += CC((count + 2) * Signal('virtual', 'signal-A'));`);
+    const declaration = sourceApi.listSourceCompilationParameters(compilation)[0]!;
+    expect(declaration.defaultValue).toBe(2);
+    const original = structuredClone(sourceApi.sourceCompilationArtifact(compilation));
+    const native = sourceApi.exportSourceCompilationNativeBlueprint(compilation, options);
+    expect(native.parameters).toEqual([
+      { type: 'number', number: '2', name: 'Count', variable: 'count' },
+      { type: 'number', number: '4', formula: '(count + 2)', dependent: true },
+    ]);
+    const defaults = sourceApi.bindSourceCompilationCircuit(compilation);
+    const overridden = sourceApi.bindSourceCompilationCircuit(compilation, [
+      { parameter: declaration.parameter, value: 9 },
+    ]);
+    const reset = sourceApi.bindSourceCompilationCircuit(compilation, []);
+    expect(defaults.plan.producers[0]).toMatchObject({
+      kind: 'constant',
+      configuration: { sections: [{ filters: [{ value: 4 }] }] },
+    });
+    expect(overridden.plan.producers[0]).toMatchObject({
+      kind: 'constant',
+      configuration: { sections: [{ filters: [{ value: 11 }] }] },
+    });
+    expect(reset.plan).toEqual(defaults.plan);
+    expect(sourceApi.exportSourceCompilationNativeBlueprint(compilation, options)).toEqual(native);
+    expect(sourceApi.sourceCompilationArtifact(compilation)).toEqual(original);
+  });
+
+  test('keeps the one-shot automatic original when a native typed formula collides', () => {
+    const compilation =
+      compile(`const count = Param.number('Count', undefined, { variable: 'count' });
+const fixed = Param.number('Fixed', 1);
+const output = new Network();
+output += CC((count - 1) * Signal('virtual', 'signal-A'), fixed * Signal('virtual', 'signal-B'));`);
+    const [count, fixed] = sourceApi.listSourceCompilationParameters(compilation);
+    expect(count?.defaultValue).toBe(2);
+    const original = structuredClone(sourceApi.sourceCompilationArtifact(compilation));
+    const defaults = sourceApi.bindSourceCompilationCircuit(compilation);
+    expect(defaults.plan.producers[0]).toMatchObject({
+      kind: 'constant',
+      configuration: { sections: [{ filters: [{ value: 1 }, { value: 1 }] }] },
+    });
+    expect(exportFailure(compilation)).toMatchObject({
+      code: 'CP1002',
+      path: '$.constantTemplates[0].sections[0].filters[0].value',
+      message: expect.stringContaining(
+        'derived original 1 collides with a declared number original',
+      ),
+    });
+    expect(sourceApi.listSourceCompilationParameters(compilation)[0]?.defaultValue).toBe(2);
+    expect(sourceApi.bindSourceCompilationCircuit(compilation)).toEqual(defaults);
+    expect(sourceApi.sourceCompilationArtifact(compilation)).toEqual(original);
+    expect(fixed?.defaultValue).toBe(1);
+  });
+
+  test('rejects a formula original matching a literal in a separate unparameterized producer', () => {
+    const compilation = compile(`const A = Signal('virtual', 'signal-A');
+const B = Signal('virtual', 'signal-B');
+const count = Param.number('Count', undefined, { variable: 'count' });
+const output = new Network();
+output += CC((count + 2) * A);
+output += CC(4 * B);`);
+    expect(sourceApi.listSourceCompilationParameters(compilation)[0]!.defaultValue).toBe(2);
+    expect(exportFailure(compilation)).toMatchObject({ code: 'CP1002' });
+  });
+
+  test.each([
+    ['Constant filter count', 'output += CC(4 * B);', '$.producers[2].config.outputs[0].value'],
+    [
+      'Constant section multiplier',
+      'output += Constant({ sections: [{ multiplier: 4, filters: [{ signal: B, value: 1 }] }] });',
+      '$.producers[2].config.configuration.sections[0].multiplier',
+    ],
+    [
+      'Arithmetic operand',
+      "output += Arithmetic({ left: input[A], operation: 'add', right: 4, output: B });",
+      '$.producers[2].config.right.value',
+    ],
+    [
+      'Decider threshold',
+      'output += Decider({ condition: input[A] > 4, outputs: [input[A]] });',
+      '$.producers[2].config.condition.right.value',
+    ],
+    [
+      'Decider normal output count',
+      'output += Decider({ condition: input[A] > 0, outputs: [4 * B] });',
+      '$.producers[2].config.outputs[0].value',
+    ],
+    [
+      'Decider else output count',
+      'output += Decider({ condition: input[A] > 0, outputs: [input[A]], elseOutputs: [4 * B] });',
+      '$.producers[2].config.elseOutputs[0].value',
+    ],
+    [
+      'Selector select index',
+      "output += Selector({ input, operation: 'select', index: 4 });",
+      '$.producers[2].config.index',
+    ],
+  ])(
+    'rejects an original colliding with an unparameterized %s slot',
+    (_role, producer, slotPath) => {
+      const compilation = compile(`const A = Signal('virtual', 'signal-A');
+const B = Signal('virtual', 'signal-B');
+const count = Param.number('Count', undefined, { variable: 'count' });
+const input = new Network();
+input += CC(1 * A, 1 * B);
+const output = new Network();
+output += CC((count + 2) * A);
+${producer}`);
+      expect(sourceApi.listSourceCompilationParameters(compilation)[0]!.defaultValue).toBe(2);
+      expect(exportFailure(compilation)).toMatchObject({
+        code: 'CP1002',
+        path: '$.constantTemplates[0].sections[0].filters[0].value',
+        message: expect.stringContaining(slotPath),
+      });
+    },
+  );
+
+  test('includes the implicit section multiplier of an unparameterized legacy Constant', () => {
+    const compilation = compile(`const A = Signal('virtual', 'signal-A');
+const B = Signal('virtual', 'signal-B');
+const input = new Network();
+input += CC(5 * A);
+const count = Param.number('Count', undefined, { variable: 'count' });
+const output = new Network();
+output += Arithmetic({ left: input[A], operation: 'add', right: count - 1, output: B });`);
+    expect(sourceApi.listSourceCompilationParameters(compilation)[0]!.defaultValue).toBe(2);
+    expect(exportFailure(compilation)).toMatchObject({
+      code: 'CP1002',
+      message: expect.stringContaining(
+        '$.producers[0].config.outputs[0] (implicit section multiplier)',
+      ),
+    });
+  });
+
+  test('compares a generated original with the int32-normalized concrete slot', () => {
+    const compilation = compile(`const A = Signal('virtual', 'signal-A');
+const B = Signal('virtual', 'signal-B');
+const count = Param.number('Count', undefined, { variable: 'count' });
+const output = new Network();
+output += CC((count + 2) * A);
+output += CC(4294967300 * B);`);
+    expect(sourceApi.listSourceCompilationParameters(compilation)[0]!.defaultValue).toBe(2);
+    expect(exportFailure(compilation)).toMatchObject({
+      code: 'CP1002',
+      message: expect.stringContaining('$.producers[1].config.outputs[0].value'),
+    });
+  });
+
+  test('compares captured literal slots after their int32 normalization', () => {
+    const compilation = compile(`const A = Signal('virtual', 'signal-A');
+const B = Signal('virtual', 'signal-B');
+const count = Param.number('Count', undefined, { variable: 'count' });
+const output = new Network();
+output += CC((count + 2) * A, 4294967300 * B);`);
+    expect(sourceApi.listSourceCompilationParameters(compilation)[0]!.defaultValue).toBe(2);
+    expect(exportFailure(compilation)).toMatchObject({
+      code: 'CP1002',
+      message: expect.stringContaining('collides with a concrete numeric literal'),
+    });
+  });
+
+  test('keeps a noncolliding literal and geometry value out of formula collision checks', () => {
+    const compilation = compile(`const A = Signal('virtual', 'signal-A');
+const B = Signal('virtual', 'signal-B');
+const count = Param.number('Count', undefined, { variable: 'count' });
+const output = new Network();
+output += CC((count + 2) * A);
+output += CC(5 * B).at(4, 0);`);
+    const native = sourceApi.exportSourceCompilationNativeBlueprint(compilation, options);
+    expect(native.parameters).toContainEqual({
+      type: 'number',
+      number: '4',
+      formula: '(count + 2)',
+      dependent: true,
+    });
+    expect(native.entities.map(({ native: entity }) => entity.position)).toContainEqual({
+      x: 4,
+      y: 0,
+    });
+    expect(sourceApi.exportSourceCompilationNativeBlueprint(compilation, options)).toEqual(native);
+  });
+
+  test('keeps separate-producer collision failures atomic and repeatable', () => {
+    const compilation = compile(`const A = Signal('virtual', 'signal-A');
+const B = Signal('virtual', 'signal-B');
+const count = Param.number('Count', undefined, { variable: 'count' });
+const output = new Network();
+output += CC((count + 2) * A);
+output += CC(4 * B);`);
+    const count = sourceApi.listSourceCompilationParameters(compilation)[0]!;
+    const defaults = sourceApi.bindSourceCompilationCircuit(compilation);
+    const artifact = structuredClone(sourceApi.sourceCompilationArtifact(compilation));
+    const first = exportFailure(compilation);
+    const repeat = exportFailure(compilation);
+    expect({
+      code: repeat.code,
+      path: repeat.path,
+      message: repeat.message,
+      span: repeat.span,
+    }).toEqual({ code: first.code, path: first.path, message: first.message, span: first.span });
+    expect(first.message).toContain('$.producers[1].config.outputs[0].value');
+    expect(sourceApi.listSourceCompilationParameters(compilation)[0]?.defaultValue).toBe(2);
+    expect(sourceApi.bindSourceCompilationCircuit(compilation)).toEqual(defaults);
+    expect(sourceApi.sourceCompilationArtifact(compilation)).toEqual(artifact);
+    expect(count.defaultValue).toBe(2);
+  });
+
+  test('does not reselect an automatic original when its formula matches an unowned literal', () => {
+    const compilation = compile(`const A = Signal('virtual', 'signal-A');
+const B = Signal('virtual', 'signal-B');
+const count = Param.number('Count', undefined, { variable: 'count' });
+const output = new Network();
+output += CC((count + 2) * A, 4 * B);`);
+    const count = sourceApi.listSourceCompilationParameters(compilation)[0]!;
+    expect(count.defaultValue).toBe(2);
+    const defaults = sourceApi.bindSourceCompilationCircuit(compilation);
+    expect(defaults.plan.producers[0]).toMatchObject({
+      kind: 'constant',
+      configuration: { sections: [{ filters: [{ value: 4 }, { value: 4 }] }] },
+    });
+    expect(exportFailure(compilation)).toMatchObject({
+      code: 'CP1002',
+      message: expect.stringContaining('collides with a concrete numeric literal'),
+    });
+    expect(sourceApi.listSourceCompilationParameters(compilation)[0]?.defaultValue).toBe(2);
+    expect(sourceApi.bindSourceCompilationCircuit(compilation)).toEqual(defaults);
+  });
+
   test('renders multiple explicit variables and every supported operator without reassociation', () => {
     const compilation = compile(`const amount = Param.number('Amount', 5, { variable: 'x' });
 const second = Param.number('Second', 4, { variable: 'y' });
@@ -5087,7 +5319,7 @@ const B = Signal('virtual', 'signal-B');
 const amount = Param.number('Amount', 5, { variable: 'x' });
 const input = new Network();
 const output = new Network();
-const gate = when((input[A] >= amount + 1) && ((input[A] > amount * 2 || input[A] == 0) && (input[A] < 10 || input[A] != 1)))
+const gate = when((input[A] >= amount + 1) && ((input[A] > amount * 2 || input[A] == 0) && (input[A] < 11 || input[A] != 1)))
   .at(4, 5, 2)
   .then(input[A]);
 output += gate;
@@ -5137,7 +5369,7 @@ gate.else(4 * B);`);
         conditionRows.filter(({ constant, comparator }) => constant === 10 && comparator === '>'),
       ).toHaveLength(2);
       expect(
-        conditionRows.filter(({ constant, comparator }) => constant === 10 && comparator === '<'),
+        conditionRows.filter(({ constant, comparator }) => constant === 11 && comparator === '<'),
       ).toHaveLength(2);
       expect(exportedDecider).toMatchObject({
         entity_number: 1,
@@ -5165,7 +5397,8 @@ gate.else(4 * B);`);
       const overriddenRows = conditionConstants(overridden).decider_conditions.conditions;
       expect(defaultsRows.some(({ constant }) => constant === 5)).toBe(false);
       expect(overriddenRows.some(({ constant }) => constant === 5)).toBe(false);
-      expect(defaultsRows.filter(({ constant }) => constant === 10)).toHaveLength(4);
+      expect(defaultsRows.filter(({ constant }) => constant === 10)).toHaveLength(2);
+      expect(defaultsRows.filter(({ constant }) => constant === 11)).toHaveLength(2);
       expect(overriddenRows.filter(({ constant }) => constant === 18)).toHaveLength(2);
       expect(reset.plan).toEqual(defaults.plan);
       expect(sourceApi.exportSourceCompilationNativeBlueprint(compilation, options)).toEqual(

@@ -628,6 +628,43 @@ tick(); expectSignal(network('output'), Signal('virtual', 'signal-A')).toBe(12);
     expect(native.entities).toHaveLength(1);
   });
 
+  test('binds and exports the documented typed expression over an automatic default', async () => {
+    const section = read('parameters')
+      .split('#### Typed expressions over automatic defaults\n')[1]
+      ?.split('\n### Bounded typed native numeric formulas')[0];
+    const source = section?.match(/```javascript\r?\n([\s\S]*?)\r?\n```/)?.[1];
+    if (source === undefined) throw new Error('Missing automatic typed-expression example');
+    const compilation = compile(source, await bundled);
+    const session = createSourceParameterBindingSession(compilation);
+    expect(session.parameters).toMatchObject([
+      { id: 0, kind: 'number', label: 'Count', defaultValue: 2 },
+    ]);
+    const defaults = session.bind([]);
+    const overridden = session.bind([{ id: 0, value: 9 }]);
+    const reset = session.bind([]);
+    const filters = (bound) =>
+      generateBlueprintJson(bound.resolvedCircuit.ir).blueprint.entities[0].control_behavior
+        .sections.sections[0].filters;
+    expect(filters(defaults)).toMatchObject([
+      { name: 'signal-B', count: 2 },
+      { name: 'signal-A', count: 3 },
+    ]);
+    expect(filters(overridden)).toMatchObject([
+      { name: 'signal-B', count: 9 },
+      { name: 'signal-A', count: 10 },
+    ]);
+    expect(filters(reset)).toEqual(filters(defaults));
+    expect(
+      exportSourceCompilationNativeBlueprint(compilation, {
+        label: 'Documented typed expression with automatic default',
+        maxDeciderConditionRows: 1024,
+      }).parameters,
+    ).toEqual([
+      { type: 'number', number: '2', name: 'Count', variable: 'count' },
+      { type: 'number', number: '3', formula: '(count + 1)', dependent: true },
+    ]);
+  });
+
   test('exports the mixed-namespace Constant Signal example and keeps local overrides nominal', async () => {
     const compilation = compile(blocks('parameters')[1], await bundled);
     const native = exportSourceCompilationNativeBlueprint(compilation, {

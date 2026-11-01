@@ -1,7 +1,7 @@
 import { transformElaborationModule } from '@comblang/compiler/elaboration-transform';
 import type { DirectElaborationPlan } from '@comblang/compiler/direct-plan-schema';
 import type { LogicalDeciderCondition, NativeCircuitIr } from '@comblang/compiler/ir';
-import { signal, signalKey, type SignalId } from '@comblang/factorio';
+import { int32, signal, signalKey, type SignalId } from '@comblang/factorio';
 import {
   cloneEntityReplayContextTransport,
   entityReplayContextIdentity,
@@ -95,6 +95,7 @@ import {
   createNativeIngredientSignalExport,
   type NativeIngredientSignalUse,
 } from './source-native-ingredient-export.js';
+import { collectResolvedNativeNumericSlots } from './source-preinstallation-number-slots.js';
 
 export interface SourceCompilationEnvironment {
   /** Normalized project policy applied only to the final returned diagnostics. */
@@ -849,6 +850,18 @@ export function exportSourceCompilationNativeBlueprint(
       };
   const pendingNativeNumericFormulas: PendingNativeNumericFormula[] = [];
   const measuredNativeNumericFormulas: MeasuredNativeNumericFormula[] = [];
+  const nativeNumericLiterals = new Map<number, string>();
+  const reserveNativeNumericLiteral = (
+    value: unknown,
+    path: string,
+    numericDomain: 'finite-number' | 'int32',
+  ) => {
+    if (typeof value === 'number') {
+      const finalValue =
+        numericDomain === 'int32' && Number.isSafeInteger(value) ? int32(value) : value;
+      if (!nativeNumericLiterals.has(finalValue)) nativeNumericLiterals.set(finalValue, path);
+    }
+  };
   let formulaSession:
     ReturnType<typeof inspectConstantConfigurationTemplate>['session'] | undefined;
   let formulaRenderer: ReturnType<typeof createNativeNumericFormulaRenderer> | undefined;
@@ -1034,6 +1047,7 @@ export function exportSourceCompilationNativeBlueprint(
     if (capture.template.operation === 'select') {
       const index = capture.template.index;
       const indexPath = `${path}.index`;
+      reserveNativeNumericLiteral(index, indexPath, 'int32');
       if (isRegisteredBlueprintNumericExpression(index)) {
         let inspection;
         try {
@@ -1180,8 +1194,12 @@ export function exportSourceCompilationNativeBlueprint(
             });
           }
         }
-        if (output.mode !== 'constant' || typeof output.value === 'number') return;
+        if (output.mode !== 'constant') return;
         const valuePath = `${outputPath}.value`;
+        if (typeof output.value === 'number') {
+          reserveNativeNumericLiteral(output.value, valuePath, 'int32');
+          return;
+        }
         if (isRegisteredBlueprintNumericExpression(output.value)) {
           let inspection;
           try {
@@ -1295,6 +1313,7 @@ export function exportSourceCompilationNativeBlueprint(
       }
       if (condition.right.kind !== 'constant') return;
       const operandPath = `${conditionSourcePath}.right.value`;
+      reserveNativeNumericLiteral(condition.right.value, operandPath, 'int32');
       if (isRegisteredBlueprintNumericExpression(condition.right.value)) {
         let inspection;
         try {
@@ -1422,6 +1441,7 @@ export function exportSourceCompilationNativeBlueprint(
       }
       if (operand.kind !== 'constant') continue;
       const operandPath = `${path}.${key}.value`;
+      reserveNativeNumericLiteral(operand.value, operandPath, 'int32');
       if (isRegisteredBlueprintNumericExpression(operand.value)) {
         let inspection;
         try {
@@ -1516,8 +1536,10 @@ export function exportSourceCompilationNativeBlueprint(
           capture.source,
         );
       }
+      reserveNativeNumericLiteral(section.multiplier, `${sectionPath}.multiplier`, 'finite-number');
       section.filters.forEach((filter, filterIndex) => {
         const filterPath = `${sectionPath}.filters[${filterIndex}]`;
+        reserveNativeNumericLiteral(filter.value, `${filterPath}.value`, 'int32');
         const ingredientReference = inspectBlueprintRecipeIngredientReference(filter.signal);
         if (ingredientReference !== undefined) {
           if (
@@ -1771,8 +1793,17 @@ export function exportSourceCompilationNativeBlueprint(
         firstFormula.source,
       );
     }
-    formulaRenderer = createNativeNumericFormulaRenderer(ownerSession, (parameter) =>
-      variableByParameter.get(parameter),
+    const resolvedNumberBindings = (
+      state.source.resolvedNumberDefaults?.declarations ?? []
+    ).flatMap((declaration) =>
+      declaration.kind === 'number'
+        ? [{ parameter: declaration.handle, value: declaration.defaultValue }]
+        : [],
+    );
+    formulaRenderer = createNativeNumericFormulaRenderer(
+      ownerSession,
+      (parameter) => variableByParameter.get(parameter),
+      resolvedNumberBindings,
     );
     for (const formula of pendingNativeNumericFormulas) {
       const measured = formulaRenderer.measure(formula.expression, formula.path);
@@ -1941,6 +1972,51 @@ export function exportSourceCompilationNativeBlueprint(
 
   if (measuredNativeNumericFormulas.length > 0) {
     const firstFormula = pendingNativeNumericFormulas[0]!;
+    const templateCaptures = [
+      ...state.source.constantTemplates,
+      ...state.source.arithmeticTemplates,
+      ...state.source.deciderTemplates,
+      ...state.source.selectorTemplates,
+    ];
+    const capturedProducerIndices = new Set<number>();
+    // Plan lowering and the canonical physical IR preserve producer order. Captured templates
+    // already identify their concrete literal roots, so skip only their resolved projections.
+    for (const capture of templateCaptures) {
+      const producerIndex = state.plan.producers.findIndex((producer) =>
+        producer.debugCaptureIds?.includes(capture.captureId),
+      );
+      const sourceProducer = state.plan.producers[producerIndex];
+      const nativeProducer = state.resolvedCircuit.ir.producers[producerIndex];
+      const nativeSource = nativeProducer?.provenance.source;
+      const sameInstancePath =
+        sourceProducer !== undefined &&
+        nativeProducer !== undefined &&
+        sourceProducer.instancePath.length === nativeProducer.provenance.instancePath.length &&
+        sourceProducer.instancePath.every(
+          (segment, index) => segment === nativeProducer.provenance.instancePath[index],
+        );
+      if (
+        producerIndex < 0 ||
+        sourceProducer === undefined ||
+        nativeProducer === undefined ||
+        sourceProducer.kind !== nativeProducer.kind ||
+        nativeSource?.fileId !== sourceProducer.source.fileId ||
+        nativeSource.start !== sourceProducer.source.start ||
+        nativeSource.end !== sourceProducer.source.end ||
+        !sameInstancePath
+      ) {
+        reject(
+          firstFormula.path,
+          'native numeric formula export could not associate a captured configuration with its canonical physical producer.',
+          capture.source,
+        );
+      }
+      capturedProducerIndices.add(producerIndex);
+    }
+    for (const slot of collectResolvedNativeNumericSlots(state.resolvedCircuit.ir.producers)) {
+      if (capturedProducerIndices.has(slot.producerIndex)) continue;
+      reserveNativeNumericLiteral(slot.value, slot.fieldPath, slot.numericDomain);
+    }
     const formulaByOriginal = new Map<number, MeasuredNativeNumericFormula>();
     const uniqueFormulas: MeasuredNativeNumericFormula[] = [];
     for (const measured of measuredNativeNumericFormulas) {
@@ -1948,6 +2024,14 @@ export function exportSourceCompilationNativeBlueprint(
         reject(
           measured.path,
           `derived original ${String(measured.defaultValue)} collides with a declared number original.`,
+          measured.source,
+        );
+      }
+      const literalPath = nativeNumericLiterals.get(measured.defaultValue);
+      if (literalPath !== undefined) {
+        reject(
+          measured.path,
+          `derived original ${String(measured.defaultValue)} collides with a concrete numeric literal at ${literalPath}.`,
           measured.source,
         );
       }

@@ -523,7 +523,7 @@ const defaults = { get automatic() {
   globalThis.${defaultGetterKey} += 1;
   return undefined;
 } };
-const amount = Param.number('Shared', defaults.automatic);
+const amount = Param.number('Shared', defaults.automatic, { variable: 'amount' });
 const constantChannel = Param.signal('Shared');
 const arithmeticChannel = Param.signal('Shared');
 const index = Param.signal('Shared');
@@ -536,7 +536,7 @@ const selectedOutput = new Network();
 const countedOutput = new Network();
 input += Constant({ sections: [{ filters: [{ signal: A, value: 5 }, { signal: index, value: 0 }] }] });
 constantOutput += Constant({ sections: [{ filters: [{ signal: constantChannel, value: amount }] }] });
-arithmeticOutput += Arithmetic({ left: 2, operation: 'add', right: amount, output: arithmeticChannel });
+arithmeticOutput += Arithmetic({ left: 2, operation: 'add', right: amount + 1, output: arithmeticChannel });
 selectedOutput += Selector({ input, operation: 'select', index });
 countedOutput += Selector({ input, operation: 'count', output: countOutput });`,
             },
@@ -549,6 +549,8 @@ countedOutput += Selector({ input, operation: 'count', output: countOutput });`,
       expect(parsed.result.plan).toBeUndefined();
       expect(parsed.result.resolvedCircuit).toBeUndefined();
       expect(parsed.result.blueprintExport).toMatchObject({ ok: true });
+      const nativeExport = parsed.result.blueprintExport;
+      if (nativeExport?.ok !== true) throw new Error('Expected a native blueprint export.');
       if (binding?.ok !== true || binding.token === undefined) {
         throw new Error('Expected a retained symbolic source capture.');
       }
@@ -565,6 +567,23 @@ countedOutput += Selector({ input, operation: 'count', output: countOutput });`,
       }
       const automaticDefault = binding.parameters[0]!.defaultValue as number;
       const exportBefore = structuredClone(parsed.result.blueprintExport);
+      expect(nativeExport.document.blueprint.parameters).toContainEqual({
+        type: 'number',
+        number: String(automaticDefault),
+        name: 'Shared',
+        variable: 'amount',
+      });
+      expect(nativeExport.document.blueprint.parameters).toContainEqual({
+        type: 'number',
+        number: String(automaticDefault + 1),
+        formula: '(amount + 1)',
+        dependent: true,
+      });
+      expect(
+        nativeExport.document.blueprint.entities.find(
+          ({ name }) => name === 'arithmetic-combinator',
+        )?.control_behavior,
+      ).toMatchObject({ arithmetic_conditions: { second_constant: automaticDefault + 1 } });
       let revision = parsed.revision;
       const bindCalls: unknown[] = [];
       const run = await runWebTestsWithExecutionResolver(
@@ -610,7 +629,7 @@ test('quality-bearing values drive all producer roles', ({ network, session, tic
   session.trace(network('arithmeticOutput'));
   tick(2);
   expectSignal(network('constantOutput'), Signal('item', 'iron-plate', 'uncommon')).toBe(9);
-  expectSignal(network('arithmeticOutput'), Signal('fluid', 'water', 'rare')).toBe(11);
+  expectSignal(network('arithmeticOutput'), Signal('fluid', 'water', 'rare')).toBe(12);
   expectSignal(network('selectedOutput'), Signal('virtual', 'signal-A')).toBe(5);
   expectSignal(network('countedOutput'), Signal('virtual', 'signal-count', 'uncommon')).toBe(1);
 }, { parameters: [{ id: 0, value: 9 }, { id: 1, value: Signal('item', 'iron-plate', 'uncommon') }, { id: 2, value: Signal('fluid', 'water', 'rare') }, { id: 3, value: Signal('virtual', 'signal-index', 'rare') }, { id: 4, value: Signal('virtual', 'signal-count', 'uncommon') }] });
@@ -618,7 +637,7 @@ test('omitted numeric override resets to the automatic default', ({ network, ses
   session.trace(network('selectedOutput'));
   tick(2);
   expectSignal(network('constantOutput'), Signal('item', 'iron-plate', 'uncommon')).toBe(${automaticDefault});
-  expectSignal(network('arithmeticOutput'), Signal('fluid', 'water', 'rare')).toBe(${automaticDefault + 2});
+  expectSignal(network('arithmeticOutput'), Signal('fluid', 'water', 'rare')).toBe(${automaticDefault + 3});
   expectSignal(network('selectedOutput'), Signal('virtual', 'signal-A')).toBe(5);
   expectSignal(network('countedOutput'), Signal('virtual', 'signal-count', 'uncommon')).toBe(1);
 }, { parameters: [{ id: 1, value: Signal('item', 'iron-plate', 'uncommon') }, { id: 2, value: Signal('fluid', 'water', 'rare') }, { id: 3, value: Signal('virtual', 'signal-index', 'rare') }, { id: 4, value: Signal('virtual', 'signal-count', 'uncommon') }] });`,

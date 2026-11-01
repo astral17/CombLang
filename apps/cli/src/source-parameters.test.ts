@@ -319,11 +319,11 @@ output += Decider({ condition: input[A] > threshold, outputs: [input[A]] });`);
     const path = await sourceFile(`globalThis.${key} = Number(globalThis.${key} ?? 0) + 1;
 const A = Signal('virtual', 'signal-A');
 const B = Signal('virtual', 'signal-B');
-const amount = Param.number('Count');
+const amount = Param.number('Count', undefined, { variable: 'count' });
 const output = new Network();
 output += Constant({ sections: [{ filters: [
   { signal: A, value: amount },
-  { signal: B, value: 2 },
+  { signal: B, value: amount + 1 },
 ] }] });`);
     const overridesPath = await temporaryFile('automatic-overrides.json', '[{"id":0,"value":9}]');
     const resetPath = await temporaryFile('automatic-reset.json', '[]');
@@ -332,7 +332,7 @@ output += Constant({ sections: [{ filters: [
     try {
       expect(await run(['parameters', 'list', '--json', path], environment)).toBe(0);
       expect(JSON.parse(String(log.mock.calls[0]?.[0])).parameters).toEqual([
-        expect.objectContaining({ id: 0, kind: 'number', label: 'Count', defaultValue: 3 }),
+        expect.objectContaining({ id: 0, kind: 'number', label: 'Count', defaultValue: 2 }),
       ]);
       expect(globals[key]).toBe(1);
 
@@ -341,12 +341,15 @@ output += Constant({ sections: [{ filters: [
         0,
       );
       const parameterized = JSON.parse(String(log.mock.calls[0]?.[0])).document.blueprint;
-      expect(parameterized.parameters).toEqual([{ type: 'number', number: '3', name: 'Count' }]);
+      expect(parameterized.parameters).toEqual([
+        { type: 'number', number: '2', name: 'Count', variable: 'count' },
+        { type: 'number', number: '3', formula: '(count + 1)', dependent: true },
+      ]);
       expect(
         parameterized.entities[0]!.control_behavior.sections.sections[0].filters,
       ).toMatchObject([
-        { name: 'signal-A', count: 3 },
-        { name: 'signal-B', count: 2 },
+        { name: 'signal-A', count: 2 },
+        { name: 'signal-B', count: 3 },
       ]);
       expect(globals[key]).toBe(2);
 
@@ -360,7 +363,7 @@ output += Constant({ sections: [{ filters: [
       const overridden = JSON.parse(String(log.mock.calls[0]?.[0])).document.blueprint;
       expect(overridden.entities[0]!.control_behavior.sections.sections[0].filters).toMatchObject([
         { name: 'signal-A', count: 9 },
-        { name: 'signal-B', count: 2 },
+        { name: 'signal-B', count: 10 },
       ]);
       expect(overridden).not.toHaveProperty('parameters');
       expect(globals[key]).toBe(3);
@@ -371,8 +374,8 @@ output += Constant({ sections: [{ filters: [
       ).toBe(0);
       const reset = JSON.parse(String(log.mock.calls[0]?.[0])).document.blueprint;
       expect(reset.entities[0]!.control_behavior.sections.sections[0].filters).toMatchObject([
-        { name: 'signal-A', count: 3 },
-        { name: 'signal-B', count: 2 },
+        { name: 'signal-A', count: 2 },
+        { name: 'signal-B', count: 3 },
       ]);
       expect(globals[key]).toBe(4);
       expect(error).not.toHaveBeenCalled();

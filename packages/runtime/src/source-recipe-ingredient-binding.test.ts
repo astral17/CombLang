@@ -451,6 +451,80 @@ output += Constant({ sections: [{ filters: [
     expect(sourceCompilationArtifact(shorthand)).toEqual(artifact);
   });
 
+  test('binds automatic typed counts for weighted ingredient rows in CC and Section', async () => {
+    const { prototypes } = await recipeProvider();
+    const host = sourceHost(prototypes);
+    const compile = (countDefault: string, path: string, onExecute?: () => void) =>
+      compileSourceProgram(
+        {
+          path,
+          text: `const recipe = Param.signal('Recipe', Signal('item', 'modded-gear-wheel'));
+const count = Param.number('Count', ${countDefault}, { variable: 'count' });
+const output = new Network();
+const weighted = (count + 1) * recipe.ingredient(0).signal;
+output += CC(weighted);
+output += CC(Section({ active: false, group: 'automatic' }, weighted));`,
+        },
+        host,
+        [],
+        (stage) => {
+          if (stage === 'execute') onExecute?.();
+        },
+      );
+    let sourceExecutions = 0;
+    const automatic = compile(
+      'undefined',
+      'automatic-weighted-ingredient-expression.factorio.ts',
+      () => {
+        sourceExecutions += 1;
+      },
+    );
+    expect(automatic.pipelineDiagnostics).toEqual([]);
+    const automaticCount = listSourceCompilationParameters(automatic).find(
+      ({ label }) => label === 'Count',
+    )!;
+    expect(automaticCount.defaultValue).toBe(2);
+    const explicit = compile(
+      String(automaticCount.defaultValue),
+      'explicit-weighted-ingredient-expression.factorio.ts',
+    );
+    expect(explicit.pipelineDiagnostics).toEqual([]);
+
+    const automaticArtifact = structuredClone(sourceCompilationArtifact(automatic));
+    const automaticDefaults = bindSourceCompilationCircuit(automatic);
+    const automaticOverride = bindSourceCompilationCircuit(automatic, [
+      { parameter: automaticCount.parameter, value: 9 },
+    ]);
+    const automaticReset = bindSourceCompilationCircuit(automatic, []);
+    const explicitDefaults = bindSourceCompilationCircuit(explicit);
+    const explicitCount = listSourceCompilationParameters(explicit).find(
+      ({ label }) => label === 'Count',
+    )!;
+    const explicitOverride = bindSourceCompilationCircuit(explicit, [
+      { parameter: explicitCount.parameter, value: 9 },
+    ]);
+    const configurations = (bound: ReturnType<typeof bindSourceCompilationCircuit>) =>
+      bound.plan.producers.flatMap((producer) =>
+        producer.kind === 'constant' && producer.configuration !== undefined
+          ? [producer.configuration]
+          : [],
+      );
+    const automaticDefaultConfigurations = configurations(automaticDefaults);
+    expect(automaticDefaultConfigurations).toEqual(configurations(explicitDefaults));
+    expect(automaticDefaultConfigurations.map(({ sections }) => sections[0]!.filters)).toEqual([
+      [{ signal: signal('item', 'copper-plate'), value: 3 }],
+      [{ signal: signal('item', 'copper-plate'), value: 3 }],
+    ]);
+    expect(configurations(automaticOverride)).toEqual(configurations(explicitOverride));
+    expect(configurations(automaticOverride).map(({ sections }) => sections[0]!.filters)).toEqual([
+      [{ signal: signal('item', 'copper-plate'), value: 10 }],
+      [{ signal: signal('item', 'copper-plate'), value: 10 }],
+    ]);
+    expect(configurations(automaticReset)).toEqual(automaticDefaultConfigurations);
+    expect(sourceCompilationArtifact(automatic)).toEqual(automaticArtifact);
+    expect(sourceExecutions).toBe(1);
+  });
+
   test('omits an absent symbolic ingredient row before requiring its count binding', async () => {
     const { prototypes } = await recipeProvider();
     const host = sourceHost(prototypes);
@@ -1453,7 +1527,7 @@ counted += Selector({ input, operation: 'count', output: first });`,
     };
     const fillers = Array.from({ length: 6 }, (_, index) => {
       const name = `parameter-${index + 4}`;
-      return `[Signal('item', '${name}'), ${index + 1}]`;
+      return `[Signal('item', '${name}'), ${index + 20}]`;
     }).join(',\n');
     const exactBudgetSource = `const part = Param.signal('Recipe');
 const count = Param.number('Count', 5, { variable: 'count' });

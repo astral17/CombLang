@@ -1460,6 +1460,237 @@ eachOutput += (Each(input) + amount).as(EACH);`,
     expect(sourceExecutions).toBe(1);
   });
 
+  test('binds typed Constant expressions over an automatic original without rerunning source', () => {
+    let sourceExecutions = 0;
+    const compilation = compileSourceProgram(
+      {
+        path: 'automatic-typed-constant-expression.factorio.ts',
+        text: `const A = Signal('virtual', 'signal-A');
+const B = Signal('virtual', 'signal-B');
+const count = Param.number('Count', undefined, { variable: 'count' });
+const output = new Network();
+output += CC(count * B, (count + 1) * A);`,
+      },
+      parameterHost(),
+      [],
+      (stage) => {
+        if (stage === 'execute') sourceExecutions += 1;
+      },
+    );
+    expect(compilation.pipelineDiagnostics).toEqual([]);
+    const declaration = listSourceCompilationParameters(compilation)[0]!;
+    expect(declaration).toMatchObject({ kind: 'number', label: 'Count', defaultValue: 2 });
+    const artifact = structuredClone(sourceCompilationArtifact(compilation));
+    const defaults = bindSourceCompilationCircuit(compilation);
+    const overridden = bindSourceCompilationCircuit(compilation, [
+      { parameter: declaration.parameter, value: 9 },
+    ]);
+    const reset = bindSourceCompilationCircuit(compilation, []);
+    expect(defaults.plan.producers[0]).toMatchObject({
+      kind: 'constant',
+      configuration: {
+        sections: [
+          {
+            filters: [
+              { signal: signal('virtual', 'signal-B'), value: 2 },
+              { signal: signal('virtual', 'signal-A'), value: 3 },
+            ],
+          },
+        ],
+      },
+    });
+    expect(overridden.plan.producers[0]).toMatchObject({
+      kind: 'constant',
+      configuration: {
+        sections: [
+          {
+            filters: [
+              { signal: signal('virtual', 'signal-B'), value: 9 },
+              { signal: signal('virtual', 'signal-A'), value: 10 },
+            ],
+          },
+        ],
+      },
+    });
+    expect(reset.plan).toEqual(defaults.plan);
+    const native = exportSourceCompilationNativeBlueprint(compilation, {
+      label: 'Automatic typed Constant formula',
+      maxDeciderConditionRows: 1024,
+    });
+    expect(native.parameters).toEqual([
+      { type: 'number', number: '2', name: 'Count', variable: 'count' },
+      { type: 'number', number: '3', formula: '(count + 1)', dependent: true },
+    ]);
+    expect(sourceCompilationArtifact(compilation)).toEqual(artifact);
+    expect(sourceExecutions).toBe(1);
+  });
+
+  test('binds automatic typed numeric expressions in each supported producer role', () => {
+    const cases = [
+      {
+        role: 'Constant count',
+        body: 'output += CC(amount * A);',
+        selectedDefault: 4,
+        expectedDefault: 4,
+        read: (plan: ReturnType<typeof bindSourceCompilationCircuit>['plan']) => {
+          const constants = plan.producers.filter(({ kind }) => kind === 'constant');
+          const producer = constants.at(-1);
+          return producer?.kind === 'constant'
+            ? producer.configuration?.sections[0]?.filters[0]?.value
+            : undefined;
+        },
+      },
+      {
+        role: 'Arithmetic constant operand',
+        body: "output += Arithmetic({ left: input[A], operation: 'add', right: amount + 1, output: B });",
+        selectedDefault: 4,
+        expectedDefault: 5,
+        read: (plan: ReturnType<typeof bindSourceCompilationCircuit>['plan']) => {
+          const producer = plan.producers.find(({ kind }) => kind === 'arithmetic');
+          return producer?.kind === 'arithmetic' && producer.right.kind === 'constant'
+            ? producer.right.value
+            : undefined;
+        },
+      },
+      {
+        role: 'Decider threshold',
+        body: 'output += Decider({ condition: input[A] > amount + 1, outputs: [input[B]] });',
+        selectedDefault: 4,
+        expectedDefault: 5,
+        read: (plan: ReturnType<typeof bindSourceCompilationCircuit>['plan']) => {
+          const producer = plan.producers.find(({ kind }) => kind === 'decider');
+          return producer?.kind === 'decider' && producer.condition.kind === 'compare-signal'
+            ? producer.condition.constant
+            : undefined;
+        },
+      },
+      {
+        role: 'Decider supported count row',
+        body: 'output += Decider({ condition: input[A] > 0, outputs: [(amount + 1) * B] });',
+        selectedDefault: 4,
+        expectedDefault: 5,
+        read: (plan: ReturnType<typeof bindSourceCompilationCircuit>['plan']) => {
+          const producer = plan.producers.find(({ kind }) => kind === 'decider');
+          const output = producer?.kind === 'decider' ? producer.outputs?.[0] : undefined;
+          return output?.kind === 'signal-constant' ? output.value : undefined;
+        },
+      },
+      {
+        role: 'Selector index',
+        body: "output += Selector({ input, operation: 'select', index: amount + 1 });",
+        selectedDefault: 4,
+        expectedDefault: 5,
+        read: (plan: ReturnType<typeof bindSourceCompilationCircuit>['plan']) => {
+          const producer = plan.producers.find(({ kind }) => kind === 'selector');
+          return producer?.kind === 'selector' && producer.operation === 'select'
+            ? producer.index
+            : undefined;
+        },
+      },
+    ] as const;
+
+    for (const [index, example] of cases.entries()) {
+      let automaticExecutions = 0;
+      const compile = (defaultValue: string) =>
+        compileSourceProgram(
+          {
+            path: `automatic-producer-role-${index}.factorio.ts`,
+            text: `const A = Signal('virtual', 'signal-A');
+const B = Signal('virtual', 'signal-B');
+const amount = Param.number('Amount', ${defaultValue}, { variable: 'amount' });
+const input = new Network();
+input += CC(3 * A, 2 * B);
+const output = new Network();
+${example.body}`,
+          },
+          parameterHost(),
+          [],
+          (stage) => {
+            if (stage === 'execute') automaticExecutions += 1;
+          },
+        );
+      const automatic = compile('undefined');
+      expect(
+        automatic.pipelineDiagnostics.filter(({ severity }) => severity === 'error'),
+        example.role,
+      ).toEqual([]);
+      const declaration = listSourceCompilationParameters(automatic)[0]!;
+      expect(declaration.defaultValue, example.role).toBe(example.selectedDefault);
+      const explicit = compile(String(declaration.defaultValue));
+      expect(
+        explicit.pipelineDiagnostics.filter(({ severity }) => severity === 'error'),
+        example.role,
+      ).toEqual([]);
+
+      const automaticDefaults = bindSourceCompilationCircuit(automatic);
+      const automaticOverride = bindSourceCompilationCircuit(automatic, [
+        { parameter: declaration.parameter, value: 9 },
+      ]);
+      const automaticReset = bindSourceCompilationCircuit(automatic, []);
+      const explicitDeclaration = listSourceCompilationParameters(explicit)[0]!;
+      const explicitDefaults = bindSourceCompilationCircuit(explicit);
+      const explicitOverride = bindSourceCompilationCircuit(explicit, [
+        { parameter: explicitDeclaration.parameter, value: 9 },
+      ]);
+
+      expect(example.read(automaticDefaults.plan), example.role).toBe(example.expectedDefault);
+      expect(example.read(automaticDefaults.plan), example.role).toBe(
+        example.read(explicitDefaults.plan),
+      );
+      expect(example.read(automaticOverride.plan), example.role).toBe(
+        example.role === 'Constant count' ? 9 : 10,
+      );
+      expect(example.read(automaticOverride.plan), example.role).toBe(
+        example.read(explicitOverride.plan),
+      );
+      expect(example.read(automaticReset.plan), example.role).toBe(example.expectedDefault);
+      expect(automaticExecutions, example.role).toBe(2);
+    }
+  });
+
+  test.each([
+    ['fractional', 'count / 3'],
+    ['nonfinite', 'count ** 10000'],
+  ])('keeps a chosen automatic original on a final %s slot failure', (label, expression) => {
+    const text = `const count = Param.number('Count');
+const output = new Network();
+output += CC((${expression}) * Signal('virtual', 'signal-A'));`;
+    const compilation = compileSourceProgram(
+      { path: `automatic-expression-${label}-slot.factorio.ts`, text },
+      parameterHost(),
+    );
+    const diagnostic = compilation.pipelineDiagnostics.find(({ severity }) => severity === 'error');
+    const slotText = 'CC((' + expression + ") * Signal('virtual', 'signal-A'))";
+    const start = text.indexOf(slotText);
+    expect(diagnostic).toMatchObject({
+      code: 'CP1000',
+      span: {
+        fileId: compilation.fileId,
+        start,
+        end: start + slotText.length,
+      },
+    });
+  });
+
+  test('keeps refusing automatic allocation when an Entity has no supported numeric slots', () => {
+    const compilation = compileSourceProgram(
+      {
+        path: 'automatic-number-unlinked-entity.factorio.ts',
+        text: `const count = Param.number('Count');
+const generic = Entity('constant-combinator');`,
+      },
+      parameterHost(),
+    );
+    expect(compilation.pipelineDiagnostics).toContainEqual(
+      expect.objectContaining({
+        code: 'CP1002',
+        message: expect.stringContaining(
+          'automatic numeric allocation requires exactly one supported linked producer',
+        ),
+      }),
+    );
+  });
+
   test('binds operator captures after fractional expression intermediates and locates invalid finals', () => {
     const text = `const A = Signal('virtual', 'signal-A');
 const amount = Param.number('Amount', 5, { variable: 'x' });

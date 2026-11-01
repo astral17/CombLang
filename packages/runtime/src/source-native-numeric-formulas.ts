@@ -8,6 +8,7 @@ import {
   evaluateRegisteredBlueprintNumericExpression,
   inspectRegisteredBlueprintNumericExpression,
 } from '../../compiler/src/blueprint-numeric-expression-bridge.js';
+import type { BlueprintParameterBinding } from '../../compiler/src/blueprint-parameter-validation.js';
 import {
   BlueprintParameterError,
   type BlueprintNumberParameterHandle,
@@ -71,8 +72,12 @@ function nativeNumericLiteralText(value: number, path: string, source?: SourceSp
 export function createNativeNumericFormulaRenderer(
   session: BlueprintParameterSession,
   variableFor: (parameter: BlueprintNumberParameterHandle) => string | undefined,
+  defaultBindings: readonly BlueprintParameterBinding[] = [],
 ): NativeNumericFormulaRenderer {
   const canonicalNodes = new Map<string, number>();
+  const defaultBindingsByHandle = new Map(
+    defaultBindings.map(({ parameter, value }) => [parameter, { parameter, value }] as const),
+  );
 
   function intern(key: string): number {
     const existing = canonicalNodes.get(key);
@@ -222,7 +227,15 @@ export function createNativeNumericFormulaRenderer(
       }
       let defaultValue: number;
       try {
-        defaultValue = evaluateRegisteredBlueprintNumericExpression(session, expression, []);
+        const expressionBindings = inspection.dependencies.flatMap((parameter) => {
+          const binding = defaultBindingsByHandle.get(parameter);
+          return binding === undefined ? [] : [binding];
+        });
+        defaultValue = evaluateRegisteredBlueprintNumericExpression(
+          session,
+          expression,
+          expressionBindings,
+        );
       } catch (error) {
         if (error instanceof BlueprintParameterError) {
           fail(

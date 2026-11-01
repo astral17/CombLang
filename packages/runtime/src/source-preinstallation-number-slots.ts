@@ -11,6 +11,7 @@ import type {
   PlanArithmeticOperand,
   PlanDeciderCondition,
 } from '../../compiler/src/direct-plan-schema.js';
+import type { CircuitProducerNode, LogicalDeciderCondition } from '../../compiler/src/ir.js';
 import {
   assertBlueprintParameterFromSession,
   assertBlueprintParameterSession,
@@ -688,5 +689,176 @@ export function collectPreinstallationNumericSlots(
     }
   }
 
+  return Object.freeze(slots);
+}
+
+export interface ResolvedNativeNumericSlot {
+  readonly producerIndex: number;
+  readonly family: PreinstallationNumericSlot['family'];
+  readonly role: PreinstallationNumericSlot['role'];
+  readonly numericDomain: PreinstallationNumericSlot['numericDomain'];
+  readonly fieldPath: string;
+  readonly value: number;
+}
+
+function pushResolvedNativeNumericSlot(
+  slots: ResolvedNativeNumericSlot[],
+  producerIndex: number,
+  family: ResolvedNativeNumericSlot['family'],
+  role: ResolvedNativeNumericSlot['role'],
+  numericDomain: ResolvedNativeNumericSlot['numericDomain'],
+  fieldPath: string,
+  value: number,
+): void {
+  slots.push(Object.freeze({ producerIndex, family, role, numericDomain, fieldPath, value }));
+}
+
+function collectResolvedNativeDeciderThresholds(
+  condition: LogicalDeciderCondition,
+  slots: ResolvedNativeNumericSlot[],
+  producerIndex: number,
+  path: string,
+): void {
+  if (condition.kind === 'compare') {
+    if (condition.right.kind === 'constant') {
+      pushResolvedNativeNumericSlot(
+        slots,
+        producerIndex,
+        'decider',
+        'condition-threshold',
+        'int32',
+        `${path}.right.value`,
+        condition.right.value,
+      );
+    }
+    return;
+  }
+  condition.conditions.forEach((child, index) =>
+    collectResolvedNativeDeciderThresholds(
+      child,
+      slots,
+      producerIndex,
+      `${path}.conditions[${index}]`,
+    ),
+  );
+}
+
+/** Enumerates only concrete numeric slots from the canonical physical producer IR. */
+export function collectResolvedNativeNumericSlots(
+  producers: readonly CircuitProducerNode[],
+): readonly ResolvedNativeNumericSlot[] {
+  const slots: ResolvedNativeNumericSlot[] = [];
+  for (let producerIndex = 0; producerIndex < producers.length; producerIndex += 1) {
+    const producer = producers[producerIndex]!;
+    const path = `$.producers[${producerIndex}].config`;
+    switch (producer.kind) {
+      case 'constant': {
+        const { configuration } = producer.config;
+        if (configuration !== undefined) {
+          configuration.sections.forEach((section, sectionIndex) => {
+            const sectionPath = `${path}.configuration.sections[${sectionIndex}]`;
+            pushResolvedNativeNumericSlot(
+              slots,
+              producerIndex,
+              'constant',
+              'multiplier',
+              'finite-number',
+              `${sectionPath}.multiplier`,
+              section.multiplier,
+            );
+            section.filters.forEach((filter, filterIndex) =>
+              pushResolvedNativeNumericSlot(
+                slots,
+                producerIndex,
+                'constant',
+                'filter-value',
+                'int32',
+                `${sectionPath}.filters[${filterIndex}].value`,
+                filter.value,
+              ),
+            );
+          });
+        } else {
+          const projected = constantConfigurationFromOutputs(producer.config.outputs);
+          const implicitSection = projected.sections[0];
+          if (implicitSection !== undefined) {
+            pushResolvedNativeNumericSlot(
+              slots,
+              producerIndex,
+              'constant',
+              'multiplier',
+              'finite-number',
+              `${path}.outputs[0] (implicit section multiplier)`,
+              implicitSection.multiplier,
+            );
+          }
+          producer.config.outputs.forEach((output, outputIndex) =>
+            pushResolvedNativeNumericSlot(
+              slots,
+              producerIndex,
+              'constant',
+              'filter-value',
+              'int32',
+              `${path}.outputs[${outputIndex}].value`,
+              output.value,
+            ),
+          );
+        }
+        break;
+      }
+      case 'arithmetic':
+        for (const side of ['left', 'right'] as const) {
+          const operand = producer.config[side];
+          if (operand.kind === 'constant') {
+            pushResolvedNativeNumericSlot(
+              slots,
+              producerIndex,
+              'arithmetic',
+              'operand',
+              'int32',
+              `${path}.${side}.value`,
+              operand.value,
+            );
+          }
+        }
+        break;
+      case 'decider':
+        collectResolvedNativeDeciderThresholds(
+          producer.config.condition,
+          slots,
+          producerIndex,
+          `${path}.condition`,
+        );
+        for (const branch of ['outputs', 'elseOutputs'] as const) {
+          producer.config[branch]?.forEach((output, outputIndex) => {
+            if (output.mode === 'constant') {
+              pushResolvedNativeNumericSlot(
+                slots,
+                producerIndex,
+                'decider',
+                'output-value',
+                'int32',
+                `${path}.${branch}[${outputIndex}].value`,
+                output.value,
+              );
+            }
+          });
+        }
+        break;
+      case 'selector':
+        if (producer.config.operation === 'select' && typeof producer.config.index === 'number') {
+          pushResolvedNativeNumericSlot(
+            slots,
+            producerIndex,
+            'selector',
+            'select-index',
+            'int32',
+            `${path}.index`,
+            producer.config.index,
+          );
+        }
+        break;
+    }
+  }
   return Object.freeze(slots);
 }

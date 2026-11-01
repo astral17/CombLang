@@ -355,33 +355,89 @@ describe('producer-composed automatic numeric defaults', () => {
     ]);
   });
 
-  test('rejects an expression depending on an automatic handle at its exact slot and allows retry', () => {
+  test('resolves shared mixed explicit and automatic expression dependencies after allocation', () => {
     const session = createBlueprintParameterSession();
-    const automatic = session.number('Automatic', { source });
-    const dependent = createBlueprintNumericExpression(session, {
+    const firstAutomatic = session.number('First automatic', { source });
+    const explicit = session.number('Explicit', { defaultValue: 4, source });
+    const secondAutomatic = session.number('Second automatic', { source });
+    const explicitPlusOne = createBlueprintNumericExpression(session, {
       kind: 'binary',
       operator: 'add',
-      left: { kind: 'parameter', parameter: automatic },
-      right: { kind: 'literal', value: 0 },
+      left: { kind: 'parameter', parameter: explicit },
+      right: { kind: 'literal', value: 1 },
     });
-    const template = arithmeticTemplate(session, dependent, 1);
-    const producer = arithmeticDescriptor(template);
+    const shared = createBlueprintNumericExpression(session, {
+      kind: 'binary',
+      operator: 'add',
+      left: { kind: 'parameter', parameter: firstAutomatic },
+      right: { kind: 'parameter', parameter: explicit },
+    });
+    const nested = createBlueprintNumericExpression(session, {
+      kind: 'binary',
+      operator: 'add',
+      left: shared,
+      right: { kind: 'parameter', parameter: secondAutomatic },
+    });
+    const constant = createConstantConfigurationTemplate(session, {
+      sections: [
+        {
+          filters: [
+            { signal: A, value: firstAutomatic },
+            { signal: signal('virtual', 'signal-B'), value: shared },
+          ],
+        },
+      ],
+    });
+    const dependentArithmetic = arithmeticTemplate(session, shared, nested);
+    const explicitReservation = arithmeticTemplate(session, explicitPlusOne, 1);
+    const captured = declarations(session, [firstAutomatic, explicit, secondAutomatic]);
+    const producers = [
+      constantDescriptor(constant),
+      arithmeticDescriptor(dependentArithmetic),
+      arithmeticDescriptor(explicitReservation),
+    ];
 
-    expect(() =>
-      createProducerNumberDefaultContext(session, declarations(session, [automatic]), [producer]),
-    ).toThrowError(
-      expect.objectContaining({
-        code: 'CP1002',
-        path: '$.producers[0].pendingConfiguration.left.value',
-        span: source,
-      }),
-    );
-    expect(automatic.defaultValue).toBeUndefined();
+    const context = createProducerNumberDefaultContext(session, captured, producers);
+    expect(context.declarations.map(({ handle, defaultValue }) => [handle, defaultValue])).toEqual([
+      [firstAutomatic, 2],
+      [explicit, 4],
+      [secondAutomatic, 3],
+    ]);
     expect(
-      createProducerNumberDefaultContext(session, declarations(session, [automatic]), [
-        arithmeticDescriptor(arithmeticTemplate(session, automatic, 1)),
-      ]).declarations[0]?.defaultValue,
-    ).toBe(2);
+      bindConstantConfigurationTemplate(constant, context.bindingsForConstantTemplate(constant))
+        .sections[0]?.filters,
+    ).toEqual([
+      { signal: A, value: 2 },
+      { signal: signal('virtual', 'signal-B'), value: 6 },
+    ]);
+    expect(
+      bindArithmeticConfigurationTemplate(
+        dependentArithmetic,
+        context.bindingsForArithmeticTemplate(dependentArithmetic),
+      ),
+    ).toMatchObject({ left: { value: 6 }, right: { value: 9 } });
+    expect(
+      bindArithmeticConfigurationTemplate(
+        explicitReservation,
+        context.bindingsForArithmeticTemplate(explicitReservation),
+      ),
+    ).toMatchObject({ left: { value: 5 }, right: { value: 1 } });
+    expect(
+      bindArithmeticConfigurationTemplate(
+        dependentArithmetic,
+        context.bindingsForArithmeticTemplate(dependentArithmetic, [
+          { parameter: firstAutomatic, value: 10 },
+          { parameter: secondAutomatic, value: 12 },
+        ]),
+      ),
+    ).toMatchObject({ left: { value: 14 }, right: { value: 26 } });
+    expect(
+      createProducerNumberDefaultContext(session, captured, producers).declarations.map(
+        ({ defaultValue }) => defaultValue,
+      ),
+    ).toEqual(context.declarations.map(({ defaultValue }) => defaultValue));
+    expect(firstAutomatic.defaultValue).toBeUndefined();
+    expect(secondAutomatic.defaultValue).toBeUndefined();
   });
 
   test('locates expression domain failures at the producer slot and permits a clean retry', () => {
@@ -415,7 +471,7 @@ describe('producer-composed automatic numeric defaults', () => {
   test('rejects same-session slot dependencies omitted from the authentic declaration list', () => {
     const session = createBlueprintParameterSession();
     const listed = session.number('Listed');
-    const unlisted = session.number('Unlisted', { defaultValue: 8 });
+    const unlisted = session.number('Unlisted');
     const expression = createBlueprintNumericExpression(session, {
       kind: 'binary',
       operator: 'add',
@@ -454,6 +510,15 @@ describe('producer-composed automatic numeric defaults', () => {
       defaultValue: 3,
       source: foreignSource,
     });
+    const foreignExpression = createBlueprintNumericExpression(foreignSession, {
+      kind: 'binary',
+      operator: 'add',
+      left: { kind: 'parameter', parameter: foreign },
+      right: { kind: 'literal', value: 1 },
+    });
+    expect(() => arithmeticTemplate(session, foreignExpression, 1)).toThrowError(
+      expect.objectContaining({ code: 'CP1001' }),
+    );
     const foreignTemplate = arithmeticTemplate(foreignSession, foreign, 1);
 
     expect(() =>
