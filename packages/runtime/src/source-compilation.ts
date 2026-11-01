@@ -88,6 +88,7 @@ import {
   createNativeNumericFormulaRenderer,
   type MeasuredNativeNumericFormula,
 } from './source-native-numeric-formulas.js';
+import { analyzeNativeFormulaReferences } from './source-native-formula-references.js';
 import type { SourceSpan } from '@comblang/shared';
 import { resolveConstantRecipeIngredientReferences } from './recipe-ingredient-dependencies.js';
 import {
@@ -1691,6 +1692,67 @@ export function exportSourceCompilationNativeBlueprint(
       }
     }
   }
+
+  const numericVariableOwners = new Map<string, SourceCompilationParameter[]>();
+  for (const declaration of declarations) {
+    if (declaration.kind !== 'number' || declaration.metadata === undefined) continue;
+    const variableDescriptor = Object.getOwnPropertyDescriptor(declaration.metadata, 'variable');
+    const variable =
+      variableDescriptor !== undefined && 'value' in variableDescriptor
+        ? variableDescriptor.value
+        : undefined;
+    if (typeof variable !== 'string') continue;
+    const owners = numericVariableOwners.get(variable) ?? [];
+    owners.push(declaration);
+    numericVariableOwners.set(variable, owners);
+  }
+
+  const declarationIndexByParameter = new Map(
+    declarations.map((declaration, index) => [declaration.parameter, index]),
+  );
+  const formulaDependencyQueue = declarations.filter(
+    (declaration) => declaration.kind === 'number' && used.has(declaration.parameter),
+  );
+  const queuedFormulaDependencies = new Set(
+    formulaDependencyQueue.map(({ parameter }) => parameter),
+  );
+  const scannedFormulaDependencies = new Set<BlueprintParameterHandle>();
+  for (let index = 0; index < formulaDependencyQueue.length; index += 1) {
+    const declaration = formulaDependencyQueue[index]!;
+    if (scannedFormulaDependencies.has(declaration.parameter)) continue;
+    scannedFormulaDependencies.add(declaration.parameter);
+    const formulaDescriptor = Object.getOwnPropertyDescriptor(
+      declaration.metadata ?? {},
+      'formula',
+    );
+    const formula =
+      formulaDescriptor !== undefined && 'value' in formulaDescriptor
+        ? formulaDescriptor.value
+        : undefined;
+    if (typeof formula !== 'string') continue;
+
+    const analysis = analyzeNativeFormulaReferences(formula);
+    if (analysis.kind !== 'understood') continue;
+    for (const identifier of analysis.identifiers) {
+      const owners = numericVariableOwners.get(identifier);
+      if (owners === undefined || owners.length === 0) continue;
+      const formulaIndex = declarationIndexByParameter.get(declaration.parameter)!;
+      if (owners.length > 1) {
+        reject(
+          `$.parameters[${formulaIndex}].metadata.formula`,
+          `native formula dependency ${JSON.stringify(identifier)} has multiple numeric variable owners; dependency analysis is ambiguous.`,
+          declaration.source,
+        );
+      }
+      const dependency = owners[0]!;
+      used.add(dependency.parameter);
+      if (!queuedFormulaDependencies.has(dependency.parameter)) {
+        queuedFormulaDependencies.add(dependency.parameter);
+        formulaDependencyQueue.push(dependency);
+      }
+    }
+  }
+
   const numberOriginals = new Map<number, SourceCompilationParameter>();
   const allocatedSignalNames = new Map<BlueprintParameterHandle, string>();
   const parameters: NativeBlueprintParameter[] = declarations.map((declaration, index) => {

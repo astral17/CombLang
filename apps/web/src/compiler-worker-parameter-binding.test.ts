@@ -2530,6 +2530,68 @@ output += Arithmetic({ left: amount * 2, operation: 'add', right: 1, output: A }
     expect(response.parameterBinding).toMatchObject({ ok: true, token: expect.any(String) });
   });
 
+  test('retains explicit native formula dependencies without changing Worker bindings', async () => {
+    const key = '__worker_explicit_formula_dependency_runs';
+    const globals = globalThis as Record<string, unknown>;
+    const previous = globals[key];
+    globals[key] = 0;
+    try {
+      const runtime = parameterRuntime();
+      const response = await runtime.handle(
+        parseRequest(91, {
+          file: {
+            path: 'worker-explicit-formula-dependency.factorio.ts',
+            text: `globalThis.${key} = Number(globalThis.${key} ?? 0) + 1;
+const input = Param.number('Input', 4, { variable: 'x' });
+const result = Param.number('Result', 111, { formula: '2*x+3', dependent: true });
+const output = new Network();
+output += CC(result * Signal('virtual', 'signal-A'));`,
+          },
+          parameterBinding: true,
+          blueprintExport: { parameters: true },
+        }),
+      );
+      expect(response.result.pipelineDiagnostics).toEqual([]);
+      expect(response.result.blueprintExport).toMatchObject({ ok: true });
+      if (
+        response.parameterBinding?.ok !== true ||
+        response.parameterBinding.token === undefined ||
+        response.result.blueprintExport?.ok !== true
+      ) {
+        throw new Error('Expected native export and a retained Worker parameter session.');
+      }
+      expect(response.result.blueprintExport.document.blueprint.parameters).toEqual([
+        { type: 'number', number: '4', name: 'Input', variable: 'x' },
+        { type: 'number', number: '111', name: 'Result', formula: '2*x+3', dependent: true },
+      ]);
+      expect(response.result.blueprintExport.document.blueprint.entities).toHaveLength(1);
+      expect(response.result.plan?.producers).toMatchObject([
+        {
+          kind: 'constant',
+          configuration: {
+            sections: [{ filters: [{ signal: signal('virtual', 'signal-A'), value: 111 }] }],
+          },
+        },
+      ]);
+
+      const bound = runtime.bindParameters(response.parameterBinding.token, response.revision, [
+        { id: 1, value: 222 },
+      ]);
+      expect(bound.plan.producers).toMatchObject([
+        {
+          kind: 'constant',
+          configuration: {
+            sections: [{ filters: [{ signal: signal('virtual', 'signal-A'), value: 222 }] }],
+          },
+        },
+      ]);
+      expect(globals[key]).toBe(1);
+    } finally {
+      if (previous === undefined) delete globals[key];
+      else globals[key] = previous;
+    }
+  });
+
   test('binds and retries operator Arithmetic overrides after exporting its numeric formula', async () => {
     const key = '__worker_operator_arithmetic_runs';
     const globals = globalThis as Record<string, unknown>;

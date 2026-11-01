@@ -1445,6 +1445,242 @@ output += Constant({ sections: [{ filters: [
     ).toEqual([5, 111]);
   });
 
+  test('retains explicit native formula dependencies without evaluating or changing topology', () => {
+    const key = '__comblang_explicit_formula_dependency_runs';
+    const globals = globalThis as Record<string, unknown>;
+    const existed = Object.hasOwn(globals, key);
+    const previous = globals[key];
+    globals[key] = 0;
+    try {
+      const compilation = compile(`globalThis.${key} = Number(globalThis.${key} ?? 0) + 1;
+const input = Param.number('Input', 4, { variable: 'x' });
+const result = Param.number('Result', 111, { formula: '2*x+3', dependent: true });
+const output = new Network();
+output += CC(result * Signal('virtual', 'signal-A'));`);
+      const artifact = structuredClone(sourceApi.sourceCompilationArtifact(compilation));
+      const declarations = sourceApi.listSourceCompilationParameters(compilation);
+      const result = declarations.find(({ label }) => label === 'Result')!;
+      const count = (pair: ReturnType<typeof sourceApi.bindSourceCompilationCircuit>) => {
+        const json = generateBlueprintJson(pair.resolvedCircuit.ir).blueprint;
+        const constant = json.entities.find(({ name }) => name === 'constant-combinator');
+        return (
+          constant!.control_behavior as {
+            sections: { sections: { filters: { count: number }[] }[] };
+          }
+        ).sections.sections[0]!.filters[0]!.count;
+      };
+
+      const defaults = sourceApi.bindSourceCompilationCircuit(compilation);
+      expect(count(defaults)).toBe(111);
+      const explicitResultOverride = sourceApi.bindSourceCompilationCircuit(compilation, [
+        { parameter: result.parameter, value: 222 },
+      ]);
+      expect(count(explicitResultOverride)).toBe(222);
+
+      const native = sourceApi.exportSourceCompilationNativeBlueprint(compilation, options);
+      expect(native.parameters).toEqual([
+        { type: 'number', number: '4', name: 'Input', variable: 'x' },
+        { type: 'number', number: '111', name: 'Result', formula: '2*x+3', dependent: true },
+      ]);
+      expect(native.entities).toEqual(
+        buildNativeBlueprintFcir(defaults.resolvedCircuit.ir, options).entities,
+      );
+      expect(native.wires).toEqual(
+        buildNativeBlueprintFcir(defaults.resolvedCircuit.ir, options).wires,
+      );
+      expect(native.entities).toHaveLength(1);
+      expect(globals[key]).toBe(1);
+      expect(sourceApi.sourceCompilationArtifact(compilation)).toEqual(artifact);
+    } finally {
+      if (existed) globals[key] = previous;
+      else delete globals[key];
+    }
+  });
+
+  test('retains automatically defaulted numeric formula dependencies when they have hardware slots', () => {
+    const compilation = compile(`const input = Param.number('Input', undefined, { variable: 'x' });
+const result = Param.number('Result', 111, { formula: '2*x+3', dependent: true });
+const output = new Network();
+output += CC(input * Signal('virtual', 'signal-B'), result * Signal('virtual', 'signal-A'));`);
+    const declarations = sourceApi.listSourceCompilationParameters(compilation);
+    const inputDefault = declarations[0]!.defaultValue as number;
+    expect(declarations).toMatchObject([
+      { label: 'Input', metadata: { variable: 'x' } },
+      { label: 'Result', defaultValue: 111 },
+    ]);
+    expect(inputDefault).toBeGreaterThan(0);
+    const native = sourceApi.exportSourceCompilationNativeBlueprint(compilation, options);
+    expect(native.parameters).toEqual([
+      { type: 'number', number: String(inputDefault), name: 'Input', variable: 'x' },
+      { type: 'number', number: '111', name: 'Result', formula: '2*x+3', dependent: true },
+    ]);
+    expect(
+      generateBlueprintJson(compilation.resolvedCircuit!.ir).blueprint.entities[0]!
+        .control_behavior,
+    ).toMatchObject({
+      sections: { sections: [{ filters: [{ count: inputDefault }, { count: 111 }] }] },
+    });
+  });
+
+  test('keeps the automatic formula-only dependency binding refusal without a hardware slot', () => {
+    const compilation = compile(`const input = Param.number('Input', undefined, { variable: 'x' });
+const result = Param.number('Result', 111, { formula: '2*x+3', dependent: true });
+const output = new Network();
+output += CC(result * Signal('virtual', 'signal-A'));`);
+
+    expect(exportFailure(compilation)).toMatchObject({
+      code: 'CP1001',
+      path: '$.bindings',
+      message: expect.stringContaining('parameter "Input" is not used by this configuration set'),
+    });
+  });
+
+  test('does not synthesize dependencies for constant explicit formulas', () => {
+    const compilation =
+      compile(`const result = Param.number('Result', 111, { formula: '2 + 3', dependent: true });
+const output = new Network();
+output += CC(result * Signal('virtual', 'signal-A'));`);
+    expect(
+      sourceApi.exportSourceCompilationNativeBlueprint(compilation, options).parameters,
+    ).toEqual([
+      { type: 'number', number: '111', name: 'Result', formula: '2 + 3', dependent: true },
+    ]);
+  });
+
+  test('retains transitive explicit formula dependencies in declaration order and terminates cycles', () => {
+    const transitive =
+      compile(`const result = Param.number('Result', 111, { formula: 'middle + 1', dependent: true });
+const middle = Param.number('Middle', 20, { variable: 'middle', formula: 'x * 2', dependent: true });
+const input = Param.number('Input', 4, { variable: 'x' });
+const output = new Network();
+output += CC(result * Signal('virtual', 'signal-A'));`);
+    const transitiveNative = sourceApi.exportSourceCompilationNativeBlueprint(transitive, options);
+    expect(transitiveNative.parameters).toEqual([
+      { type: 'number', number: '111', name: 'Result', formula: 'middle + 1', dependent: true },
+      {
+        type: 'number',
+        number: '20',
+        name: 'Middle',
+        variable: 'middle',
+        formula: 'x * 2',
+        dependent: true,
+      },
+      { type: 'number', number: '4', name: 'Input', variable: 'x' },
+    ]);
+
+    const cycle =
+      compile(`const first = Param.number('First', 10, { variable: 'first', formula: 'second + 1', dependent: true });
+const second = Param.number('Second', 20, { variable: 'second', formula: 'first + 1', dependent: true });
+const output = new Network();
+output += CC(first * Signal('virtual', 'signal-A'));`);
+    expect(sourceApi.exportSourceCompilationNativeBlueprint(cycle, options).parameters).toEqual([
+      {
+        type: 'number',
+        number: '10',
+        name: 'First',
+        variable: 'first',
+        formula: 'second + 1',
+        dependent: true,
+      },
+      {
+        type: 'number',
+        number: '20',
+        name: 'Second',
+        variable: 'second',
+        formula: 'first + 1',
+        dependent: true,
+      },
+    ]);
+  });
+
+  test('preserves unknown variables and opaque native formula syntax without inferring partial dependencies', () => {
+    const unknownVariable =
+      compile(`const result = Param.number('Result', 111, { formula: 'futureValue + 1', dependent: true });
+const output = new Network();
+output += CC(result * Signal('virtual', 'signal-A'));`);
+    expect(
+      sourceApi.exportSourceCompilationNativeBlueprint(unknownVariable, options).parameters,
+    ).toEqual([
+      {
+        type: 'number',
+        number: '111',
+        name: 'Result',
+        formula: 'futureValue + 1',
+        dependent: true,
+      },
+    ]);
+
+    const opaque = compile(`const first = Param.number('First', 4, { variable: 'shared' });
+const second = Param.number('Second', 6, { variable: 'shared' });
+const result = Param.number('Result', 111, { formula: 'unknown(shared)', dependent: true });
+const output = new Network();
+output += CC(first * Signal('virtual', 'signal-A'), second * Signal('virtual', 'signal-B'), result * Signal('virtual', 'signal-C'));`);
+    expect(sourceApi.exportSourceCompilationNativeBlueprint(opaque, options).parameters).toEqual([
+      { type: 'number', number: '4', name: 'First', variable: 'shared' },
+      { type: 'number', number: '6', name: 'Second', variable: 'shared' },
+      {
+        type: 'number',
+        number: '111',
+        name: 'Result',
+        formula: 'unknown(shared)',
+        dependent: true,
+      },
+    ]);
+  });
+
+  test('rejects ambiguous reachable numeric variable owners at the referring formula', () => {
+    const compilation = compile(`const first = Param.number('First', 4, { variable: 'shared' });
+const second = Param.number('Second', 6, { variable: 'shared' });
+const result = Param.number('Result', 111, { formula: 'shared + 1', dependent: true });
+const output = new Network();
+output += CC(first * Signal('virtual', 'signal-A'), second * Signal('virtual', 'signal-B'), result * Signal('virtual', 'signal-C'));`);
+    const resultSource = sourceApi
+      .listSourceCompilationParameters(compilation)
+      .find(({ label }) => label === 'Result')!.source;
+    expect(exportFailure(compilation)).toMatchObject({
+      code: 'CP1002',
+      path: '$.parameters[2].metadata.formula',
+      span: resultSource,
+      message: expect.stringContaining('multiple numeric variable owners'),
+    });
+  });
+
+  test('keeps unused declarations subject to the existing native export policy', () => {
+    const compilation = compile(`const unused = Param.number('Unused', 4, { variable: 'x' });
+const result = Param.number('Result', 111, { formula: 'futureValue + 1', dependent: true });
+const output = new Network();
+output += CC(result * Signal('virtual', 'signal-A'));`);
+    expect(exportFailure(compilation)).toMatchObject({
+      code: 'CP1002',
+      path: '$.parameters[0]',
+      message: expect.stringContaining('unused declarations'),
+    });
+  });
+
+  test('emits an explicit-string dependency once when typed formulas use it too', () => {
+    const compilation = compile(`const input = Param.number('Input', 4, { variable: 'x' });
+const result = Param.number('Result', 111, { formula: 'x + 1', dependent: true });
+const output = new Network();
+output += Constant({ sections: [{ filters: [
+  { signal: Signal('virtual', 'signal-A'), value: input * 2 },
+  { signal: Signal('virtual', 'signal-B'), value: result },
+] }] });`);
+    const native = sourceApi.exportSourceCompilationNativeBlueprint(compilation, options);
+    expect(native.parameters).toEqual([
+      { type: 'number', number: '4', name: 'Input', variable: 'x' },
+      { type: 'number', number: '111', name: 'Result', formula: 'x + 1', dependent: true },
+      { type: 'number', number: '8', formula: '(x * 2)', dependent: true },
+    ]);
+    expect(
+      native.parameters!.filter(
+        (parameter) => parameter.type === 'number' && parameter.name === 'Input',
+      ),
+    ).toHaveLength(1);
+    expect(emitNativeBlueprintJson(native).blueprint.entities[0]!.control_behavior).toMatchObject({
+      sections: { sections: [{ filters: [{ count: 8 }, { count: 111 }] }] },
+    });
+  });
+
   test.each([
     ['AND', 'input[A] > amount && input[A] < upper', [5, 19], ['and', 'and']],
     ['OR', 'input[A] > amount || input[A] < upper', [5, 19], ['and', 'or']],

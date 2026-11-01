@@ -596,29 +596,28 @@ tick(); expectSignal(network('output'), Signal('virtual', 'signal-A')).toBe(12);
     expect(generateBlueprintJson(compilation.resolvedCircuit.ir)).toEqual(original);
   });
 
-  test('keeps literal formula metadata opaque while defaults drive the documented counts', async () => {
-    const compilation = compile(blocks('parameters')[2], await bundled);
+  test('exports the complete explicit formula dependency example without a dummy hardware use', async () => {
+    const example = read('parameters')
+      .split('Complete metadata example; requires trusted canonical Constant authority:\n')[1]
+      ?.split('\nNative export recognizes')[0]
+      ?.match(/```ts\r?\n([\s\S]*?)\r?\n```/);
+    if (example === undefined || example === null) {
+      throw new Error('Missing complete explicit formula dependency example');
+    }
+    const compilation = compile(example[1], await bundled);
     run(
       compilation,
-      `tick();
-expectSignal(network('output'), Signal('virtual', 'signal-A')).toBe(5);
-expectSignal(network('output'), Signal('virtual', 'signal-B')).toBe(111);`,
+      `tick(); expectSignal(network('output'), Signal('virtual', 'signal-A')).toBe(111);`,
     );
-    expect(createSourceParameterBindingSession(compilation).parameters).toMatchObject([
-      { defaultValue: 5, metadata: { variable: 'x' } },
-      { defaultValue: 111, metadata: { formula: 'x * 2', dependent: true } },
-    ]);
     const native = exportSourceCompilationNativeBlueprint(compilation, {
-      label: 'Documented metadata',
+      label: 'Documented explicit formula dependency',
       maxDeciderConditionRows: 1024,
     });
-    expect(native.parameters).toMatchObject([
-      { type: 'number', number: '5', variable: 'x' },
-      { type: 'number', number: '111', formula: 'x * 2', dependent: true },
+    expect(native.parameters).toEqual([
+      { type: 'number', number: '4', name: 'Input', variable: 'x' },
+      { type: 'number', number: '111', name: 'Result', formula: '2*x+3', dependent: true },
     ]);
-    expect(generateBlueprintJson(compilation.resolvedCircuit.ir).blueprint).not.toHaveProperty(
-      'parameters',
-    );
+    expect(native.entities).toHaveLength(1);
   });
 
   test('exports the mixed-namespace Constant Signal example and keeps local overrides nominal', async () => {

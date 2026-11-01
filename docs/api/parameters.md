@@ -1120,28 +1120,34 @@ import, placement or runtime acceptance.
 Complete metadata example; requires trusted canonical Constant authority:
 
 ```ts
-const amount = Param.number('Amount', 5, { variable: 'x' });
-const limit = Param.number('Limit', 111, { formula: 'x * 2', dependent: true });
+const input = Param.number('Input', 4, { variable: 'x' });
+const result = Param.number('Result', 111, { formula: '2*x+3', dependent: true });
 const output = new Network();
-output += Constant({
-  sections: [
-    {
-      filters: [
-        { signal: Signal('virtual', 'signal-A'), value: amount },
-        { signal: Signal('virtual', 'signal-B'), value: limit },
-      ],
-    },
-  ],
-});
+output += CC(result * Signal('virtual', 'signal-A'));
 ```
 
-One device; default simulation emits A = 5 and B = 111 at T1, not B = 10.
-`formula` is an opaque string: no parsing, reference/cycle checks or evaluation
-occurs locally. Native export preserves it but does not prove that Factorio
-accepts or evaluates it. Metadata is snapshotted; later changes to its input
-object do not change the declaration. `{}` means no metadata; explicit false
-and empty strings are preserved. Unknown keys, present `undefined`, wrong field
-types, accessors and custom inherited records are rejected.
+Native export recognizes the `x` reference in `Result.formula` and retains the
+original `Input` value and variable metadata, even though `Input` has no hardware
+slot. The emitted formula text remains exactly `2*x+3`. This dependency is for
+native metadata only: local binding and simulation still use `Result`'s original
+value 111 and do not evaluate the formula. Explicitly binding `Result` can
+change the local output.
+
+Native export performs a bounded, read-only scan of explicit formula strings
+using the documented Factorio `MathExpression` grammar. A recognized identifier
+adds its uniquely declared numeric `metadata.variable` owner to the native
+dependency set, transitively, while preserving declaration order and exact
+metadata text. Unknown variable names remain opaque leaves. Unknown functions or
+syntax make the whole formula opaque to dependency analysis and are preserved
+unchanged; no partial references are inferred. If a reachable identifier has
+multiple numeric owners, export reports a located `CP1002` at the referring
+formula. This scan does not evaluate formulas or validate Factorio cycle/runtime
+semantics. Automatic defaults without a hardware slot remain subject to the
+existing binding projection rules and may be refused with `CP1001`. Metadata is
+snapshotted; later changes to its input object do not change the declaration.
+`{}` means no metadata; explicit false and empty strings are preserved. Unknown
+keys, present `undefined`, wrong field types, accessors and custom inherited
+records are rejected.
 
 ## Restrictions
 

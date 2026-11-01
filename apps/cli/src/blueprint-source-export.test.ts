@@ -469,6 +469,39 @@ output += Constant({ sections: [{ filters: [
     }
   });
 
+  test('retains numeric originals referenced only by explicit native formula metadata', async () => {
+    const { environment } = await parameterHost();
+    const key = '__comblang_cli_explicit_formula_dependency_runs';
+    const globals = globalThis as Record<string, unknown>;
+    const previous = globals[key];
+    globals[key] = 0;
+    const path = await sourceFile(`globalThis.${key} = Number(globalThis.${key} ?? 0) + 1;
+const input = Param.number('Input', 4, { variable: 'x' });
+const result = Param.number('Result', 111, { formula: '2*x+3', dependent: true });
+const output = new Network();
+output += CC(result * Signal('virtual', 'signal-A'));`);
+    const { log, error } = capture();
+    try {
+      expect(await run(['blueprint', 'export', '--parameters', '--json', path], environment)).toBe(
+        0,
+      );
+      expect(error).not.toHaveBeenCalled();
+      const document = JSON.parse(String(log.mock.calls[0]?.[0])).document;
+      expect(document.blueprint.parameters).toEqual([
+        { type: 'number', number: '4', name: 'Input', variable: 'x' },
+        { type: 'number', number: '111', name: 'Result', formula: '2*x+3', dependent: true },
+      ]);
+      expect(document.blueprint.entities).toHaveLength(1);
+      expect(
+        document.blueprint.entities[0].control_behavior.sections.sections[0].filters,
+      ).toMatchObject([{ name: 'signal-A', count: 111 }]);
+      expect(globals[key]).toBe(1);
+    } finally {
+      if (previous === undefined) delete globals[key];
+      else globals[key] = previous;
+    }
+  });
+
   test('exports derived ingredient Signal metadata through the shared native source exporter', async () => {
     const { environment } = await parameterHost();
     const key = '__comblang_cli_ingredient_export_runs';
