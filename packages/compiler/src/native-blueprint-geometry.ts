@@ -198,16 +198,23 @@ export function completeCircuitWireMst(
   );
 }
 
-type Footprint = { readonly width: 1 | 2; readonly height: 1 };
+type Footprint = { readonly width: number; readonly height: number };
 
-function knownFootprint(prototypeName: string): Footprint | undefined {
+function knownFootprint(prototypeName: string, direction = 4): Footprint | undefined {
   if (prototypeName === 'constant-combinator') return { width: 1, height: 1 };
   if (
     prototypeName === 'arithmetic-combinator' ||
     prototypeName === 'decider-combinator' ||
     prototypeName === 'selector-combinator'
   ) {
-    return { width: 2, height: 1 };
+    const normalized = ((direction % 16) + 16) % 16;
+    if (normalized === 4 || normalized === 12) return { width: 2, height: 1 };
+    if (normalized === 0 || normalized === 8) return { width: 1, height: 2 };
+    const angle = ((normalized - 4) * Math.PI) / 8;
+    return {
+      width: 2 * Math.abs(Math.cos(angle)) + Math.abs(Math.sin(angle)),
+      height: 2 * Math.abs(Math.sin(angle)) + Math.abs(Math.cos(angle)),
+    };
   }
   return undefined;
 }
@@ -221,13 +228,13 @@ function coveredTiles(
   const right = position.x + footprint.width / 2;
   const top = position.y - footprint.height / 2;
   const bottom = position.y + footprint.height / 2;
-  const firstX = Math.ceil(left - 0.5);
-  const lastX = Math.floor(right - 0.5 - Number.EPSILON);
-  const firstY = Math.ceil(top - 0.5);
-  const lastY = Math.floor(bottom - 0.5 - Number.EPSILON);
+  const firstX = Math.floor(left);
+  const endX = Math.ceil(right);
+  const firstY = Math.floor(top);
+  const endY = Math.ceil(bottom);
   const result: string[] = [];
-  for (let x = firstX; x <= lastX; x += 1) {
-    for (let y = firstY; y <= lastY; y += 1) result.push(`${x},${y}`);
+  for (let x = firstX; x < endX; x += 1) {
+    for (let y = firstY; y < endY; y += 1) result.push(`${x},${y}`);
   }
   return result;
 }
@@ -273,8 +280,7 @@ export function placeNativeBlueprintEntities(
     if (!Number.isFinite(position.x) || !Number.isFinite(position.y)) {
       throw new TypeError('Native blueprint layout positions must be finite.');
     }
-    const footprint =
-      position.direction === 4 ? knownFootprint(candidate.prototypeName) : undefined;
+    const footprint = knownFootprint(candidate.prototypeName, position.direction);
     reserve(position, footprint);
   }
 
@@ -288,6 +294,24 @@ export function placeNativeBlueprintEntities(
     reserve(position, undefined);
   }
 
+  const automaticFootprints = candidates
+    .filter((candidate) => candidate.placement === undefined)
+    .map(({ prototypeName }) => knownFootprint(prototypeName))
+    .filter((footprint): footprint is Footprint => footprint !== undefined);
+  const automaticArea = automaticFootprints.reduce(
+    (area, footprint) => area + footprint.width * footprint.height,
+    0,
+  );
+  const widestAutomaticFootprint = automaticFootprints.reduce(
+    (width, footprint) => Math.max(width, footprint.width),
+    1,
+  );
+  const rowStep = 2;
+  const gridWidth = Math.max(
+    widestAutomaticFootprint,
+    Math.ceil(Math.sqrt(rowStep * automaticArea)),
+  );
+
   let column = 0;
   let row = 0;
   for (const candidate of candidates) {
@@ -295,14 +319,14 @@ export function placeNativeBlueprintEntities(
     const footprint = knownFootprint(candidate.prototypeName);
     if (footprint === undefined) continue;
     for (;;) {
-      if (column + footprint.width > 16) {
+      if (column + footprint.width > gridWidth) {
         column = 0;
         row += 1;
         continue;
       }
       const position = {
         x: column + footprint.width / 2,
-        y: row * 2 + 0.5,
+        y: row * rowStep + 0.5,
       };
       const tiles = coveredTiles(position, footprint);
       if (tiles.some((tile) => occupied.has(tile))) {
