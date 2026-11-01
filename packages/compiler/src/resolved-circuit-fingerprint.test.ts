@@ -22,6 +22,32 @@ function constantPlan(value = 2, fileId = 'fingerprint.factorio.ts'): DirectElab
 }
 
 describe('resolved circuit Plan fingerprint', () => {
+  test('matches the 64-bit reference for long text and UTF-16 carry cases', () => {
+    const canonical = (value: unknown): unknown =>
+      Array.isArray(value)
+        ? value.map(canonical)
+        : value !== null && typeof value === 'object'
+          ? Object.fromEntries(
+              Object.entries(value)
+                .sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0))
+                .map(([key, child]) => [key, canonical(child)]),
+            )
+          : value;
+    for (const text of ['ASCII', 'схема/信号😀', '\u0000\uffff\ud800', 'long😀'.repeat(4096)]) {
+      const plan = constantPlan(-2147483648, text);
+      let reference = 0xcbf29ce484222325n;
+      const serialized = JSON.stringify(canonical(plan));
+      for (let index = 0; index < serialized.length; index++) {
+        reference =
+          ((reference ^ BigInt(serialized.charCodeAt(index))) * 0x100000001b3n) &
+          0xffffffffffffffffn;
+      }
+      expect(resolvedCircuitPlanFingerprint(plan)).toBe(
+        `plan-fnv1a64:${reference.toString(16).padStart(16, '0')}`,
+      );
+    }
+  });
+
   test('preserves representative canonical hashes including nested options and Unicode', () => {
     const base = constantPlan();
     const nested: DirectElaborationPlan = {

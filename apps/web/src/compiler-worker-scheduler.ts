@@ -206,6 +206,12 @@ export class CompilerWorkerScheduler {
     this.#completedParse = false;
     return true;
   }
+
+  cancel(workerId: number): boolean {
+    if (!this.fail(workerId)) return false;
+    this.#queuedRequest = undefined;
+    return true;
+  }
 }
 
 function hasDiagnosticCode(response: CompilerWorkerBoundResponse, code: string): boolean {

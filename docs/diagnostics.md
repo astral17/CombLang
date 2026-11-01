@@ -133,7 +133,6 @@ Call provenance is associated with the executed function identity, not its textu
 | `CL2001` | combinator output has no user destination                                 | read or attach it, or keep the warning if intentional                                   |
 | `CL2002` | parameter implicitly borrows a Network for reading                        | use explicit `Readonly<Network>`, `Ref<Network>`, or `Move<Network>` to document intent |
 | `EX1001` | transformed elaboration program threw                                     | inspect the execution message and supported executed subset                             |
-| `EX1002` | compile-time execution exceeded the worker time budget                    | fix an infinite/expensive loop or reduce generated work                                 |
 | `EX1003` | compile-time generator exceeded its circuit-recording DSL-call limit      | reduce generated circuit work or raise the configured limit                             |
 | `EX1004` | source accessed `prototypes` without an injected Prototype DB             | select or load a prototype environment before compiling this source                     |
 

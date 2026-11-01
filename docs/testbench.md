@@ -138,8 +138,10 @@ is executed only in the dedicated test Worker. This does not replace the global
 preview, construction, parameter drafts or native blueprint export. A valid
 symbolic source without a single public concrete plan can still run these tests;
 the preview remains waiting for values while the native export stays available.
-Test callbacks remain synchronous. The execution watchdog does not count time
-spent awaiting a bounded compiler binding. Automated message/controller tests
+Test callbacks remain synchronous inside a dedicated Worker, without an automatic
+execution deadline. Use **Stop tests** to cancel a run; editing tests also stops
+the previous run. **Stop compilation** cancels compiler work and dependent tests.
+Automated message/controller tests
 do not establish desktop/mobile browser or Factorio acceptance.
 
 ### Per-case parameter snapshots

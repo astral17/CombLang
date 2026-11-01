@@ -15,10 +15,6 @@ import {
 import './blueprint-schema-catalog.js';
 import { builtinPrototypeAsset, fetchBuiltinPrototypeAsset } from './builtin-prototype-asset.js';
 import { createSourceEditor, type SourceEditorKind } from './code-editor.js';
-import {
-  compilerWorkerRequestTimeoutMs,
-  compilerWorkerRequestTimeoutReason,
-} from './compiler-worker-budget.js';
 import { CompilerWorkerProgressTracker } from './compiler-worker-progress.js';
 import {
   COMPILER_WORKER_BOOTSTRAP_TIMEOUT_MS,
@@ -237,7 +233,6 @@ const blueprintImportSession = new BlueprintImportSession();
 const testBindingController = new TestBindingController();
 let parserWorkerId: number | undefined;
 let workerBootstrapTimeout: ReturnType<typeof setTimeout> | undefined;
-let workerTimeout: ReturnType<typeof setTimeout> | undefined;
 let operationCounter = 0;
 let currentRevision = 0;
 let parameterSourceRevision: number | undefined;
@@ -258,7 +253,6 @@ let sourceSimulation: SourceSimulationController | undefined;
 let selectedSimulationTick = 0;
 let simulationTimer: ReturnType<typeof setInterval> | undefined;
 let testWorker: Worker | undefined;
-let testWorkerTimeout: ReturnType<typeof setTimeout> | undefined;
 let testRenderTimer: ReturnType<typeof setTimeout> | undefined;
 let testRevision = 0;
 let addedTestNumber = 1;
@@ -1053,8 +1047,6 @@ function renderTestRun(run: TestWorkerTestedResponse['run']): void {
 }
 
 function terminateTestWorker(): void {
-  if (testWorkerTimeout !== undefined) clearTimeout(testWorkerTimeout);
-  testWorkerTimeout = undefined;
   testWorker?.terminate();
   testWorker = undefined;
   testBindingController.cancel();
@@ -1070,15 +1062,6 @@ function cancelTestsForOperation(message: string): void {
   testRenderTimer = undefined;
   terminateTestWorker();
   if (wasActive) renderTestsBlocked(message);
-}
-
-function armTestWorkerTimeout(worker: Worker, revision: number): void {
-  if (testWorkerTimeout !== undefined) clearTimeout(testWorkerTimeout);
-  testWorkerTimeout = setTimeout(() => {
-    if (testWorker !== worker || revision !== testRevision) return;
-    terminateTestWorker();
-    renderTestsBlocked('Test execution exceeded the 1200 ms worker budget.');
-  }, 1200);
 }
 
 function isTestBindingSnapshotCurrent(snapshot: TestBindingRunSnapshot): boolean {
@@ -1181,18 +1164,13 @@ function runTests(): void {
     if (testWorker !== worker || event.data.revision !== testRevision) return;
     if (event.data.kind === 'test-phase') {
       if (event.data.phase === 'waiting-for-binding') {
-        if (testWorkerTimeout !== undefined) clearTimeout(testWorkerTimeout);
-        testWorkerTimeout = undefined;
         setTestsWaiting('Waiting for a test-case binding…');
       } else {
-        armTestWorkerTimeout(worker, revision);
         setTestsWaiting('Running tests…');
       }
       return;
     }
     if (event.data.kind === 'test-bind-request') {
-      if (testWorkerTimeout !== undefined) clearTimeout(testWorkerTimeout);
-      testWorkerTimeout = undefined;
       if (!testBindingController.requestCase(event.data)) {
         terminateTestWorker();
         renderTestsBlocked('The test Worker sent an unexpected or duplicate binding request.');
@@ -1210,7 +1188,6 @@ function runTests(): void {
     renderTestsBlocked(event.message || 'The test worker crashed.');
   });
   worker.postMessage(request);
-  armTestWorkerTimeout(worker, revision);
 }
 
 function scheduleTestRender(): void {
@@ -1582,8 +1559,6 @@ function handleWorkerMessage(
     if (completion === 'ignored') return;
     testBindingController.forgetCompilerRevision(event.data.revision);
     compilerWorkerProgress.clear();
-    if (workerTimeout !== undefined) clearTimeout(workerTimeout);
-    workerTimeout = undefined;
     const bindingCompletion = testBindingController.complete(
       workerId,
       event.data,
@@ -1618,8 +1593,6 @@ function handleWorkerMessage(
   const completion = compilerWorkerScheduler.complete(workerId, event.data);
   if (completion === 'ignored') return;
   compilerWorkerProgress.clear();
-  if (workerTimeout !== undefined) clearTimeout(workerTimeout);
-  workerTimeout = undefined;
   if (event.data.kind === 'parsed') warmOfflineCache();
   if (completion === 'stale') {
     pumpCompilerWorker();
@@ -1988,8 +1961,6 @@ function handleWorkerError(event: ErrorEvent, worker: Worker, workerId: number):
     cancelTestsForOperation('Compiler Worker was lost while test cases were waiting for bindings.');
   }
   const wasBooting = compilerWorkerScheduler.phase === 'booting';
-  if (workerTimeout !== undefined) clearTimeout(workerTimeout);
-  workerTimeout = undefined;
   if (workerBootstrapTimeout !== undefined) clearTimeout(workerBootstrapTimeout);
   workerBootstrapTimeout = undefined;
   compilerWorkerProgress.clear();
@@ -2172,101 +2143,53 @@ function pumpCompilerWorker(): void {
   }
   worker.postMessage(request);
   refreshBlueprintImportPanel();
-  const timeoutMs = compilerWorkerRequestTimeoutMs(request, dispatch.isCold);
-  workerTimeout = setTimeout(() => {
-    const activeRequest = compilerWorkerScheduler.activeRequest;
-    if (
-      parserWorker !== worker ||
-      !compilerWorkerScheduler.isCurrent(workerId) ||
-      activeRequest?.kind !== dispatch.request.kind ||
-      activeRequest.revision !== dispatch.request.revision
-    ) {
-      return;
-    }
-    const lastStage =
-      request.kind === 'parse' || request.kind === 'import-blueprint'
-        ? compilerWorkerProgress.lastStage(workerId, request.revision)
-        : undefined;
-    const testBindingTimeout =
-      request.kind === 'bind-parameters' &&
-      testBindingController.ownsCompilerRevision(request.revision);
-    worker.terminate();
-    parserWorker = undefined;
-    parserWorkerId = undefined;
-    workerPrototypeIdentity = undefined;
-    workerTimeout = undefined;
-    compilerWorkerProgress.clear();
-    compilerWorkerScheduler.fail(workerId);
-    testBindingController.clearCompilerRevisions();
-    const timeoutReason = compilerWorkerRequestTimeoutReason(request, timeoutMs, lastStage);
-    if (testBindingTimeout) {
-      cancelTestsForOperation(`Test-case binding timed out: ${timeoutReason}`);
-      parameterSourceRevision = undefined;
-      parameterPanel.setAvailability(
-        false,
-        `${timeoutReason} Recompile source to continue.`,
-        'invalid',
-      );
-      pumpCompilerWorker();
-      return;
-    }
-    if (request.kind === 'bind-parameters') {
-      if (request.sourceRevision === currentRevision) {
-        status.textContent = 'Parameter binding timed out';
-        status.dataset.state = 'invalid';
-        renderProofError(timeoutReason);
-        renderTestsBlocked('Parameter binding timed out, so tests were not run.');
-        parameterSourceRevision = undefined;
-        parameterPanel.setAvailability(
-          false,
-          `${timeoutReason} Recompile source to continue.`,
-          'invalid',
-        );
-      }
-      pumpCompilerWorker();
-      return;
-    }
-    if (request.kind === 'import-blueprint') {
-      const pending = blueprintImportSession.activeSnapshot;
-      if (pending !== undefined && pending.requestRevision === request.revision) {
-        blueprintImportSession.fail(pending, timeoutReason);
-        blueprintImportProfileWarnings = [];
-      } else if (pending !== undefined) {
-        invalidateBlueprintImportPreview(
-          'Compiler Worker timed out before the newer queued conversion completed; convert again after recompilation.',
-        );
-      }
-      parameterImportNoticeShown = false;
-      parameterSourceRevision = undefined;
-      parameterPanel.setAvailability(
-        false,
-        `${timeoutReason} Recompile source to continue.`,
-        'invalid',
-      );
-      refreshBlueprintImportPanel();
-      pumpCompilerWorker();
-      return;
-    }
-    const testsBlockedReason =
-      lastStage === undefined
-        ? 'Circuit elaboration timed out, so tests were not run.'
-        : `Circuit elaboration timed out, so tests were not run (last reported phase: ${lastStage}).`;
-    const rolledBack = rollbackPendingPrototypeProfile(
-      `request timeout (EX1002): ${timeoutReason}`,
-    );
-    if (request.revision === currentRevision) {
-      status.textContent = 'Elaboration timed out';
-      status.dataset.state = 'invalid';
-      renderProofError(timeoutReason);
-      renderTestsBlocked(testsBlockedReason);
-      result.textContent = `EX1002 error: ${timeoutReason}`;
-    }
-    if (rolledBack) scheduleRender();
-    else pumpCompilerWorker();
-  }, timeoutMs);
 }
 
 registerOfflineSupport();
+
+function stopCompilation(): void {
+  const worker = parserWorker;
+  const workerId = parserWorkerId;
+  const active = worker !== undefined && compilerWorkerScheduler.phase !== 'ready';
+  if (!active && renderTimer === undefined && !compilerWorkerScheduler.hasQueuedRequest) return;
+  cancelTestsForOperation('Compilation cancelled; tests were stopped.');
+  if (renderTimer !== undefined) clearTimeout(renderTimer);
+  renderTimer = undefined;
+  if (workerBootstrapTimeout !== undefined) clearTimeout(workerBootstrapTimeout);
+  workerBootstrapTimeout = undefined;
+  worker?.terminate();
+  parserWorker = undefined;
+  parserWorkerId = undefined;
+  workerPrototypeIdentity = undefined;
+  if (workerId !== undefined) compilerWorkerScheduler.cancel(workerId);
+  compilerWorkerProgress.clear();
+  testBindingController.clearCompilerRevisions();
+  invalidateBlueprintImportPreview('Compilation cancelled; convert again after recompilation.');
+  parameterSourceRevision = undefined;
+  parameterPanel.setAvailability(
+    false,
+    'Compilation cancelled. Recompile source to continue.',
+    'invalid',
+  );
+  rollbackPendingPrototypeProfile('Compilation cancelled.');
+  status.textContent = 'Compilation cancelled';
+  status.dataset.state = 'warning';
+  renderProofError('Compilation cancelled.');
+}
+
+requiredElement<HTMLButtonElement>('#compiler-stop').addEventListener('click', stopCompilation);
+
+requiredElement<HTMLButtonElement>('#test-stop').addEventListener('click', () => {
+  const active = compilerWorkerScheduler.activeRequest;
+  if (
+    active?.kind === 'bind-parameters' &&
+    testBindingController.ownsCompilerRevision(active.revision)
+  ) {
+    stopCompilation();
+    return;
+  }
+  cancelTestsForOperation('Test execution cancelled.');
+});
 
 prototypeProfileFile.addEventListener('change', () => {
   const files = [...(prototypeProfileFile.files ?? [])];

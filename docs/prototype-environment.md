@@ -231,7 +231,10 @@ The compiler Worker receives cloneable JSON and metadata, never provider methods
 It constructs and caches providers by identity for its own lifetime. An unknown
 cached identity reports `WP1002` rather than selecting another profile. After a
 restart, the UI resends its retained JSON with the identity pin. Cold loading and
-compilation use a 15000 ms timeout; warm identity-only recompilation uses 1000 ms.
+compilation, warm recompilation and parameter binding have no automatic execution
+deadline. **Stop compilation** terminates the Worker and discards its pending work;
+the next source edit or explicit recompile starts a new Worker. Worker startup
+retains a separate readiness watchdog.
 
 The bundled database/manifest pair is loaded as separate Vite assets, not embedded
 in the JavaScript payload or persisted to IndexedDB. A missing/corrupt bundled

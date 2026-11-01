@@ -4,10 +4,6 @@ import {
   CompilerWorkerScheduler,
   compilerWorkerBootstrapTimeoutReason,
 } from './compiler-worker-scheduler.js';
-import {
-  compilerWorkerRequestTimeoutReason,
-  compilerWorkerRequestTimeoutMs,
-} from './compiler-worker-budget.js';
 import type {
   CompilerWorkerBindRequest,
   CompilerWorkerBoundResponse,
@@ -295,21 +291,30 @@ describe('compiler Worker readiness scheduler', () => {
     expect(scheduler.takeForDispatch()).toBeUndefined();
   });
 
-  test('keeps bootstrap and request timeout reasons distinct', () => {
-    const ordinary = request(5);
+  test('cancels active and queued work without accepting a late response or restarting it', () => {
+    const scheduler = new CompilerWorkerScheduler();
+    scheduler.enqueue(request(1));
+    const worker = scheduler.createWorker();
+    scheduler.markReady(worker);
+    expect(scheduler.takeForDispatch()?.request.revision).toBe(1);
+    scheduler.enqueue(request(2));
+    expect(scheduler.cancel(worker + 1)).toBe(false);
+    expect(scheduler.activeRevision).toBe(1);
+    expect(scheduler.cancel(worker)).toBe(true);
+    expect(scheduler.hasQueuedRequest).toBe(false);
+    expect(scheduler.complete(worker, parsed(1))).toBe('ignored');
+    expect(scheduler.phase).toBe('absent');
+    scheduler.enqueue(request(3));
+    const replacement = scheduler.createWorker();
+    scheduler.markReady(replacement);
+    expect(scheduler.takeForDispatch()?.request.revision).toBe(3);
+  });
+
+  test('reports a bootstrap failure as a readiness problem', () => {
     const bootstrapReason = compilerWorkerBootstrapTimeoutReason();
-    const requestReason = compilerWorkerRequestTimeoutReason(
-      ordinary,
-      compilerWorkerRequestTimeoutMs(ordinary, false),
-    );
 
     expect(bootstrapReason).toContain('readiness');
     expect(bootstrapReason).not.toContain('EX1002');
-    expect(requestReason).toBe('Compilation exceeded the 1000 ms worker budget.');
-    expect(compilerWorkerRequestTimeoutReason(ordinary, 1000, 'execute')).toBe(
-      'Compilation exceeded the 1000 ms worker budget. (last reported phase: execute)',
-    );
-    expect(requestReason).not.toBe(bootstrapReason);
   });
 
   test('captures only a successful token listing and freezes generation routing metadata', () => {

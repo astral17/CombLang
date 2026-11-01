@@ -173,13 +173,17 @@ export function resolvedCircuitPlanFingerprint(
   plan: DirectElaborationPlan,
 ): `plan-fnv1a64:${string}` {
   const serialized = stableJson(plan);
-  let hash = 0xcbf29ce484222325n;
-  const mask = 0xffffffffffffffffn;
+  let high = 0xcbf29ce4;
+  let low = 0x84222325;
   for (let index = 0; index < serialized.length; index += 1) {
-    hash ^= BigInt(serialized.charCodeAt(index));
-    hash = (hash * 0x100000001b3n) & mask;
+    low = (low ^ serialized.charCodeAt(index)) >>> 0;
+    // FNV prime = 2^40 + 435. The low product fits exactly in a JS number;
+    // carry and high-word multiplication preserve the original 64-bit hash.
+    const product = low * 435;
+    high = (Math.imul(high, 435) + Math.floor(product / 0x100000000) + Math.imul(low, 256)) >>> 0;
+    low = product >>> 0;
   }
-  return `plan-fnv1a64:${hash.toString(16).padStart(16, '0')}`;
+  return `plan-fnv1a64:${high.toString(16).padStart(8, '0')}${low.toString(16).padStart(8, '0')}`;
 }
 
 function invalid(path: string, detail: string): never {
