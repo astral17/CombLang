@@ -32,6 +32,12 @@ See [Entity construction](../language-reference.md#provider--and-host-bound-enti
 | `Map<Signal\|string, count>`    | Preserve Map entry order.                                |
 | `{ [A]: 5, 'iron-plate': 2 }`   | SignalRef-keyed dictionary in `Object.keys` order.       |
 
+In captured source, an authentic recipe ingredient Signal can use the weighted
+row form too: `2 * recipe.ingredient(0).signal` or
+`recipe.ingredient(0).signal * 2`. These rows follow the same Constant count
+rules and work through the existing CC/Section row containers. They do not
+provide ingredient amount formulas; see [recipe ingredient parameters](parameters.md#recipe-ingredient-references-in-constant-filters).
+
 Counts must be finite safe integers, normalized to signed int32. For example
 4,294,967,297 becomes 1; fractions and unsafe integers fail, not round.
 Ordered zeros and duplicate Signal rows remain in the configuration; the

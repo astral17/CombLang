@@ -6,7 +6,9 @@ import type {
   BlueprintSignalParameterHandle,
 } from '../../compiler/src/blueprint-parameters.js';
 import type { BlueprintNumericExpression } from '../../compiler/src/blueprint-numeric-expression.js';
+import type { BlueprintRecipeIngredientReference } from '../../compiler/src/blueprint-recipe-ingredient-reference.js';
 import type { ParameterSignalValue } from './elaboration-values.js';
+import type { RecipeIngredientSignalCountValue } from './elaboration-values.js';
 
 const MAX_SOURCE_DEPTH = 32;
 
@@ -18,11 +20,13 @@ export interface SignalCountEntry {
 }
 
 export interface ParameterSignalCountEntry {
-  readonly signal: SignalId | BlueprintSignalParameterHandle;
+  readonly signal: SignalId | BlueprintSignalParameterHandle | BlueprintRecipeIngredientReference;
   readonly value: number | BlueprintNumberParameterHandle | BlueprintNumericExpression;
   readonly sourcePath: string;
   readonly ordinal: number;
   readonly symbolic: true;
+  readonly recipeIngredient?: true;
+  readonly source?: import('@comblang/shared').SourceSpan;
 }
 
 export interface SignalValueSourceContext {
@@ -34,6 +38,11 @@ export interface ParameterizedSignalValueSourceContext extends SignalValueSource
   isParameterSignalValue(value: unknown): value is ParameterSignalValue;
   normalizeParameterSignalValue(
     value: ParameterSignalValue,
+    path: string,
+  ): Omit<ParameterSignalCountEntry, 'sourcePath' | 'ordinal' | 'symbolic'>;
+  isRecipeIngredientSignalCountValue(value: unknown): value is RecipeIngredientSignalCountValue;
+  normalizeRecipeIngredientSignalCountValue(
+    value: RecipeIngredientSignalCountValue,
     path: string,
   ): Omit<ParameterSignalCountEntry, 'sourcePath' | 'ordinal' | 'symbolic'>;
 }
@@ -195,6 +204,27 @@ export function normalizeSignalValueSources(
       } catch (error) {
         if (error instanceof SignalValueSourceError) throw error;
         fail(path, error instanceof Error ? error.message : String(error));
+      }
+      return;
+    }
+    if (
+      'isRecipeIngredientSignalCountValue' in context &&
+      context.isRecipeIngredientSignalCountValue(value)
+    ) {
+      try {
+        const normalized = context.normalizeRecipeIngredientSignalCountValue(value, path);
+        entries.push(
+          Object.freeze({
+            ...normalized,
+            sourcePath: path,
+            ordinal: entries.length,
+            symbolic: true,
+            recipeIngredient: true,
+          }),
+        );
+      } catch (error) {
+        if (error instanceof SignalValueSourceError) throw error;
+        fail(path, error instanceof Error ? error.message : 'Invalid ingredient Signal count.');
       }
       return;
     }

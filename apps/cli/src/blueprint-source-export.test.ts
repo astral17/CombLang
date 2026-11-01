@@ -478,9 +478,9 @@ output += Constant({ sections: [{ filters: [
     const source = `globalThis.${key} += 1;
 const recipe = Param.signal('Recipe');
 const output = new Network();
-output += Constant({ sections: [{ filters: [
-  { signal: recipe.ingredient(0).signal, value: 2 }
-] }] });`;
+const row = 2 * recipe.ingredient(0).signal;
+const rows = [row];
+output += CC(rows);`;
     const path = await sourceFile(source);
     const compile = vi.spyOn(sourceApi, 'compileSourceProgram');
     const nativeExport = vi.spyOn(sourceApi, 'exportSourceCompilationNativeBlueprint');
@@ -512,6 +512,29 @@ output += Constant({ sections: [{ filters: [
       expect(
         document.blueprint.entities[0].control_behavior.sections.sections[0].filters,
       ).toMatchObject([{ name: 'parameter-1', count: 2 }]);
+
+      const exactCompilation = sourceApi.compileSourceProgram(
+        {
+          path: 'cli-exact-ingredient-export.factorio.ts',
+          text: `const recipe = Param.signal('Recipe');
+const output = new Network();
+output += Constant({ sections: [{ filters: [
+  { signal: recipe.ingredient(0).signal, value: 2 }
+] }] });`,
+        },
+        environment,
+      );
+      expect(exactCompilation.pipelineDiagnostics).toEqual([]);
+      const exactNative = sourceApi.exportSourceCompilationNativeBlueprint(exactCompilation, {
+        label: 'CombLang generated circuit',
+        maxDeciderConditionRows: 1024,
+      });
+      expect(document.blueprint.parameters).toEqual(exactNative.parameters);
+      expect(
+        document.blueprint.entities.map(
+          (entity: { control_behavior: unknown }) => entity.control_behavior,
+        ),
+      ).toEqual(exactNative.entities.map(({ native }) => native.control_behavior));
     } finally {
       if (previous === undefined) delete globals[key];
       else globals[key] = previous;

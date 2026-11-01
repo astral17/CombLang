@@ -112,6 +112,8 @@ import {
   type PendingDeciderOutput,
   type ParameterDeciderOutputSelection,
   type ParameterSignalValue,
+  type RecipeIngredientSignalCountState,
+  type RecipeIngredientSignalCountValue,
   type RuntimeDeciderCondition,
   type RuntimeObjectKind,
   type RuntimeObjectValue,
@@ -2504,6 +2506,13 @@ class ElaborationRecorder {
     },
     unaryMinus: (value: unknown, rawSpan: RawSpan): unknown => {
       this.#rejectPhysicalEndpointUse(value, rawSpan);
+      if (this.#isRecipeIngredientSignalCountValue(value)) {
+        throw new ElaborationExecutionError(
+          'Weighted recipe ingredient Signal values are only supported as Constant rows.',
+          this.#span(rawSpan),
+          'RT2027',
+        );
+      }
       const ingredientReference = inspectBlueprintRecipeIngredientReference(value);
       if (ingredientReference !== undefined) {
         throw new BlueprintParameterError(
@@ -2609,6 +2618,13 @@ class ElaborationRecorder {
       return this.#select(value, signal, rawSpan);
     },
     element: (value: unknown, key: unknown, rawSpan: RawSpan): unknown => {
+      if (this.#isRecipeIngredientSignalCountValue(value)) {
+        throw new ElaborationExecutionError(
+          'Weighted recipe ingredient Signal values are opaque Constant rows and cannot be inspected.',
+          this.#span(rawSpan),
+          'RT2027',
+        );
+      }
       const ingredientLeaf = projectBlueprintRecipeIngredientReference(
         value,
         key,
@@ -2654,6 +2670,13 @@ class ElaborationRecorder {
       return (value as Record<PropertyKey, unknown>)[key as PropertyKey];
     },
     property: (value: unknown, key: PropertyKey, rawSpan: RawSpan): unknown => {
+      if (this.#isRecipeIngredientSignalCountValue(value)) {
+        throw new ElaborationExecutionError(
+          'Weighted recipe ingredient Signal values are opaque Constant rows and cannot be inspected.',
+          this.#span(rawSpan),
+          'RT2027',
+        );
+      }
       const ingredientReference = inspectBlueprintRecipeIngredientReference(value);
       if (ingredientReference?.slot !== undefined) {
         throw new BlueprintParameterError(
@@ -3012,13 +3035,77 @@ class ElaborationRecorder {
       this.#rejectPhysicalEndpointUse(left, rawSpan);
       this.#rejectPhysicalEndpointUse(right, rawSpan);
       if (
-        inspectBlueprintRecipeIngredientReference(left) !== undefined ||
-        inspectBlueprintRecipeIngredientReference(right) !== undefined
+        this.#isRecipeIngredientSignalCountValue(left) ||
+        this.#isRecipeIngredientSignalCountValue(right)
       ) {
         throw new BlueprintParameterError(
           'CP1001',
           '$.ingredient.binaryOperand',
-          'recipe ingredient references cannot be used in JavaScript or circuit binary expressions.',
+          'weighted recipe ingredient Signal values cannot be used in JavaScript or circuit expressions.',
+          this.#span(rawSpan),
+        );
+      }
+      const leftIngredient = inspectBlueprintRecipeIngredientReference(left);
+      const rightIngredient = inspectBlueprintRecipeIngredientReference(right);
+      if (leftIngredient !== undefined || rightIngredient !== undefined) {
+        const ingredient =
+          leftIngredient?.slot === 'signal' && rightIngredient === undefined
+            ? leftIngredient
+            : rightIngredient?.slot === 'signal' && leftIngredient === undefined
+              ? rightIngredient
+              : undefined;
+        const count = leftIngredient === undefined ? left : right;
+        const session = this.#parameterCapture?.session;
+        if (
+          sourceExpression &&
+          operator === '*' &&
+          ingredient !== undefined &&
+          ingredient.session === session &&
+          typeof count === 'number' &&
+          session !== undefined
+        ) {
+          try {
+            const value = normalizeSignalCountValue(count, '$.constantSignal.value');
+            this.#recordDslCall();
+            const source = this.#span(rawSpan);
+            const rejectInspection = (): never => {
+              throw new ElaborationExecutionError(
+                'Weighted recipe ingredient Signal values are opaque Constant rows and cannot be coerced, inspected, or copied.',
+                source,
+                'RT2027',
+              );
+            };
+            const handle = new Proxy(Object.freeze(Object.create(null) as object), {
+              get: rejectInspection,
+              set: rejectInspection,
+              has: rejectInspection,
+              ownKeys: rejectInspection,
+              getOwnPropertyDescriptor: rejectInspection,
+              defineProperty: rejectInspection,
+              deleteProperty: rejectInspection,
+              getPrototypeOf: rejectInspection,
+              setPrototypeOf: rejectInspection,
+              isExtensible: rejectInspection,
+              preventExtensions: rejectInspection,
+            });
+            return this.#runtimeValues.brandRecipeIngredientSignalCountValue(
+              handle as RecipeIngredientSignalCountValue,
+              Object.freeze({ reference: ingredient.reference, value, source }),
+            );
+          } catch (error) {
+            throw new ElaborationExecutionError(
+              error instanceof Error ? error.message : 'Invalid weighted ingredient Signal count.',
+              this.#span(rawSpan),
+              'RT2027',
+              undefined,
+              { cause: error },
+            );
+          }
+        }
+        throw new BlueprintParameterError(
+          'CP1001',
+          '$.ingredient.binaryOperand',
+          'only a fixed numeric count may be multiplied by an owning recipe ingredient Signal leaf for Constant rows.',
           this.#span(rawSpan),
         );
       }
@@ -4055,6 +4142,19 @@ class ElaborationRecorder {
       args
         .map(({ value }) => findBlueprintParameterHandle(value))
         .find((declaration) => declaration !== undefined);
+    const weightedIngredientArgument = args.find(({ value }) =>
+      this.#isRecipeIngredientSignalCountValue(value),
+    );
+    if (weightedIngredientArgument !== undefined) {
+      const state = this.#recipeIngredientSignalCountState(
+        weightedIngredientArgument.value as RecipeIngredientSignalCountValue,
+      );
+      throw new ElaborationExecutionError(
+        'Weighted recipe ingredient Signal values can only be passed into Constant row containers.',
+        this.#span(state.source),
+        'RT2027',
+      );
+    }
     if (parameterDeclaration !== undefined) {
       throw new ElaborationExecutionError(
         `Blueprint parameter "${parameterDeclaration.label}" cannot be passed to or invoked as an arbitrary JavaScript function; use it only in a supported direct configuration slot.`,
@@ -4359,6 +4459,14 @@ class ElaborationRecorder {
       throw new ElaborationExecutionError(
         't.instantiate(...) cannot retain a pending numeric Decider output value.',
         this.#span(rawSpan),
+        'RT2026',
+      );
+    }
+    if (this.#isRecipeIngredientSignalCountValue(value)) {
+      const state = this.#recipeIngredientSignalCountState(value);
+      throw new ElaborationExecutionError(
+        't.instantiate(...) cannot retain a pending Constant ingredient row.',
+        this.#span(state.source),
         'RT2026',
       );
     }
@@ -6560,6 +6668,20 @@ class ElaborationRecorder {
     return this.#hasRuntimeKind(value, 'parameter-signal-value');
   }
 
+  #isRecipeIngredientSignalCountValue(value: unknown): value is RecipeIngredientSignalCountValue {
+    return this.#hasRuntimeKind(value, 'recipe-ingredient-signal-count-value');
+  }
+
+  #recipeIngredientSignalCountState(
+    value: RecipeIngredientSignalCountValue,
+  ): RecipeIngredientSignalCountState {
+    const state = this.#runtimeValues.recipeIngredientSignalCountState(value);
+    if (state === undefined) {
+      throw new Error('Authenticated weighted ingredient Signal state is missing.');
+    }
+    return state;
+  }
+
   #isSection(value: unknown): value is SectionValue {
     return this.#hasRuntimeKind(value, 'section');
   }
@@ -6649,6 +6771,33 @@ class ElaborationRecorder {
         this.#isParameterSignalValue(value),
       normalizeParameterSignalValue: (value, path) =>
         this.#normalizeParameterSignalValue(value, path),
+      isRecipeIngredientSignalCountValue: (value): value is RecipeIngredientSignalCountValue =>
+        this.#isRecipeIngredientSignalCountValue(value),
+      normalizeRecipeIngredientSignalCountValue: (value, path) =>
+        this.#normalizeRecipeIngredientSignalCountValue(value, path),
+    };
+  }
+
+  #normalizeRecipeIngredientSignalCountValue(
+    value: RecipeIngredientSignalCountValue,
+    path: string,
+  ): Omit<ParameterSignalCountEntry, 'sourcePath' | 'ordinal' | 'symbolic'> {
+    const session = this.#parameterCapture?.session;
+    const state = this.#recipeIngredientSignalCountState(value);
+    const ingredient = inspectBlueprintRecipeIngredientReference(state.reference);
+    if (
+      session === undefined ||
+      ingredient === undefined ||
+      ingredient.reference !== state.reference ||
+      ingredient.slot !== 'signal' ||
+      ingredient.session !== session
+    ) {
+      throw new Error('Weighted ingredient Signal value is not owned by this parameter session.');
+    }
+    return {
+      signal: state.reference,
+      value: normalizeSignalCountValue(state.value, `${path}.value`),
+      source: state.source,
     };
   }
 
@@ -6730,6 +6879,14 @@ class ElaborationRecorder {
   #rejectParameterControlValue(value: unknown, rawSpan: RawSpan): void {
     this.#rejectPhysicalEndpointUse(value, rawSpan);
     this.#rejectDerivedNumericExpression(value, rawSpan);
+    if (this.#isRecipeIngredientSignalCountValue(value)) {
+      const state = this.#recipeIngredientSignalCountState(value);
+      throw new ElaborationExecutionError(
+        'Weighted recipe ingredient Signal values cannot control JavaScript branches.',
+        this.#span(state.source),
+        'RT2027',
+      );
+    }
     const ingredientReference = inspectBlueprintRecipeIngredientReference(value);
     if (ingredientReference !== undefined) {
       throw new BlueprintParameterError(
@@ -7117,6 +7274,7 @@ class ElaborationRecorder {
       ({ value }) =>
         value !== null &&
         (typeof value === 'object' || typeof value === 'function') &&
+        !this.#isRecipeIngredientSignalCountValue(value) &&
         (value as { kind?: unknown }).kind === 'section',
     );
     const sections = arguments_.map(({ value }) => (this.#isSection(value) ? value : undefined));
@@ -7195,7 +7353,10 @@ class ElaborationRecorder {
             {
               active: true,
               multiplier: 1,
-              filters: outputs.map(({ signal, value }) => ({ signal, value })),
+              filters: outputs.map(({ signal, value }) => ({
+                signal: this.#isSignal(signal) ? this.#signalSnapshot(signal) : signal,
+                value,
+              })),
             },
           ],
         });
@@ -9744,6 +9905,13 @@ class ElaborationRecorder {
   }
 
   #deciderOutput(output: unknown, rawSpan: RawSpan): RuntimeDeciderOutput {
+    if (this.#isRecipeIngredientSignalCountValue(output)) {
+      throw new ElaborationExecutionError(
+        'Weighted recipe ingredient Signal values are only supported as Constant rows.',
+        this.#span(rawSpan),
+        'RT2027',
+      );
+    }
     if (this.#isParameterSignalValue(output)) {
       return {
         kind: 'parameter-signal-constant',
@@ -9806,6 +9974,7 @@ class ElaborationRecorder {
       if (
         this.#isSignalValue(candidate) ||
         this.#isParameterSignalValue(candidate) ||
+        this.#isRecipeIngredientSignalCountValue(candidate) ||
         this.#isWildcardCount(candidate) ||
         this.#isSelected(candidate) ||
         this.#isPair(candidate) ||
@@ -9844,6 +10013,7 @@ class ElaborationRecorder {
       this.#isDestination(value) ||
       this.#isSignalValue(value) ||
       this.#isParameterSignalValue(value) ||
+      this.#isRecipeIngredientSignalCountValue(value) ||
       this.#isSection(value) ||
       this.#isWildcardToken(value) ||
       this.#isWildcardCount(value) ||

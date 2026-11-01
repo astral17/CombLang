@@ -24,6 +24,7 @@ import type {
   BlueprintSignalParameterHandle,
 } from '../../compiler/src/blueprint-parameters.js';
 import type { BlueprintNumericExpression } from '../../compiler/src/blueprint-numeric-expression.js';
+import type { BlueprintRecipeIngredientReference } from '../../compiler/src/blueprint-recipe-ingredient-reference.js';
 
 export type RuntimeNetworkCapability = 'owned' | 'readonly' | 'ref' | 'move';
 
@@ -93,6 +94,18 @@ export interface ParameterSignalValue {
   readonly kind: 'parameter-signal-value';
   readonly selection: ParameterDeciderOutputSelection;
   readonly value: number | BlueprintNumberParameterHandle | BlueprintNumericExpression;
+}
+
+/** Internal weighted Constant row sourced from one authenticated ingredient Signal leaf. */
+export interface RecipeIngredientSignalCountValue {
+  readonly kind: 'recipe-ingredient-signal-count-value';
+}
+
+/** Authenticated data retained for one opaque weighted ingredient Constant row. */
+export interface RecipeIngredientSignalCountState {
+  readonly reference: BlueprintRecipeIngredientReference;
+  readonly value: number;
+  readonly source: SourceSpan;
 }
 
 /** Session-nominal Constant configuration fragment; it is not a Producer or Network. */
@@ -389,6 +402,7 @@ export type DslValue =
   | DestinationValue
   | SignalValue
   | ParameterSignalValue
+  | RecipeIngredientSignalCountValue
   | SectionValue
   | WildcardTokenValue
   | WildcardCountValue
@@ -406,6 +420,10 @@ export class RuntimeValueRegistry {
   readonly #networks = new WeakMap<NetworkValue, NetworkRuntimeState>();
   readonly #signals = new WeakSet<object>();
   readonly #selected = new WeakMap<SelectedValue, SelectedRuntimeState>();
+  readonly #recipeIngredientSignalCountValues = new WeakMap<
+    RecipeIngredientSignalCountValue,
+    RecipeIngredientSignalCountState
+  >();
 
   brand<T extends RuntimeObjectValue>(value: T): T {
     if (value.kind === 'network') {
@@ -434,6 +452,26 @@ export class RuntimeValueRegistry {
   brandSection<T extends SectionValue>(value: T): T {
     this.#kinds.set(value, 'section');
     return Object.freeze(value);
+  }
+
+  brandRecipeIngredientSignalCountValue<T extends RecipeIngredientSignalCountValue>(
+    value: T,
+    state: RecipeIngredientSignalCountState,
+  ): T {
+    this.#kinds.set(value, 'recipe-ingredient-signal-count-value');
+    this.#recipeIngredientSignalCountValues.set(value, state);
+    return value;
+  }
+
+  recipeIngredientSignalCountState(value: unknown): RecipeIngredientSignalCountState | undefined {
+    if (
+      typeof value !== 'object' ||
+      value === null ||
+      this.#kinds.get(value) !== 'recipe-ingredient-signal-count-value'
+    ) {
+      return undefined;
+    }
+    return this.#recipeIngredientSignalCountValues.get(value as RecipeIngredientSignalCountValue);
   }
 
   hasSignal(value: unknown): value is SignalHandle {

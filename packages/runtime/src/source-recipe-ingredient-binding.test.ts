@@ -104,6 +104,452 @@ function configurationOf(value: ReturnType<typeof bindSourceCompilationCircuit>)
 }
 
 describe('source recipe ingredient references in Constant filters', () => {
+  test('pins paired native evidence without conflating formula and quality observations', () => {
+    const evidence = JSON.parse(
+      readFileSync(
+        new URL('./recipe-ingredient-native-evidence.fixture.json', import.meta.url),
+        'utf8',
+      ),
+    ) as {
+      gameVersion: string;
+      sessions: readonly {
+        label: string;
+        session: string;
+        report: string;
+        sha256: string;
+        roots: object;
+      }[];
+      formulaControls: readonly { formula: string; observed: number }[];
+      ingredientFormulaObservations: readonly {
+        state: string;
+        original: number;
+        observed: number;
+      }[];
+      constantQualityControls: readonly {
+        signal: string;
+        sourceQuality: { present: boolean; value?: string };
+        observed: { state: string; value: number };
+      }[];
+    };
+
+    expect(evidence.gameVersion).toBe('2.1.24');
+    expect(evidence.sessions).toEqual([
+      {
+        label: 'A',
+        session: 'failed-next capture before collector deletion',
+        report: 'failed-next.json',
+        sha256: '8c6221c5d786e34059682488b9f295ff1a927148d3a9cd3cc98c99ef6fb6710d',
+        roots: { 'parameter-0': 'sulfuric-acid', 'parameter-1': 'plastic-bar' },
+      },
+      {
+        label: 'B',
+        session: 'independent recovery capture',
+        report: 'recovery-b.json',
+        sha256: '3300d9b32ca1fa043351ec4753feb35348fff7667b40f526d213e0e9b761b339',
+        roots: { 'parameter-0': 'sulfuric-acid', 'parameter-1': 'plastic-bar' },
+      },
+    ]);
+    expect(evidence.formulaControls).toEqual([
+      { formula: '2*3+1', original: 51001, observed: 7 },
+      { formula: '2*x+3', original: 51002, x: 4, observed: 11 },
+    ]);
+    expect(
+      evidence.ingredientFormulaObservations.filter(({ state }) => state === 'numeric-value'),
+    ).toEqual([
+      { formula: 'p0_i1', original: 51003, observed: 1, state: 'numeric-value' },
+      { formula: 'p0_i2', original: 51004, observed: 5, state: 'numeric-value' },
+      { formula: '2*p0_i1+3', original: 51007, observed: 5, state: 'numeric-value' },
+      { formula: 'p1_i1', original: 51008, observed: 1, state: 'numeric-value' },
+      { formula: '2*p1_i1+3', original: 51011, observed: 5, state: 'numeric-value' },
+    ]);
+    expect(
+      evidence.ingredientFormulaObservations.filter(({ state }) => state === 'retained-original'),
+    ).toEqual([
+      { formula: 'p0_i3', original: 51005, observed: 51005, state: 'retained-original' },
+      { formula: 'p0_i4', original: 51006, observed: 51006, state: 'retained-original' },
+      { formula: 'p1_i2', original: 51009, observed: 51009, state: 'retained-original' },
+      { formula: 'p1_i3', original: 51010, observed: 51010, state: 'retained-original' },
+    ]);
+    expect(evidence.constantQualityControls).toEqual([
+      {
+        signal: 'signal-Y',
+        original: 1337,
+        sourceQuality: { present: true, value: 'normal' },
+        observed: { state: 'numeric-value', value: 1337 },
+      },
+      {
+        signal: 'signal-Z',
+        original: 1337,
+        sourceQuality: { present: false },
+        observed: { state: 'explicit-zero', value: 0 },
+      },
+    ]);
+  });
+
+  test('accepts weighted ingredient Signals in both orders through CC and Section collections', async () => {
+    const { prototypes } = await recipeProvider();
+    const host = sourceHost(prototypes);
+    const shorthandText = `const recipe = Param.signal('Recipe', Signal('item', 'modded-gear-wheel'));
+const itemSignal = recipe.ingredient(0).signal;
+const secondItemSignal = recipe.ingredient(1).signal;
+const absentSignal = recipe.ingredient(2).signal;
+const first = 2 * itemSignal;
+const firstAlias = first;
+const second = secondItemSignal * 3;
+const absent = 4 * absentSignal;
+const rows = [firstAlias, [second], absent];
+const sectionRows = [second, [firstAlias], absent];
+const output = new Network();
+output += CC(rows);
+output += CC(1.5 * Section({ active: false, group: 'fallback' }, sectionRows));`;
+    const exactText = `const recipe = Param.signal('Recipe', Signal('item', 'modded-gear-wheel'));
+const itemSignal = recipe.ingredient(0).signal;
+const secondItemSignal = recipe.ingredient(1).signal;
+const absentSignal = recipe.ingredient(2).signal;
+const output = new Network();
+output += Constant({ sections: [{ filters: [
+  { signal: itemSignal, value: 2 },
+  { signal: secondItemSignal, value: 3 },
+  { signal: absentSignal, value: 4 }
+] }] });
+output += Constant({ sections: [{ active: false, group: 'fallback', multiplier: 1.5, filters: [
+  { signal: secondItemSignal, value: 3 },
+  { signal: itemSignal, value: 2 },
+  { signal: absentSignal, value: 4 }
+] }] });`;
+    const shorthand = compileSourceProgram(
+      { path: 'recipe-ingredient-weighted-signal.factorio.ts', text: shorthandText },
+      host,
+    );
+    const exact = compileSourceProgram(
+      { path: 'recipe-ingredient-weighted-exact.factorio.ts', text: exactText },
+      host,
+    );
+    expect(shorthand.pipelineDiagnostics).toEqual([]);
+    expect(exact.pipelineDiagnostics).toEqual([]);
+
+    const shorthandDefaults = bindSourceCompilationCircuit(shorthand);
+    const exactDefaults = bindSourceCompilationCircuit(exact);
+    expect(listSourceCompilationParameters(shorthand).map(({ label }) => label)).toEqual([
+      'Recipe',
+    ]);
+    const configurations = (value: ReturnType<typeof bindSourceCompilationCircuit>) =>
+      value.plan.producers.flatMap((producer) =>
+        producer.kind === 'constant' && producer.configuration !== undefined
+          ? [producer.configuration]
+          : [],
+      );
+    expect(configurations(shorthandDefaults)).toEqual(configurations(exactDefaults));
+    expect(configurations(shorthandDefaults).map(({ sections }) => sections[0])).toEqual([
+      {
+        active: true,
+        multiplier: 1,
+        filters: [
+          { signal: signal('item', 'copper-plate'), value: 2 },
+          { signal: signal('item', 'iron-plate'), value: 3 },
+        ],
+      },
+      {
+        active: false,
+        group: 'fallback',
+        multiplier: 1.5,
+        filters: [
+          { signal: signal('item', 'iron-plate'), value: 3 },
+          { signal: signal('item', 'copper-plate'), value: 2 },
+        ],
+      },
+    ]);
+    const nativeOptions = {
+      label: 'Weighted ingredient Signal parity',
+      maxDeciderConditionRows: 1024,
+    };
+    const shorthandNative = exportSourceCompilationNativeBlueprint(shorthand, nativeOptions);
+    const exactNative = exportSourceCompilationNativeBlueprint(exact, nativeOptions);
+    expect(shorthandNative.parameters).toEqual(exactNative.parameters);
+    expect(shorthandNative.entities.map(({ native }) => native)).toEqual(
+      exactNative.entities.map(({ native }) => native),
+    );
+    expect(shorthandNative.wires.map(({ source: _source, ...wire }) => wire)).toEqual(
+      exactNative.wires.map(({ source: _source, ...wire }) => wire),
+    );
+    const shorthandArtifact = sourceCompilationArtifact(shorthand);
+    expect(exportSourceCompilationNativeBlueprint(shorthand, nativeOptions)).toEqual(
+      shorthandNative,
+    );
+    expect(sourceCompilationArtifact(shorthand)).toEqual(shorthandArtifact);
+
+    const recipe = listSourceCompilationParameters(shorthand)[0]!.parameter;
+    const fluidOnly = bindSourceCompilationCircuit(shorthand, [
+      { parameter: recipe, value: signal('item', 'water-cycle') },
+    ]);
+    const fluidOnlyExact = bindSourceCompilationCircuit(exact, [
+      {
+        parameter: listSourceCompilationParameters(exact)[0]!.parameter,
+        value: signal('item', 'water-cycle'),
+      },
+    ]);
+    expect(configurations(fluidOnly)).toEqual(configurations(fluidOnlyExact));
+    expect(configurations(fluidOnly).map(({ sections }) => sections[0]!.filters)).toEqual([
+      [{ signal: signal('fluid', 'water'), value: 2 }],
+      [{ signal: signal('fluid', 'water'), value: 2 }],
+    ]);
+    expect(() =>
+      bindSourceCompilationCircuit(shorthand, [
+        { parameter: recipe, value: signal('item', 'missing-recipe') },
+      ]),
+    ).toThrowError(expect.objectContaining({ code: 'CP1002' }));
+  });
+
+  test('uses the same signed-int32 count normalization as exact Constant rows', async () => {
+    const { prototypes } = await recipeProvider();
+    const host = sourceHost(prototypes);
+    const weighted = compileSourceProgram(
+      {
+        path: 'recipe-ingredient-int32-count.factorio.ts',
+        text: `const recipe = Param.signal('Recipe', Signal('item', 'modded-gear-wheel'));
+const output = new Network();
+output += CC(2147483648 * recipe.ingredient(0).signal);`,
+      },
+      host,
+    );
+    const exact = compileSourceProgram(
+      {
+        path: 'recipe-ingredient-int32-exact.factorio.ts',
+        text: `const recipe = Param.signal('Recipe', Signal('item', 'modded-gear-wheel'));
+const output = new Network();
+output += Constant({ sections: [{ filters: [
+  { signal: recipe.ingredient(0).signal, value: 2147483648 }
+] }] });`,
+      },
+      host,
+    );
+    expect(weighted.pipelineDiagnostics).toEqual([]);
+    expect(exact.pipelineDiagnostics).toEqual([]);
+    expect(configurationOf(bindSourceCompilationCircuit(weighted)).sections[0]!.filters).toEqual(
+      configurationOf(bindSourceCompilationCircuit(exact)).sections[0]!.filters,
+    );
+    expect(configurationOf(bindSourceCompilationCircuit(weighted)).sections[0]!.filters).toEqual([
+      { signal: signal('item', 'copper-plate'), value: -2147483648 },
+    ]);
+  });
+
+  test.each([
+    {
+      label: 'wrong operator',
+      body: 'const invalid = leaf + 2;',
+      needle: 'leaf + 2',
+      code: 'CP1001',
+    },
+    {
+      label: 'dynamic number parameter count',
+      body: "const count = Param.number('Count', 2);\nconst invalid = leaf * count;",
+      needle: 'leaf * count',
+      code: 'CP1001',
+    },
+    {
+      label: 'amount slot',
+      body: 'const invalid = recipe.ingredient(0).amount * 2;',
+      needle: 'recipe.ingredient(0).amount * 2',
+      code: 'CP1001',
+    },
+    {
+      label: 'unsafe count',
+      body: 'const invalid = 9007199254740992 * leaf;',
+      needle: '9007199254740992 * leaf',
+      code: 'RT2027',
+    },
+    {
+      label: 'JavaScript coercion',
+      body: 'const invalid = String(weighted);',
+      needle: '2 * leaf',
+      code: 'RT2027',
+    },
+    {
+      label: 'computed member inspection',
+      body: "const key = 'value';\nconst invalid = weighted[key];",
+      needle: 'weighted[key]',
+      code: 'RT2027',
+    },
+    {
+      label: 'named member inspection',
+      body: 'const invalid = weighted.value;',
+      needle: 'weighted.value',
+      code: 'RT2027',
+    },
+    {
+      label: 'unary negation',
+      body: 'const invalid = -weighted;',
+      needle: '-weighted',
+      code: 'RT2027',
+    },
+    {
+      label: 'return as a JavaScript primitive',
+      body: `function primitive(): number {
+  return Number(weighted);
+}
+const invalid = primitive();`,
+      needle: '2 * leaf',
+      code: 'RT2027',
+    },
+    {
+      label: 'Arithmetic operand',
+      body: `const A = Signal('virtual', 'signal-A');
+const input = new Network();
+const output = new Network();
+input += CC(1 * A);
+output += Arithmetic({ left: weighted, operation: 'add', right: 1, output: A });`,
+      needle: "Arithmetic({ left: weighted, operation: 'add', right: 1, output: A })",
+      code: 'RT2027',
+    },
+    {
+      label: 'Decider output',
+      body: `const A = Signal('virtual', 'signal-A');
+const input = new Network();
+const output = new Network();
+input += CC(1 * A);
+output += IF(input[A] > 0, weighted, 1 * A);`,
+      needle: 'weighted',
+      code: 'RT2027',
+    },
+  ])('rejects weighted ingredient values outside Constant rows: $label', async (example) => {
+    const { prototypes } = await recipeProvider();
+    const provisioned = new EntityProvisioningService().provision(
+      prototypes,
+      conservativeEntityProvisioningPolicy,
+    );
+    const text = `const recipe = Param.signal('Recipe', Signal('item', 'modded-gear-wheel'));
+const leaf = recipe.ingredient(0).signal;
+const weighted = 2 * leaf;
+${example.body}`;
+    const compilation = compileSourceProgram(
+      { path: `recipe-ingredient-reject-${example.label.replace(/\W+/g, '-')}.factorio.ts`, text },
+      {
+        prototypes,
+        trustedEntityReplayContext: provisioned.trustedEntityReplayContext,
+        entityPrototypeResolver: provisioned.entityPrototypeResolver,
+      },
+    );
+    const diagnostic = compilation.pipelineDiagnostics[0];
+    const start = text.lastIndexOf(example.needle);
+    expect(diagnostic).toMatchObject({
+      code: example.code,
+      span: {
+        fileId: compilation.fileId,
+        start,
+        end: start + example.needle.length,
+      },
+    });
+  });
+
+  test('rejects native object spread before opaque weighted row state can be copied', async () => {
+    const { prototypes } = await recipeProvider();
+    const text = `const recipe = Param.signal('Recipe', Signal('item', 'modded-gear-wheel'));
+const weighted = 2 * recipe.ingredient(0).signal;
+const copied = { ...weighted };`;
+    const compilation = compileSourceProgram(
+      { path: 'recipe-ingredient-weighted-spread.factorio.ts', text },
+      sourceHost(prototypes),
+    );
+    const creation = '2 * recipe.ingredient(0).signal';
+    const start = text.indexOf(creation);
+
+    expect(compilation.pipelineDiagnostics[0]).toMatchObject({
+      code: 'RT2027',
+      span: {
+        fileId: compilation.fileId,
+        start,
+        end: start + creation.length,
+      },
+    });
+  });
+
+  test('rejects copied and cross-session ingredient leaves', async () => {
+    const { prototypes } = await recipeProvider();
+    const host = sourceHost(prototypes);
+    const copiedText = `const recipe = Param.signal('Recipe', Signal('item', 'modded-gear-wheel'));
+const output = new Network();
+const copied = { ...recipe.ingredient(0).signal };
+output += CC(copied);`;
+    const copied = compileSourceProgram(
+      { path: 'recipe-ingredient-copied-leaf.factorio.ts', text: copiedText },
+      host,
+    );
+    const copiedReference = 'recipe.ingredient(0).signal';
+    const copiedReferenceStart = copiedText.indexOf(copiedReference);
+    expect(copied.pipelineDiagnostics[0]).toMatchObject({
+      code: 'CP1001',
+      span: {
+        fileId: copied.fileId,
+        start: copiedReferenceStart,
+        end: copiedReferenceStart + copiedReference.length,
+      },
+    });
+
+    const key = '__comblang_foreign_recipe_ingredient_leaf';
+    const globals = globalThis as Record<string, unknown>;
+    const previous = globals[key];
+    try {
+      const firstText = `const recipe = Param.signal('First', Signal('item', 'modded-gear-wheel'));
+const output = new Network();
+output += Constant({ sections: [{ filters: [{ signal: recipe.ingredient(0).signal, value: 1 }] }] });
+globalThis.${key} = recipe.ingredient(0).signal;`;
+      const first = compileSourceProgram(
+        { path: 'recipe-ingredient-first-session.factorio.ts', text: firstText },
+        host,
+      );
+      expect(first.pipelineDiagnostics).toEqual([]);
+      const secondText = `const recipe = Param.signal('Second', Signal('item', 'modded-gear-wheel'));
+const foreign = globalThis.${key};
+const output = new Network();
+output += CC(2 * foreign);`;
+      const second = compileSourceProgram(
+        { path: 'recipe-ingredient-second-session.factorio.ts', text: secondText },
+        host,
+      );
+      const foreignUse = '2 * foreign';
+      const foreignUseStart = secondText.indexOf(foreignUse);
+      expect(second.pipelineDiagnostics[0]).toMatchObject({
+        code: 'CP1001',
+        span: {
+          fileId: second.fileId,
+          start: foreignUseStart,
+          end: foreignUseStart + foreignUse.length,
+        },
+      });
+    } finally {
+      if (previous === undefined) delete globals[key];
+      else globals[key] = previous;
+    }
+  });
+
+  test('rejects a structurally forged weighted ingredient value', async () => {
+    const { prototypes } = await recipeProvider();
+    const text = `const recipe = Param.signal('Recipe', Signal('item', 'modded-gear-wheel'));
+const leaf = recipe.ingredient(0).signal;
+const forged = {
+  kind: 'recipe-ingredient-signal-count-value',
+  reference: leaf,
+  value: 2,
+  source: { fileId: 'forged', start: 0, end: 1 },
+};
+const output = new Network();
+output += CC(forged);`;
+    const compilation = compileSourceProgram(
+      { path: 'recipe-ingredient-forged-value.factorio.ts', text },
+      sourceHost(prototypes),
+    );
+    const call = 'CC(forged)';
+    const callStart = text.indexOf(call);
+    expect(compilation.pipelineDiagnostics[0]).toMatchObject({
+      code: 'EX1001',
+      span: {
+        fileId: compilation.fileId,
+        start: callStart,
+        end: callStart + call.length,
+      },
+    });
+  });
+
   test('binds slots from the regenerated bundled Factorio-order provider', async () => {
     const { prototypes } = await loadPrototypeDatabase(builtinPrototypeDatabase);
     const compileSlots = (slots: readonly number[]) => {
@@ -205,9 +651,8 @@ output += Constant({ sections: [{ filters: [
       { parameter: recipe.parameter, value: signal('item', 'modded-gear-wheel') },
     ]);
     expect(configurationOf(bound).sections[0]!.filters).toEqual([
-      { signal: signal('item', 'copper-plate'), value: 3 },
+      { signal: signal('item', 'copper-plate'), value: 2 },
       { signal: signal('virtual', 'signal-A'), value: 5 },
-      { signal: signal('item', 'iron-plate'), value: 4 },
     ]);
   });
 
@@ -696,14 +1141,14 @@ counted += Selector({ input, operation: 'count', output: first });`,
     };
     const fillers = Array.from({ length: 6 }, (_, index) => {
       const name = `parameter-${index + 4}`;
-      return `{ signal: Signal('item', '${name}'), value: ${index + 1} }`;
+      return `[Signal('item', '${name}'), ${index + 1}]`;
     }).join(',\n');
     const exactBudgetSource = `const part = Param.signal('Recipe');
 const output = new Network();
-output += Constant({ sections: [{ filters: [
-  { signal: part.ingredient(2).signal, value: 5 },
+output += CC(
+  5 * part.ingredient(2).signal,
   ${fillers}
-] }] });`;
+);`;
     const exactBudget = compileSourceProgram(
       { path: 'recipe-ingredient-native-budget.factorio.ts', text: exactBudgetSource },
       structuralHost,
@@ -730,8 +1175,8 @@ output += Constant({ sections: [{ filters: [
     );
 
     const overflowSource = exactBudgetSource.replace(
-      '  { signal: part.ingredient(2).signal, value: 5 },',
-      "  { signal: part.ingredient(2).signal, value: 5 },\n  { signal: Signal('item', 'parameter-3'), value: 0 },",
+      '  5 * part.ingredient(2).signal,',
+      "  5 * part.ingredient(2).signal,\n  [Signal('item', 'parameter-3'), 0],",
     );
     const overflow = compileSourceProgram(
       { path: 'recipe-ingredient-native-overflow.factorio.ts', text: overflowSource },
@@ -759,7 +1204,7 @@ output += Constant({ sections: [{ filters: [
         path: 'recipe-ingredient-native-full-pool.factorio.ts',
         text: `const part = Param.signal('Recipe');
 const output = new Network();
-output += Constant({ sections: [{ filters: [{ signal: part.ingredient(8).signal, value: 9 }] }] });`,
+output += CC(9 * part.ingredient(8).signal);`,
       },
       structuralHost,
     );

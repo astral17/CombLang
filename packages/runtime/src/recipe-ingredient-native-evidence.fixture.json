@@ -1,0 +1,54 @@
+{
+  "gameVersion": "2.1.24",
+  "sessions": [
+    {
+      "label": "A",
+      "session": "failed-next capture before collector deletion",
+      "report": "failed-next.json",
+      "sha256": "8c6221c5d786e34059682488b9f295ff1a927148d3a9cd3cc98c99ef6fb6710d",
+      "roots": {
+        "parameter-0": "sulfuric-acid",
+        "parameter-1": "plastic-bar"
+      }
+    },
+    {
+      "label": "B",
+      "session": "independent recovery capture",
+      "report": "recovery-b.json",
+      "sha256": "3300d9b32ca1fa043351ec4753feb35348fff7667b40f526d213e0e9b761b339",
+      "roots": {
+        "parameter-0": "sulfuric-acid",
+        "parameter-1": "plastic-bar"
+      }
+    }
+  ],
+  "formulaControls": [
+    { "formula": "2*3+1", "original": 51001, "observed": 7 },
+    { "formula": "2*x+3", "original": 51002, "x": 4, "observed": 11 }
+  ],
+  "ingredientFormulaObservations": [
+    { "formula": "p0_i1", "original": 51003, "observed": 1, "state": "numeric-value" },
+    { "formula": "p0_i2", "original": 51004, "observed": 5, "state": "numeric-value" },
+    { "formula": "p0_i3", "original": 51005, "observed": 51005, "state": "retained-original" },
+    { "formula": "p0_i4", "original": 51006, "observed": 51006, "state": "retained-original" },
+    { "formula": "2*p0_i1+3", "original": 51007, "observed": 5, "state": "numeric-value" },
+    { "formula": "p1_i1", "original": 51008, "observed": 1, "state": "numeric-value" },
+    { "formula": "p1_i2", "original": 51009, "observed": 51009, "state": "retained-original" },
+    { "formula": "p1_i3", "original": 51010, "observed": 51010, "state": "retained-original" },
+    { "formula": "2*p1_i1+3", "original": 51011, "observed": 5, "state": "numeric-value" }
+  ],
+  "constantQualityControls": [
+    {
+      "signal": "signal-Y",
+      "original": 1337,
+      "sourceQuality": { "present": true, "value": "normal" },
+      "observed": { "state": "numeric-value", "value": 1337 }
+    },
+    {
+      "signal": "signal-Z",
+      "original": 1337,
+      "sourceQuality": { "present": false },
+      "observed": { "state": "explicit-zero", "value": 0 }
+    }
+  ]
+}

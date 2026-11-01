@@ -61,7 +61,7 @@ input += Constant({ sections: [{ filters: [{ signal: A, value: Math.abs((amount 
 output += Arithmetic({ left: input[A], operation: 'multiply', right: amount - 1, output: A });`,
 };
 
-function parameterHost() {
+function parameterHost(database = syntheticZeroPortEntityProfile.ref.database) {
   const families = [
     'constant-combinator',
     'arithmetic-combinator',
@@ -72,13 +72,14 @@ function parameterHost() {
     ...structuredClone(syntheticZeroPortEntityProfile),
     ref: {
       ...syntheticZeroPortEntityProfile.ref,
+      database,
       prototypeKey: `entity:${family}` as EntityProfile['ref']['prototypeKey'],
       profileId: `profile:worker-parameter-session-${index}` as EntityProfile['ref']['profileId'],
     },
     prototypeType: family,
   }));
   const trustedEntityReplayContext = createTrustedEntityReplayContext({
-    database: profiles[0]!.ref.database,
+    database,
     source: 'synthetic',
     evidenceIdentity: 'worker-parameter-session-evidence',
     policyIdentity: 'worker-parameter-session-policy',
@@ -92,7 +93,7 @@ function parameterHost() {
     tileHeight: 1,
   }));
   const entityPrototypeResolver: EntityPrototypeResolver = {
-    database: trustedEntityReplayContext.database,
+    database,
     getEntity(nameOrKey) {
       return prototypes.find(
         (prototype) => nameOrKey === prototype.key || nameOrKey === prototype.name,
@@ -148,17 +149,29 @@ function deferred<T>() {
 
 describe('Worker-local source parameter sessions', () => {
   test('exports derived ingredient Signal metadata through the owning Worker compilation', async () => {
-    const runtime = parameterRuntime();
+    const prototypeSource = JSON.stringify(syntheticPrototypeDatabase());
+    const loaded = await prototypeApi.loadPrototypeInputJson(prototypeSource);
+    const providerHost = parameterHost({
+      schemaVersion: loaded.prototypes.schemaVersion,
+      identity: loaded.prototypes.identity,
+    });
+    const runtime = new CompilerWorkerRuntime({
+      resolveEntityReplayContext: () => ({
+        trustedEntityReplayContext: providerHost.trustedEntityReplayContext,
+        entityPrototypeResolver: providerHost.entityPrototypeResolver,
+      }),
+    });
     const parsed = structuredClone(
       await runtime.handle(
         parseRequest(88, {
+          entityReplayContext: providerHost.entityReplayContext,
+          prototypeProfile: { source: prototypeSource },
           file: {
             path: 'worker-native-ingredient.factorio.ts',
-            text: `const recipe = Param.signal('Recipe');
+            text: `const recipe = Param.signal('Recipe', Signal('item', 'iron-gear-wheel'));
+const row = 2 * recipe.ingredient(0).signal;
 const output = new Network();
-output += Constant({ sections: [{ filters: [
-  { signal: recipe.ingredient(0).signal, value: 2 }
-] }] });`,
+output += CC([row]);`,
           },
           parameterBinding: true,
           blueprintExport: { parameters: true },
@@ -169,7 +182,9 @@ output += Constant({ sections: [{ filters: [
     expect(parsed.result.pipelineDiagnostics).toEqual([]);
     expect(parsed.parameterBinding).toMatchObject({
       ok: true,
-      parameters: [{ kind: 'signal', label: 'Recipe' }],
+      parameters: [
+        { kind: 'signal', label: 'Recipe', defaultValue: signal('item', 'iron-gear-wheel') },
+      ],
     });
     const exported = parsed.result.blueprintExport;
     if (!exported?.ok) throw new Error(JSON.stringify(exported));
@@ -192,6 +207,22 @@ output += Constant({ sections: [{ filters: [
     };
     expect(behavior.sections.sections[0]!.filters).toMatchObject([
       { name: 'parameter-1', count: 2 },
+    ]);
+
+    const binding = parsed.parameterBinding;
+    if (binding?.ok !== true || binding.token === undefined) {
+      throw new Error('Expected a retained Worker ingredient binding session.');
+    }
+    const bound = runtime.bindParameters(binding.token, parsed.revision, [
+      { id: 0, value: signal('item', 'modded-gear-wheel') },
+    ]);
+    expect(bound.plan.producers).toMatchObject([
+      {
+        kind: 'constant',
+        configuration: {
+          sections: [{ filters: [{ signal: signal('item', 'copper-plate'), value: 2 }] }],
+        },
+      },
     ]);
   });
 

@@ -2,7 +2,10 @@ import { describe, expect, test } from 'vitest';
 
 import { Signal } from '@comblang/factorio';
 
-import { RuntimeValueRegistry } from './elaboration-values.js';
+import {
+  RuntimeValueRegistry,
+  type RecipeIngredientSignalCountValue,
+} from './elaboration-values.js';
 
 describe('runtime value registry', () => {
   test('brands values nominally within one elaboration session', () => {
@@ -42,6 +45,39 @@ describe('runtime value registry', () => {
     expect(first.hasKind(section, 'section')).toBe(true);
     expect(second.hasKind(section, 'section')).toBe(false);
     expect(first.hasKind({ kind: 'section' }, 'section')).toBe(false);
+  });
+
+  test('keeps weighted ingredient row state private to its branded handle', () => {
+    const first = new RuntimeValueRegistry();
+    const second = new RuntimeValueRegistry();
+    const state = {
+      reference: {} as never,
+      value: 2,
+      source: { fileId: 'weighted-row.factorio.ts' as never, start: 4, end: 18 },
+    };
+    const handle = new Proxy(Object.freeze(Object.create(null) as object), {
+      get() {
+        throw new Error('opaque row inspection');
+      },
+      ownKeys() {
+        throw new Error('opaque row copy');
+      },
+      getOwnPropertyDescriptor() {
+        throw new Error('opaque row copy');
+      },
+    });
+    const row = first.brandRecipeIngredientSignalCountValue(
+      handle as RecipeIngredientSignalCountValue,
+      state,
+    );
+    const forged = { kind: 'recipe-ingredient-signal-count-value' };
+
+    expect(first.hasKind(row, 'recipe-ingredient-signal-count-value')).toBe(true);
+    expect(second.hasKind(row, 'recipe-ingredient-signal-count-value')).toBe(false);
+    expect(first.recipeIngredientSignalCountState(row)).toEqual(state);
+    expect(first.recipeIngredientSignalCountState(forged)).toBeUndefined();
+    expect(() => Reflect.get(row, 'value')).toThrow('opaque row inspection');
+    expect(() => ({ ...row })).toThrow('opaque row copy');
   });
 
   test('keeps a Signal function-valued symbol descriptor on the branded identity', () => {

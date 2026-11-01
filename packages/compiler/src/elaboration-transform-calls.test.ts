@@ -42,13 +42,37 @@ function transformCalls(text: string): string {
 }
 
 describe('elaboration call/member transform', () => {
-  test('captures provenance for exact Signal and amount member projections', () => {
+  test('captures provenance for exact Signal, amount, and value member reads', () => {
     const code = transformCalls(
-      'const signal = ingredient.signal; const amount = ingredient.amount;',
+      'const signal = ingredient.signal; const amount = ingredient.amount; const value = row.value;',
     );
 
     expect(code).toContain('__dsl.property(ingredient, "signal"');
     expect(code).toContain('__dsl.property(ingredient, "amount"');
+    expect(code).toContain('__dsl.property(row, "value"');
+  });
+
+  test('keeps optional, private, super, and write-target value access native', () => {
+    const code = transformCalls(`
+const direct = target.value;
+const optional = target?.value;
+target.value = replacement;
+target.value++;
+delete target.value;
+class Base { get value() { return 1; } }
+class Derived extends Base {
+  #value = 2;
+  read() { return super.value + this.#value; }
+}
+`);
+
+    expect(code).toContain('__dsl.property(target, "value"');
+    expect(code).toContain('target?.value');
+    expect(code).toContain('target.value = replacement');
+    expect(code).toContain('target.value++');
+    expect(code).toContain('delete target.value');
+    expect(code).toContain('super.value');
+    expect(code).toContain('this.#value');
   });
 
   test('forwards numeric and bypassed Signal metadata once and keeps absent metadata void', () => {

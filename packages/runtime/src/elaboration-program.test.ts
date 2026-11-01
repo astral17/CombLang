@@ -3975,6 +3975,35 @@ if (read !== 5 || post !== 2 || pre !== 4 || !deleted || keyed !== 2 ||
     expect(executeElaborationProgram(transformElaborationModule(parsed)).producers).toEqual([]);
   });
 
+  test('preserves ordinary value getters, receivers, writes, and access exclusions', () => {
+    const parsed = parseFile({
+      path: 'ordinary-value-property.ts',
+      text: `const events: string[] = [];
+let stored = 1;
+const ordinary = {
+  get value() { if (this !== ordinary) throw new Error("value receiver changed"); events.push("get"); return stored; },
+  set value(next: number) { if (this !== ordinary) throw new Error("value setter receiver changed"); events.push("set:" + next); stored = next; },
+};
+const first = ordinary.value;
+ordinary.value = 4;
+const post = ordinary.value++;
+const missing: { value: number } | undefined = undefined;
+const skipped = missing?.value;
+function receiver() { events.push("receiver"); return ordinary; }
+const received = receiver().value;
+class Base { get value() { return 8; } }
+class Derived extends Base { read() { return super.value; } }
+class PrivateValue { #value = 10; read() { return this.#value; } }
+if (first !== 1 || post !== 4 || stored !== 5 || skipped !== undefined || received !== 5 ||
+    new Derived().read() !== 8 || new PrivateValue().read() !== 10 ||
+    events.join(",") !== "get,set:4,get,set:5,receiver,get") {
+  throw new Error("ordinary value property semantics changed");
+}`,
+    });
+
+    expect(executeElaborationProgram(transformElaborationModule(parsed)).producers).toEqual([]);
+  });
+
   test('keeps transformed DSL arguments behind native optional-call short-circuiting', () => {
     const parsed = parseFile({
       path: 'optional-dsl-arguments.factorio.ts',

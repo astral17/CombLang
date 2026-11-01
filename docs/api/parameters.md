@@ -284,11 +284,21 @@ runtime snapshot matched normalized ingredient identities and amounts for all
 The explicit false path follows the documented prototype property and was not
 sampled in that game run.
 
-The native checkpoint preserved all ten amount/formula markers in both tested
-placements, but every resulting count was zero, including arithmetic controls.
-That does not show local amounts are zero or establish a native quantity bridge.
-Exact local amounts and constraints remain prototype data; native ingredient and
-formula export remain unsupported pending a separate review.
+Two controlled Factorio 2.1.24 placements selected `sulfuric-acid` and
+`plastic-bar`, using different parameter-row orders. Both evaluated `2*3+1`
+to 7 and `2*x+3` to 11 with `x=4`. The first root evaluated `p0_i1` to 1,
+`p0_i2` to 5, and `2*p0_i1+3` to 5. The second evaluated `p1_i1` to 1 and
+`2*p1_i1+3` to 5. Tested fluid and absent ingredient references retained their
+original numbers rather than becoming zero. These observations do not provide
+a general native formula for fluid quantities or a universal absent-value rule.
+Earlier all-zero captures, which also failed arithmetic controls, must not be
+used to define ingredient amounts. Native source `.amount` export remains
+unsupported; exact local quantities still come from prototype data.
+
+An isolated Constant filter control retained count 1337 with explicit quality
+`normal`; an otherwise matching virtual filter with omitted quality exported
+count 0 in both placements. This is a filter-specific native observation, not
+a rule changing omitted quality on source Signal handles or all blueprint fields.
 
 #### Default-free Selector Signal slots
 
@@ -1169,11 +1179,21 @@ See also [Signal](signal.md), [Decider](decider.md), [Constant](constant.md),
 
 ## Recipe ingredient references in Constant filters
 
-The provisional `ingredient(index)` API derives opaque `.signal` and `.amount`
-slots from an existing Signal parameter. The index is zero-based in the owning
-compilation's normalized prototype-provider recipe array; it is not a Factorio
-formula ingredient index. This source example uses one root declaration and
-places its derived values only in direct exact Constant filter slots:
+The provisional `ingredient(index)` API derives opaque `.signal` and `.amount` slots from an
+existing Signal parameter. The index is zero-based in the owning compilation's
+normalized prototype-provider recipe array; it is not a Factorio formula
+ingredient index. A fixed count can weight an authentic derived `.signal` in
+either order, then pass it through aliases and ordinary row collections to CC:
+
+```typescript
+const recipe = Param.signal('Recipe', Signal('item', 'iron-gear-wheel'));
+const ingredientRow = 2 * recipe.ingredient(0).signal;
+const rows = [ingredientRow, 5 * Signal('virtual', 'signal-A')];
+const output = new Network();
+output += CC(rows);
+```
+
+The equivalent exact Constant template spells out the same filter rows:
 
 ```typescript
 const recipe = Param.signal('Recipe', Signal('item', 'iron-gear-wheel'));
@@ -1182,15 +1202,8 @@ output += Constant({
   sections: [
     {
       filters: [
-        {
-          signal: recipe.ingredient(0).signal,
-          value: recipe.ingredient(0).amount,
-        },
+        { signal: recipe.ingredient(0).signal, value: 2 },
         { signal: Signal('virtual', 'signal-A'), value: 5 },
-        {
-          signal: recipe.ingredient(1).signal,
-          value: recipe.ingredient(1).amount,
-        },
       ],
     },
   ],
@@ -1209,17 +1222,28 @@ const bound = bindSourceCompilationCircuit(compilation, [
 ]);
 ```
 
-If the selected recipe has no ingredient at an index, a filter whose derived
-`.signal` is absent is omitted before its count is evaluated. The device,
-section, neighboring filters and circuit topology remain. If the filter has an
-ordinary present Signal and its derived `.amount` is absent, binding fails with
-located `CP1002`; present amounts must satisfy the exact Constant count domain.
-Only the parent `Recipe` parameter is listed, required or bindable. These
-references are local and do not rerun source; native parameter-template export
-supports only `.signal` in an exact Constant filter Signal slot; any used
-`.amount` still produces a located native-export `CP1002`. Derived values cannot
-be used with shorthand, arithmetic, coercion, loops over dynamic ingredients,
-other device roles or Factorio `pN_iK` formulas.
+The weighted shorthand accepts a finite safe-integer numeric value and uses the
+same signed-int32 normalization as other Constant counts. Expressions involving
+the count, `.amount`, or use as an Arithmetic/Decider value are unsupported.
+
+When local binding selects a recipe with no ingredient at an index, the filter
+whose derived `.signal` is absent is omitted before its count is evaluated. The
+device, section, neighboring filters and circuit topology remain. A present
+derived Signal resolves to the provider's actual item or fluid identity. If an
+ordinary present Signal is paired with a derived `.amount` that is absent,
+binding fails with located `CP1002`; present amounts use the exact Constant count
+domain. Only the parent `Recipe` parameter is listed, required or bindable.
+These references are local and binding does not rerun source.
+
+Native `.amount` formulas remain unsupported. In two separate Factorio 2.1.24
+captures, the native `pN_iK` controls produced numeric values for observed item
+slots, while tested fluid and absent slots retained their original marker counts.
+That result does not define a general formula rule. Native ingredient placeholders
+also use the item namespace, including for a fluid, so the local provider's full
+ingredient order cannot be mapped to a native amount formula by index. Native
+parameter-template export therefore accepts derived `.signal` only in an exact
+Constant filter Signal slot; any used `.amount` still produces a located
+native-export `CP1002`.
 
 ## Native ingredient Signal export
 
