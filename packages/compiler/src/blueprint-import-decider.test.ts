@@ -282,7 +282,7 @@ describe('inverse Decider control_behavior conversion', () => {
     });
   });
 
-  test('decodes and projects right Each with its independent mask and original orientation', () => {
+  test('retains imported source orientation and normalizes generated native right Each', () => {
     const fixtures = [
       {
         first_signal: { type: 'virtual', name: 'signal-each' },
@@ -320,13 +320,23 @@ describe('inverse Decider control_behavior conversion', () => {
       const emitted = emittedBehavior(result.configuration) as {
         decider_conditions: { conditions: Record<string, unknown>[] };
       };
-      expect(emitted.decider_conditions.conditions[0]).toMatchObject({
-        first_signal: fixture.first_signal,
-        first_signal_networks: fixture.first_signal_networks,
-        comparator: '<',
-        second_signal: { type: 'virtual', name: 'signal-each' },
-        second_signal_networks: fixture.second_signal_networks,
-      });
+      expect(emitted.decider_conditions.conditions[0]).toMatchObject(
+        index === 0
+          ? {
+              first_signal: fixture.first_signal,
+              first_signal_networks: fixture.first_signal_networks,
+              comparator: '<',
+              second_signal: { type: 'virtual', name: 'signal-each' },
+              second_signal_networks: fixture.second_signal_networks,
+            }
+          : {
+              first_signal: fixture.second_signal,
+              first_signal_networks: fixture.second_signal_networks,
+              comparator: '>',
+              second_signal: fixture.first_signal,
+              second_signal_networks: fixture.first_signal_networks,
+            },
+      );
     }
   });
 

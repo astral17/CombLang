@@ -2,6 +2,9 @@ import { signal } from '@comblang/factorio';
 import type { NetworkId, ProducerId, SourceFileId } from '@comblang/shared';
 import { describe, expect, test } from 'vitest';
 
+import { bindDeciderConfigurationTemplate } from './decider-configuration-binding.js';
+import { createDeciderConfigurationTemplate } from './decider-configuration-template.js';
+import { createBlueprintParameterSession } from './blueprint-parameters.js';
 import { BlueprintJsonError, lowerNativeBlueprintConfig } from './blueprint-native-config.js';
 import type { NativeCircuitIr } from './ir.js';
 
@@ -47,6 +50,68 @@ describe('native blueprint configuration lowering', () => {
           operation: '*',
           second_constant: 2,
         },
+      },
+    });
+  });
+
+  test('binds a concrete Decider Signal into the normalized native second slot', () => {
+    const session = createBlueprintParameterSession();
+    const selected = session.signal('Concrete left', {
+      defaultValue: signal('virtual', 'signal-A', 'rare'),
+    });
+    const template = createDeciderConfigurationTemplate(session, {
+      condition: {
+        kind: 'compare',
+        left: {
+          kind: 'signal',
+          signal: selected,
+          refKind: 'single',
+          network: network(1),
+        },
+        comparator: '<',
+        right: {
+          kind: 'wildcard',
+          value: 'each',
+          refKind: 'single',
+          network: network(2),
+        },
+      },
+      outputs: [],
+    });
+    const config = bindDeciderConfigurationTemplate(template, [
+      { parameter: selected, value: signal('virtual', 'signal-B', 'uncommon') },
+    ]);
+    const ir: NativeCircuitIr = {
+      format: 'comblang-ncir',
+      networks: [
+        { id: network(1), color: 'red', provenance },
+        { id: network(2), color: 'green', provenance },
+      ],
+      entities: [],
+      producers: [
+        {
+          id: producer(7),
+          kind: 'decider',
+          provenance,
+          destinations: [],
+          config,
+        },
+      ],
+    };
+
+    expect(
+      lowerNativeBlueprintConfig(ir, 1024).combinators[0]?.entity.control_behavior,
+    ).toMatchObject({
+      decider_conditions: {
+        conditions: [
+          {
+            first_signal: { type: 'virtual', name: 'signal-each' },
+            first_signal_networks: { red: false, green: true },
+            comparator: '>',
+            second_signal: { type: 'virtual', name: 'signal-B', quality: 'uncommon' },
+            second_signal_networks: { red: true, green: false },
+          },
+        ],
       },
     });
   });

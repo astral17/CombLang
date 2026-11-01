@@ -38,6 +38,20 @@ all pairs of signals or sum either Network. Concrete-to-concrete comparisons suc
 as `a[A] < b[B]` remain scalar comparisons. `Anything` and `Everything` are valid
 left operands only; using them on the right is a located source error.
 
+For generated native Decider conditions, a concrete left operand compared with
+Each on the right is emitted with Each first and the concrete Signal second. The
+export swaps their red/green input masks and reverses the comparator (`<` with
+`>`, `<=` with `>=`; equality and inequality stay the same). This native layout
+preserves the written source comparison's candidate semantics. Source and IR
+conditions keep their original operand order. The normalization applies only to
+generated Decider export; it does not change Arithmetic behavior or rewrite raw
+Entity JSON.
+
+Factorio 2.1.24 import/re-export retained the normalized rows for all six
+comparators, their separate red/green masks, rare and uncommon concrete Signal
+qualities, and an unchanged Each/Each control. This verifies retention of those
+tested configurations; in-game tick behavior was not measured by that probe.
+
 ```ts
 const a = new Network<R>();
 const b = new Network<G>();

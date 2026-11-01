@@ -8,7 +8,12 @@ import {
 } from '@comblang/compiler';
 import type { EntityProfile } from '@comblang/compiler/entity';
 import { signal, SparseBus } from '@comblang/factorio';
-import { evaluateSelector } from '@comblang/simulator';
+import {
+  evaluateDeciderCondition,
+  evaluateSelector,
+  type Comparator as SimulatorComparator,
+  type DeciderCondition,
+} from '@comblang/simulator';
 import {
   loadPrototypeDatabase,
   type EntityPrototype,
@@ -2563,6 +2568,253 @@ output += Decider({ condition: input[A] > ${slot === 'right' ? 'input[conflictin
       message: expect.stringContaining('different namespace or quality'),
     });
     expect(sourceApi.sourceCompilationArtifact(compilation)).toEqual(artifact);
+  });
+
+  test('normalizes a concrete left Signal and right Each for native Decider export', async () => {
+    const { prototypes } = await loadBundledPrototypes();
+    const compilation = compileWithProvider(
+      `const A = Signal('virtual', 'signal-A');
+const red = new Network<R>();
+const green = new Network<G>();
+const output = new Network();
+red += CC(5 * A);
+green += CC(7 * A);
+output += Decider({ condition: red[A] < Each(green), outputs: [red[A]] });`,
+      prototypes,
+    );
+    const blueprint = generateBlueprintJson(compilation.resolvedCircuit!.ir, options).blueprint;
+    const decider = blueprint.entities.find(({ name }) => name === 'decider-combinator')!;
+    const conditions = (
+      decider.control_behavior as {
+        decider_conditions: { conditions: Record<string, unknown>[] };
+      }
+    ).decider_conditions.conditions;
+
+    expect(conditions).toHaveLength(1);
+    expect(conditions[0]).toMatchObject({
+      first_signal: { type: 'virtual', name: 'signal-each' },
+      first_signal_networks: { red: false, green: true },
+      comparator: '>',
+      second_signal: { type: 'virtual', name: 'signal-A' },
+      second_signal_networks: { red: true, green: false },
+    });
+  });
+
+  test.each([
+    { source: '>', native: '<', sourceComparator: '>', quality: 'rare' },
+    { source: '<', native: '>', sourceComparator: '<', quality: 'uncommon' },
+    { source: '>=', native: '≤', sourceComparator: '>=', quality: 'rare' },
+    { source: '<=', native: '≥', sourceComparator: '<=', quality: 'uncommon' },
+    { source: '==', native: '=', sourceComparator: '=', quality: 'rare' },
+    { source: '!=', native: '≠', sourceComparator: '!=', quality: 'uncommon' },
+  ] as const)(
+    'preserves right-Each candidate semantics for $source with asymmetric input masks',
+    async ({ source, native: nativeComparator, sourceComparator, quality }) => {
+      const { prototypes } = await loadBundledPrototypes();
+      const comparisonSignal = signal('virtual', 'signal-A', quality);
+      const normalA = signal('virtual', 'signal-A');
+      const B = signal('virtual', 'signal-B');
+      const C = signal('virtual', 'signal-C');
+      const redOnly = { red: true, green: false } as const;
+      const greenOnly = { red: false, green: true } as const;
+      const compilation = compileWithProvider(
+        `const A = Signal('virtual', 'signal-A', '${quality}');
+const B = Signal('virtual', 'signal-B');
+const C = Signal('virtual', 'signal-C');
+const red = new Network<R>();
+const green = new Network<G>();
+const output = new Network();
+red += CC(5 * A, 7 * B);
+green += CC(2 * A, 5 * B, 8 * C);
+output += Decider({ condition: red[A] ${source} Each(green), outputs: [red[A]] });`,
+        prototypes,
+      );
+      const blueprint = generateBlueprintJson(compilation.resolvedCircuit!.ir, options).blueprint;
+      const decider = blueprint.entities.find(({ name }) => name === 'decider-combinator')!;
+      const row = (
+        decider.control_behavior as {
+          decider_conditions: {
+            conditions: {
+              first_signal: { type: string; name: string; quality?: string };
+              first_signal_networks: { red: boolean; green: boolean };
+              comparator: string;
+              second_signal: { type: string; name: string; quality?: string };
+              second_signal_networks: { red: boolean; green: boolean };
+            }[];
+          };
+        }
+      ).decider_conditions.conditions[0]!;
+
+      expect(row).toMatchObject({
+        first_signal: { type: 'virtual', name: 'signal-each' },
+        first_signal_networks: greenOnly,
+        comparator: nativeComparator,
+        second_signal: { type: 'virtual', name: 'signal-A', quality },
+        second_signal_networks: redOnly,
+      });
+
+      const simulatorComparator = (value: string): SimulatorComparator => {
+        switch (value) {
+          case '≥':
+            return '>=';
+          case '≤':
+            return '<=';
+          case '≠':
+            return '!=';
+          default:
+            return value as SimulatorComparator;
+        }
+      };
+      const toOperand = (
+        nativeSignal: { type: string; name: string; quality?: string },
+        networks: { red: boolean; green: boolean },
+      ) =>
+        nativeSignal.name === 'signal-each'
+          ? { kind: 'wildcard' as const, value: 'each' as const, networks }
+          : {
+              kind: 'signal' as const,
+              signal: signal('virtual', nativeSignal.name, nativeSignal.quality as typeof quality),
+              networks,
+            };
+      const nativeCondition: DeciderCondition = {
+        kind: 'compare',
+        left: toOperand(row.first_signal, row.first_signal_networks),
+        comparator: simulatorComparator(row.comparator),
+        right: toOperand(row.second_signal, row.second_signal_networks),
+      };
+      const sourceCondition: DeciderCondition = {
+        kind: 'compare',
+        left: { kind: 'signal', signal: comparisonSignal, networks: redOnly },
+        comparator: sourceComparator,
+        right: { kind: 'wildcard', value: 'each', networks: greenOnly },
+      };
+      const inputs = [
+        {
+          red: new SparseBus([
+            [comparisonSignal, 5],
+            [B, 7],
+          ]),
+          green: new SparseBus([
+            [normalA, 2],
+            [B, 5],
+            [C, 8],
+          ]),
+        },
+        {
+          red: new SparseBus([[B, 7]]),
+          green: new SparseBus([
+            [B, -1],
+            [C, 0],
+          ]),
+        },
+        {
+          red: new SparseBus(),
+          green: new SparseBus([
+            [normalA, 4],
+            [C, 1],
+          ]),
+        },
+      ];
+      for (const input of inputs) {
+        for (const [candidate] of input.green.entries()) {
+          expect(evaluateDeciderCondition(nativeCondition, input, candidate)).toBe(
+            evaluateDeciderCondition(sourceCondition, input, candidate),
+          );
+        }
+      }
+    },
+  );
+
+  test('normalizes typed Decider, when, and IF conditions without changing groups or branches', async () => {
+    const { prototypes } = await loadBundledPrototypes();
+    const compilation = compileWithProvider(
+      `const A = Signal('virtual', 'signal-A');
+const red = new Network<R>();
+const green = new Network<G>();
+const output = new Network();
+red += CC(5 * A);
+green += CC(1 * A);
+const exact = Decider({
+  condition: (red[A] < Each(green) && Each(red) > Each(green)) || red[A] <= Each(green),
+  outputs: [red[A], 2 * A],
+  elseOutputs: [3 * A],
+});
+const fluent = when(red[A] < Each(green)).then(red[A]);
+fluent.else(4 * A);
+const branched = IF(red[A] != Each(green), red[A], { fallback: 5 * A });
+output += exact;
+output += fluent;
+output += branched;`,
+      prototypes,
+    );
+    const blueprint = generateBlueprintJson(compilation.resolvedCircuit!.ir, options).blueprint;
+    const deciders = blueprint.entities.filter(({ name }) => name === 'decider-combinator');
+    expect(deciders).toHaveLength(3);
+
+    const exactBehavior = deciders[0]!.control_behavior as {
+      decider_conditions: {
+        conditions: Record<string, unknown>[];
+        outputs: Record<string, unknown>[];
+        else_outputs: Record<string, unknown>[];
+      };
+    };
+    expect(exactBehavior.decider_conditions.conditions).toMatchObject([
+      {
+        first_signal: { name: 'signal-each' },
+        first_signal_networks: { red: false, green: true },
+        comparator: '>',
+        second_signal: { type: 'virtual', name: 'signal-A' },
+        second_signal_networks: { red: true, green: false },
+        compare_type: 'and',
+      },
+      {
+        first_signal: { name: 'signal-each' },
+        first_signal_networks: { red: true, green: false },
+        comparator: '>',
+        second_signal: { name: 'signal-each' },
+        second_signal_networks: { red: false, green: true },
+        compare_type: 'and',
+      },
+      {
+        first_signal: { name: 'signal-each' },
+        first_signal_networks: { red: false, green: true },
+        comparator: '≥',
+        second_signal: { type: 'virtual', name: 'signal-A' },
+        second_signal_networks: { red: true, green: false },
+        compare_type: 'or',
+      },
+    ]);
+    expect(exactBehavior.decider_conditions.outputs).toHaveLength(2);
+    expect(exactBehavior.decider_conditions.else_outputs).toHaveLength(1);
+    expect(exactBehavior.decider_conditions.outputs[1]).toMatchObject({
+      signal: { type: 'virtual', name: 'signal-A' },
+      constant: 2,
+    });
+    expect(exactBehavior.decider_conditions.else_outputs[0]).toMatchObject({
+      signal: { type: 'virtual', name: 'signal-A' },
+      constant: 3,
+    });
+
+    for (const [index, expectedConstant] of [4, 5].entries()) {
+      const behavior = deciders[index + 1]!.control_behavior as {
+        decider_conditions: {
+          conditions: Record<string, unknown>[];
+          outputs: Record<string, unknown>[];
+          else_outputs: Record<string, unknown>[];
+        };
+      };
+      expect(behavior.decider_conditions.conditions[0]).toMatchObject({
+        first_signal: { name: 'signal-each' },
+        first_signal_networks: { red: false, green: true },
+        second_signal: { type: 'virtual', name: 'signal-A' },
+        second_signal_networks: { red: true, green: false },
+      });
+      expect(behavior.decider_conditions.outputs).toHaveLength(1);
+      expect(behavior.decider_conditions.else_outputs).toHaveLength(1);
+      expect(behavior.decider_conditions.else_outputs[0]).toMatchObject({
+        constant: expectedConstant,
+      });
+    }
   });
 
   test('does not treat wildcard-tagged Decider Signals as concrete or add absent comparison slots', () => {

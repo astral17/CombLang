@@ -274,7 +274,7 @@ output += when(a ${operator} b).then(a);`,
 );
 
 test.each(comparisonCases)(
-  'source concrete/Each %s preserves written operands and fixed passing bus',
+  'source concrete/Each %s preserves source semantics and normalizes its native row',
   (operator, comparator, nativeComparator, _eachExpected, expected) => {
     const result = compileSourceProgram({
       path: 'concrete-each-comparison-matrix.factorio.ts',
@@ -311,15 +311,25 @@ output += when(a[A] ${operator} b).then(1 * A);`,
     const exportedDecider = generateBlueprintJson(
       result.resolvedCircuit!.ir,
     ).blueprint.entities.find(({ name }) => name === 'decider-combinator');
+    const normalizedComparator =
+      nativeComparator === '>'
+        ? '<'
+        : nativeComparator === '<'
+          ? '>'
+          : nativeComparator === '≥'
+            ? '≤'
+            : nativeComparator === '≤'
+              ? '≥'
+              : nativeComparator;
     expect(exportedDecider?.control_behavior).toMatchObject({
       decider_conditions: {
         conditions: [
           {
-            first_signal: { type: 'virtual', name: 'signal-A' },
-            first_signal_networks: { red: true, green: false },
-            comparator: nativeComparator,
-            second_signal: { type: 'virtual', name: 'signal-each' },
-            second_signal_networks: { red: false, green: true },
+            first_signal: { type: 'virtual', name: 'signal-each' },
+            first_signal_networks: { red: false, green: true },
+            comparator: normalizedComparator,
+            second_signal: { type: 'virtual', name: 'signal-A' },
+            second_signal_networks: { red: true, green: false },
           },
         ],
       },

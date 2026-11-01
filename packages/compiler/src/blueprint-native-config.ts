@@ -5,6 +5,7 @@ import type {
   ArithmeticOperation,
   CircuitColor,
   CircuitProducerNode,
+  Comparator,
   LogicalDeciderCondition,
   LogicalDeciderOutput,
   LogicalNetworkRef,
@@ -88,22 +89,52 @@ function scalarFields(
       };
 }
 
+const inverseComparator: Readonly<Record<Comparator, Comparator>> = Object.freeze({
+  '>': '<',
+  '<': '>',
+  '=': '=',
+  '>=': '<=',
+  '<=': '>=',
+  '!=': '!=',
+});
+
+function nativeComparisonOrientation(
+  condition: Extract<LogicalDeciderCondition, { kind: 'compare' }>,
+): Extract<LogicalDeciderCondition, { kind: 'compare' }> {
+  if (
+    condition.left.kind !== 'signal' ||
+    condition.right.kind !== 'wildcard' ||
+    condition.right.value !== 'each'
+  ) {
+    return condition;
+  }
+  return {
+    ...condition,
+    left: condition.right,
+    comparator: inverseComparator[condition.comparator],
+    right: condition.left,
+  };
+}
+
 function conditionEntries(
   condition: LogicalDeciderCondition,
   selection: NetworkSelection,
   maxRows: number,
 ): Record<string, unknown>[] {
   return nativeDeciderConditionGroups(condition, maxRows).flatMap((group, groupIndex) =>
-    group.map((condition, index) => ({
-      first_signal:
-        condition.left.kind === 'signal'
-          ? signalJson(condition.left.signal)
-          : wildcardSignal(condition.left.value),
-      first_signal_networks: selection(condition.left),
-      comparator: comparatorJson(condition.comparator),
-      ...scalarFields(condition.right, 'second', selection),
-      compare_type: groupIndex > 0 && index === 0 ? 'or' : 'and',
-    })),
+    group.map((condition, index) => {
+      const oriented = nativeComparisonOrientation(condition);
+      return {
+        first_signal:
+          oriented.left.kind === 'signal'
+            ? signalJson(oriented.left.signal)
+            : wildcardSignal(oriented.left.value),
+        first_signal_networks: selection(oriented.left),
+        comparator: comparatorJson(oriented.comparator),
+        ...scalarFields(oriented.right, 'second', selection),
+        compare_type: groupIndex > 0 && index === 0 ? 'or' : 'and',
+      };
+    }),
   );
 }
 
