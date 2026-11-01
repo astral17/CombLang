@@ -366,7 +366,7 @@ const output = new Network(); output += ${device};`;
     expect(compilation.resolvedCircuit).toBeUndefined();
   });
 
-  test.each(['CC(scale * Section([A, 5]))', 'CC(scale * A)'])(
+  test.each(['CC(scale * Section([A, 5]))'])(
     'does not enable convenience scaling: %s',
     (device) => {
       const text = `const A = Signal('virtual', 'signal-A'); const scale = Param.number('Scale', 1);

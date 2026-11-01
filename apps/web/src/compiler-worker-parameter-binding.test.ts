@@ -3184,12 +3184,17 @@ output += Constant({ sections: [
               path: 'worker-weighted-signal.factorio.ts',
               text: `globalThis.${key} = Number(globalThis.${key} ?? 0) + 1;
 const A = Signal('virtual', 'signal-A');
+const concrete = Signal('item', 'iron-plate');
 const channel = Param.signal('Channel');
-const amount = Param.number('Count', 5);
+const amount = Param.number('Count', 5, { variable: 'x' });
+const formula = amount * 2 + 1;
 const input = new Network();
 const output = new Network();
 input += CC(7 * A);
 output += CC(Section(2 * channel), Section(amount * channel));
+output += CC(amount * concrete);
+output += CC(concrete * amount);
+output += CC(Section(formula * concrete));
 output += when(input[A] > 0).then(3 * channel).else(amount * channel);`,
             },
             parameterBinding: true,
@@ -3216,7 +3221,8 @@ output += when(input[A] > 0).then(3 * channel).else(amount * channel);`,
           blueprint: {
             parameters: [
               { type: 'id', id: 'parameter-0', name: 'Channel' },
-              { type: 'number', number: '5', name: 'Count' },
+              { type: 'number', number: '5', name: 'Count', variable: 'x' },
+              { type: 'number', number: '11', formula: '((x * 2) + 1)', dependent: true },
             ],
           },
         },
@@ -3266,6 +3272,21 @@ output += when(input[A] > 0).then(3 * channel).else(amount * channel);`,
         },
       });
       expect(overriddenEntities[2]!.control_behavior).toMatchObject({
+        sections: {
+          sections: [{ filters: [{ name: 'iron-plate', count: 9 }] }],
+        },
+      });
+      expect(overriddenEntities[3]!.control_behavior).toMatchObject({
+        sections: {
+          sections: [{ filters: [{ name: 'iron-plate', count: 9 }] }],
+        },
+      });
+      expect(overriddenEntities[4]!.control_behavior).toMatchObject({
+        sections: {
+          sections: [{ filters: [{ name: 'iron-plate', count: 19 }] }],
+        },
+      });
+      expect(overriddenEntities[5]!.control_behavior).toMatchObject({
         decider_conditions: {
           outputs: [{ signal: { type: 'virtual', name: 'signal-B' }, constant: 3 }],
           else_outputs: [{ signal: { type: 'virtual', name: 'signal-B' }, constant: 9 }],
@@ -3281,6 +3302,21 @@ output += when(input[A] > 0).then(3 * channel).else(amount * channel);`,
         },
       });
       expect(resetEntities[2]!.control_behavior).toMatchObject({
+        sections: {
+          sections: [{ filters: [{ name: 'iron-plate', count: 5 }] }],
+        },
+      });
+      expect(resetEntities[3]!.control_behavior).toMatchObject({
+        sections: {
+          sections: [{ filters: [{ name: 'iron-plate', count: 5 }] }],
+        },
+      });
+      expect(resetEntities[4]!.control_behavior).toMatchObject({
+        sections: {
+          sections: [{ filters: [{ name: 'iron-plate', count: 11 }] }],
+        },
+      });
+      expect(resetEntities[5]!.control_behavior).toMatchObject({
         decider_conditions: {
           outputs: [{ signal: { type: 'virtual', name: 'signal-A' }, constant: 3 }],
           else_outputs: [{ signal: { type: 'virtual', name: 'signal-A' }, constant: 5 }],

@@ -699,6 +699,12 @@ conformance evidence. See [Entity pipeline](entity-pipeline.md).
 
 ## Constant combinator
 
+For a concrete Signal, an owning number parameter or supported local numeric
+expression may supply the `CC(...)` count in either operand order, including in
+`Section(...)`. These values fill existing Constant filter rows and add no
+Arithmetic device; counts remain finite safe integers canonicalized to signed
+int32.
+
 ```ts
 const constants: Network = CC(5 * A, -2 * B);
 const rows = [

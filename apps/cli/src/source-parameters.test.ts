@@ -703,12 +703,17 @@ output += Decider({ condition: input[channel] > 0, outputs: [2 * A] });`);
     globals[key] = 0;
     const path = await sourceFile(`globalThis.${key} = Number(globalThis.${key} ?? 0) + 1;
 const A = Signal('virtual', 'signal-A');
+const concrete = Signal('item', 'iron-plate');
 const channel = Param.signal('Channel', A);
-const amount = Param.number('Count', 5);
+const amount = Param.number('Count', 5, { variable: 'x' });
+const formula = amount * 2 + 1;
 const input = new Network();
 const output = new Network();
 input += CC(7 * A);
 output += CC(Section(2 * channel), Section(amount * channel));
+output += CC(amount * concrete);
+output += CC(concrete * amount);
+output += CC(Section(formula * concrete));
 output += when(input[A] > 0).then(3 * channel).else(amount * channel);`);
     const overridesPath = await temporaryFile(
       'weighted-signal-overrides.json',
@@ -718,9 +723,13 @@ output += when(input[A] > 0).then(3 * channel).else(amount * channel);`);
     const log = vi.spyOn(console, 'log').mockImplementation(() => undefined);
     const error = vi.spyOn(console, 'error').mockImplementation(() => undefined);
     try {
-      expect(await run(['blueprint', 'export', '--parameters', '--json', path], environment)).toBe(
-        0,
+      const templateExit = await run(
+        ['blueprint', 'export', '--parameters', '--json', path],
+        environment,
       );
+      if (templateExit !== 0) {
+        throw new Error(JSON.stringify({ log: log.mock.calls, error: error.mock.calls }));
+      }
       const template = JSON.parse(String(log.mock.calls[0]?.[0])).document.blueprint;
       expect(template.parameters).toMatchObject([
         {
@@ -729,7 +738,8 @@ output += when(input[A] > 0).then(3 * channel).else(amount * channel);`);
           name: 'Channel',
           'quality-condition': { quality: 'normal', comparator: '=' },
         },
-        { type: 'number', name: 'Count', number: '5' },
+        { type: 'number', name: 'Count', number: '5', variable: 'x' },
+        { type: 'number', number: '11', formula: '((x * 2) + 1)', dependent: true },
       ]);
       expect(
         template.entities.find((entity: { name: string }) => entity.name === 'decider-combinator')
@@ -740,6 +750,18 @@ output += when(input[A] > 0).then(3 * channel).else(amount * channel);`);
           { signal: { name: 'parameter-0' }, constant: 5, copy_count_from_input: false },
         ],
       });
+      const templateConstants = template.entities.filter(
+        (entity: { name: string }) => entity.name === 'constant-combinator',
+      );
+      expect(templateConstants[2]!.control_behavior.sections.sections[0]!.filters).toMatchObject([
+        { name: 'iron-plate', count: 5 },
+      ]);
+      expect(templateConstants[3]!.control_behavior.sections.sections[0]!.filters).toMatchObject([
+        { name: 'iron-plate', count: 5 },
+      ]);
+      expect(templateConstants[4]!.control_behavior.sections.sections[0]!.filters).toMatchObject([
+        { name: 'iron-plate', count: 11 },
+      ]);
       expect(globals[key]).toBe(1);
 
       const exportBlueprint = async (overridesFile: string) => {
@@ -760,6 +782,18 @@ output += when(input[A] > 0).then(3 * channel).else(amount * channel);`);
         { filters: [{ name: 'signal-B', count: 2 }] },
         { filters: [{ name: 'signal-B', count: 9 }] },
       ]);
+      const concreteConstants = overridden.entities.filter(
+        (entity: { name: string }) => entity.name === 'constant-combinator',
+      );
+      expect(concreteConstants[2]!.control_behavior.sections.sections[0]!.filters).toMatchObject([
+        { name: 'iron-plate', count: 9 },
+      ]);
+      expect(concreteConstants[3]!.control_behavior.sections.sections[0]!.filters).toMatchObject([
+        { name: 'iron-plate', count: 9 },
+      ]);
+      expect(concreteConstants[4]!.control_behavior.sections.sections[0]!.filters).toMatchObject([
+        { name: 'iron-plate', count: 19 },
+      ]);
       const decider = overridden.entities.find(
         (entity: { name: string }) => entity.name === 'decider-combinator',
       );
@@ -778,6 +812,15 @@ output += when(input[A] > 0).then(3 * channel).else(amount * channel);`);
       ).toMatchObject([
         { filters: [{ name: 'signal-A', count: 2 }] },
         { filters: [{ name: 'signal-A', count: 5 }] },
+      ]);
+      const resetConstants = reset.entities.filter(
+        (entity: { name: string }) => entity.name === 'constant-combinator',
+      );
+      expect(resetConstants[2]!.control_behavior.sections.sections[0]!.filters).toMatchObject([
+        { name: 'iron-plate', count: 5 },
+      ]);
+      expect(resetConstants[4]!.control_behavior.sections.sections[0]!.filters).toMatchObject([
+        { name: 'iron-plate', count: 11 },
       ]);
       expect(globals[key]).toBe(3);
       expect(error).not.toHaveBeenCalled();

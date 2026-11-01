@@ -3527,6 +3527,107 @@ output += Constant({ sections: [{ filters: [
     }
   });
 
+  test('projects concrete weighted CC counts through existing Constant numeric formulas', () => {
+    const compilation = compile(`const A = Signal('virtual', 'signal-A', 'uncommon');
+const B = Signal('virtual', 'signal-B');
+const count = Param.number('Count', 5, { variable: 'x' });
+const formula = count * 2 + 3;
+const weighted = count * A;
+const input = new Network();
+const output = new Network();
+output += CC(weighted);
+output += CC(A * count);
+output += CC(Section(formula * A));
+output += Constant({ sections: [{ filters: [
+  { signal: A, value: count },
+  { signal: B, value: formula },
+] }] });
+output += when(input[A] > 0).then(weighted);`);
+    const original = structuredClone(sourceApi.sourceCompilationArtifact(compilation));
+    const native = sourceApi.exportSourceCompilationNativeBlueprint(compilation, options);
+    const document = emitNativeBlueprintJson(native).blueprint;
+    const countParameter = sourceApi.listSourceCompilationParameters(compilation)[0]!.parameter;
+    const overridden = sourceApi.bindSourceCompilationCircuit(compilation, [
+      { parameter: countParameter, value: 9 },
+    ]);
+    const concrete = generateBlueprintJson(overridden.resolvedCircuit.ir).blueprint;
+
+    expect(native.parameters).toEqual([
+      { type: 'number', number: '5', name: 'Count', variable: 'x' },
+      { type: 'number', number: '13', formula: '((x * 2) + 3)', dependent: true },
+    ]);
+    expect(native.parameters!.every(({ type }) => type === 'number')).toBe(true);
+    expect(native.entities).toHaveLength(5);
+    expect(native.entities).toEqual(
+      buildNativeBlueprintFcir(compilation.resolvedCircuit!.ir, options).entities,
+    );
+    expect(
+      document.entities.slice(0, 4).map(({ control_behavior }) => control_behavior),
+    ).toMatchObject([
+      {
+        sections: {
+          sections: [
+            { filters: [{ type: 'virtual', name: 'signal-A', quality: 'uncommon', count: 5 }] },
+          ],
+        },
+      },
+      {
+        sections: {
+          sections: [
+            { filters: [{ type: 'virtual', name: 'signal-A', quality: 'uncommon', count: 5 }] },
+          ],
+        },
+      },
+      {
+        sections: {
+          sections: [
+            { filters: [{ type: 'virtual', name: 'signal-A', quality: 'uncommon', count: 13 }] },
+          ],
+        },
+      },
+      {
+        sections: {
+          sections: [
+            {
+              filters: [
+                { type: 'virtual', name: 'signal-A', quality: 'uncommon', count: 5 },
+                { type: 'virtual', name: 'signal-B', count: 13 },
+              ],
+            },
+          ],
+        },
+      },
+    ]);
+    expect(document.entities[4]!.control_behavior).toMatchObject({
+      decider_conditions: {
+        outputs: [
+          {
+            signal: { type: 'virtual', name: 'signal-A', quality: 'uncommon' },
+            constant: 5,
+          },
+        ],
+      },
+    });
+    expect(
+      concrete.entities.slice(0, 4).map(({ control_behavior }) => control_behavior),
+    ).toMatchObject([
+      { sections: { sections: [{ filters: [{ count: 9 }] }] } },
+      { sections: { sections: [{ filters: [{ count: 9 }] }] } },
+      { sections: { sections: [{ filters: [{ count: 21 }] }] } },
+      {
+        sections: {
+          sections: [{ filters: [{ count: 9 }, { count: 21 }] }],
+        },
+      },
+    ]);
+    expect(concrete.entities[4]!.control_behavior).toMatchObject({
+      decider_conditions: {
+        outputs: [{ constant: 9 }],
+      },
+    });
+    expect(sourceApi.sourceCompilationArtifact(compilation)).toEqual(original);
+  });
+
   test('deduplicates repeated same-default formula rows in first captured occurrence order', () => {
     const compilation = compile(`const amount = Param.number('Amount', 5, { variable: 'x' });
 const output = new Network();

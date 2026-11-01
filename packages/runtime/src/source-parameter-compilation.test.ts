@@ -335,6 +335,245 @@ output += Constant({ sections: [{ filters: [{ signal: channel, value: count }] }
     ]);
   });
 
+  test('preserves concrete weighted count parity across CC, Sections and exact Constant filters', () => {
+    let sourceExecutions = 0;
+    const compilation = compileSourceProgram(
+      {
+        path: 'weighted-concrete-signal-count.factorio.ts',
+        text: `const A = Signal('virtual', 'signal-A', 'uncommon');
+const count = Param.number('Count', 5);
+const formula = count * 2 + 1;
+const output = new Network();
+output += CC(count * A);
+output += CC(A * count);
+output += CC(Section(formula * A));
+output += Constant({ sections: [{ filters: [{ signal: A, value: count }] }] });
+output += Constant({ sections: [{ filters: [{ signal: A, value: formula }] }] });`,
+      },
+      parameterHost(),
+      [],
+      (stage) => {
+        if (stage === 'execute') sourceExecutions += 1;
+      },
+    );
+
+    expect(compilation.pipelineDiagnostics).toEqual([]);
+    const parameter = listSourceCompilationParameters(compilation)[0]!.parameter;
+    const artifact = sourceCompilationArtifact(compilation);
+    const defaults = bindSourceCompilationCircuit(compilation);
+    const overridden = bindSourceCompilationCircuit(compilation, [{ parameter, value: 9 }]);
+    const reset = bindSourceCompilationCircuit(compilation, []);
+    const row = (bound: typeof defaults, index: number) =>
+      (() => {
+        const producer = bound.plan.producers[index];
+        return producer?.kind === 'constant' ? producer.configuration?.sections[0] : undefined;
+      })();
+    const simulate = (bound: typeof defaults) => {
+      const replay = executeResolvedDirectPlan(bound.plan, bound.resolvedCircuit);
+      return replay.circuit
+        .createSimulation([])
+        .step()
+        .read(replay.network('output').id)
+        .get(signal('virtual', 'signal-A', 'uncommon'));
+    };
+
+    expect(defaults.plan.producers).toHaveLength(5);
+    expect(defaults.plan.producers.every(({ kind }) => kind === 'constant')).toBe(true);
+    expect(defaults.plan.producers.some(({ kind }) => kind === 'arithmetic')).toBe(false);
+    expect(row(defaults, 0)).toMatchObject({
+      filters: [{ signal: signal('virtual', 'signal-A', 'uncommon'), value: 5 }],
+    });
+    expect(row(defaults, 1)).toEqual(row(defaults, 0));
+    expect(row(defaults, 2)).toMatchObject({
+      active: true,
+      multiplier: 1,
+      filters: [{ signal: signal('virtual', 'signal-A', 'uncommon'), value: 11 }],
+    });
+    expect(row(defaults, 3)).toEqual(row(defaults, 0));
+    expect(row(defaults, 4)).toMatchObject({
+      filters: [{ signal: signal('virtual', 'signal-A', 'uncommon'), value: 11 }],
+    });
+    expect(row(overridden, 0)).toMatchObject({
+      filters: [{ signal: signal('virtual', 'signal-A', 'uncommon'), value: 9 }],
+    });
+    expect(row(overridden, 1)).toEqual(row(overridden, 0));
+    expect(row(overridden, 2)).toMatchObject({
+      multiplier: 1,
+      filters: [{ signal: signal('virtual', 'signal-A', 'uncommon'), value: 19 }],
+    });
+    expect(row(overridden, 3)).toEqual(row(overridden, 0));
+    expect(row(overridden, 4)).toMatchObject({
+      filters: [{ signal: signal('virtual', 'signal-A', 'uncommon'), value: 19 }],
+    });
+    expect(simulate(defaults)).toBe(37);
+    expect(simulate(overridden)).toBe(65);
+    expect(reset.plan).toEqual(defaults.plan);
+    expect(simulate(reset)).toBe(simulate(defaults));
+    expect(sourceCompilationArtifact(compilation)).toEqual(artifact);
+    expect(sourceExecutions).toBe(1);
+  });
+
+  test.each([
+    ['zero', 0, 0],
+    ['negative', -3, -3],
+    ['int32 wrap', 2147483648, -2147483648],
+  ])(
+    'matches exact Constant count policy for concrete weighted Signals: %s',
+    (_case, value, expected) => {
+      const compilation = compileSourceProgram(
+        {
+          path: 'weighted-concrete-signal-count-policy.factorio.ts',
+          text: `const A = Signal('virtual', 'signal-A', 'uncommon');
+const count = Param.number('Count', 5);
+const output = new Network();
+output += CC(count * A, A * count);
+output += Constant({ sections: [{ filters: [{ signal: A, value: count }] }] });`,
+        },
+        parameterHost(),
+      );
+      expect(compilation.pipelineDiagnostics).toEqual([]);
+      const parameter = listSourceCompilationParameters(compilation)[0]!.parameter;
+      const bound = bindSourceCompilationCircuit(compilation, [{ parameter, value }]);
+
+      expect(bound.plan.producers[0]).toMatchObject({
+        kind: 'constant',
+        configuration: {
+          sections: [
+            {
+              filters: [
+                { signal: signal('virtual', 'signal-A', 'uncommon'), value: expected },
+                { signal: signal('virtual', 'signal-A', 'uncommon'), value: expected },
+              ],
+            },
+          ],
+        },
+      });
+      expect(bound.plan.producers[1]).toMatchObject({
+        kind: 'constant',
+        configuration: {
+          sections: [
+            {
+              filters: [{ signal: signal('virtual', 'signal-A', 'uncommon'), value: expected }],
+            },
+          ],
+        },
+      });
+    },
+  );
+
+  test.each(['EACH', 'ANYTHING', 'EVERYTHING'])(
+    'continues to reject wildcard weighted Constant values for %s',
+    (wildcard) => {
+      const compilation = compileSourceProgram(
+        {
+          path: 'weighted-wildcard-constant.factorio.ts',
+          text: `const count = Param.number('Count', 5);
+const output = new Network();
+output += CC(count * ${wildcard});`,
+        },
+        parameterHost(),
+      );
+
+      expect(compilation.pipelineDiagnostics).toEqual([
+        expect.objectContaining({ severity: 'error' }),
+      ]);
+      expect(compilation.resolvedCircuit).toBeUndefined();
+    },
+  );
+
+  test('binds concrete and parameter Signal rows in mixed and scaled Sections', () => {
+    let sourceExecutions = 0;
+    const compilation = compileSourceProgram(
+      {
+        path: 'weighted-concrete-signal-mixed-sections.factorio.ts',
+        text: `const A = Signal('virtual', 'signal-A', 'uncommon');
+const channel = Param.signal('Channel', Signal('virtual', 'signal-C'));
+const count = Param.number('Count', 5);
+const formula = count * 2 + 1;
+const weighted = count * A;
+const mixed = new Network();
+const scaled = new Network();
+const input = new Network();
+mixed += CC(weighted, 3 * channel);
+mixed += when(input[A] > 0).then(weighted);
+scaled += CC(2 * Section({ active: false, group: 'inactive' }, formula * A));`,
+      },
+      parameterHost(),
+      [],
+      (stage) => {
+        if (stage === 'execute') sourceExecutions += 1;
+      },
+    );
+    expect(compilation.pipelineDiagnostics).toEqual([]);
+    const parameters = listSourceCompilationParameters(compilation);
+    const channel = parameters.find(({ label }) => label === 'Channel')!.parameter;
+    const count = parameters.find(({ label }) => label === 'Count')!.parameter;
+    const artifact = sourceCompilationArtifact(compilation);
+    const defaults = bindSourceCompilationCircuit(compilation);
+    const overridden = bindSourceCompilationCircuit(compilation, [
+      { parameter: channel, value: signal('virtual', 'signal-B') },
+      { parameter: count, value: 9 },
+    ]);
+    const reset = bindSourceCompilationCircuit(compilation, []);
+
+    expect(defaults.plan.producers).toHaveLength(3);
+    expect(defaults.plan.producers[0]).toMatchObject({
+      kind: 'constant',
+      configuration: {
+        sections: [
+          {
+            filters: [
+              { signal: signal('virtual', 'signal-A', 'uncommon'), value: 5 },
+              { signal: signal('virtual', 'signal-C'), value: 3 },
+            ],
+          },
+        ],
+      },
+    });
+    expect(overridden.plan.producers[0]).toMatchObject({
+      kind: 'constant',
+      configuration: {
+        sections: [
+          {
+            filters: [
+              { signal: signal('virtual', 'signal-A', 'uncommon'), value: 9 },
+              { signal: signal('virtual', 'signal-B'), value: 3 },
+            ],
+          },
+        ],
+      },
+    });
+    expect(defaults.plan.producers[1]).toMatchObject({
+      kind: 'decider',
+      outputs: [
+        { kind: 'signal-constant', signal: signal('virtual', 'signal-A', 'uncommon'), value: 5 },
+      ],
+    });
+    expect(overridden.plan.producers[1]).toMatchObject({
+      kind: 'decider',
+      outputs: [
+        { kind: 'signal-constant', signal: signal('virtual', 'signal-A', 'uncommon'), value: 9 },
+      ],
+    });
+    expect(overridden.plan.producers[2]).toMatchObject({
+      kind: 'constant',
+      configuration: {
+        sections: [
+          {
+            active: false,
+            group: 'inactive',
+            multiplier: 2,
+            filters: [{ signal: signal('virtual', 'signal-A', 'uncommon'), value: 19 }],
+          },
+        ],
+      },
+    });
+    expect(overridden.plan.producers.some(({ kind }) => kind === 'arithmetic')).toBe(false);
+    expect(reset.plan).toEqual(defaults.plan);
+    expect(sourceCompilationArtifact(compilation)).toEqual(artifact);
+    expect(sourceExecutions).toBe(1);
+  });
+
   test('binds weighted Signal parameters in both Decider constant branches without Arithmetic', () => {
     const compilation = compileSourceProgram(
       {

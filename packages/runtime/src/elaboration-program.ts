@@ -6606,9 +6606,7 @@ class ElaborationRecorder {
     }
     let signal: SignalId | BlueprintSignalParameterHandle;
     if (value.selection.kind === 'signal') {
-      throw new Error(
-        'Parameterized weighted counts cannot scale concrete Signals in Constant or CC values.',
-      );
+      signal = this.#signalSnapshot(value.selection.signal);
     } else if (value.selection.kind === 'signal-parameter') {
       const slot = lookupBlueprintParameterSlot(
         value.selection.parameter,

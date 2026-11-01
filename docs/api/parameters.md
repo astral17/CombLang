@@ -158,9 +158,10 @@ remain pending.
 
 #### Weighted Signal values
 
-A weighted source value can use an owning Signal parameter as its Signal half.
-The count can be a finite safe-integer literal, a number parameter, or an
-existing local numeric expression. This notation fills Constant/CC filter rows
+A weighted source value can use an owning Signal parameter or a concrete Signal
+as its Signal half. The count can be a finite safe-integer literal, a number
+parameter, or an existing local numeric expression; with a concrete Signal,
+either operand order is accepted. This notation fills Constant/CC filter rows
 and Decider constant-output rows; it does not create an Arithmetic combinator
 or read a Network. CC and Section retain row order and section options, and an
 exact Constant filter can use the same Signal and count slots directly.
@@ -169,12 +170,16 @@ Complete source (`main.factorio.ts`):
 
 ```javascript
 const channel = Param.signal('Channel');
-const count = Param.number('Count', 3);
+const count = Param.number('Count', 3, { variable: 'x' });
+const formula = count * 2 + 1;
 const A = Signal('virtual', 'signal-A');
 const input = new Network();
 const output = new Network();
 input += CC(5 * A);
 output += CC(Section({ active: true }, 2 * channel), Section(count * channel));
+output += CC(count * A);
+output += CC(A * count);
+output += CC(Section(formula * A));
 output += Constant({ sections: [{ filters: [{ signal: channel, value: count }] }] });
 output += when(input[A] > 0)
   .then(2 * channel)
@@ -188,17 +193,24 @@ test(
   'binds the selected channel for weighted rows',
   ({ network, expectSignal, tick }) => {
     tick(2);
-    expectSignal(network('output'), Signal('virtual', 'signal-B')).toBe(10);
+    expectSignal(network('output'), Signal('virtual', 'signal-A')).toBe(37);
+    expectSignal(network('output'), Signal('virtual', 'signal-B')).toBe(22);
   },
-  { parameters: [{ id: 0, value: Signal('virtual', 'signal-B') }] },
+  {
+    parameters: [
+      { id: 0, value: Signal('virtual', 'signal-B') },
+      { id: 1, value: 9 },
+    ],
+  },
 );
 ```
 
-The case changes the selected Signal while preserving the count default. A
-different count binding changes each numeric slot without rerunning source;
-reset restores the declaration default. Native parameter export projects these
-slots through the existing shared Signal placeholder pool. This is structural
-projection and simulator binding evidence, not Factorio acceptance evidence.
+The case changes the selected Signal and the owning number parameter. It checks
+both operand orders and the derived expression against the same bound value;
+reset restores the declaration default. Native export uses numeric formula rows
+for the concrete weighted counts and the existing shared Signal placeholder
+pool for the selected channel. This is structural projection and simulator
+binding evidence, not Factorio acceptance evidence.
 
 #### Copied Decider output Signal parameters
 

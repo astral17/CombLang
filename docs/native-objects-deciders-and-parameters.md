@@ -267,8 +267,11 @@ The pair above preserves multiplier 0.5 and count 11; it does not promise a roun
 numeric simulation result. Non-unit multipliers retain the existing sparse-bus
 `FC1003` unsupported-configuration boundary and Known/Unknown model Unknown origin.
 This does not implement Factorio multiplier/group semantics, native substitution
-or rounding. `parameter * Section(...)`, CC convenience scaling, symbolic
-`isOn`/`active`/`group` and parameter keys remain unsupported. Local numeric
+or rounding. `parameter * Section(...)`, symbolic `isOn`/`active`/`group` and
+parameter keys remain unsupported. A concrete Signal can be weighted by an
+owning number parameter or its supported local numeric expression in either
+order inside `CC(...)` or `Section(...)`; this fills the existing Constant
+count slot and creates no Arithmetic device. Local numeric
 source expressions may occupy exact Arithmetic constant operands, direct
 Constant filter-count/multiplier slots and Selector numeric select indices. The
 narrow native formula export described in the Param reference supports

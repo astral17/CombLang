@@ -83,6 +83,7 @@ and the distinction between user guides, language reference, and embedding APIs.
 - [Getting started](docs/getting-started.md) — install, validate, build, and run the browser workbench.
 - [Circuit basics](docs/circuit-basics.md) — complete runnable examples explaining Signals, Networks, hardware, ticks, connections, functions, and loops.
 - [Current language reference](docs/language-reference.md) — the exact implemented syntax, diagnostics, and known gaps.
+- [Constant API](docs/api/constant.md) — concrete Signal rows with parameter-backed counts, CC/Section weighting, and count normalization.
 - [Ownership and multi-network contract](docs/ownership-and-multi-network.md) — affine ownership, borrows, consuming transfer, read-only `pair`, and its acceptance matrix.
 - [Native objects, Deciders, and parameters](docs/native-objects-deciders-and-parameters.md) — native-object contracts, semantic domains, and conformance requirements.
 - [Prototype environment](docs/prototype-environment.md) — normalized static data, asset loading, and the environment-identity boundary.

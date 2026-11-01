@@ -96,15 +96,29 @@ describe('author API documentation', () => {
     });
 
     const session = createSourceParameterBindingSession(compilation);
-    const bound = session.bind([{ id: 0, value: { type: 'virtual', name: 'signal-B' } }]);
+    const bound = session.bind([
+      { id: 0, value: { type: 'virtual', name: 'signal-B' } },
+      { id: 1, value: 9 },
+    ]);
     const json = generateBlueprintJson(bound.resolvedCircuit.ir).blueprint;
-    expect(json.entities).toHaveLength(4);
+    expect(json.entities).toHaveLength(7);
+    const constantRows = json.entities
+      .filter(({ name }) => name === 'constant-combinator')
+      .flatMap(({ control_behavior }) =>
+        control_behavior.sections.sections.flatMap(({ filters }) => filters),
+      );
+    expect(constantRows).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({ type: 'virtual', name: 'signal-A', count: 9 }),
+        expect.objectContaining({ type: 'virtual', name: 'signal-A', count: 19 }),
+      ]),
+    );
     expect(
       json.entities.find(({ name }) => name === 'decider-combinator')?.control_behavior,
     ).toMatchObject({
       decider_conditions: {
         outputs: [{ signal: { type: 'virtual', name: 'signal-B' }, constant: 2 }],
-        else_outputs: [{ signal: { type: 'virtual', name: 'signal-B' }, constant: 3 }],
+        else_outputs: [{ signal: { type: 'virtual', name: 'signal-B' }, constant: 9 }],
       },
     });
     const native = exportSourceCompilationNativeBlueprint(compilation, {
@@ -114,7 +128,21 @@ describe('author API documentation', () => {
     expect(native.parameters).toContainEqual(
       expect.objectContaining({ type: 'id', id: 'parameter-0', name: 'Channel' }),
     );
-    expect(native.entities).toHaveLength(4);
+    expect(native.parameters).toContainEqual(
+      expect.objectContaining({ type: 'number', number: '3', name: 'Count', variable: 'x' }),
+    );
+    expect(native.parameters).toContainEqual(
+      expect.objectContaining({
+        type: 'number',
+        number: '7',
+        formula: '((x * 2) + 1)',
+        dependent: true,
+      }),
+    );
+    expect(native.parameters.filter(({ type }) => type === 'id').map(({ id }) => id)).toEqual([
+      'parameter-0',
+    ]);
+    expect(native.entities).toHaveLength(7);
   });
 
   test('runs separate symbolic Selector index and count source/test pairs', async () => {

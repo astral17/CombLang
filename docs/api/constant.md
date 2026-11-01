@@ -203,13 +203,15 @@ native slot-capacity or placement guarantee is implied by these examples.
 
 Exact filter Signal fields accept direct Signal parameters; filter counts accept
 direct number parameters or local numeric expressions from owning number
-parameters. The shorthand `CC(3 * channel)` and weighted values inside
-`Section(...)` also accept an owning Signal parameter, with a literal, number
-parameter or local numeric expression on the count side. These rows stay in the
-existing Constant configuration slots and preserve section order, active/group
-fields, multipliers and duplicate-row behavior. Count results must be safe
-integers before int32 normalization, while multipliers remain finite doubles;
-Section scaling itself still accepts only a finite literal multiplier. See the
+parameters. The shorthand weighted value accepts an owning Signal parameter or
+a concrete Signal with a literal, number parameter or local numeric expression
+as its count, in either operand order (for example, `CC(count * A)` and
+`CC(A * count)`). The same weighted values are accepted inside `Section(...)`.
+These rows stay in the existing Constant configuration slots and preserve
+section order, active/group fields, multipliers and duplicate-row behavior.
+Count results must be safe integers before int32 normalization, while
+multipliers remain finite doubles; Section scaling itself still accepts only a
+finite literal multiplier. See the
 [weighted Signal example](parameters.md#weighted-signal-values) for source and
 case binding.
 See [Param](parameters.md#supported-fields) for local binding, numeric field
