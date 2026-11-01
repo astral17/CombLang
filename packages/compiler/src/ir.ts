@@ -3,6 +3,7 @@ import type { NetworkId, ProducerId, SourceSpan } from '@comblang/shared';
 import type { DeciderOutputOrigin } from './direct-plan-schema.js';
 import type {
   EntityCopperWire,
+  MandatoryCircuitWire,
   EntityId,
   EntityPhysicalRecord,
   EntityReplayContextRef,
@@ -201,6 +202,7 @@ export interface ElaborationGraph {
   readonly attachments: readonly CircuitAttachment[];
   readonly entities: readonly EntityPhysicalRecord[];
   readonly copperWires?: readonly EntityCopperWire[];
+  readonly mandatoryCircuitWires?: readonly MandatoryCircuitWire[];
 }
 
 export interface ResolvedCircuitNetworkNode extends CircuitNetworkNode {
@@ -214,4 +216,5 @@ export interface NativeCircuitIr {
   readonly producers: readonly CircuitProducerNode[];
   readonly entities: readonly EntityPhysicalRecord[];
   readonly copperWires?: readonly EntityCopperWire[];
+  readonly mandatoryCircuitWires?: readonly MandatoryCircuitWire[];
 }

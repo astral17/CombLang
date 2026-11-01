@@ -201,6 +201,94 @@ function validateCopperWireShape(
   return undefined;
 }
 
+function validateMandatoryCircuitWireShape(
+  value: unknown,
+  path: string,
+): DirectPlanEnvelopeValidationResult | undefined {
+  const wireError = dataRecordError(value, path);
+  if (wireError !== undefined) return failure('RT1001', wireError);
+  if (!isRecord(value)) return payloadFailure(path, 'expected a mandatory circuit wire record.');
+  const wireFieldsError = exactDataFieldsError(value, path, ['from', 'to', 'provenance']);
+  if (wireFieldsError !== undefined) return failure('RT1001', wireFieldsError);
+
+  for (const key of ['from', 'to'] as const) {
+    const endpointPath = `${path}.${key}`;
+    const endpoint = value[key];
+    const endpointError = dataRecordError(endpoint, endpointPath);
+    if (endpointError !== undefined) return failure('RT1001', endpointError);
+    if (!isRecord(endpoint)) return payloadFailure(endpointPath, 'expected a circuit endpoint.');
+    const endpointFieldsError = exactDataFieldsError(endpoint, endpointPath, [
+      'target',
+      'nativeWireConnectorId',
+    ]);
+    if (endpointFieldsError !== undefined) return failure('RT1001', endpointFieldsError);
+    const targetPath = `${endpointPath}.target`;
+    const targetError = dataRecordError(endpoint.target, targetPath);
+    if (targetError !== undefined) return failure('RT1001', targetError);
+    if (!isRecord(endpoint.target)) return payloadFailure(targetPath, 'expected a target record.');
+    const targetField = endpoint.target.kind === 'entity' ? 'entityId' : 'captureId';
+    const kind = endpoint.target.kind;
+    if (kind !== 'entity' && kind !== 'producer')
+      return payloadFailure(`${targetPath}.kind`, 'expected entity or producer.');
+    const targetFieldsError = exactDataFieldsError(endpoint.target, targetPath, [
+      'kind',
+      targetField,
+    ]);
+    if (targetFieldsError !== undefined) return failure('RT1001', targetFieldsError);
+    if (
+      typeof endpoint.target[targetField] !== 'string' ||
+      endpoint.target[targetField].length === 0
+    )
+      return payloadFailure(`${targetPath}.${targetField}`, 'expected a non-empty identity.');
+    if (![1, 2, 3, 4].includes(endpoint.nativeWireConnectorId as number))
+      return payloadFailure(
+        `${endpointPath}.nativeWireConnectorId`,
+        'expected circuit ID 1 through 4.',
+      );
+  }
+
+  const provenancePath = `${path}.provenance`;
+  const provenanceError = dataRecordError(value.provenance, provenancePath);
+  if (provenanceError !== undefined) return failure('RT1001', provenanceError);
+  if (!isRecord(value.provenance))
+    return payloadFailure(provenancePath, 'expected circuit wire provenance.');
+  const provenanceFieldsError = exactDataFieldsError(value.provenance, provenancePath, [
+    'source',
+    'instancePath',
+    'operationOrdinal',
+  ]);
+  if (provenanceFieldsError !== undefined) return failure('RT1001', provenanceFieldsError);
+  const sourcePath = `${provenancePath}.source`;
+  const sourceError = dataRecordError(value.provenance.source, sourcePath);
+  if (sourceError !== undefined) return failure('RT1001', sourceError);
+  if (!isRecord(value.provenance.source))
+    return payloadFailure(sourcePath, 'expected a source span.');
+  const sourceFieldsError = exactDataFieldsError(value.provenance.source, sourcePath, [
+    'fileId',
+    'start',
+    'end',
+  ]);
+  if (sourceFieldsError !== undefined) return failure('RT1001', sourceFieldsError);
+  if (descriptorSpan({ source: value.provenance.source }, 'source') === undefined)
+    return payloadFailure(sourcePath, 'invalid source span.');
+  const instancePathError = dataArrayError(
+    value.provenance.instancePath,
+    `${provenancePath}.instancePath`,
+  );
+  if (instancePathError !== undefined) return failure('RT1001', instancePathError);
+  if (!isInstancePath(value.provenance.instancePath))
+    return payloadFailure(`${provenancePath}.instancePath`, 'expected a dense plain string path.');
+  if (
+    !Number.isSafeInteger(value.provenance.operationOrdinal) ||
+    Number(value.provenance.operationOrdinal) <= 0
+  )
+    return payloadFailure(
+      `${provenancePath}.operationOrdinal`,
+      'expected a positive safe operation ordinal.',
+    );
+  return undefined;
+}
+
 const maximumPlanCollectionLength = 100_000;
 
 function exceedsLimit(value: readonly unknown[]): boolean {
@@ -1110,6 +1198,37 @@ function canonicalPlan(value: Record<string, unknown>): DirectElaborationPlan {
             }),
           ),
         }),
+    ...(value.mandatoryCircuitWires === undefined
+      ? {}
+      : {
+          mandatoryCircuitWires: Object.freeze(
+            (value.mandatoryCircuitWires as unknown[]).map((item) => {
+              const wire = item as Record<string, unknown>;
+              const endpoint = (candidate: unknown) => {
+                const record = candidate as Record<string, unknown>;
+                const target = record.target as Record<string, unknown>;
+                return Object.freeze({
+                  target: Object.freeze(
+                    target.kind === 'entity'
+                      ? { kind: 'entity' as const, entityId: target.entityId as string }
+                      : { kind: 'producer' as const, captureId: target.captureId as string },
+                  ),
+                  nativeWireConnectorId: record.nativeWireConnectorId as 1 | 2 | 3 | 4,
+                });
+              };
+              const provenance = wire.provenance as Record<string, unknown>;
+              return Object.freeze({
+                from: endpoint(wire.from),
+                to: endpoint(wire.to),
+                provenance: Object.freeze({
+                  source: canonicalSpan(provenance.source),
+                  instancePath: canonicalPath(provenance.instancePath),
+                  operationOrdinal: provenance.operationOrdinal as number,
+                }),
+              });
+            }),
+          ),
+        }),
     ...(value.networkAliases === undefined
       ? {}
       : {
@@ -1223,6 +1342,7 @@ export function validateDirectPlanEnvelope(plan: unknown): DirectPlanEnvelopeVal
     'producers',
     'entities',
     'copperWires',
+    'mandatoryCircuitWires',
     'diagnostics',
   ]);
   if (Object.hasOwn(plan, 'version'))
@@ -1260,6 +1380,59 @@ export function validateDirectPlanEnvelope(plan: unknown): DirectPlanEnvelopeVal
     }
     if (exceedsLimit(plan.copperWires))
       return payloadFailure('$.copperWires', 'top-level collection exceeds the 100000 item limit.');
+  }
+  if (plan.mandatoryCircuitWires !== undefined) {
+    if (!Array.isArray(plan.mandatoryCircuitWires) || plan.mandatoryCircuitWires.length === 0) {
+      return failure(
+        'RT1001',
+        'mandatoryCircuitWires must be omitted when no mandatory circuit edges are present.',
+      );
+    }
+    const arrayError = dataArrayError(plan.mandatoryCircuitWires, '$.mandatoryCircuitWires');
+    if (arrayError !== undefined) return failure('RT1001', arrayError);
+    if (exceedsLimit(plan.mandatoryCircuitWires)) {
+      return payloadFailure(
+        '$.mandatoryCircuitWires',
+        'top-level collection exceeds the 100000 item limit.',
+      );
+    }
+    let previousWireKey: string | undefined;
+    for (const [index, entry] of plan.mandatoryCircuitWires.entries()) {
+      const path = `$.mandatoryCircuitWires[${index}]`;
+      const shapeError = validateMandatoryCircuitWireShape(entry, path);
+      if (shapeError !== undefined) return shapeError;
+      const wire = entry as Record<string, unknown>;
+      const from = wire.from as Record<string, unknown>;
+      const to = wire.to as Record<string, unknown>;
+      const endpointKey = (candidate: Record<string, unknown>): string => {
+        const target = candidate.target as Record<string, unknown>;
+        const targetKey =
+          target.kind === 'entity'
+            ? `entity:${String(target.entityId)}`
+            : `producer:${String(target.captureId)}`;
+        return JSON.stringify([targetKey, candidate.nativeWireConnectorId]);
+      };
+      const fromKey = endpointKey(from);
+      const toKey = endpointKey(to);
+      if (fromKey === toKey)
+        return payloadFailure(path, 'a circuit endpoint cannot be wired to itself.');
+      if (fromKey > toKey)
+        return payloadFailure(path, 'circuit endpoints must use canonical undirected order.');
+      const fromId = from.nativeWireConnectorId as number;
+      const toId = to.nativeWireConnectorId as number;
+      if ((fromId === 1 || fromId === 3) !== (toId === 1 || toId === 3))
+        return payloadFailure(path, 'circuit endpoints must use the same wire color.');
+      const wireKey = JSON.stringify([fromKey, toKey]);
+      if (previousWireKey !== undefined && previousWireKey >= wireKey) {
+        return payloadFailure(
+          path,
+          previousWireKey === wireKey
+            ? 'duplicate mandatory circuit edge.'
+            : 'mandatory circuit edges must be canonically sorted.',
+        );
+      }
+      previousWireKey = wireKey;
+    }
   }
   if (exceedsLimit(plan.networks) || exceedsLimit(plan.producers))
     return payloadFailure('$', 'top-level collection exceeds the 100000 item limit.');
@@ -1343,6 +1516,7 @@ export function validateDirectPlanEnvelope(plan: unknown): DirectPlanEnvelopeVal
   }
 
   const captureIds = new Set<string>();
+  const producerKindByCapture = new Map<string, string>();
   for (const [index, producer] of plan.producers.entries()) {
     const path = `$.producers[${index}]`;
     if (!isRecord(producer)) return payloadFailure(path, 'expected a Producer object.');
@@ -1401,6 +1575,9 @@ export function validateDirectPlanEnvelope(plan: unknown): DirectPlanEnvelopeVal
     const producerSpan = producer.source as SourceSpan;
     const metadata = validateProducerMetadata(producer, path, producerSpan, captureIds);
     if (metadata !== undefined) return metadata;
+    for (const captureId of (producer.debugCaptureIds ?? []) as string[]) {
+      producerKindByCapture.set(captureId, producer.kind);
+    }
     const invalid =
       producer.kind === 'arithmetic'
         ? validateArithmeticProducer(producer, path, declarations, producerSpan)
@@ -1410,6 +1587,43 @@ export function validateDirectPlanEnvelope(plan: unknown): DirectPlanEnvelopeVal
             ? validateConstantProducer(producer, path, producerSpan)
             : validateSelectorProducer(producer, path, declarations, producerSpan);
     if (invalid !== undefined) return invalid;
+  }
+
+  if (plan.mandatoryCircuitWires !== undefined) {
+    const entityIds = new Set<string>();
+    for (const entity of plan.entities ?? []) {
+      if (isRecord(entity) && typeof entity.id === 'string') entityIds.add(entity.id);
+    }
+    for (const [index, wire] of plan.mandatoryCircuitWires.entries()) {
+      if (!isRecord(wire)) continue;
+      for (const endpointName of ['from', 'to'] as const) {
+        const endpoint = wire[endpointName];
+        if (!isRecord(endpoint) || !isRecord(endpoint.target)) continue;
+        const endpointPath = `$.mandatoryCircuitWires[${index}].${endpointName}.target`;
+        if (endpoint.target.kind === 'entity') {
+          if (!entityIds.has(String(endpoint.target.entityId))) {
+            return payloadFailure(`${endpointPath}.entityId`, 'references an unknown Entity.');
+          }
+        } else {
+          const captureId = String(endpoint.target.captureId);
+          if (!captureIds.has(captureId)) {
+            return payloadFailure(
+              `${endpointPath}.captureId`,
+              'references an unknown Producer capture.',
+            );
+          }
+          if (
+            producerKindByCapture.get(captureId) === 'constant' &&
+            Number((endpoint as Record<string, unknown>).nativeWireConnectorId) > 2
+          ) {
+            return payloadFailure(
+              `$.mandatoryCircuitWires[${index}].${endpointName}.nativeWireConnectorId`,
+              'Constant producers expose native circuit connector IDs 1 and 2 only.',
+            );
+          }
+        }
+      }
+    }
   }
 
   const aliases = (plan.networkAliases ?? []) as unknown[];

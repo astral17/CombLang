@@ -135,7 +135,7 @@ describe('blueprint-wide parameter reuse across Constant and Arithmetic', () => 
       'constant-combinator',
     ]);
     expect(generated.blueprint.wires).toEqual([
-      [1, 1, 2, 1],
+      [2, 1, 1, 1],
       [2, 2, 3, 2],
     ]);
     const arithmeticNative = generated.blueprint.entities[1]!.control_behavior as {

@@ -5,10 +5,12 @@ import {
   isNativeCopperWireConnectorId,
   isNativeCircuitWireConnectorId,
   nativeCircuitWireConnectorIdMatchesColor,
+  nativeCircuitWireConnectorColor,
   type SignalId,
   type SignalType,
+  type NativeCircuitWireConnectorId,
 } from '@comblang/factorio';
-import type { Diagnostic, SourceSpan } from '@comblang/shared';
+import type { Diagnostic, ProducerId, SourceSpan } from '@comblang/shared';
 
 import {
   canonicalizeEntityNativeSingleCondition,
@@ -18,6 +20,9 @@ import { canonicalizeEntityRawObject, EntityRawJsonError } from './entity-raw.js
 import type {
   EntityPhysicalConfiguration,
   EntityCopperWire,
+  EntityId,
+  MandatoryCircuitWire,
+  MandatoryCircuitWireEndpoint,
   EntityPhysicalRecord,
   EntityPhysicalTypedConfiguration,
   EntityBehaviorKey,
@@ -30,6 +35,10 @@ import type {
 } from './entity.js';
 import type { DirectElaborationPlan } from './direct-plan-schema.js';
 import type { NativeCircuitIr } from './ir.js';
+import {
+  mandatoryCircuitWireEndpointKey,
+  mandatoryCircuitWireEndpointNetworks,
+} from './mandatory-circuit-wires.js';
 import type {
   ArithmeticOperation,
   CircuitProducerNode,
@@ -1057,6 +1066,124 @@ function copperWires(
   );
 }
 
+function mandatoryCircuitWires(
+  value: unknown,
+  networks: readonly ResolvedCircuitNetworkNode[],
+  producers: readonly CircuitProducerNode[],
+  entities: readonly EntityPhysicalRecord[],
+): readonly MandatoryCircuitWire[] | undefined {
+  if (value === undefined) return undefined;
+  const path = '$.ir.mandatoryCircuitWires';
+  const entries = dataArray(value, path);
+  if (entries.length === 0) invalid(path, 'omit the collection when no mandatory edges exist.');
+  const proofIr = { networks, producers, entities };
+  const connector = (candidate: unknown, connectorPath: string): NativeCircuitWireConnectorId => {
+    if (!isNativeCircuitWireConnectorId(candidate)) {
+      invalid(connectorPath, 'expected native circuit connector ID 1 through 4.');
+    }
+    return candidate;
+  };
+  const endpoint = (candidate: unknown, endpointPath: string): MandatoryCircuitWireEndpoint => {
+    const record = dataRecord(candidate, endpointPath);
+    exactKeys(record, ['target', 'nativeWireConnectorId'], endpointPath);
+    const targetPath = `${endpointPath}.target`;
+    const targetRecord = dataRecord(record.target, targetPath);
+    const kind = targetRecord.kind;
+    if (kind === 'entity') {
+      exactKeys(targetRecord, ['kind', 'entityId'], targetPath);
+      const nativeWireConnectorId = connector(
+        record.nativeWireConnectorId,
+        `${endpointPath}.nativeWireConnectorId`,
+      );
+      return {
+        target: {
+          kind,
+          entityId: text(targetRecord.entityId, `${targetPath}.entityId`) as EntityId,
+        },
+        nativeWireConnectorId,
+      };
+    }
+    if (kind === 'producer') {
+      exactKeys(targetRecord, ['kind', 'producerId'], targetPath);
+      const producerId = text(targetRecord.producerId, `${targetPath}.producerId`) as ProducerId;
+      const owner = producers.find((candidate) => candidate.id === producerId);
+      if (owner === undefined) invalid(`${targetPath}.producerId`, 'unknown Producer ID.');
+      const nativeWireConnectorId = connector(
+        record.nativeWireConnectorId,
+        `${endpointPath}.nativeWireConnectorId`,
+      );
+      if (owner.kind === 'constant' && nativeWireConnectorId > 2) {
+        invalid(
+          `${endpointPath}.nativeWireConnectorId`,
+          'Constant producers expose native circuit connector IDs 1 and 2 only.',
+        );
+      }
+      return {
+        target: { kind, producerId },
+        nativeWireConnectorId,
+      };
+    }
+    invalid(`${targetPath}.kind`, 'expected entity or producer.');
+  };
+  let previousKey: string | undefined;
+  return Object.freeze(
+    entries.map((entry, index) => {
+      const entryPath = `${path}[${index}]`;
+      const record = dataRecord(entry, entryPath);
+      exactKeys(record, ['from', 'to', 'provenance'], entryPath);
+      const from = endpoint(record.from, `${entryPath}.from`);
+      const to = endpoint(record.to, `${entryPath}.to`);
+      const fromKey = mandatoryCircuitWireEndpointKey(from);
+      const toKey = mandatoryCircuitWireEndpointKey(to);
+      if (fromKey === toKey) invalid(entryPath, 'a circuit endpoint cannot be wired to itself.');
+      if (fromKey >= toKey) invalid(entryPath, 'endpoints must use canonical undirected order.');
+      if (
+        nativeCircuitWireConnectorColor(from.nativeWireConnectorId) !==
+        nativeCircuitWireConnectorColor(to.nativeWireConnectorId)
+      ) {
+        invalid(entryPath, 'circuit wire endpoints must use the same color.');
+      }
+      const provenanceRecord = dataRecord(record.provenance, `${entryPath}.provenance`);
+      exactKeys(
+        provenanceRecord,
+        ['source', 'instancePath', 'operationOrdinal'],
+        `${entryPath}.provenance`,
+      );
+      const provenance = Object.freeze({
+        source: sourceSpan(provenanceRecord.source, `${entryPath}.provenance.source`),
+        instancePath: stringArray(
+          provenanceRecord.instancePath,
+          `${entryPath}.provenance.instancePath`,
+        ),
+        operationOrdinal: positive(
+          provenanceRecord.operationOrdinal,
+          `${entryPath}.provenance.operationOrdinal`,
+        ),
+      });
+      const key = JSON.stringify([fromKey, toKey]);
+      if (previousKey !== undefined && previousKey >= key) {
+        invalid(
+          entryPath,
+          previousKey === key ? 'duplicate mandatory circuit edge.' : 'edges must be sorted.',
+        );
+      }
+      previousKey = key;
+      const fromNetworks = mandatoryCircuitWireEndpointNetworks(proofIr, from);
+      const toNetworks = mandatoryCircuitWireEndpointNetworks(proofIr, to);
+      if (fromNetworks.length !== 1 || toNetworks.length !== 1) {
+        invalid(entryPath, 'both physical endpoints require exactly one resolved Network.');
+      }
+      if (
+        fromNetworks[0]!.network !== toNetworks[0]!.network ||
+        fromNetworks[0]!.color !== toNetworks[0]!.color
+      ) {
+        invalid(entryPath, 'both endpoints must belong to the same resolved Network and color.');
+      }
+      return Object.freeze({ from, to, provenance });
+    }),
+  );
+}
+
 const deciderSyntaxIntents = new Set<DeciderOutputSyntaxIntent>([
   'implicit-concrete-copy',
   'implicit-each-copy',
@@ -1508,7 +1635,15 @@ function ir(value: unknown): NativeCircuitIr {
   const record = dataRecord(value, '$.ir');
   exactKeys(
     record,
-    ['format', 'context', 'networks', 'producers', 'entities', 'copperWires'],
+    [
+      'format',
+      'context',
+      'networks',
+      'producers',
+      'entities',
+      'copperWires',
+      'mandatoryCircuitWires',
+    ],
     '$.ir',
   );
   if (record.format !== 'comblang-ncir')
@@ -1550,6 +1685,12 @@ function ir(value: unknown): NativeCircuitIr {
   const ordinals = entities.map(({ ordinal }) => ordinal);
   if (new Set(ordinals).size !== ordinals.length)
     invalid('$.ir.entities', 'Entity ordinals must be unique.');
+  const mandatoryWireEdges = mandatoryCircuitWires(
+    record.mandatoryCircuitWires,
+    networks,
+    producers,
+    entities,
+  );
   const parsed = Object.freeze({
     format: 'comblang-ncir',
     ...(resolvedContext === undefined ? {} : { context: resolvedContext }),
@@ -1557,6 +1698,7 @@ function ir(value: unknown): NativeCircuitIr {
     producers: Object.freeze(producers),
     entities: Object.freeze([...entities].sort((left, right) => left.ordinal - right.ordinal)),
     ...(copperWireEdges === undefined ? {} : { copperWires: copperWireEdges }),
+    ...(mandatoryWireEdges === undefined ? {} : { mandatoryCircuitWires: mandatoryWireEdges }),
   });
   validatePhysicalInvariants(parsed);
   return parsed;

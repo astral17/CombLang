@@ -15,6 +15,7 @@ import type {
   EntityLaneKey,
   EntityNativeField,
   EntityRawJsonObject,
+  MandatoryCircuitWire,
   EntityPhysicalRecord,
   EntityPhysicalTypedConfiguration,
 } from './entity.js';
@@ -30,6 +31,12 @@ import type {
   NativeBlueprintJsonObject,
   NativeBlueprintWireEndpoint,
 } from './native-blueprint-ir.js';
+import {
+  completeCircuitWireMst,
+  placeNativeBlueprintEntities,
+  type NativeBlueprintLayoutCandidate,
+} from './native-blueprint-geometry.js';
+import { mandatoryCircuitWireEndpointNetworks } from './mandatory-circuit-wires.js';
 import { validateNativeBlueprintFcir } from './native-blueprint-ir.js';
 
 const FACTORIO_2_0_VERSION = 562_949_953_421_312;
@@ -182,6 +189,8 @@ function entityControlBehavior(
 }
 
 interface WireEndpoint extends NativeBlueprintWireEndpoint {
+  readonly id: string;
+  readonly position: { readonly x: number; readonly y: number };
   readonly source?: SourceSpan;
 }
 
@@ -237,6 +246,97 @@ export function buildNativeBlueprintFcir(
   const numbers = new Map<ProducerId, number>(
     ir.producers.map((producer, index) => [producer.id, index + 1]),
   );
+  const sortedEntities = [...physicalEntities].sort((a, b) => a.ordinal - b.ordinal);
+  const physicalIds = new Set<string>();
+  const physicalOrdinals = new Set<number>();
+  for (const entity of sortedEntities) {
+    if (physicalIds.has(entity.id) || physicalOrdinals.has(entity.ordinal)) {
+      throw new BlueprintJsonError(
+        'Duplicate physical Entity identity or ordinal.',
+        entity.provenance.source,
+      );
+    }
+    physicalIds.add(entity.id);
+    physicalOrdinals.add(entity.ordinal);
+  }
+  const linkedEntityIds = new Set([...linkedEntities.values()].map(({ id }) => id));
+  const layoutCandidates: NativeBlueprintLayoutCandidate[] = [];
+  const legacyOccupiedPositions = new Set<string>();
+  const producerLayoutIds = new Map<ProducerId, string>();
+  const producerPrototypeName = (producer: CircuitProducerNode): string => {
+    switch (producer.kind) {
+      case 'constant':
+        return 'constant-combinator';
+      case 'arithmetic':
+        return 'arithmetic-combinator';
+      case 'decider':
+        return 'decider-combinator';
+      case 'selector':
+        return 'selector-combinator';
+    }
+  };
+  for (const [index, { producer }] of lowered.combinators.entries()) {
+    const linked = linkedEntities.get(producer.id);
+    if (
+      linked?.placement !== undefined &&
+      producer.placement !== undefined &&
+      (linked.placement.x !== producer.placement.x ||
+        linked.placement.y !== producer.placement.y ||
+        (linked.placement.direction ?? 4) !== (producer.placement.direction ?? 4))
+    ) {
+      throw new BlueprintJsonError(
+        'Linked producer and physical Entity placements disagree.',
+        linked.provenance.source ?? producer.provenance.source,
+      );
+    }
+    const id = `producer:${producer.id}`;
+    producerLayoutIds.set(producer.id, id);
+    const placement = producer.placement ?? linked?.placement;
+    layoutCandidates.push({
+      id,
+      prototypeName: linked?.prototypeName ?? producerPrototypeName(producer),
+      ...(placement === undefined ? {} : { placement }),
+    });
+    const legacyPosition = placement ?? { x: index * 2 + 0.5, y: 0.5 };
+    legacyOccupiedPositions.add(JSON.stringify(legacyPosition));
+  }
+  for (const entity of sortedEntities) {
+    if (linkedEntityIds.has(entity.id) || entity.placement === undefined) continue;
+    legacyOccupiedPositions.add(JSON.stringify({ x: entity.placement.x, y: entity.placement.y }));
+  }
+  let legacyAutomaticIndex = ir.producers.length;
+  for (const entity of sortedEntities) {
+    if (linkedEntityIds.has(entity.id)) continue;
+    const id = `entity:${entity.id}`;
+    if (entity.placement !== undefined) {
+      layoutCandidates.push({
+        id,
+        prototypeName: entity.prototypeName,
+        placement: entity.placement,
+      });
+      continue;
+    }
+    let legacyPosition = { x: legacyAutomaticIndex * 2 + 0.5, y: 0.5 };
+    while (legacyOccupiedPositions.has(JSON.stringify(legacyPosition))) {
+      legacyPosition = { x: ++legacyAutomaticIndex * 2 + 0.5, y: 0.5 };
+    }
+    legacyOccupiedPositions.add(JSON.stringify(legacyPosition));
+    layoutCandidates.push({
+      id,
+      prototypeName: entity.prototypeName,
+      legacyPosition,
+    });
+    legacyAutomaticIndex += 1;
+  }
+  const finalPlacements = placeNativeBlueprintEntities(layoutCandidates);
+  const producerPosition = (producer: CircuitProducerNode) =>
+    finalPlacements.get(producerLayoutIds.get(producer.id)!)!;
+  const entityPosition = (entityId: string) => {
+    const linkedProducer = linkedProducerByEntityId.get(entityId);
+    return linkedProducer === undefined
+      ? finalPlacements.get(`entity:${entityId}`)!
+      : producerPosition(linkedProducer);
+  };
   const endpoints = new Map<NetworkId, WireEndpoint[]>();
   const addEndpoint = (network: NetworkId, endpoint: WireEndpoint) => {
     const list = endpoints.get(network) ?? [];
@@ -254,22 +354,29 @@ export function buildNativeBlueprintFcir(
   for (const { producer, inputNetworks } of lowered.combinators) {
     const entityNumber = numbers.get(producer.id)!;
     for (const network of inputNetworks) {
+      const nativeConnector = connector(producer, 'input', lowered.networkColors.get(network)!);
+      const linked = linkedEntities.get(producer.id);
       addEndpoint(network, {
+        id: `${linked?.id ?? producer.id}:circuit:${nativeConnector}`,
         entityNumber,
-        connector: connector(producer, 'input', lowered.networkColors.get(network)!),
+        connector: nativeConnector,
+        position: producerPosition(producer),
         ...(producer.provenance.source === undefined ? {} : { source: producer.provenance.source }),
       });
     }
     for (const network of producer.destinations) {
+      const nativeConnector = connector(producer, 'output', lowered.networkColors.get(network)!);
+      const linked = linkedEntities.get(producer.id);
       addEndpoint(network, {
+        id: `${linked?.id ?? producer.id}:circuit:${nativeConnector}`,
         entityNumber,
-        connector: connector(producer, 'output', lowered.networkColors.get(network)!),
+        connector: nativeConnector,
+        position: producerPosition(producer),
         ...(producer.provenance.source === undefined ? {} : { source: producer.provenance.source }),
       });
     }
   }
 
-  const sortedEntities = [...physicalEntities].sort((a, b) => a.ordinal - b.ordinal);
   const ids = new Set<string>();
   const ordinals = new Set<number>();
   const typedConfigurations = new Map<string, EntityPhysicalTypedConfiguration>();
@@ -341,19 +448,67 @@ export function buildNativeBlueprintFcir(
       if (lowered.networkColors.get(binding.network) !== binding.endpoint.color)
         failEntity('Entity endpoint requires a matching resolved Network color.');
       addEndpoint(binding.network, {
+        id: `${entity.id}:circuit:${nativeWireConnectorId}`,
         entityNumber,
         connector: nativeWireConnectorId,
+        position: entityPosition(entity.id),
         source: binding.provenance.source,
       });
     }
   }
 
   const wires: NativeBlueprintFcir['wires'][number][] = [];
-  for (const list of endpoints.values()) {
-    for (let index = 1; index < list.length; index += 1) {
-      const left = list[index - 1]!;
-      const right = list[index]!;
-      const source = immutableSource(right.source ?? left.source);
+  const mandatoryByNetwork = new Map<NetworkId, { from: string; to: string }[]>();
+  const mandatorySources = new Map<string, SourceSpan>();
+  const mandatoryEndpointId = (endpoint: MandatoryCircuitWire['from']): string => {
+    const target = endpoint.target;
+    if (target.kind === 'entity')
+      return `${target.entityId}:circuit:${endpoint.nativeWireConnectorId}`;
+    const linked = linkedEntities.get(target.producerId);
+    return `${linked?.id ?? target.producerId}:circuit:${endpoint.nativeWireConnectorId}`;
+  };
+  for (const wire of ir.mandatoryCircuitWires ?? []) {
+    const fromNetworks = mandatoryCircuitWireEndpointNetworks(ir, wire.from);
+    const toNetworks = mandatoryCircuitWireEndpointNetworks(ir, wire.to);
+    if (fromNetworks.length !== 1 || toNetworks.length !== 1) {
+      throw new BlueprintJsonError(
+        'Mandatory circuit edge requires both physical contacts to have one resolved Network.',
+        wire.provenance.source,
+      );
+    }
+    if (
+      fromNetworks[0]!.network !== toNetworks[0]!.network ||
+      fromNetworks[0]!.color !== toNetworks[0]!.color
+    ) {
+      throw new BlueprintJsonError(
+        'Mandatory circuit edge endpoints must belong to the same resolved Network and color.',
+        wire.provenance.source,
+      );
+    }
+    const from = mandatoryEndpointId(wire.from);
+    const to = mandatoryEndpointId(wire.to);
+    const list = endpoints.get(fromNetworks[0]!.network) ?? [];
+    if (!list.some(({ id }) => id === from) || !list.some(({ id }) => id === to)) {
+      throw new BlueprintJsonError(
+        'Mandatory circuit edge endpoint has no emitted native circuit contact.',
+        wire.provenance.source,
+      );
+    }
+    const fixed = mandatoryByNetwork.get(fromNetworks[0]!.network) ?? [];
+    fixed.push({ from, to });
+    mandatoryByNetwork.set(fromNetworks[0]!.network, fixed);
+    mandatorySources.set(JSON.stringify([from, to].sort()), wire.provenance.source);
+  }
+  for (const [network, list] of endpoints) {
+    const byId = new Map(list.map((endpoint) => [endpoint.id, endpoint]));
+    for (const edge of completeCircuitWireMst(list, mandatoryByNetwork.get(network))) {
+      const left = byId.get(edge.from)!;
+      const right = byId.get(edge.to)!;
+      const source = immutableSource(
+        edge.kind === 'mandatory'
+          ? mandatorySources.get(JSON.stringify([edge.from, edge.to].sort()))
+          : (right.source ?? left.source),
+      );
       wires.push({
         from: { entityNumber: left.entityNumber, connector: left.connector },
         to: { entityNumber: right.entityNumber, connector: right.connector },
@@ -435,15 +590,13 @@ export function buildNativeBlueprintFcir(
   const entities: NativeBlueprintEntity[] = lowered.combinators.map(
     ({ producer, entity }, index) => {
       const linked = linkedEntities.get(producer.id);
+      const position = producerPosition(producer);
       let native: Record<string, unknown>;
       if (linked === undefined) {
         native = {
           ...entity,
-          position:
-            producer.placement === undefined
-              ? { x: index * 2 + 0.5, y: 0.5 }
-              : { x: producer.placement.x, y: producer.placement.y },
-          direction: producer.placement?.direction ?? 4,
+          position: { x: position.x, y: position.y },
+          direction: position.direction,
         };
       } else if (
         linked.configuration?.mode === 'arithmetic' ||
@@ -453,19 +606,15 @@ export function buildNativeBlueprintFcir(
         native = {
           name: linked.prototypeName,
           control_behavior: entity.control_behavior,
-          position: linked.placement
-            ? { x: linked.placement.x, y: linked.placement.y }
-            : { x: index * 2 + 0.5, y: 0.5 },
-          direction: linked.placement?.direction ?? 4,
+          position: { x: position.x, y: position.y },
+          direction: position.direction,
         };
       } else if (linked.configuration?.mode === 'constant') {
         native = {
           name: linked.prototypeName,
           control_behavior: constantEntityControlBehavior(linked.configuration.value),
-          position: linked.placement
-            ? { x: linked.placement.x, y: linked.placement.y }
-            : { x: index * 2 + 0.5, y: 0.5 },
-          direction: linked.placement?.direction ?? 4,
+          position: { x: position.x, y: position.y },
+          direction: position.direction,
         };
       } else {
         throw new BlueprintJsonError(
@@ -482,32 +631,18 @@ export function buildNativeBlueprintFcir(
     },
   );
 
-  const occupied = new Set(entities.map((entity) => JSON.stringify(entity.native.position)));
-  for (const entity of sortedEntities) {
-    if (entity.placement)
-      occupied.add(JSON.stringify({ x: entity.placement.x, y: entity.placement.y }));
-  }
-  let automaticIndex = ir.producers.length;
   for (const [index, entity] of sortedEntities.entries()) {
-    if ([...linkedEntities.values()].some((linked) => linked.id === entity.id)) continue;
+    if (linkedEntityIds.has(entity.id)) continue;
     const typedConfiguration = typedConfigurations.get(entity.id);
     const rawConfiguration = rawConfigurations.get(entity.id);
-    let position = entity.placement
-      ? { x: entity.placement.x, y: entity.placement.y }
-      : { x: automaticIndex * 2 + 0.5, y: 0.5 };
-    if (!entity.placement) {
-      while (occupied.has(JSON.stringify(position)))
-        position = { x: ++automaticIndex * 2 + 0.5, y: 0.5 };
-      automaticIndex++;
-    }
-    occupied.add(JSON.stringify(position));
+    const position = entityPosition(entity.id);
     const native: Record<string, unknown> = {
       name: entity.prototypeName,
       ...(typedConfiguration !== undefined
         ? { control_behavior: entityControlBehavior(typedConfiguration) }
         : {}),
-      position,
-      direction: entity.placement?.direction ?? 4,
+      position: { x: position.x, y: position.y },
+      direction: position.direction,
     };
     entities.push({
       entityNumber: ir.producers.length + index + 1,

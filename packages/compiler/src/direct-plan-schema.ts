@@ -2,6 +2,7 @@ import type { SignalId } from '@comblang/factorio';
 import type { Diagnostic, SourceSpan } from '@comblang/shared';
 import type {
   EntityCopperWire,
+  EntityConnectorBindingProvenance,
   EntityId,
   EntityPlanRecord,
   EntityReplayContextRef,
@@ -238,6 +239,21 @@ export type DirectPlanSelector =
 export type DirectPlanProducer =
   DirectPlanArithmetic | DirectPlanDecider | DirectPlanConstant | DirectPlanSelector;
 
+export type DirectPlanCircuitWireTarget =
+  | { readonly kind: 'entity'; readonly entityId: EntityId }
+  | { readonly kind: 'producer'; readonly captureId: string };
+
+export interface DirectPlanCircuitWireEndpoint {
+  readonly target: DirectPlanCircuitWireTarget;
+  readonly nativeWireConnectorId: 1 | 2 | 3 | 4;
+}
+
+export interface DirectPlanMandatoryCircuitWire {
+  readonly from: DirectPlanCircuitWireEndpoint;
+  readonly to: DirectPlanCircuitWireEndpoint;
+  readonly provenance: EntityConnectorBindingProvenance;
+}
+
 export type DirectPlanDebugValue =
   | { readonly kind: 'network'; readonly network: string }
   | { readonly kind: 'producer'; readonly captureId: string }
@@ -273,5 +289,7 @@ export interface DirectElaborationPlan {
   readonly entities: readonly EntityPlanRecord[];
   /** Optional undirected copper edges; absent when no copper source edge exists. */
   readonly copperWires?: readonly EntityCopperWire[];
+  /** Explicit circuit edges retained alongside automatic same-Network MST wiring. */
+  readonly mandatoryCircuitWires?: readonly DirectPlanMandatoryCircuitWire[];
   readonly diagnostics?: readonly Diagnostic[];
 }

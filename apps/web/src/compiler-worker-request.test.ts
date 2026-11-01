@@ -1197,7 +1197,7 @@ b += x;`,
     expect(structuredClone(response)).toEqual(response);
   });
 
-  test('compiles equivalent native-name and defines Entity selectors through the Worker', async () => {
+  test('compiles equivalent native-name and defines Entity port selectors through the Worker', async () => {
     const runtime = new CompilerWorkerRuntime();
     const compile = async (redSelector: string, greenSelector: string, revision: number) =>
       runtime.handle({
@@ -1205,14 +1205,11 @@ b += x;`,
         revision,
         file: {
           path: `worker-native-entity-selectors-${revision}.factorio.ts`,
-          text: `const A = Signal('virtual', 'signal-A');
-const red = new Network<R>();
-const green = new Network<G>();
-red += CC(1 * A);
-green += CC(2 * A);
-const machine = Entity('assembling-machine-3');
-machine.bind(${redSelector}, red);
-machine.bind(${greenSelector}, green);`,
+          text: `const machine = Entity('assembling-machine-3');
+const red = machine.port(${redSelector});
+const green = machine.port(${greenSelector});
+if (!Object.is(red, machine.port('circuit_red'))) throw new Error('red port aliases differ');
+if (!Object.is(green, machine.port('circuit_green'))) throw new Error('green port aliases differ');`,
         },
         prototypeProfile: {
           kind: 'builtin',
@@ -1241,20 +1238,12 @@ machine.bind(${greenSelector}, green);`,
     const definedMachine = definedIr.entities.find(
       ({ prototypeName }) => prototypeName === 'assembling-machine-3',
     )!;
-    expect(
-      namedMachine.connectorBindings
-        .map(({ nativeWireConnectorId }) => nativeWireConnectorId)
-        .sort((left, right) => (left ?? 0) - (right ?? 0)),
-    ).toEqual([1, 2]);
-    expect(
-      definedMachine.connectorBindings
-        .map(({ nativeWireConnectorId }) => nativeWireConnectorId)
-        .sort((left, right) => (left ?? 0) - (right ?? 0)),
-    ).toEqual([1, 2]);
+    expect(namedMachine.connectorBindings).toEqual([]);
+    expect(definedMachine.connectorBindings).toEqual([]);
     const namedBlueprint = generateBlueprintJson(namedIr).blueprint;
     const definedBlueprint = generateBlueprintJson(definedIr).blueprint;
     expect(definedBlueprint.wires).toEqual(namedBlueprint.wires);
-    expect(namedBlueprint.wires).toHaveLength(2);
+    expect(namedBlueprint.wires).toEqual([]);
     expect(structuredClone(named)).toEqual(named);
     expect(structuredClone(defined)).toEqual(defined);
   });

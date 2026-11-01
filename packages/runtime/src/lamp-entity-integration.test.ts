@@ -111,14 +111,19 @@ describe('provider-backed Lamp connector support', () => {
     const compilation = compileSourceProgram(
       {
         path: 'small-lamp-native-circuit-selectors.factorio.ts',
-        text: `const A = Signal('virtual', 'signal-A');
-const lamp = Lamp('small-lamp');
-const red = lamp.port('circuit_red');
+        text: `const lamp = Lamp('small-lamp');
+const peer = Lamp('small-lamp');
+const red = new Network<R>();
+const green = new Network<G>();
+lamp(red, green);
+peer(red, green);
+const redPort = lamp.port('circuit_red');
 const redAlias = lamp.port('combinator_input_red');
-const green = lamp.port(defines.wire_connector_id.circuit_green);
-if (!Object.is(red, redAlias)) throw new Error('red aliases split the Lamp facet');
-red += CC(1 * A);
-green += CC(2 * A);`,
+const greenPort = lamp.port(defines.wire_connector_id.circuit_green);
+if (!Object.is(redPort, redAlias)) throw new Error('red aliases split the Lamp facet');
+if (!Object.is(greenPort, lamp.port('circuit_green'))) throw new Error('green aliases split the Lamp facet');
+lamp.bind('circuit_red', peer.port('circuit_red'));
+lamp.bind('circuit_green', peer.port('circuit_green'));`,
       },
       { prototypes, trustedEntityReplayContext, entityPrototypeResolver },
     );

@@ -17,11 +17,16 @@ selected Entity profile:
 ```text
 Entity(nameOrCanonicalKeyOrExactProviderRecord, configuration?) -> Entity
 entity.at(x, y, direction?) -> same Entity
-entity.port(endpoint: native name or ID) -> Network facet
-entity.bind(endpoint: native name or ID, network, role?: 'input' | 'output') -> same Entity
+entity.port(endpoint: native name or ID) -> opaque physical endpoint
+entity.bind(endpoint: native name or ID, endpointPort) -> same Entity
 entity(readableNetworkOrCombinator, ...moreReadableInputs) -> same Entity
 destinationNetwork += entity -> bind declared callable output
 ```
+
+Built-in `Constant`, `Arithmetic`, `Decider`, and `Selector` combinators expose
+the same `.port(endpoint)` and `.bind(endpoint, endpointPort)` operations.
+Constant supports its native IDs 1 and 2; the other three support IDs 1 through
+4 when authorized by the active profile.
 
 ## Construction and configuration
 
@@ -101,16 +106,19 @@ One Lab Entity, zero producers; explicit `false` is preserved in the export.
 ## Connections and readable projections
 
 `.at` takes finite numeric coordinates and optional integer direction `0..15`.
-`.port` takes exactly one supported native wire endpoint name or numeric ID.
-Circuit `.port` returns its existing Network facet. Copper `.port` returns an
-opaque endpoint tied to the current Entity recorder; it is not a Network or a
-Signal. Circuit `.bind` keeps taking an endpoint and live Network, with its
-optional `input`/`output` role. For fixed input/output profiles the role is
-inferred; bidirectional profiles default to `input`. Copper `.bind` takes an
-endpoint and an opaque copper port, has no role argument, and returns the same
-Entity. Copper edges are undirected; repeated and reversed additions are
-idempotent. A wire may join distinct copper ports on the same Entity; connecting
-one endpoint to itself is refused.
+`.port` takes exactly one supported native wire endpoint name or numeric ID and
+returns an opaque session-owned physical endpoint. Both circuit and copper
+ports are endpoints, never Networks. `.bind` takes exactly two arguments: a
+native endpoint selector on the receiver and a physical endpoint from another
+`.port` call. It records an undirected physical edge and returns the same Entity.
+To attach a device to a logical circuit Network, use the ordinary callable
+Entity/Combinator DSL operations. Circuit endpoints joined by `.bind` must also
+be attached to exactly the same resolved Network and color by finalization;
+`.bind` never joins Networks. Fixed circuit edges remain alongside the automatic
+same-Network minimum spanning wiring, and do not prevent other wires on either
+contact. Copper edges remain explicit and independent of circuit Networks.
+Repeated or reversed edges are idempotent. Distinct endpoints on the same Entity
+may be connected; a contact cannot be wired to itself.
 
 `defines.wire_connector_id` exposes these supported native wire selectors:
 
@@ -123,14 +131,14 @@ one endpoint to itself is refused.
 | 5   | `pole_copper`, `power_switch_left_copper` |
 | 6   | `power_switch_right_copper`               |
 
-Circuit names that share an ID select the same physical endpoint and return the
-same facet. Copper name aliases likewise select ID 5, but the selected trusted
+Circuit names that share an ID select the same physical endpoint. Copper name
+aliases likewise select ID 5, but the selected trusted
 profile must authorize that concrete endpoint: poles expose ID 5, while a power
 switch separately exposes its available left ID 5 and right ID 6 endpoints.
 Bundled availability comes from direct raw copper points; incomplete or absent
 provider facts do not grant a port. The namespace is read-only and contains no
-other Factorio `defines` categories. The retired `port(connector, lane)` and
-`bind(connector, lane, network, role)` forms report a located arity error.
+other Factorio `defines` categories. Retired network-binding forms, extra role
+arguments, and Networks passed to `.bind` produce located diagnostics.
 
 ### Explicit copper wiring
 

@@ -9,6 +9,8 @@ import {
   sameSignal,
   Signal,
   isNativeCopperWireConnectorId,
+  isNativeCircuitWireConnectorId,
+  nativeCircuitWireConnectorColor,
   type ConstantConfiguration,
   type NativeCopperWireConnectorId,
   type SignalId,
@@ -22,6 +24,8 @@ import type {
   EntityConnectorBindingProvenance,
   EntityCopperWire,
   EntityCopperWireEndpoint,
+  MandatoryCircuitWire,
+  MandatoryCircuitWireEndpoint,
   EntityConnectorProfile,
   EntityDeciderConfiguration,
   EntityLaneEndpoint,
@@ -41,6 +45,8 @@ import type {
   DirectPlanArithmetic,
   DirectPlanDebugInstance,
   DirectPlanDebugValue,
+  DirectPlanMandatoryCircuitWire,
+  DirectPlanCircuitWireEndpoint,
   DirectPlanProducer,
   DirectPlanSelector,
   PlanEntityPlacement,
@@ -512,6 +518,7 @@ interface TopologySnapshot {
   readonly combinatorOrdinal: number;
   readonly combinatorByOutput: ReadonlyMap<NetworkOwnershipState, CombinatorValue>;
   readonly combinators: CombinatorRegistrySnapshot;
+  readonly combinatorEndpointCaptureIds: ReadonlyMap<object, string>;
   readonly arithmeticTemplatesLength: number;
   readonly constantTemplatesLength: number;
   readonly pendingDeciderTemplateCapturesLength: number;
@@ -536,6 +543,7 @@ interface TopologySnapshot {
   }[];
   readonly entityOperationOrdinal: number;
   readonly copperWiresLength: number;
+  readonly mandatoryCircuitWiresLength: number;
   readonly entityInvocations: ReadonlyMap<EntityValue['id'], SourceSpan>;
   readonly linkedProducersLength: number;
   readonly pendingCombinatorInstallationsLength: number;
@@ -571,21 +579,29 @@ interface EntityAuthorityView {
   readonly sharedAttachments: EntitySharedAttachmentAuthority[];
 }
 
-class CopperEndpointCoercionError extends TypeError {}
+class PhysicalEndpointCoercionError extends TypeError {}
 
-class CopperEndpointToken {
+class PhysicalEndpointToken {
   [Symbol.toPrimitive](_hint: string): never {
-    throw new CopperEndpointCoercionError(
-      'Copper electrical endpoints cannot be converted to ordinary JavaScript values.',
+    throw new PhysicalEndpointCoercionError(
+      'Physical wire endpoints cannot be converted to ordinary JavaScript values.',
     );
   }
 }
 
-interface CopperEndpointAuthority {
-  readonly entity: EntityValue;
-  readonly owner: EntityAuthorityView;
-  readonly nativeWireConnectorId: NativeCopperWireConnectorId;
-}
+type PhysicalEndpointAuthority =
+  | {
+      readonly domain: 'circuit';
+      readonly endpoint: DirectPlanCircuitWireEndpoint;
+      readonly owner:
+        | { readonly kind: 'entity'; readonly authority: EntityAuthorityView }
+        | { readonly kind: 'producer'; readonly value: CombinatorValue };
+    }
+  | {
+      readonly domain: 'copper';
+      readonly endpoint: EntityCopperWireEndpoint;
+      readonly owner: { readonly kind: 'entity'; readonly authority: EntityAuthorityView };
+    };
 
 interface LinkedConstantAssociation {
   readonly kind: 'constant';
@@ -796,8 +812,11 @@ class ElaborationRecorder {
   #resolvedSignalTemplateContext: SourceSignalTemplateContext | undefined;
   #entityRevision = 0;
   #entityOperationOrdinal = 0;
-  readonly #copperEndpointAuthorities = new WeakMap<object, CopperEndpointAuthority>();
+  readonly #physicalEndpointAuthorities = new WeakMap<object, PhysicalEndpointAuthority>();
+  readonly #physicalEndpointTokens = new Map<string, object>();
+  readonly #combinatorEndpointCaptureIds = new Map<object, string>();
   readonly #entityCopperWires: EntityCopperWire[] = [];
+  readonly #mandatoryCircuitWires: DirectPlanMandatoryCircuitWire[] = [];
   readonly #entityInvocations = new Map<EntityValue['id'], SourceSpan>();
   #dslCalls = 0;
   readonly #operatorContext: ElaborationOperatorDispatchContext<RawSpan> = {
@@ -890,36 +909,28 @@ class ElaborationRecorder {
           then: (...values) => this.api.appendDecider(receiver, 'then', values, rawSpan),
           else: (...values) => this.api.appendDecider(receiver, 'else', values, rawSpan),
         };
-        if (this.#isEntity(receiver)) {
+        if (this.#isEntity(receiver) || this.#isCombinator(receiver)) {
           operations.port = (...values) => {
             if (values.length !== 1) {
               throw new ElaborationExecutionError(
-                'Entity.port(endpoint) requires exactly one argument.',
+                'Physical port(endpoint) requires exactly one argument.',
                 this.#span(rawSpan),
                 'RT2027',
               );
             }
-            return this.api.entityPort(receiver, values[0], rawSpan);
+            return this.api.physicalPort(receiver, values[0], rawSpan);
           };
           operations.bind = (...values) => {
-            if (values.length < 2 || values.length > 3) {
+            if (values.length !== 2) {
               throw new ElaborationExecutionError(
-                'Entity.bind(endpoint, network, role?) requires two or three arguments.',
-                this.#span(rawSpan),
-                'RT2027',
-              );
-            }
-            if (
-              isNativeCopperWireConnectorId(nativeWireConnectorIdFromSelector(values[0])) &&
-              values.length !== 2
-            ) {
-              throw new ElaborationExecutionError(
-                'Copper Entity.bind(endpoint, copperPort) does not accept a role argument.',
+                'Physical bind(endpoint, endpointPort) requires exactly two arguments.',
                 this.#span(rawSpan),
                 'RT2031',
               );
             }
-            return this.api.bindEntityPort(receiver, values[0], values[1], values[2], rawSpan);
+            return this.#withTopologyTransaction(rawSpan, () =>
+              this.api.bindPhysicalPort(receiver, values[0], values[1], rawSpan),
+            );
           };
         }
         const operation =
@@ -1157,22 +1168,16 @@ class ElaborationRecorder {
       lane: unknown,
       rawSpan: RawSpan,
     ): NetworkValue => this.#projectEntity(value, connector, lane, rawSpan),
-    entityPort: (value: unknown, selector: unknown, rawSpan: RawSpan): unknown => {
+    physicalPort: (value: unknown, selector: unknown, rawSpan: RawSpan): unknown => {
       const source = this.#span(rawSpan);
-      const nativeId = nativeWireConnectorIdFromSelector(selector);
-      if (isNativeCopperWireConnectorId(nativeId)) {
-        this.#recordDslCall();
-        const { authority } = this.#nativeCopperEntityEndpoint(value, nativeId, source);
-        const token = Object.freeze(new CopperEndpointToken());
-        this.#copperEndpointAuthorities.set(token, {
-          entity: authority.entity,
-          owner: authority,
-          nativeWireConnectorId: nativeId,
-        });
-        return token;
-      }
-      const { connector, lane } = this.#nativeEntityEndpoint(value, selector, source);
-      return this.#projectEntity(value, connector.key, lane.key, rawSpan);
+      this.#recordDslCall();
+      const endpoint = this.#describePhysicalEndpoint(value, selector, source);
+      const tokenKey = this.#physicalEndpointTokenKey(endpoint);
+      const token =
+        this.#physicalEndpointTokens.get(tokenKey) ?? Object.freeze(new PhysicalEndpointToken());
+      this.#physicalEndpointTokens.set(tokenKey, token);
+      this.#physicalEndpointAuthorities.set(token, endpoint);
+      return token;
     },
     bindEntity: (
       value: unknown,
@@ -1182,37 +1187,13 @@ class ElaborationRecorder {
       direction: unknown,
       rawSpan: RawSpan,
     ): EntityValue => this.#bindEntity(value, connector, lane, network, direction, rawSpan),
-    bindNativeEntity: (
-      value: unknown,
-      selector: unknown,
-      network: unknown,
-      role: unknown,
-      rawSpan: RawSpan,
-    ): EntityValue => {
-      const { connector, lane } = this.#nativeEntityEndpoint(value, selector, this.#span(rawSpan));
-      const direction = role === undefined ? this.#projectionDirection(connector) : role;
-      return this.#bindEntity(value, connector.key, lane.key, network, direction, rawSpan);
-    },
-    bindEntityPort: (
+    bindPhysicalPort: (
       value: unknown,
       selector: unknown,
       endpoint: unknown,
-      role: unknown,
       rawSpan: RawSpan,
-    ): EntityValue => {
-      const nativeId = nativeWireConnectorIdFromSelector(selector);
-      if (isNativeCopperWireConnectorId(nativeId)) {
-        if (role !== undefined) {
-          throw new ElaborationExecutionError(
-            'Copper Entity.bind(endpoint, copperPort) does not accept a circuit role argument.',
-            this.#span(rawSpan),
-            'RT2031',
-          );
-        }
-        return this.#bindCopperEntity(value, nativeId, endpoint, rawSpan);
-      }
-      return this.api.bindNativeEntity(value, selector, endpoint, role, rawSpan);
-    },
+    ): EntityValue | CombinatorValue =>
+      this.#bindPhysicalEndpoint(value, selector, endpoint, rawSpan),
     wildcardToken: (value: WildcardName): WildcardTokenValue =>
       this.#runtimeValue({
         kind: 'wildcard-token',
@@ -2222,8 +2203,8 @@ class ElaborationRecorder {
     },
     compare: (operator: string, left: unknown, right: unknown, rawSpan: RawSpan): unknown => {
       if (operator === '>' || operator === '<' || operator === '>=' || operator === '<=') {
-        this.#rejectCopperEndpointUse(left, rawSpan);
-        this.#rejectCopperEndpointUse(right, rawSpan);
+        this.#rejectPhysicalEndpointUse(left, rawSpan);
+        this.#rejectPhysicalEndpointUse(right, rawSpan);
       }
       this.#rejectDerivedNumericExpression(left, rawSpan);
       const rightExpression = findSourceNumericExpressionView(right);
@@ -2329,7 +2310,7 @@ class ElaborationRecorder {
           this.#trackSignalParameterCondition(result.condition, rawSpan);
         return result;
       } catch (error) {
-        if (error instanceof CopperEndpointCoercionError) {
+        if (error instanceof PhysicalEndpointCoercionError) {
           throw new ElaborationExecutionError(
             error.message,
             this.#span(rawSpan),
@@ -2522,7 +2503,7 @@ class ElaborationRecorder {
       });
     },
     unaryMinus: (value: unknown, rawSpan: RawSpan): unknown => {
-      this.#rejectCopperEndpointUse(value, rawSpan);
+      this.#rejectPhysicalEndpointUse(value, rawSpan);
       const ingredientReference = inspectBlueprintRecipeIngredientReference(value);
       if (ingredientReference !== undefined) {
         throw new BlueprintParameterError(
@@ -3028,8 +3009,8 @@ class ElaborationRecorder {
       const rawSpan =
         typeof sourceExpressionOrSpan === 'boolean' ? sourceExpressionSpan : sourceExpressionOrSpan;
       if (!isRawSpan(rawSpan)) throw new Error('binary is missing source provenance.');
-      this.#rejectCopperEndpointUse(left, rawSpan);
-      this.#rejectCopperEndpointUse(right, rawSpan);
+      this.#rejectPhysicalEndpointUse(left, rawSpan);
+      this.#rejectPhysicalEndpointUse(right, rawSpan);
       if (
         inspectBlueprintRecipeIngredientReference(left) !== undefined ||
         inspectBlueprintRecipeIngredientReference(right) !== undefined
@@ -3542,6 +3523,9 @@ class ElaborationRecorder {
         ...(this.#entityCopperWires.length === 0
           ? {}
           : { copperWires: this.#canonicalCopperWires() }),
+        ...(this.#mandatoryCircuitWires.length === 0
+          ? {}
+          : { mandatoryCircuitWires: this.#canonicalMandatoryCircuitWires() }),
       };
       for (const authority of this.#entityAuthorityList) {
         if (authority.owner === 'retired') continue;
@@ -4093,7 +4077,7 @@ class ElaborationRecorder {
         args.map(({ value }) => value),
       );
     } catch (error) {
-      if (error instanceof CopperEndpointCoercionError) {
+      if (error instanceof PhysicalEndpointCoercionError) {
         throw new ElaborationExecutionError(
           error.message,
           this.#span(rawSpan),
@@ -4352,9 +4336,13 @@ class ElaborationRecorder {
     rawSpan: RawSpan,
     seen: Set<object>,
   ): DirectPlanDebugValue | EntityPlanDebugValue {
-    if (typeof value === 'object' && value !== null && this.#copperEndpointAuthorities.has(value)) {
+    if (
+      typeof value === 'object' &&
+      value !== null &&
+      this.#physicalEndpointAuthorities.has(value)
+    ) {
       throw new ElaborationExecutionError(
-        't.instantiate(...) cannot retain an opaque copper endpoint.',
+        't.instantiate(...) cannot retain an opaque physical endpoint.',
         this.#span(rawSpan),
         'RT2026',
       );
@@ -5810,6 +5798,7 @@ class ElaborationRecorder {
       combinatorOrdinal: this.#combinatorOrdinal,
       combinatorByOutput: new Map(this.#combinatorByOutput),
       combinators: this.#combinators.snapshot(),
+      combinatorEndpointCaptureIds: new Map(this.#combinatorEndpointCaptureIds),
       arithmeticTemplatesLength: this.#arithmeticTemplates.length,
       constantTemplatesLength: this.#constantTemplates.length,
       pendingDeciderTemplateCapturesLength: this.#pendingDeciderTemplateCaptures.length,
@@ -5835,6 +5824,7 @@ class ElaborationRecorder {
       })),
       entityOperationOrdinal: this.#entityOperationOrdinal,
       copperWiresLength: this.#entityCopperWires.length,
+      mandatoryCircuitWiresLength: this.#mandatoryCircuitWires.length,
       entityInvocations: new Map(this.#entityInvocations),
       linkedProducersLength: this.#linkedProducers.length,
       pendingCombinatorInstallationsLength: this.#pendingCombinatorInstallations.length,
@@ -5863,6 +5853,10 @@ class ElaborationRecorder {
       this.#combinatorByOutput.set(ownership, combinator);
     }
     this.#combinators.restore(snapshot.combinators);
+    this.#combinatorEndpointCaptureIds.clear();
+    for (const [identity, captureId] of snapshot.combinatorEndpointCaptureIds) {
+      this.#combinatorEndpointCaptureIds.set(identity, captureId);
+    }
     this.#arithmeticTemplates.length = snapshot.arithmeticTemplatesLength;
     this.#constantTemplates.length = snapshot.constantTemplatesLength;
     this.#pendingDeciderTemplateCaptures.length = snapshot.pendingDeciderTemplateCapturesLength;
@@ -5911,6 +5905,7 @@ class ElaborationRecorder {
     }
     this.#entityOperationOrdinal = snapshot.entityOperationOrdinal;
     this.#entityCopperWires.length = snapshot.copperWiresLength;
+    this.#mandatoryCircuitWires.length = snapshot.mandatoryCircuitWiresLength;
     this.#entityInvocations.clear();
     for (const [id, source] of snapshot.entityInvocations) this.#entityInvocations.set(id, source);
     while (this.#linkedProducers.length > snapshot.linkedProducersLength) {
@@ -6718,18 +6713,22 @@ class ElaborationRecorder {
     );
   }
 
-  #rejectCopperEndpointUse(value: unknown, rawSpan: RawSpan): void {
-    if (typeof value !== 'object' || value === null || !this.#copperEndpointAuthorities.has(value))
+  #rejectPhysicalEndpointUse(value: unknown, rawSpan: RawSpan): void {
+    if (
+      typeof value !== 'object' ||
+      value === null ||
+      !this.#physicalEndpointAuthorities.has(value)
+    )
       return;
     throw new ElaborationExecutionError(
-      'Copper electrical endpoints cannot be used in ordinary numeric expressions or comparisons.',
+      'Physical wire endpoints cannot be used in ordinary numeric expressions or comparisons.',
       this.#span(rawSpan),
       'RT2031',
     );
   }
 
   #rejectParameterControlValue(value: unknown, rawSpan: RawSpan): void {
-    this.#rejectCopperEndpointUse(value, rawSpan);
+    this.#rejectPhysicalEndpointUse(value, rawSpan);
     this.#rejectDerivedNumericExpression(value, rawSpan);
     const ingredientReference = inspectBlueprintRecipeIngredientReference(value);
     if (ingredientReference !== undefined) {
@@ -8310,70 +8309,259 @@ class ElaborationRecorder {
     return { authority, profile };
   }
 
-  #bindCopperEntity(
+  #describePhysicalEndpoint(
     value: unknown,
-    selectorId: NativeCopperWireConnectorId,
+    selector: unknown,
+    source: SourceSpan,
+  ): PhysicalEndpointAuthority {
+    const nativeId = nativeWireConnectorIdFromSelector(selector);
+    if (isNativeCopperWireConnectorId(nativeId)) {
+      if (!this.#isEntity(value)) {
+        throw new ElaborationExecutionError(
+          'Copper ports are available only on physical Entity values.',
+          source,
+          'RT2031',
+        );
+      }
+      const { authority } = this.#nativeCopperEntityEndpoint(value, nativeId, source);
+      return {
+        domain: 'copper',
+        endpoint: { entityId: authority.entity.id, nativeWireConnectorId: nativeId },
+        owner: { kind: 'entity', authority },
+      };
+    }
+    if (isNativeCircuitWireConnectorId(nativeId)) {
+      if (this.#isEntity(value)) {
+        const { authority } = this.#nativeEntityEndpoint(value, selector, source);
+        return {
+          domain: 'circuit',
+          endpoint: {
+            target: { kind: 'entity', entityId: authority.entity.id },
+            nativeWireConnectorId: nativeId,
+          },
+          owner: { kind: 'entity', authority },
+        };
+      }
+      if (this.#isCombinator(value)) {
+        const combinator = value as CombinatorValue;
+        const descriptor = this.#combinators.stateFor(combinator).descriptor;
+        if (descriptor.kind === 'constant' && nativeId > 2) {
+          throw new ElaborationExecutionError(
+            `Constant combinator does not expose native circuit endpoint ID ${nativeId}.`,
+            source,
+            'RT2031',
+          );
+        }
+        const family =
+          descriptor.kind === 'constant'
+            ? 'Constant'
+            : descriptor.kind === 'arithmetic'
+              ? 'Arithmetic'
+              : descriptor.kind === 'decider'
+                ? 'Decider'
+                : 'Selector';
+        const linked = this.#linkedProducerByIdentity.get(combinator.identity);
+        const profile =
+          linked === undefined
+            ? this.#resolveCanonicalProfile(family, this.#rawSpan(source))
+            : this.#entityProfile(linked.entity, source);
+        if (profile !== undefined) {
+          const matches = profile.connectors.flatMap((connector) =>
+            connector.lanes.flatMap((lane) =>
+              lane.nativeEndpoint?.nativeWireConnectorId === nativeId &&
+              lane.nativeEndpoint.endpoint.color === nativeCircuitWireConnectorColor(nativeId)
+                ? [{ connector, lane }]
+                : [],
+            ),
+          );
+          if (matches.length !== 1) {
+            throw new ElaborationExecutionError(
+              matches.length === 0
+                ? `Trusted ${family} profile does not authorize native circuit endpoint ID ${nativeId}.`
+                : `Trusted ${family} profile has an ambiguous native circuit endpoint ID ${nativeId}.`,
+              source,
+              'RT2031',
+            );
+          }
+        }
+        return {
+          domain: 'circuit',
+          endpoint: {
+            target: { kind: 'producer', captureId: this.#combinatorEndpointCapture(combinator) },
+            nativeWireConnectorId: nativeId,
+          },
+          owner: { kind: 'producer', value: combinator },
+        };
+      }
+    }
+    if (this.#isEntity(value)) this.#nativeEntityEndpoint(value, selector, source);
+    const selectorLabel =
+      typeof selector === 'string'
+        ? JSON.stringify(selector)
+        : typeof selector === 'number'
+          ? String(selector)
+          : `<${typeof selector}>`;
+    throw new ElaborationExecutionError(
+      `Unsupported physical wire endpoint selector ${selectorLabel}; use an authorized native endpoint name or ID.`,
+      source,
+      'RT2031',
+    );
+  }
+
+  #combinatorEndpointCapture(value: CombinatorValue): string {
+    const existing = this.#combinatorEndpointCaptureIds.get(value.identity);
+    if (existing !== undefined) return existing;
+    const captureId = this.#combinators.capture(value).captureId;
+    this.#combinatorEndpointCaptureIds.set(value.identity, captureId);
+    return captureId;
+  }
+
+  #directCircuitEndpointKey(endpoint: DirectPlanCircuitWireEndpoint): string {
+    const target = endpoint.target;
+    const targetKey =
+      target.kind === 'entity' ? `entity:${target.entityId}` : `producer:${target.captureId}`;
+    return JSON.stringify([targetKey, endpoint.nativeWireConnectorId]);
+  }
+
+  #physicalEndpointTokenKey(endpoint: PhysicalEndpointAuthority): string {
+    const endpointKey =
+      endpoint.domain === 'circuit'
+        ? this.#directCircuitEndpointKey(endpoint.endpoint)
+        : JSON.stringify([endpoint.endpoint.entityId, endpoint.endpoint.nativeWireConnectorId]);
+    return JSON.stringify([endpoint.domain, endpointKey]);
+  }
+
+  #compareDirectCircuitEndpoints(
+    left: DirectPlanCircuitWireEndpoint,
+    right: DirectPlanCircuitWireEndpoint,
+  ): number {
+    const leftKey = this.#directCircuitEndpointKey(left);
+    const rightKey = this.#directCircuitEndpointKey(right);
+    return leftKey < rightKey ? -1 : leftKey > rightKey ? 1 : 0;
+  }
+
+  #directCircuitWireKey(
+    from: DirectPlanCircuitWireEndpoint,
+    to: DirectPlanCircuitWireEndpoint,
+  ): string {
+    return JSON.stringify([
+      this.#directCircuitEndpointKey(from),
+      this.#directCircuitEndpointKey(to),
+    ]);
+  }
+
+  #assertPhysicalEndpointOwner(endpoint: PhysicalEndpointAuthority, source: SourceSpan): void {
+    if (endpoint.owner.kind === 'entity') {
+      const owner = this.#entityAuthority(endpoint.owner.authority.entity, source);
+      if (owner !== endpoint.owner.authority) {
+        throw new ElaborationExecutionError(
+          'Physical endpoint belongs to a retired or foreign Entity session.',
+          source,
+          'RT2031',
+        );
+      }
+      return;
+    }
+    this.#combinators.stateFor(endpoint.owner.value);
+  }
+
+  #bindPhysicalEndpoint(
+    value: unknown,
+    selector: unknown,
     endpointValue: unknown,
     rawSpan: RawSpan,
-  ): EntityValue {
+  ): EntityValue | CombinatorValue {
     this.#recordDslCall();
-    if (!isRawSpan(rawSpan)) throw new Error('t.bindEntity(...) is missing provenance.');
+    if (!isRawSpan(rawSpan)) throw new Error('t.bindPhysicalEndpoint(...) is missing provenance.');
     const source = this.#span(rawSpan);
-    const receiver = this.#nativeCopperEntityEndpoint(value, selectorId, source).authority;
-    const endpointAuthority =
+    const receiver = this.#describePhysicalEndpoint(value, selector, source);
+    const target =
       typeof endpointValue === 'object' && endpointValue !== null
-        ? this.#copperEndpointAuthorities.get(endpointValue)
+        ? this.#physicalEndpointAuthorities.get(endpointValue)
         : undefined;
-    if (endpointAuthority === undefined) {
+    if (target === undefined) {
       throw new ElaborationExecutionError(
-        'Copper Entity.bind requires an opaque copper endpoint returned by Entity.port(...).',
+        'bind requires an opaque physical endpoint returned by .port(...).',
         source,
         'RT2031',
       );
     }
-    const targetAuthority = this.#entityAuthority(endpointAuthority.entity, source);
-    if (targetAuthority !== endpointAuthority.owner) {
+    this.#assertPhysicalEndpointOwner(receiver, source);
+    this.#assertPhysicalEndpointOwner(target, source);
+    if (receiver.domain !== target.domain) {
       throw new ElaborationExecutionError(
-        'Copper endpoint belongs to a retired or foreign Entity session.',
-        source,
-        'RT2031',
-      );
-    }
-    this.#nativeCopperEntityEndpoint(
-      endpointAuthority.entity,
-      endpointAuthority.nativeWireConnectorId,
-      source,
-    );
-    if (
-      receiver.entity.id === endpointAuthority.entity.id &&
-      selectorId === endpointAuthority.nativeWireConnectorId
-    ) {
-      throw new ElaborationExecutionError(
-        'A copper endpoint cannot be wired to itself.',
+        'Circuit and copper physical endpoints cannot be mixed.',
         source,
         'RT2031',
       );
     }
 
-    const left = { entityId: receiver.entity.id, nativeWireConnectorId: selectorId };
-    const right = {
-      entityId: endpointAuthority.entity.id,
-      nativeWireConnectorId: endpointAuthority.nativeWireConnectorId,
-    };
-    const [from, to] =
-      this.#compareCopperEndpoints(left, right) <= 0 ? [left, right] : [right, left];
-    const edgeKey = this.#copperWireKey(from, to);
-    if (
-      this.#entityCopperWires.some(
-        ({ from: currentFrom, to: currentTo }) =>
-          this.#copperWireKey(currentFrom, currentTo) === edgeKey,
-      )
-    ) {
-      return receiver.entity;
+    if (receiver.domain === 'circuit' && target.domain === 'circuit') {
+      const { from: left, to: right } = { from: receiver.endpoint, to: target.endpoint };
+      if (this.#compareDirectCircuitEndpoints(left, right) === 0) {
+        throw new ElaborationExecutionError(
+          'A circuit endpoint cannot be wired to itself.',
+          source,
+          'RT2031',
+        );
+      }
+      if (
+        nativeCircuitWireConnectorColor(left.nativeWireConnectorId) !==
+        nativeCircuitWireConnectorColor(right.nativeWireConnectorId)
+      ) {
+        throw new ElaborationExecutionError(
+          'Circuit endpoints on different wire colors cannot be bound.',
+          source,
+          'RT2031',
+        );
+      }
+      const [from, to] =
+        this.#compareDirectCircuitEndpoints(left, right) < 0 ? [left, right] : [right, left];
+      const key = this.#directCircuitWireKey(from, to);
+      if (
+        this.#mandatoryCircuitWires.some(
+          ({ from: currentFrom, to: currentTo }) =>
+            this.#directCircuitWireKey(currentFrom, currentTo) === key,
+        )
+      ) {
+        return value as EntityValue | CombinatorValue;
+      }
+      this.#mandatoryCircuitWires.push(
+        Object.freeze({ from, to, provenance: this.#entityBindingProvenance(rawSpan) }),
+      );
+      return value as EntityValue | CombinatorValue;
     }
-    const provenance = this.#entityBindingProvenance(rawSpan);
-    this.#entityCopperWires.push(Object.freeze({ from, to, provenance }));
-    return receiver.entity;
+
+    if (receiver.domain === 'copper' && target.domain === 'copper') {
+      const left = receiver.endpoint;
+      const right = target.endpoint;
+      if (
+        left.entityId === right.entityId &&
+        left.nativeWireConnectorId === right.nativeWireConnectorId
+      ) {
+        throw new ElaborationExecutionError(
+          'A copper endpoint cannot be wired to itself.',
+          source,
+          'RT2031',
+        );
+      }
+      const [from, to] =
+        this.#compareCopperEndpoints(left, right) <= 0 ? [left, right] : [right, left];
+      const edgeKey = this.#copperWireKey(from, to);
+      if (
+        this.#entityCopperWires.some(
+          ({ from: currentFrom, to: currentTo }) =>
+            this.#copperWireKey(currentFrom, currentTo) === edgeKey,
+        )
+      ) {
+        return value as EntityValue | CombinatorValue;
+      }
+      this.#entityCopperWires.push(
+        Object.freeze({ from, to, provenance: this.#entityBindingProvenance(rawSpan) }),
+      );
+      return value as EntityValue | CombinatorValue;
+    }
+    throw new ElaborationExecutionError('Unsupported physical endpoint domain.', source, 'RT2031');
   }
 
   #compareCopperEndpoints(left: EntityCopperWireEndpoint, right: EntityCopperWireEndpoint): number {
@@ -8388,6 +8576,33 @@ class ElaborationRecorder {
       to.entityId,
       to.nativeWireConnectorId,
     ]);
+  }
+
+  #canonicalMandatoryCircuitWires(): readonly DirectPlanMandatoryCircuitWire[] {
+    return Object.freeze(
+      [...this.#mandatoryCircuitWires]
+        .sort((left, right) => {
+          const leftKey = this.#directCircuitWireKey(left.from, left.to);
+          const rightKey = this.#directCircuitWireKey(right.from, right.to);
+          return leftKey < rightKey ? -1 : leftKey > rightKey ? 1 : 0;
+        })
+        .map(({ from, to, provenance }) => {
+          const copyEndpoint = (endpoint: DirectPlanCircuitWireEndpoint) =>
+            Object.freeze({
+              target: Object.freeze({ ...endpoint.target }),
+              nativeWireConnectorId: endpoint.nativeWireConnectorId,
+            });
+          return Object.freeze({
+            from: copyEndpoint(from),
+            to: copyEndpoint(to),
+            provenance: Object.freeze({
+              source: Object.freeze({ ...provenance.source }),
+              instancePath: Object.freeze([...provenance.instancePath]),
+              operationOrdinal: provenance.operationOrdinal,
+            }),
+          });
+        }),
+    );
   }
 
   #canonicalCopperWires(): readonly EntityCopperWire[] {

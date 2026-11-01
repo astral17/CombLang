@@ -49,6 +49,191 @@ function physicalEntity(
 }
 
 describe('NativeCircuitIr to blueprint FCIR projection', () => {
+  test('uses final device positions to emit the minimum circuit wire tree', () => {
+    const ir: NativeCircuitIr = {
+      format: 'comblang-ncir',
+      networks: [{ id: network(1), color: 'red', provenance }],
+      producers: [
+        {
+          id: producer(1),
+          kind: 'constant',
+          config: { configuration: { isOn: true, sections: [] } },
+          destinations: [network(1)],
+          provenance,
+          placement: { x: 0.5, y: 0.5 },
+        },
+        {
+          id: producer(2),
+          kind: 'constant',
+          config: { configuration: { isOn: true, sections: [] } },
+          destinations: [network(1)],
+          provenance,
+          placement: { x: 10.5, y: 0.5 },
+        },
+        {
+          id: producer(3),
+          kind: 'constant',
+          config: { configuration: { isOn: true, sections: [] } },
+          destinations: [network(1)],
+          provenance,
+          placement: { x: 1.5, y: 0.5 },
+        },
+      ],
+      entities: [],
+    };
+
+    const fcir = buildNativeBlueprintFcir(ir, {
+      label: 'positioned MST',
+      maxDeciderConditionRows: 1024,
+    });
+
+    expect(fcir.wires.map(({ from, to }) => [from.entityNumber, to.entityNumber])).toEqual([
+      [1, 3],
+      [2, 3],
+    ]);
+  });
+
+  test('keeps distinct resolved color Networks physically disconnected', () => {
+    const ir: NativeCircuitIr = {
+      format: 'comblang-ncir',
+      networks: [
+        { id: network(1), color: 'red', provenance },
+        { id: network(2), color: 'green', provenance },
+      ],
+      producers: [
+        {
+          id: producer(1),
+          kind: 'constant',
+          config: { configuration: { isOn: true, sections: [] } },
+          destinations: [network(1)],
+          provenance,
+          placement: { x: 0.5, y: 0.5 },
+        },
+        {
+          id: producer(2),
+          kind: 'constant',
+          config: { configuration: { isOn: true, sections: [] } },
+          destinations: [network(1)],
+          provenance,
+          placement: { x: 10.5, y: 0.5 },
+        },
+        {
+          id: producer(3),
+          kind: 'constant',
+          config: { configuration: { isOn: true, sections: [] } },
+          destinations: [network(2)],
+          provenance,
+          placement: { x: 1.5, y: 0.5 },
+        },
+        {
+          id: producer(4),
+          kind: 'constant',
+          config: { configuration: { isOn: true, sections: [] } },
+          destinations: [network(2)],
+          provenance,
+          placement: { x: 9.5, y: 0.5 },
+        },
+      ],
+      entities: [],
+    };
+
+    const fcir = buildNativeBlueprintFcir(ir, {
+      label: 'separate color Networks',
+      maxDeciderConditionRows: 1024,
+    });
+
+    expect(
+      fcir.wires.map(({ from, to }) => [
+        from.entityNumber,
+        from.connector,
+        to.entityNumber,
+        to.connector,
+      ]),
+    ).toEqual([
+      [1, 1, 2, 1],
+      [3, 2, 4, 2],
+    ]);
+  });
+
+  test('retains mandatory cycles and long edges while completing the resolved Network', () => {
+    const mandatoryCircuitWires: NonNullable<NativeCircuitIr['mandatoryCircuitWires']> = [
+      {
+        from: { target: { kind: 'producer', producerId: producer(1) }, nativeWireConnectorId: 1 },
+        to: { target: { kind: 'producer', producerId: producer(4) }, nativeWireConnectorId: 1 },
+        provenance: { source, instancePath: [], operationOrdinal: 1 },
+      },
+      {
+        from: { target: { kind: 'producer', producerId: producer(1) }, nativeWireConnectorId: 1 },
+        to: { target: { kind: 'producer', producerId: producer(2) }, nativeWireConnectorId: 1 },
+        provenance: { source, instancePath: [], operationOrdinal: 2 },
+      },
+      {
+        from: { target: { kind: 'producer', producerId: producer(2) }, nativeWireConnectorId: 1 },
+        to: { target: { kind: 'producer', producerId: producer(4) }, nativeWireConnectorId: 1 },
+        provenance: { source, instancePath: [], operationOrdinal: 3 },
+      },
+    ];
+    const ir: NativeCircuitIr = {
+      format: 'comblang-ncir',
+      networks: [{ id: network(1), color: 'red', provenance }],
+      producers: [
+        {
+          id: producer(1),
+          kind: 'constant',
+          config: { configuration: { isOn: true, sections: [] } },
+          destinations: [network(1)],
+          provenance,
+          placement: { x: 0.5, y: 0.5 },
+        },
+        {
+          id: producer(2),
+          kind: 'constant',
+          config: { configuration: { isOn: true, sections: [] } },
+          destinations: [network(1)],
+          provenance,
+          placement: { x: 5.5, y: 0.5 },
+        },
+        {
+          id: producer(3),
+          kind: 'constant',
+          config: { configuration: { isOn: true, sections: [] } },
+          destinations: [network(1)],
+          provenance,
+          placement: { x: 1.5, y: 0.5 },
+        },
+        {
+          id: producer(4),
+          kind: 'constant',
+          config: { configuration: { isOn: true, sections: [] } },
+          destinations: [network(1)],
+          provenance,
+          placement: { x: 10.5, y: 0.5 },
+        },
+      ],
+      entities: [],
+      mandatoryCircuitWires,
+    };
+
+    const fcir = buildNativeBlueprintFcir(ir, {
+      label: 'mandatory circuit completion',
+      maxDeciderConditionRows: 1024,
+    });
+
+    expect(
+      fcir.wires.map(({ from, to }) => [
+        from.entityNumber,
+        from.connector,
+        to.entityNumber,
+        to.connector,
+      ]),
+    ).toEqual([
+      [1, 1, 2, 1],
+      [1, 1, 3, 1],
+      [1, 1, 4, 1],
+      [2, 1, 4, 1],
+    ]);
+  });
+
   test('projects exact copper IDs and maps linked physical Entities without duplicate devices', () => {
     const first = {
       ...physicalEntity(
@@ -274,8 +459,8 @@ describe('NativeCircuitIr to blueprint FCIR projection', () => {
       ]),
     ).toEqual([
       [1, 1, 2, 1],
-      [2, 1, 4, 1],
-      [2, 2, 4, 2],
+      [4, 1, 2, 1],
+      [4, 2, 2, 2],
     ]);
     expect(fcir.wires[1]?.source).toEqual(source);
   });

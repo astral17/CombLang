@@ -1,6 +1,7 @@
 import {
   createTrustedEntityReplayContext,
   generateBlueprintJson,
+  syntheticCombinatorIoEntityProfile,
   syntheticSharedTwoColorEntityProfile,
   syntheticZeroPortEntityProfile,
   transformElaborationModule,
@@ -14,12 +15,12 @@ import {
 } from '@comblang/prototypes';
 import { sourceFileId } from '@comblang/shared';
 import { canonicalizeEntityProfile } from '@comblang/compiler/entity-profile';
-import { syntheticCombinatorIoEntityProfile } from '@comblang/compiler/entity-fixtures';
 import type { EntityProfile } from '@comblang/compiler/entity';
 import { describe, expect, test } from 'vitest';
 
 import {
   elaborateDirectPlan,
+  executeResolvedDirectPlan,
   tryElaborateDirectPlan,
   validateCanonicalDirectPlan,
 } from './direct-plan.js';
@@ -53,6 +54,48 @@ function syntheticEntityExecutionContext(
     policyIdentity: 'comblang-entity-policy-v1',
     profiles,
   });
+}
+
+function syntheticCombinatorExecutionEnvironment() {
+  const prototypeNames = [
+    'constant-combinator',
+    'arithmetic-combinator',
+    'decider-combinator',
+    'selector-combinator',
+  ] as const;
+  const profiles = prototypeNames.map((prototypeType) =>
+    canonicalizeEntityProfile({
+      ...structuredClone(syntheticCombinatorIoEntityProfile),
+      ref: {
+        ...syntheticCombinatorIoEntityProfile.ref,
+        prototypeKey: `entity:${prototypeType}`,
+        profileId: `profile:synthetic-${prototypeType}` as EntityProfile['ref']['profileId'],
+      },
+      prototypeType,
+    }),
+  );
+  const context = syntheticEntityExecutionContext(profiles);
+  const prototypes = new Map(
+    prototypeNames.map((name) => [
+      `entity:${name}`,
+      {
+        key: `entity:${name}` as EntityPrototype['key'],
+        name,
+        type: name,
+        tileWidth: name === 'constant-combinator' ? 1 : 2,
+        tileHeight: 1,
+      },
+    ]),
+  );
+  return {
+    context,
+    entityPrototypeResolver: {
+      database: context.database,
+      getEntity(nameOrKey: string) {
+        return prototypes.get(nameOrKey);
+      },
+    },
+  };
 }
 
 function sharedCallProfile() {
@@ -1286,92 +1329,277 @@ if (!Object.is(first, entity)) {
     });
   });
 
-  test('selects the same trusted Entity facet through native-name and numeric aliases', () => {
-    const context = syntheticEntityExecutionContext();
+  test('selects authorized physical Entity endpoints through native-name and numeric aliases', () => {
+    const context = sharedCallEntityExecutionContext();
+    const path = 'native-entity-port-aliases.factorio.ts';
     const parsed = parseFile({
-      path: 'native-entity-port-aliases.factorio.ts',
-      text: `const entity = Entity('entity:synthetic-shared-two-color');
-const red = entity.port('circuit_red');
-const redAlias = entity.port('combinator_input_red');
-const green = entity.port(defines.wire_connector_id.circuit_green);
-const greenAlias = entity.port(2);
-if (!Object.is(red, redAlias) || !Object.is(green, greenAlias)) {
-  throw new Error('native aliases created different facets');
-}`,
+      path,
+      text: `const input = new Network<R>();
+const output = new Network<G>();
+const entity = Entity('entity:synthetic-shared-two-color');
+const peer = Entity('entity:synthetic-shared-two-color');
+entity(input);
+peer(input);
+output += entity;
+output += peer;
+if (!Object.is(entity.bind('circuit_red', peer.port('combinator_input_red')), entity)) {
+  throw new Error('bind changed the Entity handle');
+}
+entity.bind('combinator_input_red', peer.port('circuit_red'));
+entity.bind('circuit_green', peer.port(2));
+entity.bind(2, peer.port('circuit_green'));
+`,
     });
     expect(validateDslSemantics(parsed)).toEqual([]);
 
-    const plan = executeElaborationProgram(transformElaborationModule(parsed), {
-      trustedEntityReplayContext: context,
-      entityPrototypeResolver: syntheticEntityResolver(),
+    const compilation = compileSourceProgram(
+      { path, text: parsed.text },
+      {
+        trustedEntityReplayContext: context,
+        entityPrototypeResolver: syntheticEntityResolver(),
+      },
+    );
+    expect(compilation.pipelineDiagnostics.filter(({ severity }) => severity === 'error')).toEqual(
+      [],
+    );
+    expect(compilation.plan?.networks).toHaveLength(2);
+    expect(compilation.plan?.mandatoryCircuitWires).toHaveLength(2);
+    expect(compilation.resolvedCircuit?.ir.mandatoryCircuitWires).toEqual(
+      compilation.plan?.mandatoryCircuitWires,
+    );
+    const replay = executeResolvedDirectPlan(compilation.plan!, compilation.resolvedCircuit!);
+    expect(replay.circuit.ir.mandatoryCircuitWires).toEqual(
+      compilation.resolvedCircuit?.ir.mandatoryCircuitWires,
+    );
+    const wires = generateBlueprintJson(compilation.resolvedCircuit!.ir).blueprint.wires;
+    expect(wires).toHaveLength(2);
+    expect(wires.some(([, left, , right]) => left === 1 && right === 1)).toBe(true);
+    expect(wires.some(([, left, , right]) => left === 2 && right === 2)).toBe(true);
+
+    const tampered = structuredClone(compilation.plan!) as unknown as {
+      mandatoryCircuitWires: {
+        from: {
+          target: { kind: 'entity'; entityId: string } | { kind: 'producer'; captureId: string };
+          nativeWireConnectorId: number;
+        };
+        to: {
+          target: { kind: 'entity'; entityId: string } | { kind: 'producer'; captureId: string };
+          nativeWireConnectorId: number;
+        };
+        provenance: unknown;
+      }[];
+    };
+    tampered.mandatoryCircuitWires[0]!.to.target = { kind: 'entity', entityId: 'entity:missing' };
+    expect(validateCanonicalDirectPlan(tampered, context).diagnostics).toContainEqual(
+      expect.objectContaining({
+        code: 'RT1001',
+        message: expect.stringContaining('$.mandatoryCircuitWires[0].to.target.entityId'),
+      }),
+    );
+
+    let endpointGetterInvoked = false;
+    const accessorEndpoint = Object.defineProperty({}, 'target', {
+      get() {
+        endpointGetterInvoked = true;
+        throw new Error('endpoint target getter must not run');
+      },
     });
-    const execution = elaborateDirectPlan(plan, context);
-    expect(
-      execution
-        .entity(1)
-        .connectorBindings.map(({ nativeWireConnectorId }) => nativeWireConnectorId)
-        .sort((left, right) => (left ?? 0) - (right ?? 0)),
-    ).toEqual([1, 2]);
-    expect(plan.networks).toHaveLength(2);
-    expect(
-      plan.entities[0]?.connectorBindings.map(({ endpoint, direction }) => ({
-        endpoint,
-        direction,
-      })),
-    ).toEqual([
-      { endpoint: { connector: 'circuit', lane: 'red', color: 'red' }, direction: 'input' },
-      { endpoint: { connector: 'circuit', lane: 'green', color: 'green' }, direction: 'input' },
-    ]);
+    const accessorPlan = {
+      ...compilation.plan,
+      mandatoryCircuitWires: [
+        {
+          ...compilation.plan!.mandatoryCircuitWires![0]!,
+          from: accessorEndpoint,
+        },
+      ],
+    };
+    expect(validateCanonicalDirectPlan(accessorPlan, context).diagnostics).toContainEqual(
+      expect.objectContaining({
+        code: 'RT1001',
+        message: expect.stringContaining('$.mandatoryCircuitWires[0].from'),
+      }),
+    );
+    expect(endpointGetterInvoked).toBe(false);
   });
 
-  test('binds all four native combinator endpoints with inferred and explicit roles', () => {
-    const profiles = [syntheticZeroPortEntityProfile, syntheticCombinatorIoEntityProfile];
-    const context = syntheticEntityExecutionContext(profiles);
+  test('binds native endpoints on Constant, Arithmetic, Decider, and Selector producers', () => {
+    const { context, entityPrototypeResolver } = syntheticCombinatorExecutionEnvironment();
     const parsed = parseFile({
-      path: 'native-combinator-endpoint-bindings.factorio.ts',
+      path: 'native-combinator-physical-endpoint-bindings.factorio.ts',
       text: `const A = Signal('virtual', 'signal-A');
 const inputRed = new Network<R>();
 const inputGreen = new Network<G>();
 const outputRed = new Network<R>();
 const outputGreen = new Network<G>();
-inputRed += CC(1 * A);
-inputGreen += CC(2 * A);
-outputRed += CC(3 * A);
-outputGreen += CC(4 * A);
-const io = Entity('entity:synthetic-combinator-io');
-io.bind(defines.wire_connector_id.circuit_red, inputRed);
-io.bind('combinator_input_green', inputGreen);
-io.bind('combinator_output_red', outputRed, 'output');
-io.bind(4, outputGreen);`,
+const redInput = CC(1 * A);
+const greenInput = CC(2 * A);
+inputRed += redInput;
+inputGreen += greenInput;
+const arithmetic = Arithmetic({ left: inputRed[A], operation: 'add', right: inputGreen[A], output: A });
+const decider = Decider({ condition: inputRed[A] > 0, outputs: [inputRed[A]] });
+const selector = Selector({ input: inputRed, operation: 'count', output: A });
+outputRed += arithmetic;
+outputGreen += arithmetic;
+outputRed += decider;
+outputRed += selector;
+const redPeer = CC(3 * A);
+const greenPeer = CC(4 * A);
+outputRed += redPeer;
+outputGreen += greenPeer;
+redInput.bind(1, arithmetic.port(defines.wire_connector_id.combinator_input_red));
+greenInput.bind(2, arithmetic.port('combinator_input_green'));
+arithmetic.bind(3, redPeer.port('circuit_red'));
+arithmetic.bind(4, greenPeer.port(2));
+decider.bind(3, redPeer.port(1));
+selector.bind(3, redPeer.port(1));`,
     });
     expect(validateDslSemantics(parsed)).toEqual([]);
 
     const plan = executeElaborationProgram(transformElaborationModule(parsed), {
       trustedEntityReplayContext: context,
-      entityPrototypeResolver: syntheticEntityResolver('arithmetic-combinator', profiles),
+      entityPrototypeResolver,
     });
+    expect(plan.mandatoryCircuitWires).toHaveLength(6);
     const execution = elaborateDirectPlan(plan, context);
-    const physical = execution.entity(1);
-    expect(
-      physical.connectorBindings
-        .map(({ nativeWireConnectorId, direction }) => [nativeWireConnectorId, direction])
-        .sort(([left], [right]) => Number(left) - Number(right)),
-    ).toEqual([
-      [1, 'input'],
-      [2, 'input'],
-      [3, 'output'],
-      [4, 'output'],
-    ]);
+    expect(execution.circuit.ir.mandatoryCircuitWires).toHaveLength(6);
+    const wires = generateBlueprintJson(execution.circuit.ir).blueprint.wires;
+    for (const mandatoryEdge of [
+      [1, 1, 3, 1],
+      [2, 2, 3, 2],
+      [3, 3, 6, 1],
+      [3, 4, 7, 2],
+      [4, 3, 6, 1],
+      [5, 3, 6, 1],
+    ]) {
+      expect(wires).toContainEqual(mandatoryEdge);
+    }
+
+    const staleCapturePlan = structuredClone(plan) as unknown as {
+      producers: { debugCaptureIds?: string[] }[];
+      mandatoryCircuitWires: {
+        from: {
+          target: { kind: string; captureId?: string; entityId?: string };
+          nativeWireConnectorId: number;
+        };
+        to: {
+          target: { kind: string; captureId?: string; entityId?: string };
+          nativeWireConnectorId: number;
+        };
+      }[];
+    };
+    const firstProducerEndpoint = [
+      staleCapturePlan.mandatoryCircuitWires[0]!.from,
+      staleCapturePlan.mandatoryCircuitWires[0]!.to,
+    ].find(({ target }) => target.kind === 'producer');
+    expect(firstProducerEndpoint).toBeDefined();
+    const staleCaptureId = firstProducerEndpoint!.target.captureId!;
+    const captureOwner = staleCapturePlan.producers.find(({ debugCaptureIds }) =>
+      debugCaptureIds?.includes(staleCaptureId),
+    );
+    expect(captureOwner).toBeDefined();
+    captureOwner!.debugCaptureIds = captureOwner!.debugCaptureIds!.filter(
+      (captureId) => captureId !== staleCaptureId,
+    );
+    expect(validateCanonicalDirectPlan(staleCapturePlan, context).diagnostics).toContainEqual(
+      expect.objectContaining({
+        code: 'RT1001',
+        message: expect.stringContaining('captureId'),
+      }),
+    );
+
+    const constantCaptures = new Set(
+      plan.producers
+        .filter((candidate) => candidate.kind === 'constant')
+        .flatMap((candidate) => candidate.debugCaptureIds ?? []),
+    );
+    const invalidConstantPlan = structuredClone(plan) as unknown as {
+      mandatoryCircuitWires: {
+        from: {
+          target: { kind: string; captureId?: string; entityId?: string };
+          nativeWireConnectorId: number;
+        };
+        to: {
+          target: { kind: string; captureId?: string; entityId?: string };
+          nativeWireConnectorId: number;
+        };
+      }[];
+    };
+    const constantEndpoint = invalidConstantPlan.mandatoryCircuitWires
+      .flatMap((wire) => [wire.from, wire.to])
+      .find(
+        ({ target, nativeWireConnectorId }) =>
+          target.kind === 'producer' &&
+          constantCaptures.has(target.captureId ?? '') &&
+          nativeWireConnectorId === 1,
+      );
+    expect(constantEndpoint).toBeDefined();
+    constantEndpoint!.nativeWireConnectorId = 3;
+    expect(validateCanonicalDirectPlan(invalidConstantPlan, context).diagnostics).toContainEqual(
+      expect.objectContaining({
+        code: 'RT1001',
+        message: expect.stringContaining('Constant producers expose'),
+      }),
+    );
+  });
+
+  test('retains a fixed same-device feedback edge between distinct Arithmetic contacts', () => {
+    const { context, entityPrototypeResolver } = syntheticCombinatorExecutionEnvironment();
+    const parsed = parseFile({
+      path: 'native-combinator-feedback-edge.factorio.ts',
+      text: `const A = Signal('virtual', 'signal-A');
+const feedback = new Network<R>();
+const arithmetic = Arithmetic({ left: feedback[A], operation: 'add', right: 1, output: A });
+feedback += arithmetic;
+arithmetic.bind(1, arithmetic.port(3));`,
+    });
+    const plan = executeElaborationProgram(transformElaborationModule(parsed), {
+      trustedEntityReplayContext: context,
+      entityPrototypeResolver,
+    });
+    expect(plan.mandatoryCircuitWires).toHaveLength(1);
+    const execution = elaborateDirectPlan(plan, context);
     const blueprint = generateBlueprintJson(execution.circuit.ir).blueprint;
-    const entityNumber = blueprint.entities.find(
-      ({ name }) => name === 'synthetic-combinator-io',
-    )?.entity_number;
-    const endpointIds = blueprint.wires
-      .flatMap(([from, fromConnector, to, toConnector]) =>
-        from === entityNumber ? [fromConnector] : to === entityNumber ? [toConnector] : [],
-      )
-      .sort((left, right) => left - right);
-    expect(endpointIds).toEqual([1, 2, 3, 4]);
+    expect(blueprint.wires).toEqual([[1, 1, 1, 3]]);
+  });
+
+  test.each([
+    {
+      name: 'an unattached physical contact',
+      attachments: '',
+      detail: /exactly one resolved Network/i,
+    },
+    {
+      name: 'contacts on separate Networks',
+      attachments: `const left = new Network<R>();
+const right = new Network<R>();
+first(left);
+second(right);`,
+      detail: /same resolved Network and color/i,
+    },
+  ])('rejects $name at the mandatory bind call', ({ name, attachments, detail }) => {
+    const path = `mandatory-edge-network-proof-${name.replaceAll(' ', '-')}.factorio.ts`;
+    const call = "first.bind('circuit_red', second.port('circuit_red'))";
+    const text = `const first = Entity('entity:synthetic-shared-two-color');
+const second = Entity('entity:synthetic-shared-two-color');
+${attachments}
+${call};`;
+    const compilation = compileSourceProgram(
+      { path, text },
+      {
+        trustedEntityReplayContext: sharedCallEntityExecutionContext(),
+        entityPrototypeResolver: syntheticEntityResolver(),
+      },
+    );
+    const diagnostic = compilation.pipelineDiagnostics.find(
+      ({ code, severity }) => code === 'RT2031' && severity === 'error',
+    );
+    expect(diagnostic?.message).toMatch(detail);
+    const start = text.indexOf(call);
+    expect(diagnostic?.span).toEqual({
+      fileId: sourceFileId(path),
+      start,
+      end: start + call.length,
+    });
   });
 
   test.each([
@@ -1411,31 +1639,32 @@ io.bind(4, outputGreen);`,
     },
   );
 
-  test.each(["entity.port('circuit', 'red')", "entity.bind('circuit', 'red', input, 'input')"])(
-    'rejects the retired Entity selector arity at %s',
-    (call) => {
-      const path = 'retired-native-entity-arity.factorio.ts';
-      const parsed = parseFile({
-        path,
-        text: `const input = new Network();\nconst entity = Entity('entity:synthetic-shared-two-color');\n${call};`,
-      });
-      const context = syntheticEntityExecutionContext();
+  test.each([
+    { call: "entity.port('circuit', 'red')", code: 'RT2027' },
+    { call: "entity.bind('circuit', 'red', input, 'input')", code: 'RT2031' },
+    { call: "entity.bind('circuit_red', input)", code: 'RT2031' },
+  ])('rejects retired Entity port/bind forms at $call', ({ call, code }) => {
+    const path = 'retired-native-entity-arity.factorio.ts';
+    const parsed = parseFile({
+      path,
+      text: `const input = new Network();\nconst entity = Entity('entity:synthetic-shared-two-color');\n${call};`,
+    });
+    const context = syntheticEntityExecutionContext();
 
-      try {
-        executeElaborationProgram(transformElaborationModule(parsed), {
-          trustedEntityReplayContext: context,
-          entityPrototypeResolver: syntheticEntityResolver(),
-        });
-        expect.fail('Expected the retired arity to fail.');
-      } catch (error) {
-        const start = parsed.text.indexOf(call);
-        expect(error).toMatchObject({
-          code: 'RT2027',
-          span: { fileId: sourceFileId(path), start, end: start + call.length },
-        });
-      }
-    },
-  );
+    try {
+      executeElaborationProgram(transformElaborationModule(parsed), {
+        trustedEntityReplayContext: context,
+        entityPrototypeResolver: syntheticEntityResolver(),
+      });
+      expect.fail('Expected the retired arity to fail.');
+    } catch (error) {
+      const start = parsed.text.indexOf(call);
+      expect(error).toMatchObject({
+        code,
+        span: { fileId: sourceFileId(path), start, end: start + call.length },
+      });
+    }
+  });
 
   test('does not synthesize native endpoints for a trusted zero-port Entity profile', () => {
     const path = 'native-endpoint-on-zero-port-entity.factorio.ts';
@@ -1462,7 +1691,7 @@ io.bind(4, outputGreen);`,
     }
   });
 
-  test('preserves a fixed Entity facet after its attached Network is consumed by Move', () => {
+  test('preserves an ordinary Entity attachment after its Network is consumed by Move', () => {
     const context = syntheticEntityExecutionContext();
     const compilation = compileSourceProgram(
       {
@@ -1470,7 +1699,7 @@ io.bind(4, outputGreen);`,
         text: `function Drop(input: Move<Network>): void {}
 const input = new Network();
 const entity = Entity('entity:synthetic-shared-two-color');
-entity.bind('circuit_red', input);
+entity(input);
 Drop(input);`,
       },
       {
@@ -1491,7 +1720,7 @@ Drop(input);`,
         direction: 'input',
       },
     ]);
-    expect(compilation.resolvedCircuit?.ir.entities[0]?.connectorBindings[0]?.generation).toBe(2);
+    expect(compilation.resolvedCircuit?.ir.entities[0]?.connectorBindings?.[0]?.generation).toBe(2);
     expect(() => elaborateDirectPlan(compilation.plan!, context)).not.toThrow();
   });
 
@@ -1921,13 +2150,13 @@ const doubled = entity * 2;`;
     );
   });
 
-  test('reuses a fixed shared output facet for Entity readable contexts', () => {
+  test('reuses an ordinary shared output attachment for Entity readable contexts', () => {
     const context = sharedCallEntityExecutionContext();
     const source = `const input = new Network();
 const output = new Network();
 const entity = Entity('entity:synthetic-shared-two-color');
-entity.bind('circuit_red', output, 'output');
 entity(input);
+output += entity;
 const doubled = entity * 2;
 const sink = new Network();
 sink += doubled;`;
@@ -1939,21 +2168,20 @@ sink += doubled;`;
     expect(compilation.pipelineDiagnostics.filter(({ severity }) => severity === 'error')).toEqual(
       [],
     );
-    expect(compilation.plan?.entities[0]?.connectorBindings).toMatchObject([
-      { network: 'output', direction: 'output' },
-    ]);
+    expect(compilation.plan?.entities[0]?.connectorBindings).toEqual([]);
     expect(compilation.plan?.entities[0]?.sharedConnectorAttachments).toMatchObject([
       { network: 'input', direction: 'input' },
+      { network: 'output', direction: 'output' },
     ]);
     expect(compilation.resolvedCircuit?.ir.entities[0]?.connectorBindings).toHaveLength(2);
   });
 
-  test('rebases a fixed Entity facet when its Network is returned', () => {
+  test('rebases an ordinary shared output attachment when its Network is returned', () => {
     const context = sharedCallEntityExecutionContext();
     const source = `function Build(): Network {
   const output = new Network();
   const entity = Entity('entity:synthetic-shared-two-color');
-  entity.bind('circuit_red', output, 'output');
+  output += entity;
   return output;
 }
 const output = Build();
@@ -1968,7 +2196,7 @@ sink += doubled;`;
     expect(compilation.pipelineDiagnostics.filter(({ severity }) => severity === 'error')).toEqual(
       [],
     );
-    expect(compilation.plan?.entities[0]?.connectorBindings).toMatchObject([
+    expect(compilation.plan?.entities[0]?.sharedConnectorAttachments).toMatchObject([
       { network: 'output', direction: 'output' },
     ]);
     expect(compilation.resolvedCircuit?.ir.entities[0]?.connectorBindings).toHaveLength(1);
@@ -2008,14 +2236,13 @@ output += result;`,
     },
   );
 
-  test('includes fixed shared-connector endpoints in the automatic color solution', () => {
+  test('includes ordinary shared-call endpoints in the automatic color solution', () => {
     const context = sharedCallEntityExecutionContext();
     const parsed = parseFile({
       path: 'entity-shared-call-fixed-and-automatic.factorio.ts',
       text: `const input = new Network();
 const output = new Network();
 const entity = Entity('entity:synthetic-shared-two-color');
-entity.bind('circuit_red', input, 'output');
 entity(input);
 output += entity;`,
     });
@@ -2024,17 +2251,11 @@ output += entity;`,
       entityPrototypeResolver: syntheticEntityResolver(),
     });
     const physical = elaborateDirectPlan(plan, context).entity(1);
-    expect(physical.connectorBindings).toHaveLength(3);
+    expect(physical.connectorBindings).toHaveLength(2);
     expect(physical.connectorBindings).toEqual(
       expect.arrayContaining([
         expect.objectContaining({
-          network: physical.connectorBindings.find(({ direction }) => direction === 'input')
-            ?.network,
           direction: 'input',
-          endpoint: expect.objectContaining({ color: 'red' }),
-        }),
-        expect.objectContaining({
-          direction: 'output',
           endpoint: expect.objectContaining({ color: 'red' }),
         }),
         expect.objectContaining({
@@ -2301,49 +2522,33 @@ output += entity;`,
     },
   );
 
-  test.each([false, true])(
-    'rolls back Entity input projection and canonical facets after a conflicting manual bind (rebind=%s)',
-    (rebind) => {
-      const parsed = parseFile({
-        path: 'entity-call-projection-rollback.factorio.ts',
-        text: `const input = new Network();
+  test('keeps ordinary Entity attachments atomic after a repeated input call', () => {
+    const parsed = parseFile({
+      path: 'entity-call-projection-rollback.factorio.ts',
+      text: `const input = new Network();
 const output = new Network();
-const argument = Entity('entity:synthetic-shared-two-color');
 const entity = Entity('entity:synthetic-shared-two-color');
-entity.bind('circuit_red', input);
-entity.bind('circuit_red', input);
-try { entity(argument); throw new Error('conflicting projection accepted'); } catch (error) {
-  if (error.code !== 'RT2030') throw error;
-}
-${rebind ? "argument.bind('circuit_red', input);" : ''}
 entity(input);
-try { entity(output); throw new Error('repeated call accepted'); } catch (error) {
+try { entity(output); throw new Error('repeated projection accepted'); } catch (error) {
   if (error.code !== 'RT2030') throw error;
 }
 output += entity;
-entity.bind('circuit_green', output, 'output');
-entity.bind('circuit_green', output, 'output');`,
-      });
-      const plan = executeElaborationProgram(transformElaborationModule(parsed), {
-        trustedEntityReplayContext: syntheticEntityExecutionContext(),
-        entityPrototypeResolver: syntheticEntityResolver(),
-      });
-      expect(plan.networks.map(({ name, fixedColor }) => ({ name, fixedColor }))).toEqual([
-        { name: 'input', fixedColor: 'red' },
-        { name: 'output', fixedColor: 'green' },
-      ]);
-      expect(
-        plan.entities.map(({ connectorBindings }) =>
-          connectorBindings.map(({ network }) => network),
-        ),
-      ).toEqual([rebind ? ['input'] : [], ['input', 'output']]);
-      // The failed projection did not consume provenance ordinal 2.
-      expect(
-        plan.entities[rebind ? 0 : 1]?.connectorBindings[rebind ? 0 : 1]?.provenance
-          .operationOrdinal,
-      ).toBe(2);
-    },
-  );
+`,
+    });
+    const plan = executeElaborationProgram(transformElaborationModule(parsed), {
+      trustedEntityReplayContext: syntheticEntityExecutionContext(),
+      entityPrototypeResolver: syntheticEntityResolver(),
+    });
+    expect(plan.networks.map(({ name, fixedColor }) => ({ name, fixedColor }))).toEqual([
+      { name: 'input', fixedColor: 'red' },
+      { name: 'output', fixedColor: 'green' },
+    ]);
+    expect(
+      plan.entities.map(({ connectorBindings }) => connectorBindings.map(({ network }) => network)),
+    ).toEqual([['input', 'output']]);
+    // The rejected second call did not add an attachment or consume its ordinal.
+    expect(plan.entities[0]?.connectorBindings[1]?.provenance.operationOrdinal).toBe(2);
+  });
 
   test('rolls back color and Producer output-use bookkeeping on a failed Entity call', () => {
     const parsed = parseFile({
@@ -2353,14 +2558,14 @@ const producer = CC(2 * A);
 const input = new Network();
 const other = new Network();
 const entity = Entity('entity:synthetic-shared-two-color');
-entity.bind('circuit_red', input);
+entity(input);
 for (const candidate of [producer, other]) {
   try { entity(candidate); throw new Error('conflict accepted'); } catch (error) {
     if (error.code !== 'RT2030') throw error;
   }
 }
 const green: Network<G> = other;
-entity(input);`,
+`,
     });
     const plan = executeElaborationProgram(transformElaborationModule(parsed), {
       trustedEntityReplayContext: syntheticEntityExecutionContext(),
@@ -2605,24 +2810,18 @@ second += entity;`,
     );
   });
 
-  test('does not allow explicit Entity output binding through a Readonly Network', () => {
-    const context = syntheticEntityExecutionContext();
+  test('does not attach an Entity through a Readonly Network', () => {
     const parsed = parseFile({
       path: 'entity-explicit-output-readonly.factorio.ts',
       text: `const entity = Entity('entity:synthetic-shared-two-color');
 function Attach(input: Readonly<Network>) {
-  entity.bind('circuit_green', input, 'output');
+  input += entity;
 }
 Attach(new Network());`,
     });
-    expect(validateDslSemantics(parsed)).toEqual([]);
-
-    expect(() =>
-      executeElaborationProgram(transformElaborationModule(parsed), {
-        trustedEntityReplayContext: context,
-        entityPrototypeResolver: syntheticEntityResolver(),
-      }),
-    ).toThrowError(expect.objectContaining({ code: 'RT2015' }));
+    expect(validateDslSemantics(parsed)).toContainEqual(
+      expect.objectContaining({ code: 'CL1038', severity: 'error' }),
+    );
   });
 
   test('keeps one callable Entity identity across aliases, containers, computed selection, and function returns', () => {
@@ -2760,7 +2959,7 @@ const dut = t.instantiate('dut', Build, { start: 43, end: 54 });`,
     expect(structuredClone(value.direct)).not.toHaveProperty('handle');
   });
 
-  test('rejects capturing an opaque copper endpoint in the test runtime', () => {
+  test('rejects capturing an opaque physical endpoint in the test runtime', () => {
     const copperProfile = canonicalizeEntityProfile({
       ...structuredClone(syntheticSharedTwoColorEntityProfile),
       prototypeType: 'electric-pole',
@@ -2768,7 +2967,7 @@ const dut = t.instantiate('dut', Build, { start: 43, end: 54 });`,
     });
     const profiles = [syntheticZeroPortEntityProfile, copperProfile];
     const context = syntheticEntityExecutionContext(profiles);
-    const path = 'opaque-copper-endpoint-debug.factorio.ts';
+    const path = 'opaque-physical-endpoint-debug.factorio.ts';
     const program = {
       format: 'comblang-elaboration-js' as const,
       fileId: sourceFileId(path),
@@ -2779,7 +2978,7 @@ const entity = t.entity(${JSON.stringify(copperProfile.ref)}, undefined, undefin
 function Build() {
   t.enterFunction('Build', Build, { start: 9, end: 14 });
   try {
-    return t.returnValue(t.entityPort(entity, 'pole_copper', { start: 15, end: 24 }), { start: 25, end: 40 });
+    return t.returnValue(t.physicalPort(entity, 'pole_copper', { start: 15, end: 24 }), { start: 25, end: 40 });
   } finally {
     t.exitInstance({ start: 41, end: 42 });
   }
@@ -2797,7 +2996,7 @@ const dut = t.instantiate('dut', Build, { start: 43, end: 54 });`,
     }
     expect(failure).toBeInstanceOf(ElaborationExecutionError);
     expect(failure).toMatchObject({ code: 'RT2026' });
-    expect((failure as Error).message).toMatch(/opaque copper endpoint/i);
+    expect((failure as Error).message).toMatch(/opaque physical endpoint/i);
   });
 
   test('caches explicit Entity facets and preserves endpoint bindings', () => {

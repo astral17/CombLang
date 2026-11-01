@@ -33,9 +33,11 @@ The reserved read-only `defines` value currently exposes only
 names and numeric IDs documented in the [Entity API](api/entity.md#connections-and-readable-projections).
 The namespace is deeply frozen. It does not imply that every native endpoint is
 available on every Entity; each selector is checked against that Entity's
-trusted profile. Copper `Entity.port(...)` values are opaque recorder-owned
-endpoints, and copper `Entity.bind(...)` emits a physical edge without adding a
-Network or Signal model. Other `defines` categories are not exposed.
+trusted profile. `Entity.port(...)` values are opaque session-owned physical
+endpoints. `Entity.bind(selector, port)` emits a physical circuit or copper edge;
+it never attaches a Network or creates a Signal model. Attach circuit devices to
+Networks through the ordinary callable Entity/Combinator DSL. Other `defines`
+categories are not exposed.
 
 The source value returned by `Signal(...)` is a nominal handle registered to the current elaboration session. A plain JavaScript object with `type` and `name` fields remains an ordinary object and is not accepted as a Signal operand or Network selection. Once a valid handle enters a direct plan, its identity is serialized as the structural `{ type, name, quality? }` Signal ID used by IR, simulation, and blueprint JSON. Name-only `network["chest"]` remains an explicit shorthand and does not require constructing a handle first.
 
@@ -70,13 +72,13 @@ and a conservative profile only for each prototype whose normalized
 reviewed normalized connector-topology fact, this profile has unknown topology:
 
 ```ts
-// In a host embedding with a matching reviewed profile:
-const machine = Entity('assembling-machine-3');
-const canonical = Entity('entity:assembling-machine-3');
-const fromTable = Entity(prototypes.entity['assembling-machine-3']);
-
-machine.bind('circuit_red', input);
-const redPort = machine.port('circuit_red');
+// In a host embedding with a matching reviewed connector profile:
+const first = Entity('reviewed-callable-machine');
+const second = Entity('reviewed-callable-machine');
+const input = new Network<R>();
+first(input);
+second(input);
+first.bind('circuit_red', second.port('circuit_red'));
 ```
 
 Unknown-topology profiles support `Entity(...)` construction and `.at(...)`
@@ -364,13 +366,16 @@ Entities do not gain an implicit read; profiles without `single-shared` keep
 their existing declared `defaultReadProjection` behavior.
 
 `machine.port(endpoint)` selects an exact native circuit endpoint by supported
-name or numeric ID. `machine.bind(endpoint, network, role?)` binds that endpoint
-to an existing Network. Fixed input/output profiles infer the role;
-bidirectional profiles default to `input`, and explicit `output` retains the
-existing writable destination checks. Aliases with the same numeric ID select
-the same facet. Both operations require the endpoint in the trusted profile and
-preserve source spans, physical Entity identity, and Network ownership
-validation. `entity.at(x, y, direction?)` accepts finite
+name or numeric ID and returns an opaque physical endpoint. `machine.bind(endpoint,
+port)` records an undirected physical circuit edge. The port must come from a
+session-owned `.port(...)` call; a Network argument or third role argument is
+rejected. Both contacts must also attach through ordinary DSL operations to the
+same resolved Network and color by finalization. `.bind` never joins Networks,
+changes colors, or reserves a contact: automatic minimum-spanning wires may use
+either contact too. Circuit endpoint aliases with the same numeric ID select the
+same physical contact. Copper ports use this same endpoint-to-endpoint form but
+remain explicit and independent of Signal Networks. `entity.at(x, y, direction?)`
+accepts finite
 numeric coordinates and an integer direction from `0` through `15`, mutates
 the existing physical record, and returns the same live Entity view. Fixed-lane
 host profiles may declare an explicit input/output `callProjection`:

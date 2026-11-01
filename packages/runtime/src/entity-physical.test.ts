@@ -188,8 +188,8 @@ describe('physical Entity preview vertical slice', () => {
       direction: 8,
     });
     expect(preview.wires).toEqual([
-      [1, 1, 3, 1],
-      [1, 2, 3, 2],
+      [3, 1, 1, 1],
+      [3, 2, 1, 2],
     ]);
     expect(execution.circuit.createSimulation()).toBeDefined();
   });
@@ -612,8 +612,8 @@ describe('physical Entity preview vertical slice', () => {
       execution.circuit.graph.networks.find((n) => n.id === execution.network('survivor').id)?.name,
     ).toBe('survivor');
     expect(generateBlueprintJson(execution.circuit.ir).blueprint.wires).toEqual([
-      [1, 1, 3, 1],
-      [1, 2, 3, 2],
+      [3, 1, 1, 1],
+      [3, 2, 1, 2],
     ]);
   });
 

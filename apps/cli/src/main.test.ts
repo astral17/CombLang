@@ -357,19 +357,16 @@ b += x;`);
     expect(error).not.toHaveBeenCalled();
   });
 
-  test('exports equivalent native-name and defines Entity selectors through the CLI provider', async () => {
+  test('exports equivalent native-name and defines Entity port selectors through the CLI provider', async () => {
     const { prototypes } = await loadPrototypeDatabase(builtinPrototypeDatabase);
     const log = vi.spyOn(console, 'log').mockImplementation(() => undefined);
     const error = vi.spyOn(console, 'error').mockImplementation(() => undefined);
     const exportWith = async (redSelector: string, greenSelector: string) => {
-      const path = await sourceFile(`const A = Signal('virtual', 'signal-A');
-const red = new Network<R>();
-const green = new Network<G>();
-red += CC(1 * A);
-green += CC(2 * A);
-const machine = Entity('assembling-machine-3');
-machine.bind(${redSelector}, red);
-machine.bind(${greenSelector}, green);`);
+      const path = await sourceFile(`const machine = Entity('assembling-machine-3');
+const red = machine.port(${redSelector});
+const green = machine.port(${greenSelector});
+if (!Object.is(red, machine.port('circuit_red'))) throw new Error('red port aliases differ');
+if (!Object.is(green, machine.port('circuit_green'))) throw new Error('green port aliases differ');`);
       expect(await run(['blueprint', 'export', '--json', path], { prototypes })).toBe(0);
       const response = JSON.parse(String(log.mock.calls.at(-1)?.[0]));
       expect(response.ok).toBe(true);
@@ -381,17 +378,8 @@ machine.bind(${greenSelector}, green);`);
       'defines.wire_connector_id.combinator_input_red',
       'defines.wire_connector_id.combinator_input_green',
     );
-    expect(named.wires).toHaveLength(2);
+    expect(named.wires).toEqual([]);
     expect(defined.wires).toEqual(named.wires);
-    const entityNumber = named.entities.find(
-      ({ name }: { name: string }) => name === 'assembling-machine-3',
-    )?.entity_number;
-    const endpointIds = named.wires
-      .flatMap(([from, fromConnector, to, toConnector]: readonly number[]) =>
-        from === entityNumber ? [fromConnector] : to === entityNumber ? [toConnector] : [],
-      )
-      .sort((left: number, right: number) => left - right);
-    expect(endpointIds).toEqual([1, 2]);
     expect(error).not.toHaveBeenCalled();
   });
 

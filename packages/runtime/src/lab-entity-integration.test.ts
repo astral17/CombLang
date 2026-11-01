@@ -141,14 +141,19 @@ const input = lab + 0;`,
     const compilation = compileSourceProgram(
       {
         path: 'lab-native-circuit-selectors.factorio.ts',
-        text: `const A = Signal('virtual', 'signal-A');
-const lab = Entity('entity:lab');
-const red = lab.port('circuit_red');
+        text: `const lab = Entity('entity:lab');
+const peer = Entity('entity:lab');
+const red = new Network<R>();
+const green = new Network<G>();
+lab(red, green);
+peer(red, green);
+const redPort = lab.port('circuit_red');
 const redAlias = lab.port('combinator_input_red');
-const green = lab.port(defines.wire_connector_id.combinator_input_green);
-if (!Object.is(red, redAlias)) throw new Error('red aliases split the Lab facet');
-red += CC(1 * A);
-green += CC(2 * A);`,
+const greenPort = lab.port(defines.wire_connector_id.combinator_input_green);
+if (!Object.is(redPort, redAlias)) throw new Error('red aliases split the Lab facet');
+if (!Object.is(greenPort, lab.port('combinator_input_green'))) throw new Error('green aliases split the Lab facet');
+lab.bind('circuit_red', peer.port('circuit_red'));
+lab.bind('circuit_green', peer.port('circuit_green'));`,
       },
       {
         prototypes,

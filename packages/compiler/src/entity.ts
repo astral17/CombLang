@@ -4,7 +4,7 @@ import type {
   NativeCircuitWireConnectorId,
   SignalId,
 } from '@comblang/factorio';
-import type { Brand, NetworkId, SourceSpan } from '@comblang/shared';
+import type { Brand, NetworkId, ProducerId, SourceSpan } from '@comblang/shared';
 
 import type { EntityPlacement } from './ir.js';
 import type {
@@ -205,6 +205,22 @@ export interface EntityCopperWireEndpoint {
 export interface EntityCopperWire {
   readonly from: EntityCopperWireEndpoint;
   readonly to: EntityCopperWireEndpoint;
+  readonly provenance: EntityConnectorBindingProvenance;
+}
+
+export type MandatoryCircuitWireTarget =
+  | { readonly kind: 'entity'; readonly entityId: EntityId }
+  | { readonly kind: 'producer'; readonly producerId: ProducerId };
+
+export interface MandatoryCircuitWireEndpoint {
+  readonly target: MandatoryCircuitWireTarget;
+  readonly nativeWireConnectorId: NativeCircuitWireConnectorId;
+}
+
+/** A fixed circuit edge that must remain in the native export. */
+export interface MandatoryCircuitWire {
+  readonly from: MandatoryCircuitWireEndpoint;
+  readonly to: MandatoryCircuitWireEndpoint;
   readonly provenance: EntityConnectorBindingProvenance;
 }
 

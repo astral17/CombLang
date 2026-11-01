@@ -1,6 +1,8 @@
 import type {
   DirectElaborationPlan,
   DirectPlanCapabilityUse,
+  DirectPlanMandatoryCircuitWire,
+  DirectPlanCircuitWireEndpoint,
   DirectPlanDebugValue,
   DirectPlanDecider,
   DirectPlanProducer,
@@ -19,6 +21,8 @@ import type {
   EntityDeciderPhysicalConfiguration,
   EntitySelectorConfiguration,
   EntityPhysicalRecord,
+  MandatoryCircuitWire,
+  MandatoryCircuitWireEndpoint,
 } from '@comblang/compiler/entity';
 import type {
   ElaborationGraph,
@@ -33,6 +37,10 @@ import type { TrustedEntityReplayContext } from '@comblang/compiler/entity-repla
 import type { ResolvedCircuit } from '@comblang/compiler/resolved-circuit';
 import { resolvedCircuitPlanFingerprint } from '@comblang/compiler/resolved-circuit';
 import { constantConfigurationFromOutputs } from '@comblang/factorio';
+import {
+  mandatoryCircuitWireEndpointKey,
+  mandatoryCircuitWireEndpointNetworks,
+} from '@comblang/compiler';
 import { validateCanonicalEntityPlanData } from './entity-plan-validation.js';
 import {
   lowerPreparedEntityRecords,
@@ -635,8 +643,30 @@ function executeDirectPlan(
     );
   }
   beforeElaborate?.(networks, runtime);
-  const circuit = runtime.elaborate();
-  const debugEntities = resolvedNetworks?.(networks, circuit);
+  const elaboratedCircuit = runtime.elaborate();
+  const debugEntities = resolvedNetworks?.(networks, elaboratedCircuit);
+  const mandatoryCircuitWires = lowerMandatoryCircuitWires(
+    plan,
+    producerIds,
+    elaboratedCircuit,
+    debugEntities ?? [],
+  );
+  const circuit =
+    mandatoryCircuitWires === undefined
+      ? elaboratedCircuit
+      : Object.freeze({
+          ...elaboratedCircuit,
+          graph: Object.freeze({
+            ...elaboratedCircuit.graph,
+            ...(debugEntities === undefined ? {} : { entities: debugEntities }),
+            mandatoryCircuitWires,
+          }),
+          ir: Object.freeze({
+            ...elaboratedCircuit.ir,
+            ...(debugEntities === undefined ? {} : { entities: debugEntities }),
+            mandatoryCircuitWires,
+          }),
+        });
   const debug = DebugIndex.fromDirectPlan(
     plan,
     circuit,
@@ -932,6 +962,98 @@ function physicalConfigurationForLinkedProducer(
       };
 }
 
+function lowerMandatoryCircuitWires(
+  plan: DirectElaborationPlan,
+  producerIds: readonly ProducerId[],
+  circuit: ElaboratedCircuit,
+  entities: readonly EntityPhysicalRecord[],
+): readonly MandatoryCircuitWire[] | undefined {
+  if (plan.mandatoryCircuitWires === undefined) return undefined;
+  const producerByCapture = new Map<string, ProducerId>();
+  for (const [index, producer] of plan.producers.entries()) {
+    const producerId = producerIds[index];
+    if (producerId === undefined) continue;
+    for (const captureId of producer.debugCaptureIds ?? [])
+      producerByCapture.set(captureId, producerId);
+  }
+  const endpoint = (
+    value: DirectPlanCircuitWireEndpoint,
+    source: SourceSpan,
+  ): MandatoryCircuitWireEndpoint => {
+    if (value.target.kind === 'entity') {
+      return {
+        target: { kind: 'entity', entityId: value.target.entityId as EntityId },
+        nativeWireConnectorId: value.nativeWireConnectorId,
+      };
+    }
+    const producerId = producerByCapture.get(value.target.captureId);
+    if (producerId === undefined) {
+      throw new RuntimeDiagnosticError({
+        code: 'RT2031',
+        severity: 'error',
+        message: 'Mandatory circuit endpoint references a stale Producer capture.',
+        span: source,
+      });
+    }
+    return {
+      target: { kind: 'producer', producerId },
+      nativeWireConnectorId: value.nativeWireConnectorId,
+    };
+  };
+  const ir = { ...circuit.ir, entities };
+  const lowered = new Map<string, MandatoryCircuitWire>();
+  for (const wire of plan.mandatoryCircuitWires) {
+    const from = endpoint(wire.from, wire.provenance.source);
+    const to = endpoint(wire.to, wire.provenance.source);
+    const fromKey = mandatoryCircuitWireEndpointKey(from);
+    const toKey = mandatoryCircuitWireEndpointKey(to);
+    if (fromKey === toKey) {
+      throw new RuntimeDiagnosticError({
+        code: 'RT2031',
+        severity: 'error',
+        message: 'A circuit endpoint cannot be wired to itself.',
+        span: wire.provenance.source,
+      });
+    }
+    const [canonicalFrom, canonicalTo] = fromKey < toKey ? [from, to] : [to, from];
+    const fromNetworks = mandatoryCircuitWireEndpointNetworks(ir, canonicalFrom);
+    const toNetworks = mandatoryCircuitWireEndpointNetworks(ir, canonicalTo);
+    if (fromNetworks.length !== 1 || toNetworks.length !== 1) {
+      throw new RuntimeDiagnosticError({
+        code: 'RT2031',
+        severity: 'error',
+        message:
+          'Mandatory circuit edge requires both physical contacts to have exactly one resolved Network attachment.',
+        span: wire.provenance.source,
+      });
+    }
+    if (
+      fromNetworks[0]!.network !== toNetworks[0]!.network ||
+      fromNetworks[0]!.color !== toNetworks[0]!.color
+    ) {
+      throw new RuntimeDiagnosticError({
+        code: 'RT2031',
+        severity: 'error',
+        message:
+          'Mandatory circuit edge endpoints must belong to the same resolved Network and color.',
+        span: wire.provenance.source,
+      });
+    }
+    const key = JSON.stringify(fromKey < toKey ? [fromKey, toKey] : [toKey, fromKey]);
+    if (!lowered.has(key)) {
+      lowered.set(
+        key,
+        Object.freeze({ from: canonicalFrom, to: canonicalTo, provenance: wire.provenance }),
+      );
+    }
+  }
+  return Object.freeze(
+    [...lowered.entries()]
+      .sort(([left], [right]) => (left < right ? -1 : left > right ? 1 : 0))
+      .map(([, wire]) => wire),
+  );
+}
+
 export interface ElaboratedEntityCircuit extends Omit<ElaboratedCircuit, 'graph' | 'ir'> {
   readonly graph: ElaborationGraph;
   readonly ir: NativeCircuitIr;
@@ -1029,7 +1151,7 @@ function executeEntityPlan(
     const execution = executeDirectPlan(
       {
         ...common,
-        entities: [],
+        entities: planEntities,
         ...(planDebugInstances === undefined ? {} : { debugInstances: planDebugInstances }),
         networks,
       },
@@ -1413,7 +1535,7 @@ export function executeResolvedDirectPlan(
   const { copperWires: _pairedCopperWires, ...planWithoutCopperWires } = inputPlan;
   const replayPlan: DirectElaborationPlan = {
     ...planWithoutCopperWires,
-    entities: [],
+    entities: planEntities,
     debugInstances: inputPlan.debugInstances ?? [],
   };
   const replay = executeDirectPlan(
@@ -1431,6 +1553,11 @@ export function executeResolvedDirectPlan(
   const producers = preserveEntityProducerMetadata(inputPlan, replay.circuit.ir.producers);
   assertSamePhysicalRows(replay.circuit.ir.networks, hydrated.ir.networks, 'Network');
   assertSamePhysicalRows(producers, hydrated.ir.producers, 'Producer');
+  assertResolvedMapping(
+    stableData(replay.circuit.ir.mandatoryCircuitWires ?? []) ===
+      stableData(hydrated.ir.mandatoryCircuitWires ?? []),
+    'mandatory circuit wire collection differs between paired plan and resolved circuit.',
+  );
   validateResolvedEntityMapping(
     inputPlan,
     hydrated.ir.entities,
@@ -1445,6 +1572,9 @@ export function executeResolvedDirectPlan(
     producers: hydrated.ir.producers,
     entities: hydrated.ir.entities,
     ...(hydrated.ir.copperWires === undefined ? {} : { copperWires: hydrated.ir.copperWires }),
+    ...(hydrated.ir.mandatoryCircuitWires === undefined
+      ? {}
+      : { mandatoryCircuitWires: hydrated.ir.mandatoryCircuitWires }),
   });
   const circuit: ElaboratedEntityCircuit = Object.freeze({
     ...replay.circuit,

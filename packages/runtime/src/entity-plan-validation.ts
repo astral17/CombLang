@@ -1271,6 +1271,7 @@ function validateValue(value: unknown, context: TrustedEntityReplayContext): Val
       'producers',
       'entities',
       'copperWires',
+      'mandatoryCircuitWires',
       'diagnostics',
     ],
     '$',

@@ -51,7 +51,7 @@ describe('provider-backed copper wire endpoints', () => {
     const failure = compilation.pipelineDiagnostics.find(({ severity }) => severity === 'error');
     expect(failure).toMatchObject({
       code: 'RT2031',
-      message: expect.stringMatching(/copper|electrical/i),
+      message: expect.stringMatching(/physical|copper|electrical/i),
       span: {
         fileId: compilation.fileId,
         start: text.indexOf(expression),
@@ -118,8 +118,8 @@ describe('provider-backed copper wire endpoints', () => {
       "const first = Entity('small-electric-pole').at(0, 0);",
       "const second = Entity('big-electric-pole').at(3, 0);",
       "const sw = Entity('power-switch').at(1, 1);",
-      "first.bind('circuit_red', red);",
-      "first.bind('circuit_green', green);",
+      'first(red);',
+      'green += first;',
       "first.bind('pole_copper', second.port('pole_copper'));",
       "const leftPorts = [sw.port('power_switch_left_copper')];",
       'function SwitchLeft() { return leftPorts[0]; }',
