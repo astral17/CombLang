@@ -71,7 +71,13 @@ import {
 import { ElaborationColorConstraints } from './elaboration-color-constraints.js';
 import { ElaborationProvenanceFormatter } from './elaboration-provenance.js';
 import { CombinatorRegistry, type CombinatorRegistrySnapshot } from './combinator-registry.js';
-import { normalizeSignalValueSources, SignalValueSourceError } from './constant-signal-values.js';
+import {
+  normalizeSignalCountValue,
+  normalizeSignalValueSources,
+  SignalValueSourceError,
+  type ParameterSignalCountEntry,
+  type ParameterizedSignalValueSourceContext,
+} from './constant-signal-values.js';
 import {
   ConstantConfigurationSourceError,
   normalizeConstantConfigurationSourceWithParameters,
@@ -172,6 +178,7 @@ import {
 import { bindArithmeticConfigurationTemplate } from '../../compiler/src/arithmetic-configuration-binding.js';
 import {
   inspectConstantConfigurationTemplate,
+  createConstantConfigurationTemplate,
   type ConstantConfigurationTemplate,
 } from '../../compiler/src/constant-configuration-template.js';
 import { bindConstantConfigurationTemplate } from '../../compiler/src/constant-configuration-binding.js';
@@ -203,6 +210,10 @@ import {
   resolveBlueprintNumericFunctionName,
   type BlueprintNumericExpression,
 } from '../../compiler/src/blueprint-numeric-expression.js';
+import {
+  inspectRegisteredBlueprintNumericExpression,
+  isRegisteredBlueprintNumericExpression,
+} from '../../compiler/src/blueprint-numeric-expression-bridge.js';
 import {
   isBlueprintParameterShaped,
   lookupBlueprintParameterSlot,
@@ -1361,16 +1372,7 @@ class ElaborationRecorder {
           true,
           template,
         );
-        if (template !== undefined && this.#parameterCapture !== undefined) {
-          const { captureId } = this.#combinators.capture(producer);
-          this.#constantTemplates.push(
-            Object.freeze({
-              captureId,
-              template,
-              source: Object.freeze({ ...this.#span(rawSpan) }),
-            }),
-          );
-        }
+        if (template !== undefined) this.#captureConstantTemplate(producer, template, rawSpan);
         return producer;
       }),
     sectionOverload: (arguments_: readonly CallArgument[], rawSpan: RawSpan): SectionValue =>
@@ -3044,6 +3046,37 @@ class ElaborationRecorder {
           operators.dispatchBinary(operator, left, right, rawSpan, this.#operatorContext),
         );
       }
+      if (operator === '*' && this.#parameterCapture !== undefined) {
+        const leftSelection = this.#parameterDeciderOutputSelection(left);
+        const rightSelection = this.#parameterDeciderOutputSelection(right);
+        const weightedSignal =
+          leftSelection?.kind === 'signal-parameter'
+            ? { selection: leftSelection, count: right }
+            : rightSelection?.kind === 'signal-parameter'
+              ? { selection: rightSelection, count: left }
+              : undefined;
+        if (weightedSignal !== undefined && typeof weightedSignal.count === 'number') {
+          try {
+            const value = normalizeSignalCountValue(weightedSignal.count, '$.deciderOutput.value');
+            this.#recordDslCall();
+            return this.#runtimeValue<ParameterSignalValue>(
+              Object.freeze({
+                kind: 'parameter-signal-value',
+                selection: weightedSignal.selection,
+                value,
+              }),
+            );
+          } catch (error) {
+            throw new ElaborationExecutionError(
+              error instanceof Error ? error.message : 'Invalid weighted Signal parameter value.',
+              this.#span(rawSpan),
+              'RT2027',
+              undefined,
+              { cause: error },
+            );
+          }
+        }
+      }
       const parameterizedReadOperation = operators.arithmetic(operator);
       if (
         parameterizedReadOperation !== undefined &&
@@ -3101,15 +3134,16 @@ class ElaborationRecorder {
       if (operator === '*' && this.#parameterCapture !== undefined) {
         const leftParameter = findBlueprintParameterHandle(left);
         const rightParameter = findBlueprintParameterHandle(right);
-        const parameterHandle = leftParameter ?? rightParameter;
-        const parameterValue = leftParameter === undefined ? right : left;
+        const leftNumberParameter = leftParameter?.kind === 'number' ? left : undefined;
+        const rightNumberParameter = rightParameter?.kind === 'number' ? right : undefined;
+        const parameterValue = leftNumberParameter ?? rightNumberParameter;
         const selection =
-          leftParameter !== undefined
+          leftNumberParameter !== undefined
             ? this.#parameterDeciderOutputSelection(right)
-            : rightParameter !== undefined
+            : rightNumberParameter !== undefined
               ? this.#parameterDeciderOutputSelection(left)
               : undefined;
-        if (parameterHandle !== undefined && selection !== undefined) {
+        if (parameterValue !== undefined && selection !== undefined) {
           try {
             const slot = lookupBlueprintParameterSlot(
               parameterValue,
@@ -6543,12 +6577,86 @@ class ElaborationRecorder {
     if (this.#isSignal(value)) {
       return Object.freeze({ kind: 'signal', signal: this.#signalSnapshot(value) });
     }
+    const parameter = canonicalBlueprintParameterHandle(value);
+    const session = this.#parameterCapture?.session;
+    if (parameter?.kind === 'signal' && session !== undefined) {
+      const slot = lookupBlueprintParameterSlot(value, 'signal', session, '$.signal');
+      if (slot !== undefined) {
+        return Object.freeze({
+          kind: 'signal-parameter',
+          parameter: slot.handle as BlueprintSignalParameterHandle,
+        });
+      }
+    }
     if (this.#isWildcardToken(value)) {
       if (value.value === 'each') return Object.freeze({ kind: 'each' });
       if (value.value === 'anything') return Object.freeze({ kind: 'anything' });
       if (value.value === 'everything') return Object.freeze({ kind: 'everything' });
     }
     return undefined;
+  }
+
+  #normalizeParameterSignalValue(
+    value: ParameterSignalValue,
+    path: string,
+  ): Omit<ParameterSignalCountEntry, 'sourcePath' | 'ordinal' | 'symbolic'> {
+    const session = this.#parameterCapture?.session;
+    if (session === undefined) {
+      throw new Error('Weighted Signal parameters require their owning parameter session.');
+    }
+    let signal: SignalId | BlueprintSignalParameterHandle;
+    if (value.selection.kind === 'signal') {
+      throw new Error(
+        'Parameterized weighted counts cannot scale concrete Signals in Constant or CC values.',
+      );
+    } else if (value.selection.kind === 'signal-parameter') {
+      const slot = lookupBlueprintParameterSlot(
+        value.selection.parameter,
+        'signal',
+        session,
+        `${path}.signal`,
+      );
+      if (slot === undefined) {
+        throw new Error('Weighted Signal identity is not an owning Signal parameter.');
+      }
+      signal = slot.handle as BlueprintSignalParameterHandle;
+    } else {
+      throw new Error('Wildcard weighted values are not supported in Constant filter slots.');
+    }
+
+    let count: number | BlueprintNumberParameterHandle | BlueprintNumericExpression;
+    if (typeof value.value === 'number') {
+      count = normalizeSignalCountValue(value.value, `${path}.value`);
+    } else if (isRegisteredBlueprintNumericExpression(value.value)) {
+      inspectRegisteredBlueprintNumericExpression(session, value.value, `${path}.value`);
+      count = value.value;
+    } else {
+      const expression = findSourceNumericExpressionView(value.value);
+      if (expression !== undefined) {
+        if (expression.session !== session) {
+          throw new Error('Source numeric expression belongs to a different parameter session.');
+        }
+        count = expression.expression;
+      } else {
+        const slot = lookupBlueprintParameterSlot(value.value, 'number', session, `${path}.value`);
+        if (slot === undefined) {
+          throw new Error('Weighted Signal count is not an owning number parameter.');
+        }
+        count = slot.handle as BlueprintNumberParameterHandle;
+      }
+    }
+    return { signal, value: count };
+  }
+
+  #parameterizedSignalValueSourceContext(): ParameterizedSignalValueSourceContext {
+    return {
+      isSignal: (value): value is SignalHandle => this.#isSignal(value),
+      isSignalValue: (value): value is SignalValue => this.#isSignalValue(value),
+      isParameterSignalValue: (value): value is ParameterSignalValue =>
+        this.#isParameterSignalValue(value),
+      normalizeParameterSignalValue: (value, path) =>
+        this.#normalizeParameterSignalValue(value, path),
+    };
   }
 
   #numericExpressionOperand(value: unknown, path: string): unknown {
@@ -6918,10 +7026,7 @@ class ElaborationRecorder {
     try {
       filters = normalizeSignalValueSources(
         filterArguments.map((argument) => argument.value),
-        {
-          isSignal: (value): value is SignalHandle => this.#isSignal(value),
-          isSignalValue: (value): value is SignalValue => this.#isSignalValue(value),
-        },
+        this.#parameterizedSignalValueSourceContext(),
         '$.filters',
       );
     } catch (error) {
@@ -6939,26 +7044,47 @@ class ElaborationRecorder {
       throw error;
     }
 
-    let section;
+    const hasParameterSlots = filters.some((entry) => 'symbolic' in entry);
+    const filterRows = filters.map(({ signal, value }) => ({ signal, value }));
+    let section: SectionValue['section'];
     try {
-      section = canonicalizeConstantConfiguration(
-        {
+      if (hasParameterSlots) {
+        const session = this.#parameterCapture?.session;
+        if (session === undefined) {
+          throw new Error('Weighted Signal parameters require their owning parameter session.');
+        }
+        const template = createConstantConfigurationTemplate(session, {
           isOn: true,
           sections: [
             {
               active,
               ...(group === undefined ? {} : { group }),
               multiplier: 1,
-              filters: filters.map(({ signal, value }) => ({
-                signal: this.#signalSnapshot(signal),
-                value,
-              })),
+              filters: filterRows,
             },
           ],
-        },
-        undefined,
-        '$.section',
-      ).sections[0]!;
+        });
+        section = template.sections[0]!;
+      } else {
+        section = canonicalizeConstantConfiguration(
+          {
+            isOn: true,
+            sections: [
+              {
+                active,
+                ...(group === undefined ? {} : { group }),
+                multiplier: 1,
+                filters: filters.map(({ signal, value }) => ({
+                  signal: this.#signalSnapshot(signal as SignalId),
+                  value: value as number,
+                })),
+              },
+            ],
+          },
+          undefined,
+          '$.section',
+        ).sections[0]!;
+      }
     } catch (error) {
       throw new ElaborationExecutionError(
         error instanceof Error ? error.message : 'Invalid Section configuration.',
@@ -6969,7 +7095,13 @@ class ElaborationRecorder {
       );
     }
     return this.#runtimeValues.brandSection(
-      Object.freeze({ kind: 'section', section, scaled: false, source: this.#span(rawSpan) }),
+      Object.freeze({
+        kind: 'section',
+        section,
+        hasParameterSlots,
+        scaled: false,
+        source: this.#span(rawSpan),
+      }),
     );
   }
 
@@ -7000,6 +7132,40 @@ class ElaborationRecorder {
           'RT2027',
         );
       }
+      if (sections.some((section) => section!.hasParameterSlots)) {
+        const session = this.#parameterCapture?.session;
+        if (session === undefined) {
+          throw new ElaborationExecutionError(
+            'Parameterized Section values require their owning parameter session.',
+            this.#span(rawSpan),
+            'RT2027',
+          );
+        }
+        let template: ConstantConfigurationTemplate;
+        try {
+          template = createConstantConfigurationTemplate(session, {
+            isOn: true,
+            sections: sections.map((section) => section!.section),
+          });
+        } catch (error) {
+          throw new ElaborationExecutionError(
+            error instanceof Error ? error.message : 'Invalid parameterized Section values.',
+            this.#span(rawSpan),
+            'RT2027',
+            undefined,
+            { cause: error },
+          );
+        }
+        const producer = this.#createConstantProducer(
+          undefined,
+          rawSpan,
+          undefined,
+          true,
+          template,
+        );
+        this.#captureConstantTemplate(producer, template, rawSpan);
+        return producer;
+      }
       const configuration = canonicalizeConstantConfiguration(
         {
           isOn: true,
@@ -7013,18 +7179,55 @@ class ElaborationRecorder {
 
     const outputs = normalizeSignalValueSources(
       arguments_.map(({ value }) => value),
-      {
-        isSignal: (value): value is SignalHandle => this.#isSignal(value),
-        isSignalValue: (value): value is SignalValue => this.#isSignalValue(value),
-      },
+      this.#parameterizedSignalValueSourceContext(),
     );
+    if (outputs.some((entry) => 'symbolic' in entry)) {
+      const session = this.#parameterCapture?.session;
+      if (session === undefined) {
+        throw new ElaborationExecutionError(
+          'Weighted Signal parameters require their owning parameter session.',
+          this.#span(rawSpan),
+          'RT2027',
+        );
+      }
+      let template: ConstantConfigurationTemplate;
+      try {
+        template = createConstantConfigurationTemplate(session, {
+          isOn: true,
+          sections: [
+            {
+              active: true,
+              multiplier: 1,
+              filters: outputs.map(({ signal, value }) => ({ signal, value })),
+            },
+          ],
+        });
+      } catch (error) {
+        throw new ElaborationExecutionError(
+          error instanceof Error ? error.message : 'Invalid weighted Constant rows.',
+          this.#span(rawSpan),
+          'RT2027',
+          undefined,
+          { cause: error },
+        );
+      }
+      const producer = this.#createConstantProducer(undefined, rawSpan, undefined, true, template);
+      this.#captureConstantTemplate(producer, template, rawSpan);
+      return producer;
+    }
     const configuration = constantConfigurationFromOutputs(
-      outputs.map(({ signal, value }) => ({ signal: this.#signalSnapshot(signal), value })),
+      outputs.map(({ signal, value }) => ({
+        signal: this.#signalSnapshot(signal as SignalId),
+        value: value as number,
+      })),
     );
     return this.#createConstantProducer(
       configuration,
       rawSpan,
-      outputs.map(({ signal, value }) => ({ signal, value })),
+      outputs.map(({ signal, value }) => ({
+        signal: this.#signalSnapshot(signal as SignalId),
+        value: value as number,
+      })),
       false,
     );
   }
@@ -7204,7 +7407,9 @@ class ElaborationRecorder {
         signal:
           output.selection.kind === 'signal'
             ? { kind: 'signal', signal: this.#signalSnapshot(output.selection.signal) }
-            : { kind: 'wildcard', value: output.selection.kind },
+            : output.selection.kind === 'signal-parameter'
+              ? { kind: 'signal', signal: output.selection.parameter }
+              : { kind: 'wildcard', value: output.selection.kind },
         value: output.value,
       };
     }
@@ -7559,6 +7764,22 @@ class ElaborationRecorder {
       }
     }
     return producer;
+  }
+
+  #captureConstantTemplate(
+    producer: CombinatorValue,
+    template: ConstantConfigurationTemplate,
+    rawSpan: RawSpan,
+  ): void {
+    if (this.#parameterCapture === undefined) return;
+    const { captureId } = this.#combinators.capture(producer);
+    this.#constantTemplates.push(
+      Object.freeze({
+        captureId,
+        template,
+        source: Object.freeze({ ...this.#span(rawSpan) }),
+      }),
+    );
   }
 
   #constructEntity(

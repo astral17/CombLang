@@ -3170,6 +3170,135 @@ output += Constant({ sections: [
     }
   });
 
+  test('exports and rebinds weighted Constant and Decider Signal rows in one Worker session', async () => {
+    const key = '__worker_weighted_signal_runs';
+    const globals = globalThis as Record<string, unknown>;
+    const previous = globals[key];
+    globals[key] = 0;
+    try {
+      const runtime = parameterRuntime();
+      const parsed = structuredClone(
+        await runtime.handle(
+          parseRequest(57, {
+            file: {
+              path: 'worker-weighted-signal.factorio.ts',
+              text: `globalThis.${key} = Number(globalThis.${key} ?? 0) + 1;
+const A = Signal('virtual', 'signal-A');
+const channel = Param.signal('Channel');
+const amount = Param.number('Count', 5);
+const input = new Network();
+const output = new Network();
+input += CC(7 * A);
+output += CC(Section(2 * channel), Section(amount * channel));
+output += when(input[A] > 0).then(3 * channel).else(amount * channel);`,
+            },
+            parameterBinding: true,
+            blueprintExport: { parameters: true },
+          }),
+        ),
+      );
+      expect(globals[key]).toBe(1);
+      expect(parsed.result.pipelineDiagnostics).toEqual([]);
+      const binding = parsed.parameterBinding;
+      if (binding?.ok !== true || binding.token === undefined) {
+        throw new Error('Expected a retained Worker weighted Signal binding session.');
+      }
+      expect(binding).toMatchObject({
+        ok: true,
+        parameters: [
+          { id: 0, kind: 'signal', label: 'Channel' },
+          { id: 1, kind: 'number', label: 'Count', defaultValue: 5 },
+        ],
+      });
+      expect(parsed.result.blueprintExport).toMatchObject({
+        ok: true,
+        document: {
+          blueprint: {
+            parameters: [
+              { type: 'id', id: 'parameter-0', name: 'Channel' },
+              { type: 'number', number: '5', name: 'Count' },
+            ],
+          },
+        },
+      });
+      const before = structuredClone({
+        plan: parsed.result.plan,
+        resolvedCircuit: parsed.result.resolvedCircuit,
+        blueprintExport: parsed.result.blueprintExport,
+        parameters: binding.parameters,
+      });
+      let revision = parsed.revision;
+      const bind = (overrides: readonly SourceParameterOverride[]) =>
+        structuredClone(
+          runtime.handleBinding({
+            kind: 'bind-parameters',
+            revision: ++revision,
+            sourceRevision: parsed.revision,
+            token: binding.token!,
+            overrides,
+          }),
+        );
+      const concrete = (response: CompilerWorkerBoundResponse) => {
+        if (!response.result.ok) throw new Error('Expected a concrete Worker weighted binding.');
+        return response.result;
+      };
+      const overridden = concrete(
+        bind([
+          { id: 0, value: { type: 'virtual', name: 'signal-B' } },
+          { id: 1, value: 9 },
+        ]),
+      );
+      const reset = concrete(
+        bind([
+          { id: 0, value: { type: 'virtual', name: 'signal-A' } },
+          { id: 1, value: 5 },
+        ]),
+      );
+      const entities = (result: typeof overridden) =>
+        generateBlueprintJson(result.resolvedCircuit.ir).blueprint.entities;
+      const overriddenEntities = entities(overridden);
+      expect(overriddenEntities[1]!.control_behavior).toMatchObject({
+        sections: {
+          sections: [
+            { filters: [{ name: 'signal-B', count: 2 }] },
+            { filters: [{ name: 'signal-B', count: 9 }] },
+          ],
+        },
+      });
+      expect(overriddenEntities[2]!.control_behavior).toMatchObject({
+        decider_conditions: {
+          outputs: [{ signal: { type: 'virtual', name: 'signal-B' }, constant: 3 }],
+          else_outputs: [{ signal: { type: 'virtual', name: 'signal-B' }, constant: 9 }],
+        },
+      });
+      const resetEntities = entities(reset);
+      expect(resetEntities[1]!.control_behavior).toMatchObject({
+        sections: {
+          sections: [
+            { filters: [{ name: 'signal-A', count: 2 }] },
+            { filters: [{ name: 'signal-A', count: 5 }] },
+          ],
+        },
+      });
+      expect(resetEntities[2]!.control_behavior).toMatchObject({
+        decider_conditions: {
+          outputs: [{ signal: { type: 'virtual', name: 'signal-A' }, constant: 3 }],
+          else_outputs: [{ signal: { type: 'virtual', name: 'signal-A' }, constant: 5 }],
+        },
+      });
+      expect({
+        plan: parsed.result.plan,
+        resolvedCircuit: parsed.result.resolvedCircuit,
+        blueprintExport: parsed.result.blueprintExport,
+        parameters: binding.parameters,
+      }).toEqual(before);
+      expect(globals[key]).toBe(1);
+    } finally {
+      if (previous === undefined) delete globals[key];
+      else globals[key] = previous;
+    }
+  });
+
   test('exports Selector index formulas and rebinds their concrete defaults through the Worker', async () => {
     const globals = globalThis as Record<string, unknown>;
     const previous = globals[localExpressionRunKey];

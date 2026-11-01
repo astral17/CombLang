@@ -306,6 +306,7 @@ describe('elaboration operator policy', () => {
     const section = fixture.context.brand({
       kind: 'section',
       section: { active: true, multiplier: 1, filters: [] },
+      hasParameterSlots: false,
       scaled: false,
       source: { fileId: 'operator-policy.factorio.ts' as never, start: 0, end: 1 },
     }) as SectionValue;

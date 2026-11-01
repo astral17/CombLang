@@ -277,6 +277,261 @@ output += when(input[channel] < Each(other)).then(1 * Signal('virtual', 'signal-
     });
   });
 
+  test('binds weighted Signal parameters in CC like equivalent exact Constant filter rows', () => {
+    const compilation = compileSourceProgram(
+      {
+        path: 'weighted-signal-parameter-constant-red.factorio.ts',
+        text: `const A = Signal('virtual', 'signal-A');
+const channel = Param.signal('Channel', A);
+const count = Param.number('Count', 5);
+const output = new Network();
+output += CC(3 * channel);
+output += CC(count * channel);
+output += CC(channel * count);
+output += Constant({ sections: [{ filters: [{ signal: channel, value: count }] }] });`,
+      },
+      parameterHost(),
+    );
+
+    expect(compilation.pipelineDiagnostics).toEqual([]);
+    const signalParameter = listSourceCompilationParameters(compilation).find(
+      ({ kind }) => kind === 'signal',
+    )!.parameter;
+    const countParameter = listSourceCompilationParameters(compilation).find(
+      ({ kind }) => kind === 'number',
+    )!.parameter;
+    const bound = bindSourceCompilationCircuit(compilation, [
+      { parameter: signalParameter, value: signal('virtual', 'signal-B') },
+      { parameter: countParameter, value: 9 },
+    ]);
+
+    expect(bound.plan.producers).toHaveLength(4);
+    expect(bound.plan.producers.some(({ kind }) => kind === 'arithmetic')).toBe(false);
+    expect(bound.plan.producers).toMatchObject([
+      {
+        kind: 'constant',
+        configuration: {
+          sections: [{ filters: [{ signal: signal('virtual', 'signal-B'), value: 3 }] }],
+        },
+      },
+      {
+        kind: 'constant',
+        configuration: {
+          sections: [{ filters: [{ signal: signal('virtual', 'signal-B'), value: 9 }] }],
+        },
+      },
+      {
+        kind: 'constant',
+        configuration: {
+          sections: [{ filters: [{ signal: signal('virtual', 'signal-B'), value: 9 }] }],
+        },
+      },
+      {
+        kind: 'constant',
+        configuration: {
+          sections: [{ filters: [{ signal: signal('virtual', 'signal-B'), value: 9 }] }],
+        },
+      },
+    ]);
+  });
+
+  test('binds weighted Signal parameters in both Decider constant branches without Arithmetic', () => {
+    const compilation = compileSourceProgram(
+      {
+        path: 'weighted-signal-parameter-decider-red.factorio.ts',
+        text: `const A = Signal('virtual', 'signal-A');
+const channel = Param.signal('Channel', A);
+const count = Param.number('Count', 5);
+const input = new Network(), output = new Network();
+input += CC(7 * A);
+output += when(input[A] > 0).then(3 * channel).else(count * channel);`,
+      },
+      parameterHost(),
+    );
+
+    expect(compilation.pipelineDiagnostics).toEqual([]);
+    const signalParameter = listSourceCompilationParameters(compilation).find(
+      ({ kind }) => kind === 'signal',
+    )!.parameter;
+    const countParameter = listSourceCompilationParameters(compilation).find(
+      ({ kind }) => kind === 'number',
+    )!.parameter;
+    const bound = bindSourceCompilationCircuit(compilation, [
+      { parameter: signalParameter, value: signal('virtual', 'signal-B') },
+      { parameter: countParameter, value: 9 },
+    ]);
+    const decider = bound.plan.producers.find(({ kind }) => kind === 'decider');
+
+    expect(bound.plan.producers.filter(({ kind }) => kind === 'decider')).toHaveLength(1);
+    expect(bound.plan.producers.some(({ kind }) => kind === 'arithmetic')).toBe(false);
+    expect(decider).toMatchObject({
+      kind: 'decider',
+      outputs: [{ kind: 'signal-constant', signal: signal('virtual', 'signal-B'), value: 3 }],
+      elseOutputs: [{ kind: 'signal-constant', signal: signal('virtual', 'signal-B'), value: 9 }],
+    });
+  });
+
+  test.each([
+    [
+      'exact Decider rows',
+      `output += Decider({ condition: input[A] > 0, outputs: [3 * channel], elseOutputs: [count * channel] });`,
+      false,
+    ],
+    [
+      'IF normal and fallback branches',
+      `output += IF(input[A] > 0, [3 * channel], { fallback: count * channel });`,
+      false,
+    ],
+    ['false-only fluent branch', `output += when(input[A] > 0).else(count * channel);`, true],
+  ])('captures weighted Signal parameters in %s', (_form, body, falseOnly) => {
+    const compilation = compileSourceProgram(
+      {
+        path: `weighted-signal-${_form.replaceAll(' ', '-')}.factorio.ts`,
+        text: `const A = Signal('virtual', 'signal-A');
+const channel = Param.signal('Channel', A);
+const count = Param.number('Count', 5);
+const input = new Network(), output = new Network();
+input += CC(1 * A);
+${body}`,
+      },
+      parameterHost(),
+    );
+    expect(compilation.pipelineDiagnostics).toEqual([]);
+    const parameters = listSourceCompilationParameters(compilation);
+    const channel = parameters.find(({ kind }) => kind === 'signal')!.parameter;
+    const count = parameters.find(({ kind }) => kind === 'number')!.parameter;
+    const bound = bindSourceCompilationCircuit(compilation, [
+      { parameter: channel, value: signal('virtual', 'signal-B') },
+      { parameter: count, value: 9 },
+    ]);
+    const decider = bound.plan.producers.find(({ kind }) => kind === 'decider');
+
+    expect(decider).toMatchObject({
+      kind: 'decider',
+      outputs: falseOnly
+        ? []
+        : [{ kind: 'signal-constant', signal: signal('virtual', 'signal-B'), value: 3 }],
+      elseOutputs: [{ kind: 'signal-constant', signal: signal('virtual', 'signal-B'), value: 9 }],
+    });
+  });
+
+  test.each([
+    ['zero', 0, 0],
+    ['negative', -3, -3],
+    ['int32 wrap', 2147483648, -2147483648],
+  ])(
+    'uses the concrete weighted Signal count policy for parameter Signal values: %s',
+    (_case, count, expected) => {
+      const compilation = compileSourceProgram(
+        {
+          path: 'weighted-signal-count-policy.factorio.ts',
+          text: `const A = Signal('virtual', 'signal-A');
+const channel = Param.signal('Channel', A);
+const input = new Network(), output = new Network();
+input += CC(1 * A);
+output += IF(input[A] > 0, channel * ${count});`,
+        },
+        parameterHost(),
+      );
+      expect(compilation.pipelineDiagnostics).toEqual([]);
+      const channel = listSourceCompilationParameters(compilation).find(
+        ({ kind }) => kind === 'signal',
+      )!.parameter;
+      const bound = bindSourceCompilationCircuit(compilation, [
+        { parameter: channel, value: signal('virtual', 'signal-B') },
+      ]);
+
+      expect(bound.plan.producers.find(({ kind }) => kind === 'decider')).toMatchObject({
+        outputs: [
+          { kind: 'signal-constant', signal: signal('virtual', 'signal-B'), value: expected },
+        ],
+      });
+      expect(bound.plan.producers.some(({ kind }) => kind === 'arithmetic')).toBe(false);
+    },
+  );
+
+  test('retains weighted Signal slots through nested and scaled Sections with numeric expressions', () => {
+    let sourceExecutions = 0;
+    const compilation = compileSourceProgram(
+      {
+        path: 'weighted-signal-section.factorio.ts',
+        text: `const channel = Param.signal('Channel', Signal('virtual', 'signal-A'));
+const count = Param.number('Count', 5);
+const A = Signal('virtual', 'signal-A');
+const first = Section({ active: false, group: 'first' }, 3 * channel, count * channel);
+const second = 2 * Section({ active: true, group: 'second' }, count * 2 * channel);
+const input = new Network();
+input += CC(7 * A);
+const output = new Network();
+const formula = count * 2 + 1;
+output += CC(first, second);
+output += when(input[A] > 0).then(formula * channel);`,
+      },
+      parameterHost(),
+      [],
+      (stage) => {
+        if (stage === 'execute') sourceExecutions += 1;
+      },
+    );
+
+    expect(compilation.pipelineDiagnostics).toEqual([]);
+    const parameters = listSourceCompilationParameters(compilation);
+    const channel = parameters.find(({ kind }) => kind === 'signal')!.parameter;
+    const count = parameters.find(({ kind }) => kind === 'number')!.parameter;
+    const artifact = sourceCompilationArtifact(compilation);
+    const bound = bindSourceCompilationCircuit(compilation, [
+      { parameter: channel, value: signal('virtual', 'signal-B', 'uncommon') },
+      { parameter: count, value: 9 },
+    ]);
+    const reset = bindSourceCompilationCircuit(compilation, []);
+
+    expect(bound.plan.producers).toHaveLength(3);
+    expect(bound.plan.producers[1]).toMatchObject({
+      kind: 'constant',
+      configuration: {
+        sections: [
+          {
+            active: false,
+            group: 'first',
+            multiplier: 1,
+            filters: [
+              { signal: signal('virtual', 'signal-B', 'uncommon'), value: 3 },
+              { signal: signal('virtual', 'signal-B', 'uncommon'), value: 9 },
+            ],
+          },
+          {
+            active: true,
+            group: 'second',
+            multiplier: 2,
+            filters: [{ signal: signal('virtual', 'signal-B', 'uncommon'), value: 18 }],
+          },
+        ],
+      },
+    });
+    expect(bound.plan.producers.some(({ kind }) => kind === 'arithmetic')).toBe(false);
+    expect(bound.plan.producers[2]).toMatchObject({
+      kind: 'decider',
+      outputs: [
+        { kind: 'signal-constant', signal: signal('virtual', 'signal-B', 'uncommon'), value: 19 },
+      ],
+    });
+    expect(reset.plan.producers[1]).toMatchObject({
+      kind: 'constant',
+      configuration: {
+        sections: [
+          { filters: [{ value: 3 }, { value: 5 }] },
+          { multiplier: 2, filters: [{ value: 10 }] },
+        ],
+      },
+    });
+    expect(reset.plan.producers[2]).toMatchObject({
+      kind: 'decider',
+      outputs: [{ kind: 'signal-constant', value: 11 }],
+    });
+    expect(sourceCompilationArtifact(compilation)).toEqual(artifact);
+    expect(sourceExecutions).toBe(1);
+  });
+
   test.each([
     [
       'fluent then/else with an aliased builder',
@@ -3558,10 +3813,11 @@ output += Arithmetic({ left: amount + 1, operation: 'add', right: 0, output: Sig
   test('rejects derived expressions outside their reviewed numeric slots with locations', () => {
     const cases = [
       {
-        name: 'Signal parameter operand',
+        name: 'weighted Signal parameter as a bare Network operand',
         text: `const channel = Param.signal('Channel', Signal('virtual', 'signal-A'));
-const result = channel * 2;`,
-        anchor: 'channel * 2',
+const output = new Network();
+output += channel * 2;`,
+        anchor: 'output += channel * 2;',
       },
       {
         name: 'unsupported modulo operator',

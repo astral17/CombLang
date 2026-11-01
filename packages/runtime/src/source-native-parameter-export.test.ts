@@ -6206,6 +6206,91 @@ output += Decider({ condition: input[channel] > 0,
     );
   });
 
+  test('projects weighted Decider output Signal parameters through the shared placeholder pool', () => {
+    const compilation = compile(`const channel = Param.signal('Shared channel');
+const amount = Param.number('Amount', 5);
+const A = Signal('virtual', 'signal-A');
+const constants = new Network();
+const input = new Network();
+const output = new Network();
+constants += CC(Section(2 * channel), Section(amount * channel));
+input += CC(7 * A);
+const gate = when(input[A] > 0).then(amount * channel).else(3 * channel);
+output += gate;
+gate.then(input[A]);
+gate.then(1 * A);
+gate.else(input[channel]);
+output += input[channel] * amount;`);
+
+    expect(compilation.requiredParameterIds).toEqual([0]);
+    const parameter = sourceApi.listSourceCompilationParameters(compilation)[0]!.parameter;
+    const bound = sourceApi.bindSourceCompilationCircuit(compilation, [
+      { parameter, value: signal('fluid', 'water', 'rare') },
+    ]);
+    const artifact = sourceApi.sourceCompilationArtifact(compilation);
+    const native = sourceApi.exportSourceCompilationNativeBlueprint(compilation, options);
+    const document = emitNativeBlueprintJson(native).blueprint;
+
+    expect(native.parameters).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({ type: 'number', name: 'Amount', number: '5' }),
+        expect.objectContaining({
+          type: 'id',
+          id: 'parameter-0',
+          name: 'Shared channel',
+          'quality-condition': { quality: 'normal', comparator: '=' },
+        }),
+      ]),
+    );
+    expect(bound.plan.producers.find(({ kind }) => kind === 'decider')).toMatchObject({
+      outputs: [
+        { kind: 'signal-constant', signal: signal('fluid', 'water', 'rare'), value: 5 },
+        { kind: 'signal', signal: signal('virtual', 'signal-A') },
+        { kind: 'signal-constant', signal: signal('virtual', 'signal-A'), value: 1 },
+      ],
+      elseOutputs: [
+        { kind: 'signal-constant', signal: signal('fluid', 'water', 'rare'), value: 3 },
+        { kind: 'signal', signal: signal('fluid', 'water', 'rare') },
+      ],
+    });
+    expect(document.entities.map(({ control_behavior }) => control_behavior)).toMatchObject([
+      {
+        sections: {
+          sections: [
+            { filters: [{ name: 'parameter-0', count: 2 }] },
+            { filters: [{ name: 'parameter-0', count: 5 }] },
+          ],
+        },
+      },
+      { sections: { sections: [{ filters: [{ type: 'virtual', name: 'signal-A', count: 7 }] }] } },
+      {
+        decider_conditions: {
+          outputs: [
+            { signal: { name: 'parameter-0' }, constant: 5, copy_count_from_input: false },
+            { signal: { type: 'virtual', name: 'signal-A' }, copy_count_from_input: true },
+            {
+              signal: { type: 'virtual', name: 'signal-A' },
+              constant: 1,
+              copy_count_from_input: false,
+            },
+          ],
+          else_outputs: [
+            { signal: { name: 'parameter-0' }, constant: 3, copy_count_from_input: false },
+            { signal: { name: 'parameter-0' }, copy_count_from_input: true },
+          ],
+        },
+      },
+      {
+        arithmetic_conditions: {
+          first_signal: { name: 'parameter-0' },
+          second_constant: 5,
+          output_signal: { name: 'parameter-0' },
+        },
+      },
+    ]);
+    expect(sourceApi.sourceCompilationArtifact(compilation)).toEqual(artifact);
+  });
+
   test.each([
     ['item', 'iron-plate'],
     ['fluid', 'water'],

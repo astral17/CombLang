@@ -167,8 +167,28 @@ same rule, including false-only builders. Default-free declarations require a
 Signal binding in every case. Native templates support normal-quality item,
 fluid, and virtual Signal IDs in these copy rows and reuse the shared
 `parameter-0` through `parameter-9` pool. Weighted constant output rows such as
-`amount * channel`, bare `channel` output values, and `.as(channel)` on Deciders
-remain unsupported.
+`amount * channel` have their own direct constant-output Signal slot described
+below. Bare `channel` output values and `.as(channel)` on Deciders remain
+unsupported.
+
+### Weighted constant-output Signal parameters
+
+A `Param.signal` can occupy the Signal side of a weighted constant output, for
+example `3 * channel` or `amount * channel`. The count may be a safe-integer
+literal, an owning number parameter, or a local numeric expression. Exact
+`Decider` output arrays, `IF`, and fluent `when(...).then(...).else(...)` accept
+these rows in either branch, including false-only builders, nested output
+containers and late fluent appends. The Signal stays nominal until binding; the
+selected count and Signal bind without rerunning source or changing producer
+topology. The weighted value fills an existing Decider constant-output slot; it
+does not read a Network or create Arithmetic. See the [complete Constant and
+Decider example and test binding](parameters.md#weighted-signal-values).
+
+Native parameter templates project the weighted Signal in the shared
+`parameter-0` through `parameter-9` pool and keep the row's constant-count mask.
+This is structural export evidence, not Factorio evaluation or placement
+acceptance. Bare Signal parameters, wildcard-bound Signal parameters and
+`.as(channel)` on Deciders remain unsupported.
 
 ### Signal parameters in condition inputs
 
@@ -195,13 +215,15 @@ output += when(input[channel] < Each(other)).then(input[A]);
 Native parameter templates accept these condition input slots in the existing
 item, fluid, and virtual Signal matrix with omitted or normal quality. The
 parameter ID and projected condition rows are structural export results; this
-does not establish in-game parameter editing or evaluation. Decider output
-Signal parameters, wildcard-bound parameters, `.as(channel)` on a Decider or
-another non-Arithmetic value, and a bare Signal parameter used as a numeric or
-circuit operand remain unsupported.
+does not establish in-game parameter editing or evaluation. Bare Signal
+parameters, wildcard-bound parameters, `.as(channel)` on a Decider or another
+non-Arithmetic value, and a bare Signal parameter used as a numeric or circuit
+operand remain unsupported.
 
 Decider constant output rows accept a direct number parameter with a concrete
-Signal or the unqualified `EACH`, `ANYTHING`, and `EVERYTHING` tokens; `ANY` and
+Signal or the unqualified `EACH`, `ANYTHING`, and `EVERYTHING` tokens; a weighted
+Signal parameter is supported for concrete Signal rows as documented above.
+`ANY` and
 `ALL` are aliases for the latter two. This works in exact, fluent, and `IF`
 configurations, including nested output containers and rows appended after a
 fluent builder is attached. Native parameter templates retain the declaration

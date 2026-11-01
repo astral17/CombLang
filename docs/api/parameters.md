@@ -41,23 +41,23 @@ listed below. Exact Arithmetic operands, Constant numeric slots, Decider
 thresholds, and Selector select indices also accept the limited derived source
 expressions described below:
 
-| Constructor                           | Field                                                                                                       | Accepted source value                      |
-| ------------------------------------- | ----------------------------------------------------------------------------------------------------------- | ------------------------------------------ |
-| `Arithmetic`                          | `left`, `right` as constant operands                                                                        | Number or local numeric expression         |
-| `Arithmetic`                          | `left`, `right` as Signal operands                                                                          | Readable `Network[SignalParameter]`        |
-| Source Arithmetic operator            | Numeric operand opposite a readable circuit operand                                                         | Number or local numeric expression         |
-| Source Arithmetic operator            | Signal read operand                                                                                         | Readable `Network[SignalParameter]`        |
-| `Arithmetic`                          | `output`                                                                                                    | Signal or Signal parameter                 |
-| Source Arithmetic operator            | Existing output slot through `.as(...)`                                                                     | `Param.signal(...)`                        |
-| `Constant`                            | `sections[].filters[].value`                                                                                | Number or local numeric expression         |
-| `Constant`                            | `sections[].filters[].signal`                                                                               | Signal                                     |
-| `Constant`                            | `sections[].multiplier`                                                                                     | Number or local numeric expression         |
-| `Decider`, `when`, or `IF`            | Right-hand numeric comparison threshold in `condition`, including nested conditions                         | Number or local numeric expression         |
-| `Decider`, `when`, or `IF`            | Concrete Signal operand in either comparison input slot, selected as `network[signalParameter]`             | `Param.signal(...)`                        |
-| `Decider`, `when`, or `IF`            | Copied output Signal selected from a readable Network, such as `input[channel]`                             | `Param.signal(...)`                        |
-| `Decider`, `when`, or `IF`            | Constant output row written as `number * Signal`, `EACH`, `ANYTHING`, or `EVERYTHING` (`ANY`/`ALL` aliases) | Number or local numeric expression         |
-| `Selector` with `operation: 'select'` | `index`                                                                                                     | Number, Signal or local numeric expression |
-| `Selector` with `operation: 'count'`  | `output`                                                                                                    | Signal                                     |
+| Constructor                           | Field                                                                                                       | Accepted source value                                                                           |
+| ------------------------------------- | ----------------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------- |
+| `Arithmetic`                          | `left`, `right` as constant operands                                                                        | Number or local numeric expression                                                              |
+| `Arithmetic`                          | `left`, `right` as Signal operands                                                                          | Readable `Network[SignalParameter]`                                                             |
+| Source Arithmetic operator            | Numeric operand opposite a readable circuit operand                                                         | Number or local numeric expression                                                              |
+| Source Arithmetic operator            | Signal read operand                                                                                         | Readable `Network[SignalParameter]`                                                             |
+| `Arithmetic`                          | `output`                                                                                                    | Signal or Signal parameter                                                                      |
+| Source Arithmetic operator            | Existing output slot through `.as(...)`                                                                     | `Param.signal(...)`                                                                             |
+| `Constant`                            | `sections[].filters[].value`                                                                                | Number, number parameter or local numeric expression                                            |
+| `Constant`                            | `sections[].filters[].signal`                                                                               | Signal or `Param.signal(...)`                                                                   |
+| `Constant`                            | `sections[].multiplier`                                                                                     | Number or local numeric expression                                                              |
+| `Decider`, `when`, or `IF`            | Right-hand numeric comparison threshold in `condition`, including nested conditions                         | Number or local numeric expression                                                              |
+| `Decider`, `when`, or `IF`            | Concrete Signal operand in either comparison input slot, selected as `network[signalParameter]`             | `Param.signal(...)`                                                                             |
+| `Decider`, `when`, or `IF`            | Copied output Signal selected from a readable Network, such as `input[channel]`                             | `Param.signal(...)`                                                                             |
+| `Decider`, `when`, or `IF`            | Constant output row written as `number * Signal`, `EACH`, `ANYTHING`, or `EVERYTHING` (`ANY`/`ALL` aliases) | Number, number parameter or local numeric expression; Signal parameters in weighted Signal rows |
+| `Selector` with `operation: 'select'` | `index`                                                                                                     | Number, Signal or local numeric expression                                                      |
+| `Selector` with `operation: 'count'`  | `output`                                                                                                    | Signal                                                                                          |
 
 In addition to the `Arithmetic.output` constructor field, a Signal parameter can
 occupy the same output slot on an existing physical Arithmetic from source
@@ -75,7 +75,8 @@ Decider constant output is exported as its native original count. Native Signal 
 for Constant filter `signal`, Arithmetic `first_signal`, `second_signal` and
 `output_signal`, Selector Signal `select.index`, Selector `count.output`,
 the concrete left/right Signal operands of Decider conditions, and copied
-Decider output Signal rows. In `select`, that Signal
+Decider output Signal rows and weighted Decider constant-output Signal slots.
+In `select`, that Signal
 provides the numeric index from the input network; it does not name the selected
 output. In `count`, it names the Signal that receives the count. A referenced
 number declaration is retained
@@ -85,7 +86,8 @@ truly unreferenced declarations remain unsupported.
 Default-free Signal construction supports these direct slots:
 `Constant` filter `signal`, Arithmetic `first`/`second`/`output`, `Selector`
 select `index`, `Selector` count `output`, both concrete Signal operands in
-Decider conditions, and copied Decider output Signal rows. Arithmetic input slots accept a
+Decider conditions, copied Decider output Signal rows, and weighted Decider
+constant-output Signal slots. Arithmetic input slots accept a
 Signal parameter only through a readable selection such as `input[channel]`;
 the bare `channel` handle is not an operand. In a select operation, the bound Signal is read
 from the input network as the numeric index; it does not name the selected
@@ -148,11 +150,55 @@ output += (input[channel] + 1).as(Signal('virtual', 'signal-result'));
 ```
 
 Each case using a default-free channel still needs an explicit Signal binding.
-Decider constant rows such as `amount * channel`, `.as(channel)` on
-non-Arithmetic values, and a bare `channel` as a numeric or circuit operand
-remain unsupported. Browser case
+Weighted Constant and Decider Signal rows also accept that channel as the
+Signal half of a weighted value. `.as(channel)` on non-Arithmetic values and a
+bare `channel` as a numeric or circuit operand remain unsupported. Browser case
 controls, broader producer slots and public ingredient/property dependencies
 remain pending.
+
+#### Weighted Signal values
+
+A weighted source value can use an owning Signal parameter as its Signal half.
+The count can be a finite safe-integer literal, a number parameter, or an
+existing local numeric expression. This notation fills Constant/CC filter rows
+and Decider constant-output rows; it does not create an Arithmetic combinator
+or read a Network. CC and Section retain row order and section options, and an
+exact Constant filter can use the same Signal and count slots directly.
+
+Complete source (`main.factorio.ts`):
+
+```javascript
+const channel = Param.signal('Channel');
+const count = Param.number('Count', 3);
+const A = Signal('virtual', 'signal-A');
+const input = new Network();
+const output = new Network();
+input += CC(5 * A);
+output += CC(Section({ active: true }, 2 * channel), Section(count * channel));
+output += Constant({ sections: [{ filters: [{ signal: channel, value: count }] }] });
+output += when(input[A] > 0)
+  .then(2 * channel)
+  .else(count * channel);
+```
+
+Case binding (`circuit.test.js`):
+
+```javascript
+test(
+  'binds the selected channel for weighted rows',
+  ({ network, expectSignal, tick }) => {
+    tick(2);
+    expectSignal(network('output'), Signal('virtual', 'signal-B')).toBe(10);
+  },
+  { parameters: [{ id: 0, value: Signal('virtual', 'signal-B') }] },
+);
+```
+
+The case changes the selected Signal while preserving the count default. A
+different count binding changes each numeric slot without rerunning source;
+reset restores the declaration default. Native parameter export projects these
+slots through the existing shared Signal placeholder pool. This is structural
+projection and simulator binding evidence, not Factorio acceptance evidence.
 
 #### Copied Decider output Signal parameters
 
@@ -192,9 +238,9 @@ test(
 
 Default-free declarations use the same explicit per-case binding rule. Native
 templates use the existing shared `parameter-0` through `parameter-9` pool for
-condition and copied-output occurrences. Weighted constant rows such as
-`amount * channel`, bare `channel` output values, wildcard-bound Signals and
-Decider `.as(channel)` remain unsupported.
+condition, copied-output and weighted constant-output occurrences. Bare
+`channel` output values, wildcard-bound Signal parameters and Decider
+`.as(channel)` remain unsupported.
 
 #### Recipe ingredient binding groundwork
 
@@ -340,7 +386,8 @@ snapshot and shared native placeholder pool as Constant and Selector. CLI, Worke
 and source-aware host tests accept explicit per-case bindings; native metadata
 export remains distinct from concrete export. A placeholder is never a test
 default. Copied Decider output Signal rows use the same shared native placeholder
-pool; weighted constant rows and bare Signal parameter values remain unsupported.
+pool, as do weighted Constant and Decider output Signal slots. Bare Signal
+parameter values remain unsupported.
 
 This nominal Signal slot matrix includes concrete Decider condition inputs and
 copied Decider output Signal fields in `outputs` and `elseOutputs`. Once a Signal
@@ -991,19 +1038,21 @@ devices remain representable; no native aggregation rule is inferred.
 
 This slice accepts direct Constant filter Signal slots, exact Arithmetic
 `first_signal`, `second_signal` and `output_signal` slots, Selector select-index Signal slots, Selector count-output
-slots, concrete Decider condition input Signal slots, and copied Decider output
-Signal slots, in circuits whose producers are linked Constant, Arithmetic, Selector
-or Decider producers; any physical Entity must be linked to its producer. A
+slots, concrete Decider condition input Signal slots, copied Decider output
+Signal slots, and weighted Decider constant-output Signal slots, in circuits
+whose producers are linked Constant, Arithmetic, Selector or Decider producers;
+any physical Entity must be linked to its producer. A
 Decider condition accepts a Signal parameter only as a concrete left or right
 `Network[parameter]` input. A copied Decider output accepts a Signal parameter
-only through a readable selection such as `outputs: [input[channel]]`; symbolic
-Signal parameters in constant output rows remain unsupported. A Signal parameter may
+only through a readable selection such as `outputs: [input[channel]]`; a
+weighted constant output row also accepts a Signal parameter in its Signal slot,
+such as `3 * channel` or `amount * channel`. A Signal parameter may
 select an Arithmetic read as `input[channel]`; a bare handle is not an operand
 or destination. Numeric
 Selector index parameters and formulas keep their existing numeric path.
 Non-normal qualities, virtual wildcards, source defaults named `parameter-N`,
 placeholder-pool exhaustion, unused declarations, other unlinked producer
-families, symbolic weighted Decider Signal outputs and Signal handles in any other native slot
+families, and Signal handles in any other native slot
 reject atomically with located `CP1002`. No general native replacement, formula
 evaluation, or broader native acceptance is implied. A prior user-reported
 Factorio 2.1.21 placement example (mods unspecified) showed matching Constant

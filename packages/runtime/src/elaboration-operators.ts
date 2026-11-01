@@ -400,6 +400,7 @@ function dispatchBinary<Source>(
       Object.freeze({
         kind: 'section',
         section: Object.freeze({ ...right.section, multiplier: left }),
+        hasParameterSlots: right.hasParameterSlots,
         scaled: true,
         source: metadata.source,
       }),

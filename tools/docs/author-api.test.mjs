@@ -74,6 +74,49 @@ describe('author API documentation', () => {
     );
   });
 
+  test('runs the complete weighted Signal example and its case binding', async () => {
+    const section = read('parameters')
+      .split('#### Weighted Signal values\n')[1]
+      ?.split('\n#### ')[0];
+    if (section === undefined) throw new Error('Missing weighted Signal documentation section');
+    const examples = [...section.matchAll(/```javascript\r?\n([\s\S]*?)\r?\n```/g)].map(
+      (match) => match[1],
+    );
+    if (examples.length !== 2) {
+      throw new Error(`Expected the weighted source and case examples, found ${examples.length}`);
+    }
+    const compilation = result(examples[0], await bundled);
+    expect(compilation.pipelineDiagnostics).toEqual([]);
+    expect(compilation.requiredParameterIds).toEqual([0]);
+    const scenario = runSourceCompilationTests(compilation, examples[1]);
+    if (scenario.failed > 0) throw new Error(JSON.stringify(scenario.results[0]));
+    expect(scenario).toMatchObject({
+      passed: 1,
+      failed: 0,
+    });
+
+    const session = createSourceParameterBindingSession(compilation);
+    const bound = session.bind([{ id: 0, value: { type: 'virtual', name: 'signal-B' } }]);
+    const json = generateBlueprintJson(bound.resolvedCircuit.ir).blueprint;
+    expect(json.entities).toHaveLength(4);
+    expect(
+      json.entities.find(({ name }) => name === 'decider-combinator')?.control_behavior,
+    ).toMatchObject({
+      decider_conditions: {
+        outputs: [{ signal: { type: 'virtual', name: 'signal-B' }, constant: 2 }],
+        else_outputs: [{ signal: { type: 'virtual', name: 'signal-B' }, constant: 3 }],
+      },
+    });
+    const native = exportSourceCompilationNativeBlueprint(compilation, {
+      label: 'Documented weighted Signal slots',
+      maxDeciderConditionRows: 1024,
+    });
+    expect(native.parameters).toContainEqual(
+      expect.objectContaining({ type: 'id', id: 'parameter-0', name: 'Channel' }),
+    );
+    expect(native.entities).toHaveLength(4);
+  });
+
   test('runs separate symbolic Selector index and count source/test pairs', async () => {
     const section = read('parameters')
       .split('#### Default-free Selector Signal slots\n')[1]
@@ -734,7 +777,7 @@ expectSignal(network('output'), Signal('virtual', 'signal-B')).toBe(111);`,
     expect(count?.native.control_behavior.count_signal).toEqual({ name: 'parameter-1' });
   });
 
-  test.each(['amount % 1;', '5 * result;', 'amount.defaultValue;'])(
+  test.each(['amount % 1;', 'amount.defaultValue;'])(
     'does not give opaque source parameters unsupported ordinary-value APIs: %s',
     async (suffix) => {
       const compilation = result(`${blocks('parameters')[0]}\n${suffix}`, await bundled);
@@ -744,6 +787,19 @@ expectSignal(network('output'), Signal('virtual', 'signal-B')).toBe(111);`,
       expect(compilation.resolvedCircuit).toBeUndefined();
     },
   );
+
+  test('keeps a weighted Signal parameter out of ordinary Network operands', async () => {
+    const compilation = result(
+      `const channel = Param.signal('Channel');
+const output = new Network();
+output += 5 * channel;`,
+      await bundled,
+    );
+    expect(compilation.pipelineDiagnostics).toEqual([
+      expect.objectContaining({ severity: 'error', span: expect.any(Object) }),
+    ]);
+    expect(compilation.resolvedCircuit).toBeUndefined();
+  });
 
   test('keeps parameter-free Math ordinary and captures only the supported source Math calls', async () => {
     const environment = await bundled;

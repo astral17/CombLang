@@ -1,6 +1,12 @@
 import { circuitConstant, parseSignalRef, type SignalId } from '@comblang/factorio';
 
 import type { SignalValue } from './elaboration-values.js';
+import type {
+  BlueprintNumberParameterHandle,
+  BlueprintSignalParameterHandle,
+} from '../../compiler/src/blueprint-parameters.js';
+import type { BlueprintNumericExpression } from '../../compiler/src/blueprint-numeric-expression.js';
+import type { ParameterSignalValue } from './elaboration-values.js';
 
 const MAX_SOURCE_DEPTH = 32;
 
@@ -11,9 +17,25 @@ export interface SignalCountEntry {
   readonly ordinal: number;
 }
 
+export interface ParameterSignalCountEntry {
+  readonly signal: SignalId | BlueprintSignalParameterHandle;
+  readonly value: number | BlueprintNumberParameterHandle | BlueprintNumericExpression;
+  readonly sourcePath: string;
+  readonly ordinal: number;
+  readonly symbolic: true;
+}
+
 export interface SignalValueSourceContext {
   isSignal(value: unknown): value is SignalId;
   isSignalValue(value: unknown): value is SignalValue;
+}
+
+export interface ParameterizedSignalValueSourceContext extends SignalValueSourceContext {
+  isParameterSignalValue(value: unknown): value is ParameterSignalValue;
+  normalizeParameterSignalValue(
+    value: ParameterSignalValue,
+    path: string,
+  ): Omit<ParameterSignalCountEntry, 'sourcePath' | 'ordinal' | 'symbolic'>;
 }
 
 export class SignalValueSourceError extends TypeError {
@@ -112,10 +134,20 @@ function dataObjectKeys(value: object, path: string): readonly string[] {
 /** Normalizes CC source values without sorting, merging, or dropping zero rows. */
 export function normalizeSignalValueSources(
   sources: readonly unknown[],
+  context: ParameterizedSignalValueSourceContext,
+  sourcePath?: string,
+): readonly (SignalCountEntry | ParameterSignalCountEntry)[];
+export function normalizeSignalValueSources(
+  sources: readonly unknown[],
   context: SignalValueSourceContext,
+  sourcePath?: string,
+): readonly SignalCountEntry[];
+export function normalizeSignalValueSources(
+  sources: readonly unknown[],
+  context: SignalValueSourceContext | ParameterizedSignalValueSourceContext,
   sourcePath = 'args',
-): readonly SignalCountEntry[] {
-  const entries: SignalCountEntry[] = [];
+): readonly (SignalCountEntry | ParameterSignalCountEntry)[] {
+  const entries: (SignalCountEntry | ParameterSignalCountEntry)[] = [];
   const active = new Set<object>();
 
   const append = (signal: SignalId, value: unknown, sourcePath: string) => {
@@ -147,6 +179,23 @@ export function normalizeSignalValueSources(
       // already performs the shared constant-boundary conversion at its narrower
       // source span. Do not normalize it a second time here.
       appendNormalized(value.signal, value.value, path);
+      return;
+    }
+    if ('isParameterSignalValue' in context && context.isParameterSignalValue(value)) {
+      try {
+        const normalized = context.normalizeParameterSignalValue(value, path);
+        entries.push(
+          Object.freeze({
+            ...normalized,
+            sourcePath: path,
+            ordinal: entries.length,
+            symbolic: true,
+          }),
+        );
+      } catch (error) {
+        if (error instanceof SignalValueSourceError) throw error;
+        fail(path, error instanceof Error ? error.message : String(error));
+      }
       return;
     }
     if (Array.isArray(value)) {

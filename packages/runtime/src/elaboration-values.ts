@@ -14,6 +14,7 @@ import type {
 } from '@comblang/factorio';
 import type { SourceSpan } from '@comblang/shared';
 import type { ConstantConfigurationTemplate } from '../../compiler/src/constant-configuration-template.js';
+import type { ConstantConfigurationTemplateSection } from '../../compiler/src/constant-configuration-template.js';
 import type { ArithmeticConfigurationTemplate } from '../../compiler/src/arithmetic-configuration-template.js';
 import type { SelectorConfigurationTemplate } from '../../compiler/src/selector-configuration-template.js';
 import type { DeciderConfigurationTemplate } from '../../compiler/src/decider-configuration-template.js';
@@ -82,6 +83,7 @@ export interface SignalValue {
 
 export type ParameterDeciderOutputSelection =
   | { readonly kind: 'signal'; readonly signal: SignalId }
+  | { readonly kind: 'signal-parameter'; readonly parameter: BlueprintSignalParameterHandle }
   | { readonly kind: 'each' }
   | { readonly kind: 'anything' }
   | { readonly kind: 'everything' };
@@ -90,13 +92,14 @@ export type ParameterDeciderOutputSelection =
 export interface ParameterSignalValue {
   readonly kind: 'parameter-signal-value';
   readonly selection: ParameterDeciderOutputSelection;
-  readonly value: BlueprintNumberParameterHandle | BlueprintNumericExpression;
+  readonly value: number | BlueprintNumberParameterHandle | BlueprintNumericExpression;
 }
 
 /** Session-nominal Constant configuration fragment; it is not a Producer or Network. */
 export interface SectionValue {
   readonly kind: 'section';
-  readonly section: ConstantConfigurationSection;
+  readonly section: ConstantConfigurationSection | ConstantConfigurationTemplateSection;
+  readonly hasParameterSlots: boolean;
   /** Tracks syntax-level scaling even when the multiplier remains exactly one. */
   readonly scaled: boolean;
   readonly source: SourceSpan;
@@ -336,7 +339,7 @@ export type PendingDeciderOutput =
   | {
       readonly kind: 'parameter-signal-constant';
       readonly selection: ParameterDeciderOutputSelection;
-      readonly value: BlueprintNumberParameterHandle | BlueprintNumericExpression;
+      readonly value: number | BlueprintNumberParameterHandle | BlueprintNumericExpression;
     }
   | ({
       readonly kind: 'parameter-signal-copy';

@@ -771,10 +771,16 @@ export function exportSourceCompilationNativeBlueprint(
                 ? [
                     ...concreteDeciderConditionSignals(producer.config.condition),
                     ...producer.config.outputs.flatMap((output) =>
-                      output.signal.kind === 'signal' ? [output.signal.signal] : [],
+                      output.signal.kind === 'signal' &&
+                      !canonicalBlueprintParameterHandle(output.signal.signal)
+                        ? [output.signal.signal]
+                        : [],
                     ),
                     ...(producer.config.elseOutputs ?? []).flatMap((output) =>
-                      output.signal.kind === 'signal' ? [output.signal.signal] : [],
+                      output.signal.kind === 'signal' &&
+                      !canonicalBlueprintParameterHandle(output.signal.signal)
+                        ? [output.signal.signal]
+                        : [],
                     ),
                   ]
                 : [];
@@ -871,6 +877,12 @@ export function exportSourceCompilationNativeBlueprint(
       }
     | {
         kind: 'decider-copy-output-signal';
+        branch: 'outputs' | 'elseOutputs';
+        outputIndex: number;
+        parameter: BlueprintSignalParameterHandle;
+      }
+    | {
+        kind: 'decider-constant-output-signal';
         branch: 'outputs' | 'elseOutputs';
         outputIndex: number;
         parameter: BlueprintSignalParameterHandle;
@@ -1005,20 +1017,23 @@ export function exportSourceCompilationNativeBlueprint(
           const parameter = canonicalBlueprintParameterHandle(output.signal.signal);
           if (parameter !== undefined) {
             if (
-              output.mode !== 'copy' ||
+              (output.mode !== 'copy' && output.mode !== 'constant') ||
               parameter.kind !== 'signal' ||
               !signalInfoByParameter.has(parameter)
             ) {
               reject(
                 `${outputPath}.signal`,
-                'native source export supports Signal parameters only in copied Decider output Signal slots.',
+                'native source export supports declared Signal parameters in Decider constant and copied output Signal slots.',
                 capture.source,
               );
             }
             accepted.add(parameter);
             used.add(parameter);
             occurrences.push({
-              kind: 'decider-copy-output-signal',
+              kind:
+                output.mode === 'copy'
+                  ? 'decider-copy-output-signal'
+                  : 'decider-constant-output-signal',
               captureId: capture.captureId,
               branch: key,
               outputIndex: index,
@@ -1905,7 +1920,10 @@ export function exportSourceCompilationNativeBlueprint(
       slot = 'selector:count_signal';
       expectedRelation = 'selector';
       parameter = occurrence.parameter;
-    } else if (occurrence.kind === 'decider-copy-output-signal') {
+    } else if (
+      occurrence.kind === 'decider-copy-output-signal' ||
+      occurrence.kind === 'decider-constant-output-signal'
+    ) {
       slot = `decider:${occurrence.branch}:${occurrence.outputIndex}:signal`;
       expectedRelation = 'decider';
       parameter = occurrence.parameter;
@@ -2251,6 +2269,53 @@ export function exportSourceCompilationNativeBlueprint(
         reject(
           occurrence.path,
           'marked Decider copied output Signal did not survive authenticated branch/row projection with copy semantics.',
+          occurrence.source,
+        );
+      }
+      continue;
+    }
+    if (occurrence.kind === 'decider-constant-output-signal') {
+      const producer = replacement.circuit.producers[relation.producerIndex];
+      if (producer?.kind !== 'decider' || entity === undefined) {
+        reject(occurrence.path, 'marked Decider producer is unavailable.', occurrence.source);
+      }
+      const sourceRows =
+        occurrence.branch === 'outputs' ? producer.config.outputs : producer.config.elseOutputs;
+      const sourceOutput = sourceRows?.[occurrence.outputIndex];
+      const nativeBehavior = readRecord(entity.native.control_behavior);
+      const decider = readRecord(nativeBehavior?.decider_conditions);
+      const nativeRows = decider?.[occurrence.branch === 'outputs' ? 'outputs' : 'else_outputs'];
+      const nativeOutput = Array.isArray(nativeRows)
+        ? readRecord(nativeRows[occurrence.outputIndex])
+        : undefined;
+      const info = signalInfoByParameter.get(occurrence.parameter);
+      const placeholder = allocatedSignalNames.get(occurrence.parameter);
+      const expectedKey =
+        info?.key ??
+        (placeholder === undefined ? undefined : signalKey(signal('item', placeholder)));
+      let sourceKey: string | undefined;
+      if (sourceOutput?.signal.kind === 'signal') {
+        try {
+          sourceKey = signalKey(sourceOutput.signal.signal as SignalId);
+        } catch {
+          sourceKey = undefined;
+        }
+      }
+      if (
+        sourceRows === undefined ||
+        sourceOutput?.mode !== 'constant' ||
+        sourceOutput.signal.kind !== 'signal' ||
+        sourceKey !== expectedKey ||
+        typeof sourceOutput.value !== 'number' ||
+        !Array.isArray(nativeRows) ||
+        nativeRows.length !== sourceRows.length ||
+        nativeOutput?.constant !== sourceOutput.value ||
+        nativeOutput?.copy_count_from_input !== false ||
+        nativeSignalKey(nativeOutput.signal) !== expectedKey
+      ) {
+        reject(
+          occurrence.path,
+          'marked Decider constant output Signal did not survive authenticated branch/row projection with its constant count.',
           occurrence.source,
         );
       }

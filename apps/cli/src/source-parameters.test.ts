@@ -695,6 +695,98 @@ output += Decider({ condition: input[channel] > 0, outputs: [2 * A] });`);
     }
   });
 
+  test('exports and binds weighted Constant and Decider Signal rows through the CLI', async () => {
+    const { environment } = await parameterHost();
+    const key = '__comblang_cli_weighted_signal_runs';
+    const globals = globalThis as Record<string, unknown>;
+    const previous = globals[key];
+    globals[key] = 0;
+    const path = await sourceFile(`globalThis.${key} = Number(globalThis.${key} ?? 0) + 1;
+const A = Signal('virtual', 'signal-A');
+const channel = Param.signal('Channel', A);
+const amount = Param.number('Count', 5);
+const input = new Network();
+const output = new Network();
+input += CC(7 * A);
+output += CC(Section(2 * channel), Section(amount * channel));
+output += when(input[A] > 0).then(3 * channel).else(amount * channel);`);
+    const overridesPath = await temporaryFile(
+      'weighted-signal-overrides.json',
+      '[{"id":0,"value":{"type":"virtual","name":"signal-B"}},{"id":1,"value":9}]',
+    );
+    const resetPath = await temporaryFile('weighted-signal-reset.json', '[]');
+    const log = vi.spyOn(console, 'log').mockImplementation(() => undefined);
+    const error = vi.spyOn(console, 'error').mockImplementation(() => undefined);
+    try {
+      expect(await run(['blueprint', 'export', '--parameters', '--json', path], environment)).toBe(
+        0,
+      );
+      const template = JSON.parse(String(log.mock.calls[0]?.[0])).document.blueprint;
+      expect(template.parameters).toMatchObject([
+        {
+          type: 'id',
+          id: 'parameter-0',
+          name: 'Channel',
+          'quality-condition': { quality: 'normal', comparator: '=' },
+        },
+        { type: 'number', name: 'Count', number: '5' },
+      ]);
+      expect(
+        template.entities.find((entity: { name: string }) => entity.name === 'decider-combinator')
+          .control_behavior.decider_conditions,
+      ).toMatchObject({
+        outputs: [{ signal: { name: 'parameter-0' }, constant: 3, copy_count_from_input: false }],
+        else_outputs: [
+          { signal: { name: 'parameter-0' }, constant: 5, copy_count_from_input: false },
+        ],
+      });
+      expect(globals[key]).toBe(1);
+
+      const exportBlueprint = async (overridesFile: string) => {
+        log.mockClear();
+        expect(
+          await run(
+            ['blueprint', 'export', '--json', '--overrides', overridesFile, path],
+            environment,
+          ),
+        ).toBe(0);
+        return JSON.parse(String(log.mock.calls[0]?.[0])).document.blueprint;
+      };
+      const overridden = await exportBlueprint(overridesPath);
+      const constant = overridden.entities.filter(
+        (entity: { name: string }) => entity.name === 'constant-combinator',
+      )[1]!;
+      expect(constant.control_behavior.sections.sections).toMatchObject([
+        { filters: [{ name: 'signal-B', count: 2 }] },
+        { filters: [{ name: 'signal-B', count: 9 }] },
+      ]);
+      const decider = overridden.entities.find(
+        (entity: { name: string }) => entity.name === 'decider-combinator',
+      );
+      expect(decider.control_behavior.decider_conditions).toMatchObject({
+        outputs: [{ signal: { name: 'signal-B' }, constant: 3, copy_count_from_input: false }],
+        else_outputs: [{ signal: { name: 'signal-B' }, constant: 9, copy_count_from_input: false }],
+      });
+      expect(overridden).not.toHaveProperty('parameters');
+      expect(globals[key]).toBe(2);
+
+      const reset = await exportBlueprint(resetPath);
+      expect(
+        reset.entities.filter(
+          (entity: { name: string }) => entity.name === 'constant-combinator',
+        )[1]!.control_behavior.sections.sections,
+      ).toMatchObject([
+        { filters: [{ name: 'signal-A', count: 2 }] },
+        { filters: [{ name: 'signal-A', count: 5 }] },
+      ]);
+      expect(globals[key]).toBe(3);
+      expect(error).not.toHaveBeenCalled();
+    } finally {
+      if (previous === undefined) delete globals[key];
+      else globals[key] = previous;
+    }
+  });
+
   test('exports and binds operator .as(SignalParameter) through the CLI', async () => {
     const { environment } = await parameterHost();
     const key = '__comblang_cli_operator_as_signal_runs';

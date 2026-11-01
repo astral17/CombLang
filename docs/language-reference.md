@@ -632,7 +632,10 @@ may be used as a Decider copy output in `outputs` or `elseOutputs`, including
 fluent `then`/`else` and `IF` branches. Local bindings resolve that selection
 per compilation case. Native parameter export accepts these exact condition
 and copy-output slots for item, fluid or virtual Signal defaults with normal
-quality. Weighted constant output rows and a bare `channel` are not supported.
+quality. Weighted Constant and Decider constant-output rows may also use
+`channel` as the Signal half of a weighted value; a bare `channel` still cannot
+act as a Network or numeric operand. See the [weighted Signal parameter
+examples](api/parameters.md#weighted-signal-values).
 
 Constant-count Each output is a decider output specification, not multiplication hardware:
 

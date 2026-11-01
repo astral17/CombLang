@@ -201,11 +201,17 @@ overflow are errors. Exact records accept only the listed semantic fields;
 Section options do not accept raw `multiplier` or `filters` fields. No additional
 native slot-capacity or placement guarantee is implied by these examples.
 
-Exact filter Signal fields accept direct Signal parameters; filter counts and
-section multipliers accept direct number parameters or local numeric expressions
-from owning number parameters. Count results must be safe integers before
-int32 normalization, while multipliers remain finite doubles. CC rows and
-Section scaling do not gain parameter arithmetic.
+Exact filter Signal fields accept direct Signal parameters; filter counts accept
+direct number parameters or local numeric expressions from owning number
+parameters. The shorthand `CC(3 * channel)` and weighted values inside
+`Section(...)` also accept an owning Signal parameter, with a literal, number
+parameter or local numeric expression on the count side. These rows stay in the
+existing Constant configuration slots and preserve section order, active/group
+fields, multipliers and duplicate-row behavior. Count results must be safe
+integers before int32 normalization, while multipliers remain finite doubles;
+Section scaling itself still accepts only a finite literal multiplier. See the
+[weighted Signal example](parameters.md#weighted-signal-values) for source and
+case binding.
 See [Param](parameters.md#supported-fields) for local binding, numeric field
 rules and the separate native-template export subset.
 Related: [Decider output rows](decider.md#conditions-and-outputs), [Network](network.md),

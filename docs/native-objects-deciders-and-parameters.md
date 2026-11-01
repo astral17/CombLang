@@ -411,9 +411,10 @@ Native export projects registered read parameters into the exact
 is compiler-side placeholder projection; it does not establish Factorio
 placement, edit/save/reopen, quality substitution or runtime acceptance.
 Decider condition input Signal slots and copied Decider output rows now accept
-a selected `Network[parameter]`. Weighted constant output Signal rows,
-parameterized destinations, `.as(channel)` on non-Arithmetic values, and a bare
-Signal parameter used as a numeric or circuit operand remain unsupported.
+a selected `Network[parameter]`. Weighted Constant and Decider constant-output
+Signal rows also accept a Signal parameter in their Signal slot. Parameterized
+destinations, `.as(channel)` on non-Arithmetic values, and a bare Signal
+parameter used as a numeric or circuit operand remain unsupported.
 
 ### Bounded native Signal parameters
 
@@ -422,12 +423,14 @@ default is a concrete item, fluid, or virtual Signal with omitted or normal
 quality and its handle occupies a Constant filter Signal slot, an exact
 Arithmetic `first`, `second` or `output` Signal slot, Selector `select.index`
 Signal or Selector `count.output` slot. Default-free handles are also supported
-in these direct slots and concrete Decider condition input slots. For example,
+in these direct slots and concrete Decider condition input slots. Weighted
+Constant filter rows and Decider constant-output rows also support a Signal
+parameter in their Signal slot. For example,
 `Param.signal('Material', Signal('iron-plate'))` and
 `Param.signal('Coolant', Signal('fluid', 'water', 'normal'))` use the same
 bounded projection as a virtual Signal. Its handle must occupy one of those
-supported Constant, Arithmetic, Selector or concrete Decider condition input
-slots. Decider output fields still do not capture `Param.signal` handles. Every
+supported Constant, Arithmetic, Selector, concrete Decider condition input, or
+weighted Constant and Decider constant-output Signal slot. Every
 physical Entity must be linked to a
 producer. The example uses the existing exact Constant and Arithmetic
 provisioning capabilities:
@@ -479,8 +482,8 @@ Existing eligible Constant, Arithmetic, Selector and linked Decider Signal
 names across types/qualities reserve placeholder names.
 Exhaustion, unused Signal declarations, distinct handles with the same
 normalized original, a same-name namespace/quality conflict, non-normal
-qualities, virtual wildcards, weighted constant Decider Signal outputs and Signal use in
-another native slot fail atomically with
+qualities, virtual wildcards, bare Signal parameters in output slots and Signal
+use in another native slot fail atomically with
 located `CP1002`. Other producer families or an unlinked physical Entity also
 reject a source compilation that declares a Signal parameter.
 Numeric-only exports and ordinary concrete binding are unaffected. The reviewed
@@ -651,8 +654,8 @@ are rejected at the second declaration, with a reference to the first.
 
 For valid captured compilations, unsupported declarations or uses fail
 atomically with `CP1002`, a declaration or device-call source span, and a
-semantic path. Unused parameters, weighted constant Decider Signal outputs (including
-else outputs), unsupported Selector slots, and
+semantic path. Unused parameters, bare Signal values in Decider output rows,
+unsupported Selector slots, and
 symbolic multipliers remain outside this subset and fail with `CP1002` even
 when their local results are constant-equivalent. A marked Selector numeric formula is authenticated at
 the exact `select.index` slot and must survive projection unchanged in

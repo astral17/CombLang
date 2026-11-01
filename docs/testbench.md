@@ -245,7 +245,8 @@ Default-free Signal support covers direct Constant filter `signal`, Arithmetic
 `first_signal`, `second_signal` and `output_signal`, Selector select `index`,
 Selector count `output`, concrete Decider condition input Signal slots, and
 copied Decider output Signal slots selected as `input[channel]`. Weighted
-Decider constant output rows and bare Signal parameter values remain unsupported.
+Constant and Decider constant-output Signal rows also accept weighted values
+such as `count * channel`; bare Signal parameter values remain unsupported.
 CLI and host runtime routes support per-case snapshots for these slots, including
 parameter-selected Arithmetic reads combined with numeric defaults or overrides.
 The native `parameter-N` output

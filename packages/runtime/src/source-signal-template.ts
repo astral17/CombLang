@@ -155,6 +155,7 @@ export function createSourceSignalTemplateContext(
   const directArithmeticSignalSlots = new Set<BlueprintParameterHandle>();
   const directDeciderConditionSignalSlots = new Set<BlueprintParameterHandle>();
   const directDeciderCopyOutputSignalSlots = new Set<BlueprintParameterHandle>();
+  const directDeciderConstantOutputSignalSlots = new Set<BlueprintParameterHandle>();
   const unsupportedSignalUses = new Set<BlueprintParameterHandle>();
 
   for (const capture of templates.constants) {
@@ -219,14 +220,14 @@ export function createSourceSignalTemplateContext(
     collectSignalParameters(capture.template.outputs, outputSignals, new WeakSet());
     collectSignalParameters(capture.template.elseOutputs, outputSignals, new WeakSet());
     const copiedOutputSignals = new Set<BlueprintParameterHandle>();
-    const unsupportedOutputSignals = new Set<BlueprintParameterHandle>();
+    const constantOutputSignals = new Set<BlueprintParameterHandle>();
     for (const outputs of [capture.template.outputs, capture.template.elseOutputs ?? []]) {
       for (const output of outputs) {
         if (output.signal.kind !== 'signal') continue;
         const parameter = canonicalBlueprintParameterHandle(output.signal.signal);
         if (parameter?.kind !== 'signal') continue;
         if (output.mode === 'copy') copiedOutputSignals.add(parameter);
-        else unsupportedOutputSignals.add(parameter);
+        else constantOutputSignals.add(parameter);
       }
     }
     for (const parameter of inspected.usedParameters) {
@@ -234,10 +235,14 @@ export function createSourceSignalTemplateContext(
       usedSignals.add(parameter);
       if (conditionSignals.has(parameter)) directDeciderConditionSignalSlots.add(parameter);
       if (copiedOutputSignals.has(parameter)) directDeciderCopyOutputSignalSlots.add(parameter);
+      if (constantOutputSignals.has(parameter)) {
+        directDeciderConstantOutputSignalSlots.add(parameter);
+      }
+      const hasDirectOutputSlot =
+        copiedOutputSignals.has(parameter) || constantOutputSignals.has(parameter);
       if (
-        (!conditionSignals.has(parameter) && !copiedOutputSignals.has(parameter)) ||
-        unsupportedOutputSignals.has(parameter) ||
-        (outputSignals.has(parameter) && !copiedOutputSignals.has(parameter))
+        (!conditionSignals.has(parameter) && !hasDirectOutputSlot) ||
+        (outputSignals.has(parameter) && !hasDirectOutputSlot)
       )
         unsupportedSignalUses.add(parameter);
     }
@@ -336,13 +341,14 @@ export function createSourceSignalTemplateContext(
         !directSelectorSignalSlots.has(handle) &&
         !directArithmeticSignalSlots.has(handle) &&
         !directDeciderConditionSignalSlots.has(handle) &&
-        !directDeciderCopyOutputSignalSlots.has(handle)) ||
+        !directDeciderCopyOutputSignalSlots.has(handle) &&
+        !directDeciderConstantOutputSignalSlots.has(handle)) ||
       unsupportedSignalUses.has(handle) ||
       registration.source === undefined
     ) {
       fail(
         '$.parameters',
-        `Signal declaration "${registration.label}" without a default is supported only in a direct Constant filter signal/ingredient slot, Selector select-index, Selector count-output, Arithmetic first/second/output Signal slot, Decider condition Signal slot, or copied Decider output Signal slot.`,
+        `Signal declaration "${registration.label}" without a default is supported only in a direct Constant filter signal/ingredient slot, Selector select-index, Selector count-output, Arithmetic first/second/output Signal slot, Decider condition Signal slot, or Decider constant/copy output Signal slot.`,
         registration.source,
       );
     }
