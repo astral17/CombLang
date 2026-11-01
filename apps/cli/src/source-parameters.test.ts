@@ -382,6 +382,84 @@ output += Constant({ sections: [{ filters: [
     }
   });
 
+  test('lists, exports, overrides and resets an automatic formula-only native dependency', async () => {
+    const { environment } = await parameterHost();
+    const key = '__comblang_cli_formula_only_automatic_runs';
+    const globals = globalThis as Record<string, unknown>;
+    const previous = globals[key];
+    globals[key] = 0;
+    const path = await sourceFile(`globalThis.${key} = Number(globalThis.${key} ?? 0) + 1;
+const input = Param.number('Input', undefined, { variable: 'x' });
+const result = Param.number('Result', 111, { formula: '2*x+3', dependent: true });
+const output = new Network();
+output += CC(result * Signal('virtual', 'signal-A'));`);
+    const overridePath = await temporaryFile(
+      'formula-only-input-override.json',
+      '[{"id":0,"value":9}]',
+    );
+    const resetPath = await temporaryFile('formula-only-input-reset.json', '[]');
+    const log = vi.spyOn(console, 'log').mockImplementation(() => undefined);
+    const error = vi.spyOn(console, 'error').mockImplementation(() => undefined);
+    try {
+      expect(await run(['parameters', 'list', '--json', path], environment)).toBe(0);
+      const listed = JSON.parse(String(log.mock.calls[0]?.[0])).parameters;
+      expect(listed).toHaveLength(2);
+      expect(listed[0]).toMatchObject({ id: 0, kind: 'number', label: 'Input' });
+      expect(typeof listed[0].defaultValue).toBe('number');
+      expect(listed[0].defaultValue).toBeGreaterThan(0);
+      expect(listed[0].defaultValue).not.toBe(111);
+      expect(listed[1]).toMatchObject({
+        id: 1,
+        kind: 'number',
+        label: 'Result',
+        defaultValue: 111,
+      });
+      expect(globals[key]).toBe(1);
+
+      log.mockClear();
+      expect(await run(['blueprint', 'export', '--parameters', '--json', path], environment)).toBe(
+        0,
+      );
+      const parameterized = JSON.parse(String(log.mock.calls[0]?.[0])).document.blueprint;
+      expect(parameterized.parameters).toEqual([
+        { type: 'number', number: String(listed[0].defaultValue), name: 'Input', variable: 'x' },
+        { type: 'number', number: '111', name: 'Result', formula: '2*x+3', dependent: true },
+      ]);
+      expect(
+        parameterized.entities[0]!.control_behavior.sections.sections[0].filters,
+      ).toMatchObject([{ name: 'signal-A', count: 111 }]);
+      expect(globals[key]).toBe(2);
+
+      log.mockClear();
+      expect(
+        await run(
+          ['blueprint', 'export', '--json', '--overrides', overridePath, path],
+          environment,
+        ),
+      ).toBe(0);
+      const overridden = JSON.parse(String(log.mock.calls[0]?.[0])).document.blueprint;
+      expect(overridden.entities[0]!.control_behavior.sections.sections[0].filters).toMatchObject([
+        { name: 'signal-A', count: 111 },
+      ]);
+      expect(overridden).not.toHaveProperty('parameters');
+      expect(globals[key]).toBe(3);
+
+      log.mockClear();
+      expect(
+        await run(['blueprint', 'export', '--json', '--overrides', resetPath, path], environment),
+      ).toBe(0);
+      const reset = JSON.parse(String(log.mock.calls[0]?.[0])).document.blueprint;
+      expect(reset.entities[0]!.control_behavior.sections.sections[0].filters).toMatchObject([
+        { name: 'signal-A', count: 111 },
+      ]);
+      expect(globals[key]).toBe(4);
+      expect(error).not.toHaveBeenCalled();
+    } finally {
+      if (previous === undefined) delete globals[key];
+      else globals[key] = previous;
+    }
+  });
+
   test('exports and binds selected Signal parameters in copied Decider output rows', async () => {
     const { environment } = await parameterHost();
     const key = '__comblang_cli_decider_copy_signal_runs';

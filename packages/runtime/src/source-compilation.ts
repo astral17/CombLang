@@ -142,6 +142,11 @@ export interface SourceCompilationParameter {
   readonly metadata?: BlueprintNumberParameterMetadata;
 }
 
+type NativeFormulaDependencyDeclaration = Pick<
+  SourceCompilationParameter,
+  'parameter' | 'kind' | 'source' | 'metadata'
+>;
+
 const capturedParametersByCompilation = new WeakMap<
   object,
   {
@@ -390,6 +395,137 @@ function readSourceParameterBindings(
   }
 }
 
+function sourceTemplateUsedParameters(
+  source: ExecutedElaborationWithBlueprintParameters,
+): ReadonlySet<BlueprintParameterHandle> {
+  const used = new Set<BlueprintParameterHandle>();
+  const add = (parameters: readonly BlueprintParameterHandle[]): void => {
+    for (const parameter of parameters) used.add(parameter);
+  };
+  source.constantTemplates.forEach((capture, index) => {
+    add(
+      inspectConstantConfigurationTemplate(capture.template, `$.constantTemplates[${index}]`)
+        .usedParameters,
+    );
+  });
+  source.arithmeticTemplates.forEach((capture, index) => {
+    add(
+      inspectArithmeticConfigurationTemplate(capture.template, `$.arithmeticTemplates[${index}]`)
+        .usedParameters,
+    );
+  });
+  source.deciderTemplates.forEach((capture, index) => {
+    add(
+      inspectDeciderConfigurationTemplate(capture.template, `$.deciderTemplates[${index}]`)
+        .usedParameters,
+    );
+  });
+  source.selectorTemplates.forEach((capture, index) => {
+    add(
+      inspectSelectorConfigurationTemplate(capture.template, `$.selectorTemplates[${index}]`)
+        .usedParameters,
+    );
+  });
+  return used;
+}
+
+function nativeFormulaDependencyParameters(
+  declarations: readonly NativeFormulaDependencyDeclaration[],
+  roots: ReadonlySet<BlueprintParameterHandle>,
+): ReadonlySet<BlueprintParameterHandle> {
+  const numericVariableOwners = new Map<string, NativeFormulaDependencyDeclaration[]>();
+  for (const declaration of declarations) {
+    if (declaration.kind !== 'number' || declaration.metadata === undefined) continue;
+    const variableDescriptor = Object.getOwnPropertyDescriptor(declaration.metadata, 'variable');
+    const variable =
+      variableDescriptor !== undefined && 'value' in variableDescriptor
+        ? variableDescriptor.value
+        : undefined;
+    if (typeof variable !== 'string') continue;
+    const owners = numericVariableOwners.get(variable) ?? [];
+    owners.push(declaration);
+    numericVariableOwners.set(variable, owners);
+  }
+
+  const declarationIndexByParameter = new Map(
+    declarations.map((declaration, index) => [declaration.parameter, index]),
+  );
+  const queue = declarations.filter(
+    (declaration) => declaration.kind === 'number' && roots.has(declaration.parameter),
+  );
+  const queued = new Set(queue.map(({ parameter }) => parameter));
+  const scanned = new Set<BlueprintParameterHandle>();
+  const dependencies = new Set<BlueprintParameterHandle>();
+  for (let index = 0; index < queue.length; index += 1) {
+    const declaration = queue[index]!;
+    if (scanned.has(declaration.parameter)) continue;
+    scanned.add(declaration.parameter);
+    const formulaDescriptor = Object.getOwnPropertyDescriptor(
+      declaration.metadata ?? {},
+      'formula',
+    );
+    const formula =
+      formulaDescriptor !== undefined && 'value' in formulaDescriptor
+        ? formulaDescriptor.value
+        : undefined;
+    if (typeof formula !== 'string') continue;
+
+    const analysis = analyzeNativeFormulaReferences(formula);
+    if (analysis.kind !== 'understood') continue;
+    for (const identifier of analysis.identifiers) {
+      const owners = numericVariableOwners.get(identifier);
+      if (owners === undefined || owners.length === 0) continue;
+      const formulaIndex = declarationIndexByParameter.get(declaration.parameter)!;
+      if (owners.length > 1) {
+        throw new BlueprintParameterError(
+          'CP1002',
+          `$.parameters[${formulaIndex}].metadata.formula`,
+          `native formula dependency ${JSON.stringify(identifier)} has multiple numeric variable owners; dependency analysis is ambiguous.`,
+          declaration.source,
+        );
+      }
+      const dependency = owners[0]!;
+      dependencies.add(dependency.parameter);
+      if (!queued.has(dependency.parameter)) {
+        queued.add(dependency.parameter);
+        queue.push(dependency);
+      }
+    }
+  }
+  return dependencies;
+}
+
+function capturedNativeFormulaDependencyDeclarations(
+  source: ExecutedElaborationWithBlueprintParameters,
+): readonly NativeFormulaDependencyDeclaration[] {
+  return source.parameters.map(({ handle, registration }) => {
+    const sourceSpan = registration.source;
+    if (sourceSpan === undefined) {
+      throw new Error('Captured source parameters must have a source span.');
+    }
+    return {
+      parameter: handle,
+      kind: registration.kind,
+      source: sourceSpan,
+      ...(registration.metadata === undefined ? {} : { metadata: registration.metadata }),
+    };
+  });
+}
+
+function sourceConfigurationBindings(
+  source: ExecutedElaborationWithBlueprintParameters,
+  bindings: readonly BlueprintParameterBinding[],
+): readonly BlueprintParameterBinding[] {
+  const usedParameters = sourceTemplateUsedParameters(source);
+  const formulaDependencies = nativeFormulaDependencyParameters(
+    capturedNativeFormulaDependencyDeclarations(source),
+    usedParameters,
+  );
+  return bindings.filter(
+    ({ parameter }) => !formulaDependencies.has(parameter) || usedParameters.has(parameter),
+  );
+}
+
 function effectiveSourceParameterBindings(
   source: ExecutedElaborationWithBlueprintParameters,
   bindings: readonly BlueprintParameterBinding[],
@@ -476,7 +612,7 @@ export function bindSourceCompilationParameters(
   return bindCapturedSourceConfigurationTemplates(
     state.source,
     state.execution,
-    effectiveBindings,
+    sourceConfigurationBindings(state.source, effectiveBindings),
     recipeIngredientResolutions,
   );
 }
@@ -1693,64 +1829,8 @@ export function exportSourceCompilationNativeBlueprint(
     }
   }
 
-  const numericVariableOwners = new Map<string, SourceCompilationParameter[]>();
-  for (const declaration of declarations) {
-    if (declaration.kind !== 'number' || declaration.metadata === undefined) continue;
-    const variableDescriptor = Object.getOwnPropertyDescriptor(declaration.metadata, 'variable');
-    const variable =
-      variableDescriptor !== undefined && 'value' in variableDescriptor
-        ? variableDescriptor.value
-        : undefined;
-    if (typeof variable !== 'string') continue;
-    const owners = numericVariableOwners.get(variable) ?? [];
-    owners.push(declaration);
-    numericVariableOwners.set(variable, owners);
-  }
-
-  const declarationIndexByParameter = new Map(
-    declarations.map((declaration, index) => [declaration.parameter, index]),
-  );
-  const formulaDependencyQueue = declarations.filter(
-    (declaration) => declaration.kind === 'number' && used.has(declaration.parameter),
-  );
-  const queuedFormulaDependencies = new Set(
-    formulaDependencyQueue.map(({ parameter }) => parameter),
-  );
-  const scannedFormulaDependencies = new Set<BlueprintParameterHandle>();
-  for (let index = 0; index < formulaDependencyQueue.length; index += 1) {
-    const declaration = formulaDependencyQueue[index]!;
-    if (scannedFormulaDependencies.has(declaration.parameter)) continue;
-    scannedFormulaDependencies.add(declaration.parameter);
-    const formulaDescriptor = Object.getOwnPropertyDescriptor(
-      declaration.metadata ?? {},
-      'formula',
-    );
-    const formula =
-      formulaDescriptor !== undefined && 'value' in formulaDescriptor
-        ? formulaDescriptor.value
-        : undefined;
-    if (typeof formula !== 'string') continue;
-
-    const analysis = analyzeNativeFormulaReferences(formula);
-    if (analysis.kind !== 'understood') continue;
-    for (const identifier of analysis.identifiers) {
-      const owners = numericVariableOwners.get(identifier);
-      if (owners === undefined || owners.length === 0) continue;
-      const formulaIndex = declarationIndexByParameter.get(declaration.parameter)!;
-      if (owners.length > 1) {
-        reject(
-          `$.parameters[${formulaIndex}].metadata.formula`,
-          `native formula dependency ${JSON.stringify(identifier)} has multiple numeric variable owners; dependency analysis is ambiguous.`,
-          declaration.source,
-        );
-      }
-      const dependency = owners[0]!;
-      used.add(dependency.parameter);
-      if (!queuedFormulaDependencies.has(dependency.parameter)) {
-        queuedFormulaDependencies.add(dependency.parameter);
-        formulaDependencyQueue.push(dependency);
-      }
-    }
+  for (const dependency of nativeFormulaDependencyParameters(declarations, used)) {
+    used.add(dependency);
   }
 
   const numberOriginals = new Map<number, SourceCompilationParameter>();
@@ -1920,7 +2000,7 @@ export function exportSourceCompilationNativeBlueprint(
   const replacement = bindCapturedSourceConfigurationTemplatesWithRelations(
     state.source,
     state.execution,
-    nativeBindings,
+    sourceConfigurationBindings(state.source, nativeBindings),
     nativeIngredientExport.resolutions,
   );
   const projected = buildNativeBlueprintFcir(replacement.circuit, options);
@@ -3305,7 +3385,7 @@ export function bindSourceCompilationCircuit(
   const replacement = bindCapturedSourceConfigurationTemplatesWithRelations(
     state.source,
     state.execution,
-    effectiveBindings,
+    sourceConfigurationBindings(state.source, effectiveBindings),
     recipeIngredientResolutions,
   );
   const plan = materializeCapturedPlan(

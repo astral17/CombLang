@@ -2530,6 +2530,89 @@ output += Arithmetic({ left: amount * 2, operation: 'add', right: 1, output: A }
     expect(response.parameterBinding).toMatchObject({ ok: true, token: expect.any(String) });
   });
 
+  test('lists and binds an automatic formula-only dependency through the Worker', async () => {
+    const key = '__worker_formula_only_automatic_runs';
+    const globals = globalThis as Record<string, unknown>;
+    const previous = globals[key];
+    globals[key] = 0;
+    try {
+      const runtime = parameterRuntime();
+      const response = await runtime.handle(
+        parseRequest(92, {
+          file: {
+            path: 'worker-automatic-formula-only-dependency.factorio.ts',
+            text: `globalThis.${key} = Number(globalThis.${key} ?? 0) + 1;
+const input = Param.number('Input', undefined, { variable: 'x' });
+const result = Param.number('Result', 111, { formula: '2*x+3', dependent: true });
+const output = new Network();
+output += CC(result * Signal('virtual', 'signal-A'));`,
+          },
+          parameterBinding: true,
+          blueprintExport: { parameters: true },
+        }),
+      );
+      expect(response.result.pipelineDiagnostics).toEqual([]);
+      expect(response.result.blueprintExport).toMatchObject({ ok: true });
+      if (
+        response.parameterBinding?.ok !== true ||
+        response.parameterBinding.token === undefined ||
+        response.result.blueprintExport?.ok !== true ||
+        response.result.plan === undefined
+      ) {
+        throw new Error('Expected native export and a retained Worker parameter session.');
+      }
+
+      const { token, parameters } = response.parameterBinding;
+      const inputDefault = parameters[0]!.defaultValue as number;
+      expect(parameters).toMatchObject([
+        { id: 0, kind: 'number', label: 'Input', defaultValue: inputDefault },
+        { id: 1, kind: 'number', label: 'Result', defaultValue: 111 },
+      ]);
+      expect(inputDefault).toBeGreaterThan(0);
+      expect(inputDefault).not.toBe(111);
+      expect(response.result.blueprintExport.document.blueprint.parameters).toEqual([
+        { type: 'number', number: String(inputDefault), name: 'Input', variable: 'x' },
+        { type: 'number', number: '111', name: 'Result', formula: '2*x+3', dependent: true },
+      ]);
+      expect(response.result.plan.producers).toMatchObject([
+        {
+          kind: 'constant',
+          configuration: {
+            sections: [{ filters: [{ signal: signal('virtual', 'signal-A'), value: 111 }] }],
+          },
+        },
+      ]);
+
+      const defaults = runtime.bindParameters(token, response.revision);
+      const overridden = runtime.bindParameters(token, response.revision, [{ id: 0, value: 9 }]);
+      const resultOverride = runtime.bindParameters(token, response.revision, [
+        { id: 1, value: 222 },
+      ]);
+      const reset = runtime.bindParameters(token, response.revision, []);
+      expect(overridden.plan.producers).toMatchObject([
+        {
+          kind: 'constant',
+          configuration: {
+            sections: [{ filters: [{ signal: signal('virtual', 'signal-A'), value: 111 }] }],
+          },
+        },
+      ]);
+      expect(resultOverride.plan.producers).toMatchObject([
+        {
+          kind: 'constant',
+          configuration: {
+            sections: [{ filters: [{ signal: signal('virtual', 'signal-A'), value: 222 }] }],
+          },
+        },
+      ]);
+      expect(reset.plan).toEqual(defaults.plan);
+      expect(globals[key]).toBe(1);
+    } finally {
+      if (previous === undefined) delete globals[key];
+      else globals[key] = previous;
+    }
+  });
+
   test('retains explicit native formula dependencies without changing Worker bindings', async () => {
     const key = '__worker_explicit_formula_dependency_runs';
     const globals = globalThis as Record<string, unknown>;

@@ -648,10 +648,13 @@ Equivalent identities need not produce byte-identical Plan/IR representations.
 Each binding still supplies its own matching plan and resolved circuit; do not
 mix artifacts from different bindings or reuse earlier edited tick state.
 
-An unused declaration can keep its default. Explicitly overriding it reports
-`CP1001`, even if the chosen value equals that default. Binding does not add
-dummy hardware to make an unused parameter useful. A binding error produces no
-successful default export and does not create the requested output file.
+A declaration with no hardware slot can keep its default. Explicitly overriding
+an otherwise unused declaration reports `CP1001`, even if the chosen value
+equals that default. The bounded native formula dependency described below is
+the exception: its source override is accepted but still does not change local
+hardware. Binding does not add dummy hardware to make an unused parameter
+useful. A binding error produces no successful default export and does not
+create the requested output file.
 
 See [CLI options and browser controls](../blueprint-json.md#source-export-cli)
 for paths, JSON/plain reporting, capture lifetime and export modes.
@@ -1120,18 +1123,19 @@ import, placement or runtime acceptance.
 Complete metadata example; requires trusted canonical Constant authority:
 
 ```ts
-const input = Param.number('Input', 4, { variable: 'x' });
+const input = Param.number('Input', undefined, { variable: 'x' });
 const result = Param.number('Result', 111, { formula: '2*x+3', dependent: true });
 const output = new Network();
 output += CC(result * Signal('virtual', 'signal-A'));
 ```
 
 Native export recognizes the `x` reference in `Result.formula` and retains the
-original `Input` value and variable metadata, even though `Input` has no hardware
-slot. The emitted formula text remains exactly `2*x+3`. This dependency is for
-native metadata only: local binding and simulation still use `Result`'s original
-value 111 and do not evaluate the formula. Explicitly binding `Result` can
-change the local output.
+automatically chosen `Input` original and variable metadata, even though `Input`
+has no hardware slot. The emitted formula text remains exactly `2*x+3`. This
+dependency is for native metadata only: local binding and simulation still use
+`Result`'s original value 111 and do not evaluate the formula. Binding `Input`
+to another number is accepted as a source parameter override but leaves the
+local output at 111; binding `Result` can change the local output.
 
 Native export performs a bounded, read-only scan of explicit formula strings
 using the documented Factorio `MathExpression` grammar. A recognized identifier
@@ -1142,9 +1146,11 @@ syntax make the whole formula opaque to dependency analysis and are preserved
 unchanged; no partial references are inferred. If a reachable identifier has
 multiple numeric owners, export reports a located `CP1002` at the referring
 formula. This scan does not evaluate formulas or validate Factorio cycle/runtime
-semantics. Automatic defaults without a hardware slot remain subject to the
-existing binding projection rules and may be refused with `CP1001`. Metadata is
-snapshotted; later changes to its input object do not change the declaration.
+semantics. Only dependencies proven by this bounded analysis are retained as
+source binding context without a hardware slot; unrelated or opaque automatic
+declarations remain subject to unused-binding validation and may be refused
+with `CP1001`. Metadata is snapshotted; later changes to its input object do not
+change the declaration.
 `{}` means no metadata; explicit false and empty strings are preserved. Unknown
 keys, present `undefined`, wrong field types, accessors and custom inherited
 records are rejected.
