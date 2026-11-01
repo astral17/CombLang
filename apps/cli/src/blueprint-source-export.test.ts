@@ -477,8 +477,9 @@ output += Constant({ sections: [{ filters: [
     globals[key] = 0;
     const source = `globalThis.${key} += 1;
 const recipe = Param.signal('Recipe');
+const count = Param.number('Count', 2, { variable: 'count' });
 const output = new Network();
-const row = 2 * recipe.ingredient(0).signal;
+const row = (count + 1) * recipe.ingredient(0).signal;
 const rows = [row];
 output += CC(rows);`;
     const path = await sourceFile(source);
@@ -502,24 +503,27 @@ output += CC(rows);`;
           name: 'Recipe',
           'quality-condition': { quality: 'normal', comparator: '=' },
         },
+        { type: 'number', number: '2', name: 'Count', variable: 'count' },
         {
           type: 'id',
           id: 'parameter-1',
           'ingredient-of': 'parameter-0',
           'quality-condition': { quality: 'normal', comparator: '=' },
         },
+        { type: 'number', number: '3', formula: '(count + 1)', dependent: true },
       ]);
       expect(
         document.blueprint.entities[0].control_behavior.sections.sections[0].filters,
-      ).toMatchObject([{ name: 'parameter-1', count: 2 }]);
+      ).toMatchObject([{ name: 'parameter-1', count: 3 }]);
 
       const exactCompilation = sourceApi.compileSourceProgram(
         {
           path: 'cli-exact-ingredient-export.factorio.ts',
           text: `const recipe = Param.signal('Recipe');
+const count = Param.number('Count', 2, { variable: 'count' });
 const output = new Network();
 output += Constant({ sections: [{ filters: [
-  { signal: recipe.ingredient(0).signal, value: 2 }
+  { signal: recipe.ingredient(0).signal, value: count + 1 }
 ] }] });`,
         },
         environment,
@@ -535,6 +539,41 @@ output += Constant({ sections: [{ filters: [
           (entity: { control_behavior: unknown }) => entity.control_behavior,
         ),
       ).toEqual(exactNative.entities.map(({ native }) => native.control_behavior));
+
+      expect(document.blueprint.parameters).toContainEqual({
+        type: 'number',
+        number: '2',
+        name: 'Count',
+        variable: 'count',
+      });
+      expect(document.blueprint.parameters).toContainEqual({
+        type: 'number',
+        number: '3',
+        formula: '(count + 1)',
+        dependent: true,
+      });
+
+      const overridesPath = join(dirname(path), 'ingredient-values.json');
+      await writeFile(
+        overridesPath,
+        JSON.stringify([
+          { id: 0, value: { type: 'item', name: 'modded-gear-wheel' } },
+          { id: 1, value: 4 },
+        ]),
+      );
+      log.mockClear();
+      expect(
+        await run(
+          ['blueprint', 'export', '--json', '--overrides', overridesPath, path],
+          environment,
+        ),
+      ).toBe(0);
+      const boundDocument = JSON.parse(String(log.mock.calls[0]?.[0])).document;
+      expect(boundDocument.blueprint).not.toHaveProperty('parameters');
+      expect(
+        boundDocument.blueprint.entities[0].control_behavior.sections.sections[0].filters,
+      ).toMatchObject([{ name: 'copper-plate', count: 5 }]);
+      expect(error).not.toHaveBeenCalled();
     } finally {
       if (previous === undefined) delete globals[key];
       else globals[key] = previous;

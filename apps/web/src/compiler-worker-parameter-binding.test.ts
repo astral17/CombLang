@@ -169,7 +169,8 @@ describe('Worker-local source parameter sessions', () => {
           file: {
             path: 'worker-native-ingredient.factorio.ts',
             text: `const recipe = Param.signal('Recipe', Signal('item', 'iron-gear-wheel'));
-const row = 2 * recipe.ingredient(0).signal;
+const count = Param.number('Count', 2, { variable: 'count' });
+const row = (count + 1) * recipe.ingredient(0).signal;
 const output = new Network();
 output += CC([row]);`,
           },
@@ -184,6 +185,7 @@ output += CC([row]);`,
       ok: true,
       parameters: [
         { kind: 'signal', label: 'Recipe', defaultValue: signal('item', 'iron-gear-wheel') },
+        { kind: 'number', label: 'Count', defaultValue: 2 },
       ],
     });
     const exported = parsed.result.blueprintExport;
@@ -195,18 +197,20 @@ output += CC([row]);`,
         name: 'Recipe',
         'quality-condition': { quality: 'normal', comparator: '=' },
       },
+      { type: 'number', number: '2', name: 'Count', variable: 'count' },
       {
         type: 'id',
         id: 'parameter-1',
         'ingredient-of': 'parameter-0',
         'quality-condition': { quality: 'normal', comparator: '=' },
       },
+      { type: 'number', number: '3', formula: '(count + 1)', dependent: true },
     ]);
     const behavior = exported.document.blueprint.entities[0]!.control_behavior as {
       sections: { sections: readonly { filters: readonly Record<string, unknown>[] }[] };
     };
     expect(behavior.sections.sections[0]!.filters).toMatchObject([
-      { name: 'parameter-1', count: 2 },
+      { name: 'parameter-1', count: 3 },
     ]);
 
     const binding = parsed.parameterBinding;
@@ -215,12 +219,13 @@ output += CC([row]);`,
     }
     const bound = runtime.bindParameters(binding.token, parsed.revision, [
       { id: 0, value: signal('item', 'modded-gear-wheel') },
+      { id: 1, value: 4 },
     ]);
     expect(bound.plan.producers).toMatchObject([
       {
         kind: 'constant',
         configuration: {
-          sections: [{ filters: [{ signal: signal('item', 'copper-plate'), value: 2 }] }],
+          sections: [{ filters: [{ signal: signal('item', 'copper-plate'), value: 5 }] }],
         },
       },
     ]);

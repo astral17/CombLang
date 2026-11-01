@@ -1182,12 +1182,15 @@ See also [Signal](signal.md), [Decider](decider.md), [Constant](constant.md),
 The provisional `ingredient(index)` API derives opaque `.signal` and `.amount` slots from an
 existing Signal parameter. The index is zero-based in the owning compilation's
 normalized prototype-provider recipe array; it is not a Factorio formula
-ingredient index. A fixed count can weight an authentic derived `.signal` in
-either order, then pass it through aliases and ordinary row collections to CC:
+ingredient index. A finite safe-integer value, owning number parameter, or
+registered numeric expression in the exact Constant count domain can weight an
+authentic derived `.signal` in either order, then pass it through aliases and
+ordinary row collections to CC:
 
 ```typescript
 const recipe = Param.signal('Recipe', Signal('item', 'iron-gear-wheel'));
-const ingredientRow = 2 * recipe.ingredient(0).signal;
+const count = Param.number('Count', 2, { variable: 'count' });
+const ingredientRow = (count + 1) * recipe.ingredient(0).signal;
 const rows = [ingredientRow, 5 * Signal('virtual', 'signal-A')];
 const output = new Network();
 output += CC(rows);
@@ -1197,12 +1200,13 @@ The equivalent exact Constant template spells out the same filter rows:
 
 ```typescript
 const recipe = Param.signal('Recipe', Signal('item', 'iron-gear-wheel'));
+const count = Param.number('Count', 2, { variable: 'count' });
 const output = new Network();
 output += Constant({
   sections: [
     {
       filters: [
-        { signal: recipe.ingredient(0).signal, value: 2 },
+        { signal: recipe.ingredient(0).signal, value: count + 1 },
         { signal: Signal('virtual', 'signal-A'), value: 5 },
       ],
     },
@@ -1222,9 +1226,14 @@ const bound = bindSourceCompilationCircuit(compilation, [
 ]);
 ```
 
-The weighted shorthand accepts a finite safe-integer numeric value and uses the
-same signed-int32 normalization as other Constant counts. Expressions involving
-the count, `.amount`, or use as an Arithmetic/Decider value are unsupported.
+The weighted shorthand accepts the same finite safe-integer values, owning
+number parameters, and registered numeric expressions as exact Constant filter
+counts. Concrete counts use the same signed-int32 normalization. Local binding
+does not require a native variable name; native export of a count expression
+requires each owning number dependency to declare a valid explicit
+`metadata.variable`, as in the example. Export does not invent variable names.
+Expressions involving a weighted row, `.amount`, or use as an
+Arithmetic/Decider value are unsupported.
 
 When local binding selects a recipe with no ingredient at an index, the filter
 whose derived `.signal` is absent is omitted before its count is evaluated. The
@@ -1232,7 +1241,8 @@ device, section, neighboring filters and circuit topology remain. A present
 derived Signal resolves to the provider's actual item or fluid identity. If an
 ordinary present Signal is paired with a derived `.amount` that is absent,
 binding fails with located `CP1002`; present amounts use the exact Constant count
-domain. Only the parent `Recipe` parameter is listed, required or bindable.
+domain. Only the parent `Recipe` and declared count parameters are listed,
+required or bindable; derived ingredient slots are not separate parameters.
 These references are local and binding does not rerun source.
 
 Native `.amount` formulas remain unsupported. In two separate Factorio 2.1.24

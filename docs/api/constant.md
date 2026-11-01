@@ -34,9 +34,12 @@ See [Entity construction](../language-reference.md#provider--and-host-bound-enti
 
 In captured source, an authentic recipe ingredient Signal can use the weighted
 row form too: `2 * recipe.ingredient(0).signal` or
-`recipe.ingredient(0).signal * 2`. These rows follow the same Constant count
-rules and work through the existing CC/Section row containers. They do not
-provide ingredient amount formulas; see [recipe ingredient parameters](parameters.md#recipe-ingredient-references-in-constant-filters).
+`recipe.ingredient(0).signal * 2`. Its count may also be an owning number
+parameter or registered numeric expression accepted by exact Constant filter
+counts. These rows work through the existing CC/Section row containers. Native
+export of expressions still requires explicit variable metadata for each number
+dependency. They do not provide ingredient amount formulas; see
+[recipe ingredient parameters](parameters.md#recipe-ingredient-references-in-constant-filters).
 
 Counts must be finite safe integers, normalized to signed int32. For example
 4,294,967,297 becomes 1; fractions and unsafe integers fail, not round.

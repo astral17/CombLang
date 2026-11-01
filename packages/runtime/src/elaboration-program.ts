@@ -3061,11 +3061,10 @@ class ElaborationRecorder {
           operator === '*' &&
           ingredient !== undefined &&
           ingredient.session === session &&
-          typeof count === 'number' &&
           session !== undefined
         ) {
           try {
-            const value = normalizeSignalCountValue(count, '$.constantSignal.value');
+            const value = this.#normalizeConstantCountValue(count, '$.constantSignal.value');
             this.#recordDslCall();
             const source = this.#span(rawSpan);
             const rejectInspection = (): never => {
@@ -3093,6 +3092,17 @@ class ElaborationRecorder {
               Object.freeze({ reference: ingredient.reference, value, source }),
             );
           } catch (error) {
+            if (error instanceof BlueprintParameterError) {
+              const message = error.message.startsWith(`${error.path}: `)
+                ? error.message.slice(error.path.length + 2)
+                : error.message;
+              throw new BlueprintParameterError(
+                error.code,
+                '$.ingredient.binaryOperand',
+                message,
+                this.#span(rawSpan),
+              );
+            }
             throw new ElaborationExecutionError(
               error instanceof Error ? error.message : 'Invalid weighted ingredient Signal count.',
               this.#span(rawSpan),
@@ -6717,11 +6727,11 @@ class ElaborationRecorder {
     value: ParameterSignalValue,
     path: string,
   ): Omit<ParameterSignalCountEntry, 'sourcePath' | 'ordinal' | 'symbolic'> {
+    let signal: SignalId | BlueprintSignalParameterHandle;
     const session = this.#parameterCapture?.session;
     if (session === undefined) {
       throw new Error('Weighted Signal parameters require their owning parameter session.');
     }
-    let signal: SignalId | BlueprintSignalParameterHandle;
     if (value.selection.kind === 'signal') {
       signal = this.#signalSnapshot(value.selection.signal);
     } else if (value.selection.kind === 'signal-parameter') {
@@ -6739,28 +6749,44 @@ class ElaborationRecorder {
       throw new Error('Wildcard weighted values are not supported in Constant filter slots.');
     }
 
-    let count: number | BlueprintNumberParameterHandle | BlueprintNumericExpression;
-    if (typeof value.value === 'number') {
-      count = normalizeSignalCountValue(value.value, `${path}.value`);
-    } else if (isRegisteredBlueprintNumericExpression(value.value)) {
-      inspectRegisteredBlueprintNumericExpression(session, value.value, `${path}.value`);
-      count = value.value;
-    } else {
-      const expression = findSourceNumericExpressionView(value.value);
-      if (expression !== undefined) {
-        if (expression.session !== session) {
-          throw new Error('Source numeric expression belongs to a different parameter session.');
-        }
-        count = expression.expression;
-      } else {
-        const slot = lookupBlueprintParameterSlot(value.value, 'number', session, `${path}.value`);
-        if (slot === undefined) {
-          throw new Error('Weighted Signal count is not an owning number parameter.');
-        }
-        count = slot.handle as BlueprintNumberParameterHandle;
-      }
-    }
+    const count = this.#normalizeConstantCountValue(value.value, `${path}.value`);
     return { signal, value: count };
+  }
+
+  #normalizeConstantCountValue(
+    value: unknown,
+    path: string,
+  ): number | BlueprintNumberParameterHandle | BlueprintNumericExpression {
+    const session = this.#parameterCapture?.session;
+    if (session === undefined) {
+      throw new Error('Constant count parameters require their owning parameter session.');
+    }
+    if (typeof value === 'number') return normalizeSignalCountValue(value, path);
+    if (isRegisteredBlueprintNumericExpression(value)) {
+      inspectRegisteredBlueprintNumericExpression(session, value, path);
+      return value;
+    }
+    const expression = findSourceNumericExpressionView(value);
+    if (expression !== undefined) {
+      if (expression.session !== session) {
+        throw new BlueprintParameterError(
+          'CP1001',
+          path,
+          'source numeric expression belongs to a different parameter session.',
+          expression.source,
+        );
+      }
+      return expression.expression;
+    }
+    const slot = lookupBlueprintParameterSlot(value, 'number', session, path);
+    if (slot === undefined) {
+      throw new BlueprintParameterError(
+        'CP1001',
+        path,
+        'Constant count must be a number or an owning number parameter or expression.',
+      );
+    }
+    return slot.handle as BlueprintNumberParameterHandle;
   }
 
   #parameterizedSignalValueSourceContext(): ParameterizedSignalValueSourceContext {
@@ -6796,7 +6822,7 @@ class ElaborationRecorder {
     }
     return {
       signal: state.reference,
-      value: normalizeSignalCountValue(state.value, `${path}.value`),
+      value: this.#normalizeConstantCountValue(state.value, `${path}.value`),
       source: state.source,
     };
   }
