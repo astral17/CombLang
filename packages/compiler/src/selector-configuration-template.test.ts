@@ -1,9 +1,13 @@
 import { constantConfigurationLimits, signal } from '@comblang/factorio';
-import type { NetworkId } from '@comblang/shared';
+import { sourceFileId, type NetworkId } from '@comblang/shared';
 import { describe, expect, test } from 'vitest';
 
 import { createBlueprintParameterSession } from './blueprint-parameters.js';
 import { createBlueprintNumericExpression } from './blueprint-numeric-expression.js';
+import {
+  createBlueprintRecipeIngredientReference,
+  projectBlueprintRecipeIngredientReference,
+} from './blueprint-recipe-ingredient-reference.js';
 import {
   createSelectorConfigurationTemplate,
   inspectSelectorConfigurationTemplate,
@@ -13,6 +17,73 @@ const red = 'network:red' as NetworkId;
 const green = 'network:green' as NetworkId;
 
 describe('symbolic Selector configuration templates', () => {
+  test('accepts only an authenticated owning ingredient Signal in select index', () => {
+    const session = createBlueprintParameterSession();
+    const recipe = session.signal('Recipe');
+    const source = { fileId: sourceFileId('selector-ingredient.ts'), start: 4, end: 24 };
+    const ingredient = createBlueprintRecipeIngredientReference(session, recipe, 2, source);
+    const signalUse = projectBlueprintRecipeIngredientReference(ingredient, 'signal', {
+      fileId: source.fileId,
+      start: 4,
+      end: 39,
+    });
+    const amountUse = projectBlueprintRecipeIngredientReference(ingredient, 'amount', {
+      fileId: source.fileId,
+      start: 4,
+      end: 39,
+    });
+    const base = {
+      operation: 'select',
+      input: { refKind: 'single', network: red },
+      selectMax: false,
+    } as const;
+
+    const template = createSelectorConfigurationTemplate(session, {
+      ...base,
+      index: signalUse,
+    });
+    expect(template.operation === 'select' && template.index).toBe(signalUse);
+    expect(inspectSelectorConfigurationTemplate(template, '$.template')).toMatchObject({
+      usedParameters: [recipe],
+      recipeIngredientReferences: [
+        { parameter: recipe, index: 2, slot: 'signal', source: { start: 4, end: 39 } },
+      ],
+    });
+    const foreignSession = createBlueprintParameterSession();
+    const foreignRecipe = foreignSession.signal('Foreign recipe');
+    const foreignRoot = createBlueprintRecipeIngredientReference(
+      foreignSession,
+      foreignRecipe,
+      0,
+      source,
+    );
+    const foreignUse = projectBlueprintRecipeIngredientReference(foreignRoot, 'signal', source);
+    const copiedReference = {
+      reference: signalUse,
+      session,
+      parameter: recipe,
+      index: 2,
+      slot: 'signal',
+      source,
+    };
+    expect(() =>
+      createSelectorConfigurationTemplate(session, { ...base, index: foreignUse }),
+    ).toThrowError(expect.objectContaining({ code: 'CP1001', path: '$.index' }));
+    expect(() =>
+      createSelectorConfigurationTemplate(session, { ...base, index: copiedReference }),
+    ).toThrowError(expect.objectContaining({ code: 'CP1000', path: '$.index.reference' }));
+    expect(() =>
+      createSelectorConfigurationTemplate(session, { ...base, index: amountUse }),
+    ).toThrowError(expect.objectContaining({ code: 'CP1001', path: '$.index' }));
+    expect(() =>
+      createSelectorConfigurationTemplate(session, {
+        operation: 'count',
+        input: { refKind: 'single', network: red },
+        output: signalUse,
+      }),
+    ).toThrowError(expect.objectContaining({ code: 'CP1001', path: '$.output' }));
+  });
+
   test('accepts only registered same-session numeric expressions in select indices', () => {
     const session = createBlueprintParameterSession();
     const foreign = createBlueprintParameterSession();

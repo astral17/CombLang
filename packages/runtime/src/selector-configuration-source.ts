@@ -1,5 +1,6 @@
 import { circuitConstant, type SignalId } from '@comblang/factorio';
 import type { BlueprintParameterBinding } from '../../compiler/src/blueprint-parameter-validation.js';
+import type { ConstantRecipeIngredientResolution } from '../../compiler/src/constant-configuration-template.js';
 import {
   BlueprintParameterError,
   findBlueprintParameterHandle,
@@ -8,6 +9,7 @@ import {
   type BlueprintSignalParameterHandle,
 } from '../../compiler/src/blueprint-parameters.js';
 import { isBlueprintParameterShaped } from '../../compiler/src/blueprint-parameter-validation.js';
+import { inspectBlueprintRecipeIngredientReference } from '../../compiler/src/blueprint-recipe-ingredient-reference.js';
 import { bindSelectorConfigurationTemplate } from '../../compiler/src/selector-configuration-binding.js';
 import {
   createSelectorConfigurationTemplate,
@@ -22,6 +24,7 @@ type PreparedIndex =
   | SignalId
   | BlueprintNumberParameterHandle
   | BlueprintSignalParameterHandle
+  | NonNullable<ReturnType<typeof inspectBlueprintRecipeIngredientReference>>['reference']
   | NonNullable<ReturnType<typeof findSourceNumericExpressionView>>['expression'];
 
 export interface SelectorConfigurationSourceContext {
@@ -120,6 +123,16 @@ function symbolicIndex(
   field: 'index' | 'output',
   session: BlueprintParameterSession | undefined,
 ): { readonly value: PreparedIndex; readonly symbolic: boolean } {
+  const ingredient = inspectBlueprintRecipeIngredientReference(value);
+  if (ingredient !== undefined) {
+    if (session === undefined) {
+      fail(`$.${field}`, 'Selector ingredient references require an owning parameter session.');
+    }
+    if (ingredient.session !== session) {
+      fail(`$.${field}`, 'recipe ingredient reference belongs to a different parameter session.');
+    }
+    return { value: value as PreparedIndex, symbolic: true };
+  }
   const expressionView = findSourceNumericExpressionView(value);
   if (expressionView !== undefined) {
     if (session === undefined) {
@@ -179,12 +192,7 @@ export function prepareSelectorConfigurationSource(
       fail('$.selectMax', 'Selector configuration selectMax must be a concrete boolean.');
     }
     const indexValue = record.index === undefined ? 0 : record.index;
-    let index:
-      | number
-      | SignalId
-      | BlueprintNumberParameterHandle
-      | BlueprintSignalParameterHandle
-      | NonNullable<ReturnType<typeof findSourceNumericExpressionView>>['expression'];
+    let index: PreparedIndex;
     if (session !== undefined) {
       const expressionView = findSourceNumericExpressionView(indexValue);
       if (expressionView === undefined && context.isSignal(indexValue)) {
@@ -275,10 +283,15 @@ export function prepareSelectorConfigurationSource(
 export function bindPreparedSelectorConfigurationSource(
   prepared: PreparedSelectorConfigurationSource,
   bindings: readonly BlueprintParameterBinding[] = [],
+  recipeIngredientResolutions: readonly ConstantRecipeIngredientResolution[] = [],
 ): SelectorProducerConfig {
   if ('configuration' in prepared) return prepared.configuration;
   try {
-    return bindSelectorConfigurationTemplate(prepared.template, bindings);
+    return bindSelectorConfigurationTemplate(
+      prepared.template,
+      bindings,
+      recipeIngredientResolutions,
+    );
   } catch (error) {
     adaptParameterError(error, '$');
   }

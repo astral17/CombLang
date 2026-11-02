@@ -28,6 +28,10 @@ import {
   type BlueprintParameterSession,
   type BlueprintSignalParameterHandle,
 } from './blueprint-parameters.js';
+import {
+  inspectBlueprintRecipeIngredientReference,
+  type RegisteredBlueprintRecipeIngredientReference,
+} from './blueprint-recipe-ingredient-reference.js';
 
 const selectorTemplateBrand: unique symbol = Symbol('selector-configuration-template');
 
@@ -36,7 +40,8 @@ type SelectorTemplateIndex =
   | SignalId
   | BlueprintNumberParameterHandle
   | BlueprintSignalParameterHandle
-  | BlueprintNumericExpression;
+  | BlueprintNumericExpression
+  | RegisteredBlueprintRecipeIngredientReference['reference'];
 
 interface SelectorTemplateBase {
   readonly [selectorTemplateBrand]: true;
@@ -61,12 +66,15 @@ export type SelectorConfigurationTemplate =
 export interface SelectorConfigurationTemplateRegistration {
   readonly session: BlueprintParameterSession;
   readonly usedParameters: readonly BlueprintParameterHandle[];
+  readonly recipeIngredientReferences: readonly RegisteredBlueprintRecipeIngredientReference[];
 }
 
 interface SelectorTemplateBudget extends BlueprintParameterDataBudget {
   parameterBytes: number;
   expressionBytes: number;
   readonly expressionRoots: WeakSet<object>;
+  readonly recipeIngredientRoots: WeakSet<object>;
+  readonly recipeIngredientReferences: RegisteredBlueprintRecipeIngredientReference[];
 }
 
 const templateRegistrations = new WeakMap<object, SelectorConfigurationTemplateRegistration>();
@@ -81,6 +89,15 @@ function fail(
 }
 
 function rejectRegisteredHandle(value: unknown, path: string): void {
+  const ingredient = inspectBlueprintRecipeIngredientReference(value);
+  if (ingredient !== undefined) {
+    fail(
+      path,
+      'recipe ingredient references are allowed only in the Selector select-index slot.',
+      'CP1001',
+      ingredient.source,
+    );
+  }
   const registration = findBlueprintParameterHandle(value);
   if (registration !== undefined) {
     fail(
@@ -219,6 +236,15 @@ function signalSlot(
   session: BlueprintParameterSession,
   budget: SelectorTemplateBudget,
 ): SignalId | BlueprintSignalParameterHandle {
+  const ingredient = inspectBlueprintRecipeIngredientReference(value);
+  if (ingredient !== undefined) {
+    fail(
+      path,
+      'recipe ingredient references are allowed only in the Selector select-index slot.',
+      'CP1001',
+      ingredient.source,
+    );
+  }
   const slot = lookupBlueprintParameterSlot(value, 'signal', session, path);
   if (slot !== undefined) {
     accountParameter(budget, slot.registration, path);
@@ -234,6 +260,69 @@ function selectIndex(
   session: BlueprintParameterSession,
   budget: SelectorTemplateBudget,
 ): SelectorTemplateIndex {
+  const ingredient = inspectBlueprintRecipeIngredientReference(value);
+  if (ingredient !== undefined) {
+    if (ingredient.session !== session) {
+      fail(
+        path,
+        'recipe ingredient reference belongs to a different parameter session.',
+        'CP1001',
+        ingredient.source,
+      );
+    }
+    if (ingredient.slot !== 'signal') {
+      fail(
+        path,
+        'expected the signal field of a recipe ingredient reference.',
+        'CP1001',
+        ingredient.source,
+      );
+    }
+    const owner = lookupBlueprintParameterSlot(
+      ingredient.parameter,
+      'signal',
+      session,
+      `${path}.parameter`,
+    );
+    if (owner === undefined) {
+      fail(
+        path,
+        'recipe ingredient reference has no owning Signal parameter.',
+        'CP1001',
+        ingredient.source,
+      );
+    }
+    budget.usedParameters.add(owner.handle);
+    if (!budget.recipeIngredientRoots.has(ingredient.reference)) {
+      budget.recipeIngredientRoots.add(ingredient.reference);
+      budget.recipeIngredientReferences.push(ingredient);
+      budget.nodes += 1;
+      if (budget.nodes > constantConfigurationLimits.maxNodes) {
+        fail(
+          path,
+          `template exceeds the node limit of ${constantConfigurationLimits.maxNodes}.`,
+          'CP1000',
+          ingredient.source,
+        );
+      }
+      budget.parameterBytes += new TextEncoder().encode(
+        JSON.stringify({
+          index: ingredient.index,
+          slot: ingredient.slot,
+          source: ingredient.source,
+        }),
+      ).byteLength;
+      if (budget.parameterBytes > constantConfigurationLimits.maxBytes) {
+        fail(
+          path,
+          `template exceeds the byte limit of ${constantConfigurationLimits.maxBytes}.`,
+          'CP1000',
+          ingredient.source,
+        );
+      }
+    }
+    return ingredient.reference;
+  }
   const registration = findBlueprintParameterHandle(value);
   if (registration?.kind === 'number' || isRegisteredBlueprintNumericExpression(value)) {
     return numberSlot(value, path, session, budget);
@@ -260,6 +349,8 @@ export function createSelectorConfigurationTemplate(
     parameterBytes: 0,
     expressionBytes: 0,
     expressionRoots: new WeakSet(),
+    recipeIngredientRoots: new WeakSet(),
+    recipeIngredientReferences: [],
   };
   rejectRegisteredHandle(value, '$');
   const root = openBlueprintParameterRecord(value, '$', 0, budget);
@@ -298,9 +389,25 @@ export function createSelectorConfigurationTemplate(
     root.release();
   }
 
+  const serializableSkeleton =
+    skeleton.operation === 'select' &&
+    inspectBlueprintRecipeIngredientReference(skeleton.index) !== undefined
+      ? {
+          ...skeleton,
+          index: { kind: 'recipe-ingredient-reference' },
+        }
+      : skeleton;
   const templateBytes = new TextEncoder().encode(
-    JSON.stringify(skeleton, (_key, child: unknown) => {
+    JSON.stringify(serializableSkeleton, (_key, child: unknown) => {
       if (isRegisteredBlueprintNumericExpression(child)) return { kind: 'numeric-expression' };
+      const ingredient = inspectBlueprintRecipeIngredientReference(child);
+      if (ingredient !== undefined) {
+        return {
+          kind: 'recipe-ingredient-reference',
+          index: ingredient.index,
+          slot: ingredient.slot,
+        };
+      }
       const parameter = findBlueprintParameterHandle(child);
       if (parameter === undefined) return child;
       return parameter.kind === 'number'
@@ -320,7 +427,11 @@ export function createSelectorConfigurationTemplate(
   });
   templateRegistrations.set(
     template,
-    Object.freeze({ session, usedParameters: Object.freeze([...budget.usedParameters]) }),
+    Object.freeze({
+      session,
+      usedParameters: Object.freeze([...budget.usedParameters]),
+      recipeIngredientReferences: Object.freeze([...budget.recipeIngredientReferences]),
+    }),
   );
   return template;
 }

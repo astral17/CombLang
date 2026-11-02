@@ -90,7 +90,7 @@ import {
 } from './source-native-numeric-formulas.js';
 import { analyzeNativeFormulaReferences } from './source-native-formula-references.js';
 import type { SourceSpan } from '@comblang/shared';
-import { resolveConstantRecipeIngredientReferences } from './recipe-ingredient-dependencies.js';
+import { resolveSourceRecipeIngredientReferences } from './recipe-ingredient-dependencies.js';
 import {
   createNativeIngredientSignalExport,
   type NativeIngredientSignalUse,
@@ -605,8 +605,9 @@ export function bindSourceCompilationParameters(
     throw new TypeError('Compilation has no canonical execution available for parameter binding.');
   }
   const effectiveBindings = concreteSourceParameterBindings(state.source, bindings);
-  const recipeIngredientResolutions = resolveConstantRecipeIngredientReferences(
+  const recipeIngredientResolutions = resolveSourceRecipeIngredientReferences(
     state.source.constantTemplates.map(({ template }) => template),
+    state.source.selectorTemplates.map(({ template }) => template),
     state.prototypes,
     effectiveBindings,
   );
@@ -998,6 +999,11 @@ export function exportSourceCompilationNativeBlueprint(
       }
     | { kind: 'selector-index'; parameter: BlueprintParameterHandle }
     | {
+        kind: 'selector-index-ingredient-signal';
+        parameter: BlueprintSignalParameterHandle;
+        ingredientIndex: number;
+      }
+    | {
         kind: 'decider-threshold';
         conditionPath: readonly number[];
         parameter: BlueprintParameterHandle;
@@ -1048,7 +1054,30 @@ export function exportSourceCompilationNativeBlueprint(
       const index = capture.template.index;
       const indexPath = `${path}.index`;
       reserveNativeNumericLiteral(index, indexPath, 'int32');
-      if (isRegisteredBlueprintNumericExpression(index)) {
+      const ingredientReference = inspectBlueprintRecipeIngredientReference(index);
+      if (ingredientReference !== undefined) {
+        if (
+          ingredientReference.slot !== 'signal' ||
+          ingredientReference.session !== registration.session ||
+          !signalInfoByParameter.has(ingredientReference.parameter)
+        ) {
+          reject(
+            indexPath,
+            'native source export supports only authenticated declared Signal ingredient references in the exact Selector select-index slot.',
+            ingredientReference.source,
+          );
+        }
+        accepted.add(ingredientReference.parameter);
+        used.add(ingredientReference.parameter);
+        occurrences.push({
+          kind: 'selector-index-ingredient-signal',
+          captureId: capture.captureId,
+          parameter: ingredientReference.parameter,
+          ingredientIndex: ingredientReference.index,
+          path: indexPath,
+          source: ingredientReference.source,
+        });
+      } else if (isRegisteredBlueprintNumericExpression(index)) {
         let inspection;
         try {
           inspection = inspectRegisteredBlueprintNumericExpression(
@@ -1940,7 +1969,8 @@ export function exportSourceCompilationNativeBlueprint(
 
   const nativeIngredientSignalUses: NativeIngredientSignalUse[] = occurrences.flatMap(
     (occurrence) =>
-      occurrence.kind === 'constant-ingredient-signal'
+      occurrence.kind === 'constant-ingredient-signal' ||
+      occurrence.kind === 'selector-index-ingredient-signal'
         ? [
             {
               parameter: occurrence.parameter,
@@ -2254,6 +2284,7 @@ export function exportSourceCompilationNativeBlueprint(
           : occurrence.kind === 'selector-index' ||
               occurrence.kind === 'selector-index-expression' ||
               occurrence.kind === 'selector-index-signal' ||
+              occurrence.kind === 'selector-index-ingredient-signal' ||
               occurrence.kind === 'selector-count-output'
             ? 'selector'
             : 'decider';
@@ -2409,6 +2440,34 @@ export function exportSourceCompilationNativeBlueprint(
         reject(
           occurrence.path,
           'marked Selector index expression did not survive native projection at its evaluated default.',
+          occurrence.source,
+        );
+      }
+      continue;
+    }
+    if (occurrence.kind === 'selector-index-ingredient-signal') {
+      const childPlaceholder = nativeIngredientExport.placeholderFor(
+        occurrence.parameter,
+        occurrence.ingredientIndex,
+      );
+      const producer = replacement.circuit.producers[relation.producerIndex];
+      const sourceSignal =
+        producer?.kind === 'selector' &&
+        producer.config.operation === 'select' &&
+        typeof producer.config.index !== 'number'
+          ? producer.config.index
+          : undefined;
+      const behavior = readRecord(entity?.native.control_behavior);
+      if (
+        childPlaceholder === undefined ||
+        sourceSignal === undefined ||
+        signalKey(sourceSignal) !== signalKey(signal('item', childPlaceholder)) ||
+        behavior?.operation !== 'select' ||
+        nativeSignalKey(behavior.index_signal) !== signalKey(signal('item', childPlaceholder))
+      ) {
+        reject(
+          occurrence.path,
+          'marked Selector ingredient Signal did not survive authenticated native projection in its exact index slot.',
           occurrence.source,
         );
       }
@@ -3461,8 +3520,9 @@ export function bindSourceCompilationCircuit(
   }
 
   const effectiveBindings = concreteSourceParameterBindings(state.source, bindings);
-  const recipeIngredientResolutions = resolveConstantRecipeIngredientReferences(
+  const recipeIngredientResolutions = resolveSourceRecipeIngredientReferences(
     state.source.constantTemplates.map(({ template }) => template),
+    state.source.selectorTemplates.map(({ template }) => template),
     state.prototypes,
     effectiveBindings,
   );

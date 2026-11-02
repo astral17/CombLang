@@ -180,6 +180,63 @@ describe('author API documentation', () => {
     }
   });
 
+  test('runs and exports the documented recipe ingredient Selector index pair', async () => {
+    const section = read('parameters')
+      .split('## Recipe ingredient Signal in Selector select-index\n')[1]
+      ?.split('\n## ')[0];
+    if (section === undefined) throw new Error('Missing recipe ingredient Selector example');
+    const examples = [...section.matchAll(/```javascript\r?\n([\s\S]*?)\r?\n```/g)].map(
+      (match) => match[1],
+    );
+    if (examples.length !== 2) {
+      throw new Error(`Expected a Selector source/test pair, found ${examples.length} examples`);
+    }
+
+    const compilation = result(examples[0], await bundled);
+    expect(compilation.pipelineDiagnostics).toEqual([]);
+    expect(compilation.requiredParameterIds).toEqual([0]);
+    expect(compilation.plan).toBeUndefined();
+    expect(compilation.execution).toBeUndefined();
+    const scenario = runSourceCompilationTests(compilation, examples[1]);
+    expect(scenario, scenario.results.map(({ message }) => message).join('\n')).toMatchObject({
+      passed: 1,
+      failed: 0,
+    });
+
+    const native = exportSourceCompilationNativeBlueprint(compilation, {
+      label: 'Documented recipe ingredient Selector index',
+      maxDeciderConditionRows: 1024,
+    });
+    expect(native.parameters).toEqual([
+      {
+        type: 'id',
+        id: 'parameter-0',
+        name: 'Recipe',
+        'quality-condition': { quality: 'normal', comparator: '=' },
+      },
+      {
+        type: 'id',
+        id: 'parameter-1',
+        'ingredient-of': 'parameter-0',
+        'quality-condition': { quality: 'normal', comparator: '=' },
+      },
+      {
+        type: 'id',
+        id: 'parameter-2',
+        'ingredient-of': 'parameter-0',
+        'quality-condition': { quality: 'normal', comparator: '=' },
+      },
+    ]);
+    expect(native.entities).toHaveLength(2);
+    expect(
+      native.entities.find(({ native: entity }) => entity.name === 'selector-combinator')?.native
+        .control_behavior,
+    ).toMatchObject({ operation: 'select', index_signal: { name: 'parameter-2' } });
+    expect(createSourceParameterBindingSession(compilation).parameters[0]).not.toHaveProperty(
+      'defaultValue',
+    );
+  });
+
   test('runs and exports the documented default-free Arithmetic output example', async () => {
     const section = read('parameters')
       .split('#### Default-free Arithmetic output Signal slot\n')[1]

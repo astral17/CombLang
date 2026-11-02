@@ -1,10 +1,12 @@
 import { BlueprintParameterError } from './blueprint-parameters.js';
+import { inspectBlueprintRecipeIngredientReference } from './blueprint-recipe-ingredient-reference.js';
 
 // Freeze only already validated, newly constructed internal configuration data.
 // These helpers preserve nominal references; they do not clone or validate caller input.
 
 /** Preserves the policy that already-frozen objects and their children are left alone. */
 export function freezeConfigurationDataSkippingFrozen<T>(value: T): T {
+  if (inspectBlueprintRecipeIngredientReference(value) !== undefined) return value;
   if (value !== null && typeof value === 'object' && !Object.isFrozen(value)) {
     for (const child of Object.values(value as Record<string, unknown>))
       freezeConfigurationDataSkippingFrozen(child);
@@ -15,6 +17,7 @@ export function freezeConfigurationDataSkippingFrozen<T>(value: T): T {
 
 /** Preserves the policy that children are traversed even beneath already-frozen objects. */
 export function freezeConfigurationData<T>(value: T): T {
+  if (inspectBlueprintRecipeIngredientReference(value) !== undefined) return value;
   if (value !== null && typeof value === 'object') {
     for (const child of Object.values(value as Record<string, unknown>))
       freezeConfigurationData(child);

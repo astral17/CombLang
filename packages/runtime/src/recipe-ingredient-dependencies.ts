@@ -23,10 +23,15 @@ import {
 } from '../../prototypes/src/recipe-ingredient-selection.js';
 import type { RecipePrototypeKey } from '../../prototypes/src/schema.js';
 import {
+  inspectSelectorConfigurationTemplate,
+  type SelectorConfigurationTemplate,
+} from '../../compiler/src/selector-configuration-template.js';
+import {
   inspectConstantConfigurationTemplate,
   type ConstantConfigurationTemplate,
   type ConstantRecipeIngredientResolution,
 } from '../../compiler/src/constant-configuration-template.js';
+import type { RegisteredBlueprintRecipeIngredientReference } from '../../compiler/src/blueprint-recipe-ingredient-reference.js';
 
 declare const dependencyBrand: unique symbol;
 
@@ -394,38 +399,117 @@ export function resolveConstantRecipeIngredientReferences(
 ): readonly ConstantRecipeIngredientResolution[] {
   const references = templates.flatMap((template) => {
     const registration = inspectConstantConfigurationTemplate(template, '$.constantTemplate');
-    return registration.recipeIngredientReferences.filter(
-      (reference) => !skipParameters.has(reference.parameter),
-    );
+    return registration.recipeIngredientReferences.map((reference) => ({
+      registration: reference,
+      errorSource: reference.callSource,
+    }));
   });
+  return resolveRecipeIngredientReferenceRegistrations(
+    references,
+    provider,
+    bindings,
+    skipParameters,
+  );
+}
+
+/** Resolves the authentic derived leaves used by exact Constant and Selector templates. */
+export function resolveSourceRecipeIngredientReferences(
+  constantTemplates: readonly ConstantConfigurationTemplate[],
+  selectorTemplates: readonly SelectorConfigurationTemplate[],
+  provider: PrototypeProvider | undefined,
+  bindings: readonly BlueprintParameterBinding[] = [],
+  skipParameters: ReadonlySet<BlueprintParameterHandle> = new Set(),
+): readonly ConstantRecipeIngredientResolution[] {
+  const constantReferences = constantTemplates.flatMap((template) =>
+    inspectConstantConfigurationTemplate(
+      template,
+      '$.constantTemplate',
+    ).recipeIngredientReferences.map((reference) => ({
+      registration: reference,
+      errorSource: reference.callSource,
+    })),
+  );
+  const selectorReferences = selectorTemplates.flatMap((template) =>
+    inspectSelectorConfigurationTemplate(
+      template,
+      '$.selectorTemplate',
+    ).recipeIngredientReferences.map((reference) => ({
+      registration: reference,
+      errorSource: reference.source,
+    })),
+  );
+  return resolveRecipeIngredientReferenceRegistrations(
+    [...constantReferences, ...selectorReferences],
+    provider,
+    bindings,
+    skipParameters,
+  );
+}
+
+/** Resolves exact Selector select-index ingredient references through their owning provider. */
+export function resolveSelectorRecipeIngredientReferences(
+  templates: readonly SelectorConfigurationTemplate[],
+  provider: PrototypeProvider | undefined,
+  bindings: readonly BlueprintParameterBinding[] = [],
+  skipParameters: ReadonlySet<BlueprintParameterHandle> = new Set(),
+): readonly ConstantRecipeIngredientResolution[] {
+  const references = templates.flatMap((template) =>
+    inspectSelectorConfigurationTemplate(
+      template,
+      '$.selectorTemplate',
+    ).recipeIngredientReferences.map((reference) => ({
+      registration: reference,
+      errorSource: reference.source,
+    })),
+  );
+  return resolveRecipeIngredientReferenceRegistrations(
+    references,
+    provider,
+    bindings,
+    skipParameters,
+  );
+}
+
+function resolveRecipeIngredientReferenceRegistrations(
+  registrations: readonly {
+    readonly registration: RegisteredBlueprintRecipeIngredientReference;
+    readonly errorSource: SourceSpan;
+  }[],
+  provider: PrototypeProvider | undefined,
+  bindings: readonly BlueprintParameterBinding[],
+  skipParameters: ReadonlySet<BlueprintParameterHandle>,
+): readonly ConstantRecipeIngredientResolution[] {
+  const references = registrations.filter(
+    ({ registration }) => !skipParameters.has(registration.parameter),
+  );
   if (references.length === 0) return Object.freeze([]);
   if (provider === undefined) {
-    const reference = references[0]!;
+    const { errorSource } = references[0]!;
     fail(
       'CP1002',
       '$.recipeIngredientReferences',
-      'a PrototypeProvider with recipe data is required to resolve this Constant template.',
-      reference.callSource,
+      'a PrototypeProvider with recipe data is required to resolve this recipe ingredient reference.',
+      errorSource,
     );
   }
 
-  const sessions = new Set(references.map(({ session }) => session));
+  const sessions = new Set(references.map(({ registration }) => registration.session));
   if (sessions.size !== 1) {
-    const reference = references[0]!;
+    const { errorSource } = references[0]!;
     fail(
       'CP1001',
       '$.recipeIngredientReferences',
       'all recipe ingredient references must belong to one parameter session.',
-      reference.callSource,
+      errorSource,
     );
   }
-  const session = references[0]!.session;
+  const session = references[0]!.registration.session;
   const context = createRecipeIngredientDependencyContext(session, provider);
   const dependencies = new Map<
     BlueprintSignalParameterHandle,
     Map<number, RecipeIngredientDependency>
   >();
-  for (const reference of references) {
+  for (const { registration: reference, errorSource } of references) {
     let byIndex = dependencies.get(reference.parameter);
     if (byIndex === undefined) {
       byIndex = new Map();
@@ -434,7 +518,7 @@ export function resolveConstantRecipeIngredientReferences(
     if (!byIndex.has(reference.index)) {
       byIndex.set(
         reference.index,
-        context.dependency(reference.parameter, reference.index, reference.callSource),
+        context.dependency(reference.parameter, reference.index, errorSource),
       );
     }
   }
@@ -472,7 +556,7 @@ export function resolveConstantRecipeIngredientReferences(
         fail(
           'CP1002',
           '$.recipeIngredientReferences',
-          'recipe ingredient prototype cannot be represented as a Constant Signal.',
+          'recipe ingredient prototype cannot be represented as a Signal.',
           entry.source,
         );
       }

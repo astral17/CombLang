@@ -1961,6 +1961,143 @@ output += Constant({ sections: [{ filters: [{ signal: Signal('virtual', 'signal-
     });
   });
 
+  test('binds an absent recipe ingredient Selector index in the owning Worker session', async () => {
+    const runKey = '__worker_selector_ingredient_runs';
+    const globals = globalThis as Record<string, unknown>;
+    const previous = globals[runKey];
+    globals[runKey] = 0;
+    try {
+      const prototypeSource = JSON.stringify(syntheticPrototypeDatabase());
+      const loaded = await prototypeApi.loadPrototypeInputJson(prototypeSource);
+      const providerHost = parameterHost({
+        schemaVersion: loaded.prototypes.schemaVersion,
+        identity: loaded.prototypes.identity,
+      });
+      const runtime = new CompilerWorkerRuntime({
+        resolveEntityReplayContext: () => ({
+          trustedEntityReplayContext: providerHost.trustedEntityReplayContext,
+          entityPrototypeResolver: providerHost.entityPrototypeResolver,
+        }),
+      });
+      const parsed = structuredClone(
+        await runtime.handle(
+          parseRequest(89, {
+            entityReplayContext: providerHost.entityReplayContext,
+            prototypeProfile: { source: prototypeSource },
+            file: {
+              path: 'worker-selector-ingredient-absent.factorio.ts',
+              text: `globalThis.${runKey} = Number(globalThis.${runKey} ?? 0) + 1;
+const recipe = Param.signal('Recipe');
+const A = Signal('virtual', 'signal-A');
+const input = new Network();
+const selected = new Network();
+input += CC(5 * A);
+selected += Selector({ input, operation: 'select', index: recipe.ingredient(1).signal });`,
+            },
+            parameterBinding: true,
+            blueprintExport: { parameters: true },
+          }),
+        ),
+      );
+      if (parsed.kind !== 'parsed') throw new Error('Expected a Worker parse response.');
+      expect(parsed.result.pipelineDiagnostics).toEqual([]);
+      expect(parsed.result.plan).toBeUndefined();
+      expect(parsed.result.resolvedCircuit).toBeUndefined();
+      expect(parsed.parameterBinding).toMatchObject({
+        ok: true,
+        parameters: [{ id: 0, kind: 'signal', label: 'Recipe' }],
+      });
+      expect(parsed.parameterBinding?.ok && parsed.parameterBinding.parameters).toHaveLength(1);
+      if (parsed.parameterBinding?.ok !== true || parsed.parameterBinding.token === undefined) {
+        throw new Error('Expected a retained Worker recipe binding session.');
+      }
+      const exported = parsed.result.blueprintExport;
+      if (exported?.ok !== true) throw new Error(JSON.stringify(exported));
+      const blueprint = exported.document.blueprint;
+      expect(blueprint.parameters).toEqual([
+        {
+          type: 'id',
+          id: 'parameter-0',
+          name: 'Recipe',
+          'quality-condition': { quality: 'normal', comparator: '=' },
+        },
+        {
+          type: 'id',
+          id: 'parameter-1',
+          'ingredient-of': 'parameter-0',
+          'quality-condition': { quality: 'normal', comparator: '=' },
+        },
+        {
+          type: 'id',
+          id: 'parameter-2',
+          'ingredient-of': 'parameter-0',
+          'quality-condition': { quality: 'normal', comparator: '=' },
+        },
+      ]);
+      expect(blueprint.entities).toHaveLength(2);
+      const exportedSelector = blueprint.entities.find(
+        ({ name }) => name === 'selector-combinator',
+      );
+      expect(exportedSelector?.control_behavior).toMatchObject({
+        operation: 'select',
+        index_signal: { name: 'parameter-2' },
+      });
+
+      const bound = runtime.bindParameters(parsed.parameterBinding.token, parsed.revision, [
+        { id: 0, value: signal('item', 'modded-gear-wheel') },
+      ]);
+      expect(bound.plan.producers).toHaveLength(2);
+      expect(bound.plan.producers.map(({ kind }) => kind)).toEqual(['constant', 'selector']);
+      expect(bound.plan.networks.map(({ name }) => name)).toEqual(
+        expect.arrayContaining(['input', 'selected']),
+      );
+      const constant = bound.plan.producers.find((producer) => producer.kind === 'constant');
+      const selectorPlan = bound.plan.producers.find((producer) => producer.kind === 'selector');
+      if (selectorPlan?.input.refKind !== 'single') {
+        throw new Error('Expected the Selector to retain its single input network.');
+      }
+      expect(constant).toBeDefined();
+      expect(selectorPlan).toMatchObject({
+        kind: 'selector',
+        input: { refKind: 'single', network: 'input' },
+      });
+      expect(selectorPlan.destinations).toHaveLength(1);
+      expect(bound.plan.networkTransfers).toContainEqual(
+        expect.objectContaining({
+          destination: 'input',
+          source: constant?.destinations[0]?.network,
+        }),
+      );
+      expect(bound.plan.networkTransfers).toContainEqual(
+        expect.objectContaining({
+          destination: 'selected',
+          source: selectorPlan.destinations[0]?.network,
+        }),
+      );
+      const selector = bound.resolvedCircuit.ir.producers.find(
+        (producer) => producer.kind === 'selector',
+      );
+      expect(selector).toMatchObject({
+        kind: 'selector',
+        config: { operation: 'select', index: 0 },
+      });
+      const boundBlueprint = generateBlueprintJson(bound.resolvedCircuit.ir).blueprint;
+      expect(boundBlueprint.entities.map(({ name }) => name)).toEqual([
+        'constant-combinator',
+        'selector-combinator',
+      ]);
+      expect(boundBlueprint.wires).toEqual(blueprint.wires);
+      expect(boundBlueprint.entities[1]?.control_behavior).toMatchObject({
+        operation: 'select',
+        index_constant: 0,
+      });
+      expect(globals[runKey]).toBe(1);
+    } finally {
+      if (previous === undefined) delete globals[runKey];
+      else globals[runKey] = previous;
+    }
+  });
+
   test('retains located parameter failures, permits retry, and treats each bind as a full snapshot', async () => {
     resetRunCount();
     const runtime = parameterRuntime();

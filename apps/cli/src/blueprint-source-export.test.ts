@@ -613,6 +613,101 @@ output += Constant({ sections: [{ filters: [
     }
   });
 
+  test('exports and tests an absent recipe ingredient used as a Selector index', async () => {
+    const { environment } = await parameterHost();
+    const runKey = '__comblang_cli_selector_ingredient_runs';
+    const globals = globalThis as Record<string, unknown>;
+    const previous = globals[runKey];
+    globals[runKey] = 0;
+    const source = await sourceFile(`globalThis.${runKey} = Number(globalThis.${runKey} ?? 0) + 1;
+const recipe = Param.signal('Recipe');
+const A = Signal('virtual', 'signal-A');
+const input = new Network();
+const selected = new Network();
+input += CC(5 * A);
+selected += Selector({ input, operation: 'select', index: recipe.ingredient(1).signal });`);
+    const overrides = await sourceFile(
+      JSON.stringify([{ id: 0, value: { type: 'item', name: 'modded-gear-wheel' } }]),
+      'overrides.json',
+    );
+    const testPath = await sourceFile(
+      `test('uses zero when the known recipe has no ingredient at this index', ({ network, tick, expectSignal }) => {
+  const A = Signal('virtual', 'signal-A');
+  expectSignal(network('selected'), A).toBe(0);
+  tick(2);
+  expectSignal(network('selected'), A).toBe(5);
+});`,
+      'main.test.js',
+    );
+    const { log, error } = capture();
+    try {
+      expect(
+        await run(['blueprint', 'export', '--parameters', '--json', source], environment),
+      ).toBe(0);
+      const template = JSON.parse(String(log.mock.calls.at(-1)?.[0])).document.blueprint;
+      expect(template.parameters).toEqual([
+        {
+          type: 'id',
+          id: 'parameter-0',
+          name: 'Recipe',
+          'quality-condition': { quality: 'normal', comparator: '=' },
+        },
+        {
+          type: 'id',
+          id: 'parameter-1',
+          'ingredient-of': 'parameter-0',
+          'quality-condition': { quality: 'normal', comparator: '=' },
+        },
+        {
+          type: 'id',
+          id: 'parameter-2',
+          'ingredient-of': 'parameter-0',
+          'quality-condition': { quality: 'normal', comparator: '=' },
+        },
+      ]);
+      expect(template.entities).toHaveLength(2);
+      expect(template.wires.length).toBeGreaterThan(0);
+      const templateSelector = template.entities.find(
+        (entity: { name: string }) => entity.name === 'selector-combinator',
+      );
+      expect(templateSelector?.control_behavior).toMatchObject({
+        operation: 'select',
+        index_signal: { name: 'parameter-2' },
+      });
+
+      log.mockClear();
+      expect(
+        await run(['blueprint', 'export', '--json', '--overrides', overrides, source], environment),
+      ).toBe(0);
+      const concrete = JSON.parse(String(log.mock.calls.at(-1)?.[0])).document.blueprint;
+      expect(concrete).not.toHaveProperty('parameters');
+      expect(concrete.entities).toHaveLength(2);
+      const concreteSelector = concrete.entities.find(
+        (entity: { name: string }) => entity.name === 'selector-combinator',
+      );
+      expect(concreteSelector?.control_behavior).toMatchObject({
+        operation: 'select',
+        index_constant: 0,
+      });
+      expect(concrete.wires).toEqual(template.wires);
+
+      globals[runKey] = 0;
+      log.mockClear();
+      expect(
+        await run(['test', '--json', '--overrides', overrides, source, testPath], environment),
+      ).toBe(0);
+      expect(JSON.parse(String(log.mock.calls.at(-1)?.[0]))).toMatchObject({
+        diagnostics: [],
+        tests: { passed: 1, failed: 0 },
+      });
+      expect(globals[runKey]).toBe(1);
+      expect(error).not.toHaveBeenCalled();
+    } finally {
+      if (previous === undefined) delete globals[runKey];
+      else globals[runKey] = previous;
+    }
+  });
+
   test('exports parameter overrides from one concrete bound pair and keeps the default export intact', async () => {
     const { environment } = await parameterHost();
     const key = '__comblang_cli_override_export_runs';

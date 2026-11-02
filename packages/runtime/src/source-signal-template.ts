@@ -47,6 +47,9 @@ export interface SourceSignalTemplateContext {
   bindingsForRecipeIngredientReferences(
     template: ConstantConfigurationTemplate,
   ): readonly ConstantRecipeIngredientResolution[];
+  bindingsForSelectorRecipeIngredientReferences(
+    template: SelectorConfigurationTemplate,
+  ): readonly ConstantRecipeIngredientResolution[];
   bindingsForSelectorTemplate(
     template: SelectorConfigurationTemplate,
   ): readonly { readonly parameter: BlueprintParameterHandle; readonly value: SignalId }[];
@@ -257,6 +260,9 @@ export function createSourceSignalTemplateContext(
         usedSignals.add(parameter);
       }
     }
+    for (const reference of inspected.recipeIngredientReferences) {
+      directSelectorSignalSlots.add(reference.parameter);
+    }
     const directSlot =
       capture.template.operation === 'select'
         ? canonicalBlueprintParameterHandle(capture.template.index)
@@ -413,6 +419,65 @@ export function createSourceSignalTemplateContext(
       signal('item', placeholders.get(parameter)!),
     ]),
   );
+  const ingredientResolutionsByParameter = new Map<
+    BlueprintParameterHandle,
+    Map<number, ConstantRecipeIngredientResolution>
+  >();
+  let ingredientOrdinal = 0;
+  const ingredientReferences = [
+    ...templates.constants.flatMap(
+      ({ template }) =>
+        inspectConstantConfigurationTemplate(template, '$.constant').recipeIngredientReferences,
+    ),
+    ...templates.selectors.flatMap(
+      ({ template }) =>
+        inspectSelectorConfigurationTemplate(template, '$.selector').recipeIngredientReferences,
+    ),
+  ];
+  for (const reference of ingredientReferences) {
+    if (!bindings.has(reference.parameter)) continue;
+    let byIndex = ingredientResolutionsByParameter.get(reference.parameter);
+    if (byIndex === undefined) {
+      byIndex = new Map();
+      ingredientResolutionsByParameter.set(reference.parameter, byIndex);
+    }
+    if (!byIndex.has(reference.index)) {
+      byIndex.set(
+        reference.index,
+        Object.freeze({
+          parameter: reference.parameter,
+          index: reference.index,
+          status: 'present',
+          signal: signal('item', `parameter-ingredient-${ingredientOrdinal++}`),
+          amount: 0,
+        }),
+      );
+    }
+  }
+  const placeholderIngredientResolutions = (
+    references: readonly NonNullable<
+      ReturnType<typeof inspectBlueprintRecipeIngredientReference>
+    >[],
+  ): readonly ConstantRecipeIngredientResolution[] => {
+    const results = new Map<
+      BlueprintParameterHandle,
+      Map<number, ConstantRecipeIngredientResolution>
+    >();
+    for (const reference of references) {
+      if (!bindings.has(reference.parameter)) continue;
+      const resolution = ingredientResolutionsByParameter
+        .get(reference.parameter)
+        ?.get(reference.index);
+      if (resolution === undefined) continue;
+      let byIndex = results.get(reference.parameter);
+      if (byIndex === undefined) {
+        byIndex = new Map();
+        results.set(reference.parameter, byIndex);
+      }
+      byIndex.set(reference.index, resolution);
+    }
+    return Object.freeze([...results.values()].flatMap((byIndex) => [...byIndex.values()]));
+  };
   return Object.freeze({
     requiredParameters,
     placeholderFor(parameter: BlueprintParameterHandle) {
@@ -435,32 +500,7 @@ export function createSourceSignalTemplateContext(
       if (inspected.session !== session) {
         fail('$.constant', 'template belongs to a different parameter session.');
       }
-      const results = new Map<
-        BlueprintParameterHandle,
-        Map<number, ConstantRecipeIngredientResolution>
-      >();
-      let ordinal = 0;
-      for (const reference of inspected.recipeIngredientReferences) {
-        if (!bindings.has(reference.parameter)) continue;
-        let byIndex = results.get(reference.parameter);
-        if (byIndex === undefined) {
-          byIndex = new Map();
-          results.set(reference.parameter, byIndex);
-        }
-        if (!byIndex.has(reference.index)) {
-          byIndex.set(
-            reference.index,
-            Object.freeze({
-              parameter: reference.parameter,
-              index: reference.index,
-              status: 'present',
-              signal: signal('item', `parameter-ingredient-${ordinal++}`),
-              amount: 0,
-            }),
-          );
-        }
-      }
-      return Object.freeze([...results.values()].flatMap((byIndex) => [...byIndex.values()]));
+      return placeholderIngredientResolutions(inspected.recipeIngredientReferences);
     },
     bindingsForSelectorTemplate(template: SelectorConfigurationTemplate) {
       const inspected = inspectSelectorConfigurationTemplate(template, '$.selector');
@@ -473,6 +513,13 @@ export function createSourceSignalTemplateContext(
           return value === undefined ? [] : [Object.freeze({ parameter, value })];
         }),
       );
+    },
+    bindingsForSelectorRecipeIngredientReferences(template: SelectorConfigurationTemplate) {
+      const inspected = inspectSelectorConfigurationTemplate(template, '$.selector');
+      if (inspected.session !== session) {
+        fail('$.selector', 'template belongs to a different parameter session.');
+      }
+      return placeholderIngredientResolutions(inspected.recipeIngredientReferences);
     },
     bindingsForArithmeticTemplate(template: ArithmeticConfigurationTemplate) {
       const inspected = inspectArithmeticConfigurationTemplate(template, '$.arithmetic');

@@ -248,7 +248,10 @@ import {
   prepareDeciderComparisonSource,
   type PreparedDeciderComparisonSource,
 } from './decider-comparison-source.js';
-import { resolveConstantRecipeIngredientReferences } from './recipe-ingredient-dependencies.js';
+import {
+  resolveConstantRecipeIngredientReferences,
+  resolveSelectorRecipeIngredientReferences,
+} from './recipe-ingredient-dependencies.js';
 
 interface RawSpan {
   readonly start: number;
@@ -1537,7 +1540,15 @@ class ElaborationRecorder {
           pendingTemplate === undefined
         ) {
           try {
-            descriptorConfiguration = bindPreparedSelectorConfigurationSource(prepared);
+            const ingredientResolutions =
+              pendingTemplate === undefined
+                ? []
+                : resolveSelectorRecipeIngredientReferences([pendingTemplate], this.#prototypes);
+            descriptorConfiguration = bindPreparedSelectorConfigurationSource(
+              prepared,
+              [],
+              ingredientResolutions,
+            );
           } catch (error) {
             if (error instanceof SelectorConfigurationSourceError) {
               throw new ElaborationExecutionError(
@@ -4884,14 +4895,34 @@ class ElaborationRecorder {
         pending.configuration ??
         (pending.template === undefined
           ? undefined
-          : bindSelectorConfigurationTemplate(pending.template, [
-              ...(this.#resolvedNumberDefaultContext?.bindingsForSelectorTemplate(
+          : (() => {
+              const skippedParameters = new Set(
+                this.#resolvedSignalTemplateContext?.requiredParameters ?? [],
+              );
+              const recipeIngredientBindings = [
+                ...resolveSelectorRecipeIngredientReferences(
+                  [pending.template],
+                  this.#prototypes,
+                  [],
+                  skippedParameters,
+                ),
+                ...(this.#resolvedSignalTemplateContext?.bindingsForSelectorRecipeIngredientReferences(
+                  pending.template,
+                ) ?? []),
+              ];
+              return bindSelectorConfigurationTemplate(
                 pending.template,
-              ) ?? []),
-              ...(this.#resolvedSignalTemplateContext?.bindingsForSelectorTemplate(
-                pending.template,
-              ) ?? []),
-            ]));
+                [
+                  ...(this.#resolvedNumberDefaultContext?.bindingsForSelectorTemplate(
+                    pending.template,
+                  ) ?? []),
+                  ...(this.#resolvedSignalTemplateContext?.bindingsForSelectorTemplate(
+                    pending.template,
+                  ) ?? []),
+                ],
+                recipeIngredientBindings,
+              );
+            })());
       if (selectorConfiguration === undefined) {
         throw new Error('Pending Selector installation has no resolved configuration.');
       }

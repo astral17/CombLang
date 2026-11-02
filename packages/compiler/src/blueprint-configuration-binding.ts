@@ -101,7 +101,11 @@ function bindEntry(
       return freezeConfigurationDataSkippingFrozen({
         key: entry.key,
         kind: entry.kind,
-        config: bindSelectorConfigurationTemplate(entry.template, bindings),
+        config: bindSelectorConfigurationTemplate(
+          entry.template,
+          bindings,
+          recipeIngredientResolutions,
+        ),
       });
   }
 }
@@ -569,9 +573,15 @@ function selectorTemplateMatches(
   ) {
     return false;
   }
+  const ingredient =
+    template.operation === 'select'
+      ? inspectBlueprintRecipeIngredientReference(template.index)
+      : undefined;
   return template.operation === 'select' && concrete.operation === 'select'
     ? template.selectMax === concrete.selectMax &&
-        templateSlotMatches(template.index, concrete.index)
+        (ingredient?.slot === 'signal' && concrete.index === 0
+          ? true
+          : templateSlotMatches(template.index, concrete.index))
     : template.operation === 'count' &&
         concrete.operation === 'count' &&
         templateSlotMatches(template.output, concrete.output);

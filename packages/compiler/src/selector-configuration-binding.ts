@@ -13,7 +13,10 @@ import {
   BlueprintParameterError,
   findBlueprintParameterHandle,
   inspectBlueprintParameterHandle,
+  type BlueprintParameterHandle,
 } from './blueprint-parameters.js';
+import { inspectBlueprintRecipeIngredientReference } from './blueprint-recipe-ingredient-reference.js';
+import type { ConstantRecipeIngredientResolution } from './constant-configuration-template.js';
 import {
   evaluateRegisteredBlueprintNumericExpression,
   inspectRegisteredBlueprintNumericExpression,
@@ -44,10 +47,59 @@ function cloneNetworkReference(reference: LogicalNetworkRef): LogicalNetworkRef 
 export function bindSelectorConfigurationTemplate(
   templateValue: unknown,
   bindingsValue: readonly BlueprintParameterBinding[] = [],
+  recipeIngredientResolutions: readonly ConstantRecipeIngredientResolution[] = [],
 ): SelectorProducerConfig {
   const { session } = inspectSelectorConfigurationTemplate(templateValue, '$.template');
   const template = templateValue as SelectorConfigurationTemplate;
   const bindings = readBlueprintParameterBindings(session, bindingsValue);
+  const ingredientResolutions = new Map<
+    BlueprintParameterHandle,
+    Map<number, ConstantRecipeIngredientResolution>
+  >();
+  for (const [index, resolution] of recipeIngredientResolutions.entries()) {
+    const slot = lookupBlueprintParameterSlot(
+      resolution.parameter,
+      'signal',
+      session,
+      `$.recipeIngredientResolutions[${index}].parameter`,
+    );
+    if (slot === undefined) {
+      fail(
+        `$.recipeIngredientResolutions[${index}].parameter`,
+        'recipe ingredient resolutions require an owning Signal parameter.',
+        undefined,
+        'CP1001',
+      );
+    }
+    let byIndex = ingredientResolutions.get(resolution.parameter);
+    if (byIndex === undefined) {
+      byIndex = new Map();
+      ingredientResolutions.set(resolution.parameter, byIndex);
+    }
+    if (byIndex.has(resolution.index)) {
+      fail(
+        `$.recipeIngredientResolutions[${index}]`,
+        'duplicate recipe ingredient resolution.',
+        slot.registration.source,
+        'CP1001',
+      );
+    }
+    if (!Number.isSafeInteger(resolution.index) || resolution.index < 0) {
+      fail(
+        `$.recipeIngredientResolutions[${index}].index`,
+        'expected a non-negative safe integer ingredient index.',
+        slot.registration.source,
+      );
+    }
+    if (resolution.status !== 'absent' && resolution.status !== 'present') {
+      fail(
+        `$.recipeIngredientResolutions[${index}].status`,
+        'expected an absent or present recipe ingredient resolution.',
+        slot.registration.source,
+      );
+    }
+    byIndex.set(resolution.index, resolution);
+  }
   const explicit = new Map<object, unknown>();
   for (const binding of bindings) explicit.set(binding.parameter, binding.value);
 
@@ -111,6 +163,45 @@ export function bindSelectorConfigurationTemplate(
   };
 
   const resolveIndex = (value: unknown, path: string): number | SignalId => {
+    const ingredient = inspectBlueprintRecipeIngredientReference(value);
+    if (ingredient !== undefined) {
+      if (ingredient.session !== session) {
+        fail(
+          path,
+          'recipe ingredient reference belongs to a different parameter session.',
+          ingredient.source,
+          'CP1001',
+        );
+      }
+      if (ingredient.slot !== 'signal') {
+        fail(
+          path,
+          'expected the signal field of a recipe ingredient reference.',
+          ingredient.source,
+          'CP1001',
+        );
+      }
+      used.add(ingredient.parameter);
+      const resolution = ingredientResolutions.get(ingredient.parameter)?.get(ingredient.index);
+      if (resolution === undefined) {
+        fail(
+          path,
+          'recipe ingredient reference was not resolved for this binding.',
+          ingredient.source,
+          'CP1002',
+        );
+      }
+      if (resolution.status === 'absent') return 0;
+      if (resolution.signal === undefined) {
+        fail(
+          path,
+          'present recipe ingredient resolution has no Signal.',
+          ingredient.source,
+          'CP1002',
+        );
+      }
+      return canonicalizeBlueprintParameterSignal(resolution.signal, path, ingredient.source);
+    }
     const registration = findBlueprintParameterHandle(value);
     if (registration?.kind === 'number') return resolveNumber(value, path);
     if (registration?.kind === 'signal') return resolveSignal(value, path);

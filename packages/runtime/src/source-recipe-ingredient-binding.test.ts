@@ -56,7 +56,11 @@ async function recipeProvider(options: { readonly fractionalWater?: boolean } = 
       ingredients: [{ ...water.ingredients[0]!, amount: 0.25 }],
     };
   }
-  return loadPrototypeDatabase({ ...base, recipes });
+  return loadPrototypeDatabase({
+    ...base,
+    items: [...base.items, { key: 'item:parameter-3', name: 'parameter-3', stackSize: 100 }],
+    recipes,
+  });
 }
 
 function sourceHost(prototypes: PrototypeProvider) {
@@ -73,24 +77,46 @@ function sourceHost(prototypes: PrototypeProvider) {
     },
     prototypeType: 'constant-combinator',
   };
+  const selectorProfile: EntityProfile = {
+    ...structuredClone(syntheticZeroPortEntityProfile),
+    ref: {
+      ...syntheticZeroPortEntityProfile.ref,
+      database: {
+        schemaVersion: prototypes.schemaVersion,
+        identity: prototypes.identity,
+      } as EntityProfile['ref']['database'],
+      prototypeKey: 'entity:selector-combinator' as EntityProfile['ref']['prototypeKey'],
+      profileId: 'profile:recipe-ingredient-selector' as EntityProfile['ref']['profileId'],
+    },
+    prototypeType: 'selector-combinator',
+  };
   const trustedEntityReplayContext = createTrustedEntityReplayContext({
     database: constantProfile.ref.database,
     source: 'synthetic',
     evidenceIdentity: 'recipe-ingredient-source-evidence',
     policyIdentity: 'recipe-ingredient-source-policy',
-    profiles: [constantProfile],
+    profiles: [constantProfile, selectorProfile],
   });
-  const entity: EntityPrototype = {
-    key: 'entity:constant-combinator' as EntityPrototype['key'],
-    name: 'constant-combinator',
-    type: 'constant-combinator',
-    tileWidth: 1,
-    tileHeight: 1,
-  };
+  const entities: EntityPrototype[] = [
+    {
+      key: 'entity:constant-combinator' as EntityPrototype['key'],
+      name: 'constant-combinator',
+      type: 'constant-combinator',
+      tileWidth: 1,
+      tileHeight: 1,
+    },
+    {
+      key: 'entity:selector-combinator' as EntityPrototype['key'],
+      name: 'selector-combinator',
+      type: 'selector-combinator' as EntityPrototype['type'],
+      tileWidth: 1,
+      tileHeight: 1,
+    },
+  ];
   const entityPrototypeResolver: EntityPrototypeResolver = {
     database: trustedEntityReplayContext.database,
     getEntity(nameOrKey) {
-      return nameOrKey === entity.key || nameOrKey === entity.name ? entity : undefined;
+      return entities.find(({ key, name }) => key === nameOrKey || name === nameOrKey);
     },
   };
   return { prototypes, trustedEntityReplayContext, entityPrototypeResolver };
@@ -103,7 +129,7 @@ function configurationOf(value: ReturnType<typeof bindSourceCompilationCircuit>)
   return constant.configuration;
 }
 
-describe('source recipe ingredient references in Constant filters', () => {
+describe('source recipe ingredient references in source configuration slots', () => {
   test('pins paired native evidence without conflating formula and quality observations', () => {
     const evidence = JSON.parse(
       readFileSync(
@@ -1368,6 +1394,217 @@ output += Constant({ sections: [{ filters: [
       'parameter-1',
       'iron-gear-wheel',
     ]);
+  });
+
+  test('binds ingredient Signals as Selector indices and shares native child IDs', async () => {
+    const { prototypes } = await recipeProvider();
+    const host = sourceHost(prototypes);
+    const text = `const itemRecipe = Param.signal('Item recipe');
+const fluidRecipe = Param.signal('Fluid recipe');
+const sparseRecipe = Param.signal('Sparse recipe');
+const shared = itemRecipe.ingredient(0).signal;
+const input = new Network();
+const selectedItem = new Network();
+const selectedFluid = new Network();
+const selectedSparse = new Network();
+const constants = new Network();
+const reserved = Signal('item', 'parameter-3');
+selectedItem += Selector({ input, operation: 'select', index: shared });
+selectedFluid += Selector({ input, operation: 'select', index: fluidRecipe.ingredient(0).signal });
+selectedSparse += Selector({ input, operation: 'select', index: sparseRecipe.ingredient(2).signal });
+constants += Constant({ sections: [{ filters: [
+  { signal: shared, value: 4 },
+  { signal: reserved, value: 7 }
+] }] });`;
+    let executions = 0;
+    const compilation = compileSourceProgram(
+      { path: 'recipe-ingredient-selector-index.factorio.ts', text },
+      host,
+      [],
+      (stage) => {
+        if (stage === 'execute') executions += 1;
+      },
+    );
+    expect(compilation.pipelineDiagnostics).toEqual([]);
+    expect(executions).toBe(1);
+    expect(compilation.requiredParameterIds).toEqual([0, 1, 2]);
+    const declarations = listSourceCompilationParameters(compilation);
+    const recipeBindings = [
+      { parameter: declarations[0]!.parameter, value: signal('item', 'iron-gear-wheel') },
+      { parameter: declarations[1]!.parameter, value: signal('item', 'water-cycle') },
+      { parameter: declarations[2]!.parameter, value: signal('item', 'iron-gear-wheel') },
+    ];
+    const bound = bindSourceCompilationCircuit(compilation, recipeBindings);
+    expect(
+      bound.resolvedCircuit.ir.producers
+        .filter((producer) => producer.kind === 'selector')
+        .map((producer) =>
+          producer.kind === 'selector' && producer.config.operation === 'select'
+            ? producer.config.index
+            : undefined,
+        ),
+    ).toEqual([signal('item', 'iron-plate'), signal('fluid', 'water'), 0]);
+    const sourceParameters = bindSourceCompilationParameters(compilation, recipeBindings);
+    expect(
+      sourceParameters.producers
+        .filter((producer) => producer.kind === 'selector')
+        .map((producer) =>
+          producer.kind === 'selector' && producer.config.operation === 'select'
+            ? producer.config.index
+            : undefined,
+        ),
+    ).toEqual([signal('item', 'iron-plate'), signal('fluid', 'water'), 0]);
+    const rebound = bindSourceCompilationCircuit(compilation, [
+      { parameter: declarations[0]!.parameter, value: signal('item', 'modded-gear-wheel') },
+      ...recipeBindings.slice(1),
+    ]);
+    expect(bound.plan.networks).toEqual(rebound.plan.networks);
+    expect(
+      bound.plan.producers.map(({ kind, debugCaptureIds }) => ({ kind, debugCaptureIds })),
+    ).toEqual(
+      rebound.plan.producers.map(({ kind, debugCaptureIds }) => ({ kind, debugCaptureIds })),
+    );
+    expect(bound.resolvedCircuit.ir.producers.map(({ id }) => id)).toEqual(
+      rebound.resolvedCircuit.ir.producers.map(({ id }) => id),
+    );
+    expect(executions).toBe(1);
+
+    const artifactBeforeExport = sourceCompilationArtifact(compilation);
+    const native = exportSourceCompilationNativeBlueprint(compilation, {
+      label: 'Selector ingredient native export',
+      maxDeciderConditionRows: 1024,
+    });
+    expect(native.parameters).toMatchObject([
+      { type: 'id', id: 'parameter-0', name: 'Item recipe' },
+      { type: 'id', id: 'parameter-1', name: 'Fluid recipe' },
+      { type: 'id', id: 'parameter-2', name: 'Sparse recipe' },
+      { type: 'id', id: 'parameter-4', 'ingredient-of': 'parameter-0' },
+      { type: 'id', id: 'parameter-5', 'ingredient-of': 'parameter-1' },
+      { type: 'id', id: 'parameter-6', 'ingredient-of': 'parameter-2' },
+      { type: 'id', id: 'parameter-7', 'ingredient-of': 'parameter-2' },
+      { type: 'id', id: 'parameter-8', 'ingredient-of': 'parameter-2' },
+    ]);
+    expect(native.parameters?.filter((parameter) => parameter.type === 'id').slice(3)).toEqual(
+      [4, 5, 6, 7, 8].map((index, offset) => ({
+        type: 'id',
+        id: `parameter-${index}`,
+        'ingredient-of': `parameter-${offset < 1 ? 0 : offset < 2 ? 1 : 2}`,
+        'quality-condition': { quality: 'normal', comparator: '=' },
+      })),
+    );
+    const selectorEntities = native.entities.filter(
+      ({ native: entity }) => entity.name === 'selector-combinator',
+    );
+    expect(selectorEntities).toHaveLength(3);
+    expect(selectorEntities.map(({ native: entity }) => entity.control_behavior)).toMatchObject([
+      { operation: 'select', index_signal: { name: 'parameter-4' } },
+      { operation: 'select', index_signal: { name: 'parameter-5' } },
+      { operation: 'select', index_signal: { name: 'parameter-8' } },
+    ]);
+    const constant = native.entities.find(
+      ({ native: entity }) => entity.name === 'constant-combinator',
+    );
+    expect(constant?.native.control_behavior).toMatchObject({
+      sections: {
+        sections: [
+          {
+            filters: [
+              { name: 'parameter-4', count: 4 },
+              { name: 'parameter-3', count: 7 },
+            ],
+          },
+        ],
+      },
+    });
+    expect(
+      exportSourceCompilationNativeBlueprint(compilation, {
+        label: 'Selector ingredient native export',
+        maxDeciderConditionRows: 1024,
+      }),
+    ).toEqual(native);
+    expect(sourceCompilationArtifact(compilation)).toEqual(artifactBeforeExport);
+  });
+
+  test('locates Selector ingredient resolution failures and enforces the shared placeholder pool', async () => {
+    const { prototypes } = await recipeProvider();
+    const host = sourceHost(prototypes);
+    const text = `const recipe = Param.signal('Recipe');
+const input = new Network();
+const selected = new Network();
+selected += Selector({ input, operation: 'select', index: recipe.ingredient(0).signal });`;
+    const compilation = compileSourceProgram(
+      { path: 'recipe-ingredient-selector-errors.factorio.ts', text },
+      host,
+    );
+    expect(compilation.pipelineDiagnostics).toEqual([]);
+    const recipe = listSourceCompilationParameters(compilation)[0]!.parameter;
+    const selectedExpression = text.indexOf('recipe.ingredient(0).signal');
+    expect(() =>
+      bindSourceCompilationCircuit(compilation, [
+        { parameter: recipe, value: signal('item', 'unknown-recipe') },
+      ]),
+    ).toThrowError(
+      expect.objectContaining({
+        code: 'CP1002',
+        span: {
+          fileId: compilation.fileId,
+          start: selectedExpression,
+          end: selectedExpression + 'recipe.ingredient(0).signal'.length,
+        },
+      }),
+    );
+
+    const withoutProvider = compileSourceProgram({
+      path: 'recipe-ingredient-selector-no-provider.factorio.ts',
+      text,
+    });
+    expect(withoutProvider.pipelineDiagnostics).toEqual([]);
+    const noProviderRecipe = listSourceCompilationParameters(withoutProvider)[0]!.parameter;
+    expect(() =>
+      bindSourceCompilationCircuit(withoutProvider, [
+        { parameter: noProviderRecipe, value: signal('item', 'iron-gear-wheel') },
+      ]),
+    ).toThrowError(
+      expect.objectContaining({
+        code: 'CP1002',
+        span: {
+          fileId: withoutProvider.fileId,
+          start: selectedExpression,
+          end: selectedExpression + 'recipe.ingredient(0).signal'.length,
+        },
+      }),
+    );
+
+    const poolText = `const recipe = Param.signal('Recipe');
+const channel = Param.signal('Channel', Signal('virtual', 'signal-A'));
+const input = new Network();
+const selected = new Network();
+selected += Selector({ input, operation: 'select', index: recipe.ingredient(8).signal });
+selected += Selector({ input, operation: 'select', index: channel });`;
+    const fullPool = compileSourceProgram(
+      {
+        path: 'recipe-ingredient-selector-pool.factorio.ts',
+        text: poolText,
+      },
+      host,
+    );
+    expect(fullPool.pipelineDiagnostics).toEqual([]);
+    const poolExpression = poolText.indexOf('recipe.ingredient(8).signal');
+    expect(() =>
+      exportSourceCompilationNativeBlueprint(fullPool, {
+        label: 'Selector ingredient full placeholder pool',
+        maxDeciderConditionRows: 1024,
+      }),
+    ).toThrowError(
+      expect.objectContaining({
+        code: 'CP1002',
+        span: {
+          fileId: fullPool.fileId,
+          start: poolExpression,
+          end: poolExpression + 'recipe.ingredient(8).signal'.length,
+        },
+      }),
+    );
   });
 
   test('keeps unrelated concrete Decider Signals when a recipe root is used only by an ingredient', async () => {

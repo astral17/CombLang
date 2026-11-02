@@ -263,7 +263,9 @@ game order; already-normalized provider arrays are consumed as stored. When the
 recipe exists but the index is outside its array, including an empty ingredient
 list, host resolution records an absent dependency. Invalid indices, missing
 bindings, unavailable recipe data and unknown recipes remain errors. Local
-source binding is supported; native export still returns a located refusal.
+source binding is supported. Native parameter-template export is limited to
+derived `.signal` in exact Constant filter Signal and Selector select-index
+slots; `.amount` formulas and other derived uses remain located refusals.
 
 Bounded Factorio 2.1.23 observations show missing IDs are handled by field role:
 Constant filters disappear; a missing Decider left Signal removes that
@@ -1294,15 +1296,64 @@ slots, while tested fluid and absent slots retained their original marker counts
 That result does not define a general formula rule. Native ingredient placeholders
 also use the item namespace, including for a fluid, so the local provider's full
 ingredient order cannot be mapped to a native amount formula by index. Native
-parameter-template export therefore accepts derived `.signal` only in an exact
-Constant filter Signal slot; any used `.amount` still produces a located
-native-export `CP1002`.
+parameter-template export accepts derived `.signal` only in an exact Constant
+filter Signal slot or a Selector `operation: 'select'` index slot; any used
+`.amount` still produces a located native-export `CP1002`.
+
+## Recipe ingredient Signal in Selector select-index
+
+The exact source form `recipe.ingredient(index).signal` is also accepted as the
+Signal value of `Selector({ operation: 'select', index })`. Its index uses the
+same zero-based, effective ingredient order as local Constant binding. This
+example declares only the recipe root; the derived ingredient Signal is not an
+independent parameter:
+
+```javascript
+const recipe = Param.signal('Recipe');
+const A = Signal('virtual', 'signal-A');
+const input = new Network();
+const selected = new Network();
+input += CC(5 * A);
+selected += Selector({ input, operation: 'select', index: recipe.ingredient(1).signal });
+```
+
+The source remains default-free until a test or local binding supplies a recipe.
+This case binds a provider-known recipe with no ingredient at index 1. Local
+binding resolves that derived index to the Selector's numeric index `0`, so the
+default `selectMax: true` picks `A`:
+
+```javascript
+test(
+  'uses zero for a known absent ingredient',
+  ({ network, tick, expectSignal }) => {
+    const A = Signal('virtual', 'signal-A');
+    tick(2);
+    expectSignal(network('selected'), A).toBe(5);
+  },
+  {
+    parameters: [{ id: 0, value: { type: 'item', name: 'iron-gear-wheel' } }],
+  },
+);
+```
+
+For a present item or fluid, local binding uses the provider's exact Signal
+identity. An unknown recipe, missing provider, or foreign reference remains a
+located error. Native parameter-template export allocates the derived leaf from
+the same bounded `parameter-0` through `parameter-9` pool used by Constant
+ingredient Signals. The Selector's `index_signal` points to that child ID, and
+using the same leaf in Constant and Selector shares one child. Sparse ingredient
+indices reserve preceding child rows. Parent defaults and explicit bindings
+continue to require normal quality for native ID parameters. `.amount`, Selector
+count-output, and other roles remain unsupported. This describes local binding
+and structural export; it does not establish Factorio's in-game replacement,
+import, or placement behavior for these Selector references.
 
 ## Native ingredient Signal export
 
 Native source export can bind an authentic derived `.signal` to Factorio's
 `ingredient-of` parameter metadata while keeping the parent as the only source
-parameter:
+parameter. The child placeholder is available in the exact Constant filter
+Signal and Selector select-index slots described above:
 
 ```typescript
 const recipe = Param.signal('Recipe');
