@@ -1396,6 +1396,43 @@ output += Constant({ sections: [{ filters: [
     ]);
   });
 
+  test.each([0, 3])(
+    'combines automatic numeric defaults with ingredient Selector index %s',
+    async (index) => {
+      const { prototypes } = await recipeProvider();
+      const host = sourceHost(prototypes);
+      const compilation = compileSourceProgram(
+        {
+          path: 'automatic-count-with-ingredient-selector.factorio.ts',
+          text: `const recipe = Param.signal('Recipe');
+const amount = Param.number('Amount');
+const A = Signal('virtual', 'signal-A');
+const input = new Network();
+input += CC(1 * A);
+const output = new Network();
+output += CC(amount * A);
+output += Selector({ input, operation: 'select', index: recipe.ingredient(${index}).signal });`,
+        },
+        host,
+      );
+      expect(compilation.pipelineDiagnostics).toEqual([]);
+      const declarations = listSourceCompilationParameters(compilation);
+      expect(declarations.find(({ label }) => label === 'Amount')!.defaultValue).toBe(2);
+      const root = declarations.find(({ label }) => label === 'Recipe')!;
+      const bound = bindSourceCompilationCircuit(compilation, [
+        { parameter: root.parameter, value: signal('item', 'modded-gear-wheel') },
+      ]);
+      const selector = bound.plan.producers.find(({ kind }) => kind === 'selector');
+      expect(selector).toMatchObject({ index: index === 0 ? signal('item', 'copper-plate') : 0 });
+      expect(bound.plan.producers).toHaveLength(3);
+      const native = exportSourceCompilationNativeBlueprint(compilation, {
+        label: 'Automatic numeric defaults with ingredient Selector index',
+        maxDeciderConditionRows: 1024,
+      });
+      expect(native.entities).toHaveLength(3);
+    },
+  );
+
   test('binds ingredient Signals as Selector indices and shares native child IDs', async () => {
     const { prototypes } = await recipeProvider();
     const host = sourceHost(prototypes);

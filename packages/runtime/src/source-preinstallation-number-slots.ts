@@ -25,6 +25,7 @@ import {
   isRegisteredBlueprintNumericExpression,
 } from '../../compiler/src/blueprint-numeric-expression-bridge.js';
 import type { BlueprintNumericExpression } from '../../compiler/src/blueprint-numeric-expression.js';
+import { inspectBlueprintRecipeIngredientReference } from '../../compiler/src/blueprint-recipe-ingredient-reference.js';
 import {
   inspectArithmeticConfigurationTemplate,
   type ArithmeticConfigurationTemplate,
@@ -591,6 +592,18 @@ function addSelectorTemplateSlots(
   if (template.operation !== 'select') return;
 
   const index = template.index;
+  const ingredient = inspectBlueprintRecipeIngredientReference(index);
+  if (ingredient !== undefined) {
+    if (ingredient.session !== traversal.session || ingredient.slot !== 'signal') {
+      refuse(
+        `${path}.index`,
+        'Selector ingredient index must be an owning Signal reference.',
+        traversal.source,
+      );
+    }
+    assertBlueprintParameterFromSession(traversal.session, ingredient.parameter, `${path}.index`);
+    return;
+  }
   if (typeof index === 'number') {
     pushSlot(traversal, 'selector', 'select-index', 'int32', `${path}.index`, index, 1);
     return;

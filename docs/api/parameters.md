@@ -953,6 +953,18 @@ and formula metadata. This verifies serialized retention of those cases;
 parameter-dialog substitution, formula evaluation and placement were not tested
 by that collection.
 
+A separate generated blueprint was placed in Factorio 2.1.24 with two selected
+ID parameters and Count set to 4. All 19 devices and 11 wires survived. Its
+eight tested numeric fields became 4 or 104: Constant counts, an Arithmetic
+operand, a Decider threshold and both branch counts, and two Selector indices.
+The generated `count+100` formula therefore evaluated in those tested fields.
+A shared ingredient became `iron-plate` in Constant and Selector; for the absent
+ingredient the game removed the Selector index field while keeping the device
+and its wires. This is replacement/placement evidence for these specific cases.
+It does not establish editing, reopening, arbitrary quality substitution or
+general ingredient quantity/property rules. The formula-only `2*x+3` result
+was 11, but its requested x=4 had no independent hardware marker.
+
 The native exporter supports concrete item, fluid, or virtual Signal defaults
 with omitted or normal quality when their parameter handles occupy Constant
 filter `signal`, exact Arithmetic `first_signal`, `second_signal` or
