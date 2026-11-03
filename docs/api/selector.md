@@ -43,10 +43,16 @@ index Signal means count 0. Count emits the number of distinct non-zero combined
 Signals on its configured output, not the sum of their values; empty input gives
 zero (absent on the sparse bus).
 
-Native blueprint import also accepts `operation: 'select'` with both
-`index_constant` and `index_signal` absent as the native default numeric index 0. The original lossless document keeps that omission; reconstructed source and
-native export write the normalized index explicitly as 0. A present null or
-wrongly typed index, or both index fields together, remains an import error.
+The pinned local Factorio 2.1.21 runtime API documents native defaults of
+`operation: "select"`, `select_max: true`, `index_constant: 0`, and
+`index_comparator: "="`. Source import applies these only when the fields are
+absent on an existing `control_behavior` object. It accepts an absent comparator
+or the exact value `"="`, which normalizes to the existing index model and is
+omitted from reconstructed source and native export. The original lossless
+document retains its omissions and any explicit equality field. A present null
+or wrongly typed field, both index fields together, or a non-equality comparator
+remains an import error. `count_signal` never implies Count when `operation` is
+absent; Count still requires an explicit operation and output signal.
 
 Each constructor adds one device and one tick from its input. It reads without
 consuming the Network owner. The result supports [Combinator](combinator.md)

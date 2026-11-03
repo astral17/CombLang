@@ -300,6 +300,43 @@ function builtinSelectorBlueprintDocument() {
   });
 }
 
+function selectorDefaultsBlueprintDocument() {
+  return JSON.stringify({
+    blueprint: {
+      entities: [
+        {
+          entity_number: 20,
+          name: 'selector-combinator',
+          position: { x: 2, y: 3 },
+          direction: 4,
+          control_behavior: { index_constant: 7, index_comparator: '=' },
+        },
+        {
+          entity_number: 21,
+          name: 'selector-combinator',
+          position: { x: 5, y: 7 },
+          direction: 8,
+          control_behavior: {
+            select_max: false,
+            index_signal: { name: 'signal-index' },
+          },
+        },
+        {
+          entity_number: 22,
+          name: 'selector-combinator',
+          position: { x: 9, y: 1 },
+          direction: 0,
+          control_behavior: {},
+        },
+      ],
+      wires: [
+        [20, 3, 21, 1],
+        [21, 3, 22, 1],
+      ],
+    },
+  });
+}
+
 async function canonicalHost() {
   const database = structuredClone(syntheticPrototypeDatabase()) as {
     entities: Array<Record<string, unknown>>;
@@ -819,6 +856,114 @@ describe('compiler Worker blueprint import endpoint', () => {
     expect(compile).toHaveBeenCalledTimes(2);
     expect(compile.mock.calls[0]?.[0]).toEqual(json.result.source);
     expect(compile.mock.calls[1]?.[0]).toEqual(encoded.result.source);
+  });
+
+  test('imports documented Selector defaults through JSON and exchange with exact source topology', async () => {
+    const [source, assetManifest] = await Promise.all([
+      readFile(
+        new URL('../../../packages/prototypes/generated/space-age-2.1.17.json', import.meta.url),
+        'utf8',
+      ),
+      readFile(
+        new URL(
+          '../../../packages/prototypes/generated/space-age-2.1.17.json.manifest.json',
+          import.meta.url,
+        ),
+        'utf8',
+      ),
+    ]);
+    const compile = vi.spyOn(sourceCompilation, 'compileSourceProgram');
+    const worker = new CompilerWorkerRuntime();
+    const documentText = selectorDefaultsBlueprintDocument();
+    const exchange = await blueprintExchangeCodec.encodeBlueprintExchange(
+      parseLosslessJson(documentText),
+    );
+    const json = await worker.handleImport({
+      kind: 'import-blueprint',
+      revision: 1100,
+      document: { text: documentText, format: 'json' },
+      sourcePath: 'selector-defaults.factorio.ts',
+      prototypeProfile: { kind: 'builtin', source, assetManifest },
+    });
+    const encoded = await worker.handleImport({
+      kind: 'import-blueprint',
+      revision: 1101,
+      document: { text: exchange, format: 'exchange' },
+      sourcePath: 'selector-defaults.factorio.ts',
+      prototypeProfile: { kind: 'builtin', identity: json.prototypeEnvironment!.identity },
+    });
+
+    for (const response of [json, encoded]) {
+      expect(response.result.state).toBe('verified');
+      if (response.result.state !== 'verified') {
+        throw new Error(`Expected verified Selector defaults: ${JSON.stringify(response.result)}`);
+      }
+      expect(response.result.verification).toMatchObject({ state: 'verified', entityCount: 3 });
+      expect(
+        response.result.correspondence.entities.map(({ entityNumber, family }) => [
+          entityNumber,
+          family,
+        ]),
+      ).toEqual([
+        [20, 'selector'],
+        [21, 'selector'],
+        [22, 'selector'],
+      ]);
+      expect(response.result.source.text).toMatch(/operation:"select",selectMax:true,index:7/);
+      expect(response.result.source.text).toMatch(
+        /operation:"select",selectMax:false,index:Signal\("item","signal-index"\)/,
+      );
+      expect(response.result.source.text).toMatch(/operation:"select",selectMax:true,index:0/);
+      expect(response.result.source.text).not.toContain('index_comparator');
+    }
+    if (json.result.state !== 'verified' || encoded.result.state !== 'verified') {
+      throw new Error('Expected both JSON and exchange Selector imports to verify.');
+    }
+    expect(encoded.result).toMatchObject({
+      source: json.result.source,
+      correspondence: json.result.correspondence,
+      verification: json.result.verification,
+    });
+
+    const compiled = compile.mock.results.map(
+      ({ value }) => value as ReturnType<typeof sourceCompilation.compileSourceProgram>,
+    );
+    for (const result of compiled) {
+      const ir = result.resolvedCircuit?.ir;
+      expect(ir?.entities).toHaveLength(3);
+      expect(ir?.entities.map(({ placement }) => placement)).toEqual([
+        { x: 2, y: 3, direction: 4 },
+        { x: 5, y: 7, direction: 8 },
+        { x: 9, y: 1, direction: 0 },
+      ]);
+      expect(ir?.entities.map(({ configuration }) => configuration)).toMatchObject([
+        { mode: 'selector', operation: 'select', selectMax: true, index: 7 },
+        {
+          mode: 'selector',
+          operation: 'select',
+          selectMax: false,
+          index: { type: 'item', name: 'signal-index' },
+        },
+        { mode: 'selector', operation: 'select', selectMax: true, index: 0 },
+      ]);
+      const producers = ir?.producers.filter((producer) => producer.kind === 'selector');
+      expect(producers).toHaveLength(3);
+      const first = producers?.[0];
+      const second = producers?.[1];
+      const third = producers?.[2];
+      if (first?.kind !== 'selector' || second?.kind !== 'selector' || third?.kind !== 'selector') {
+        throw new Error('Expected three reconstructed Select producers with paired inputs.');
+      }
+      const secondInput = second.config.input;
+      const thirdInput = third.config.input;
+      if (secondInput.refKind !== 'pair' || thirdInput.refKind !== 'pair') {
+        throw new Error('Expected paired red and green Selector inputs.');
+      }
+      expect(first.destinations).toContain(secondInput.networks[0]);
+      expect(second.destinations).toContain(thirdInput.networks[0]);
+      expect(ir?.networks.find(({ id }) => id === secondInput.networks[0])?.color).toBe('red');
+    }
+    expect(compile).toHaveBeenCalledTimes(2);
   });
 
   test('uses one host import and one real source compilation for canonical synthetic data', async () => {

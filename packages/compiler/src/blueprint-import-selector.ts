@@ -48,7 +48,14 @@ interface StringByteBudget {
 
 const identifierKeyPattern = /^[A-Za-z_$][\w$]*(?![\s\S])/;
 const virtualWildcards = new Set(['signal-each', 'signal-anything', 'signal-everything']);
-const rootFields = ['operation', 'select_max', 'index_constant', 'index_signal', 'count_signal'];
+const rootFields = [
+  'operation',
+  'select_max',
+  'index_constant',
+  'index_signal',
+  'index_comparator',
+  'count_signal',
+];
 
 function resolveOptions(
   options: DecodeBlueprintSelectorControlBehaviorOptions | undefined,
@@ -365,7 +372,10 @@ function serializedByteLength(configuration: SelectorProducerConfig): number {
   return new TextEncoder().encode(JSON.stringify(configuration)).byteLength;
 }
 
-/** Decodes only explicit Select and Count control_behavior emitted by the current native exporter. */
+/**
+ * Decodes the bounded native Select/Count subset, applying documented defaults
+ * only when fields are absent and retaining strict checks for present values.
+ */
 export function decodeBlueprintSelectorControlBehavior(
   value: LosslessJsonValue | undefined,
   input: LogicalNetworkRef,
@@ -389,8 +399,7 @@ export function decodeBlueprintSelectorControlBehavior(
   if (rootUnknown !== undefined) return blocked(rootUnknown.message, rootUnknown.path);
 
   const operationPath = `${resolved.path}.operation`;
-  const operationValue = value.get('operation');
-  if (operationValue === undefined) return blocked('Required operation is missing.', operationPath);
+  const operationValue = has(value, 'operation') ? value.get('operation') : 'select';
   if (operationValue !== 'select' && operationValue !== 'count') {
     return blocked('Expected the explicit Select or Count operation.', operationPath);
   }
@@ -400,11 +409,18 @@ export function decodeBlueprintSelectorControlBehavior(
     if (has(value, 'count_signal')) {
       return blocked('Count fields are unsupported for Select.', `${resolved.path}.count_signal`);
     }
-    const selectMaxPath = `${resolved.path}.select_max`;
-    const selectMaxValue = value.get('select_max');
-    if (selectMaxValue === undefined) {
-      return blocked('Required select_max boolean is missing.', selectMaxPath);
+    const comparatorPath = `${resolved.path}.index_comparator`;
+    if (has(value, 'index_comparator')) {
+      const comparator = value.get('index_comparator');
+      if (typeof comparator !== 'string') {
+        return blocked('Expected the exact equality comparator "=".', comparatorPath);
+      }
+      if (comparator !== '=') {
+        return blocked('Only the equality index comparator "=" is supported.', comparatorPath);
+      }
     }
+    const selectMaxPath = `${resolved.path}.select_max`;
+    const selectMaxValue = has(value, 'select_max') ? value.get('select_max') : true;
     if (typeof selectMaxValue !== 'boolean') return blocked('Expected a boolean.', selectMaxPath);
 
     const hasConstant = has(value, 'index_constant');
@@ -446,7 +462,12 @@ export function decodeBlueprintSelectorControlBehavior(
     return complete(configuration);
   }
 
-  for (const field of ['select_max', 'index_constant', 'index_signal'] as const) {
+  for (const field of [
+    'select_max',
+    'index_constant',
+    'index_signal',
+    'index_comparator',
+  ] as const) {
     if (has(value, field)) {
       return blocked(
         `Select field ${field} is unsupported for Count.`,

@@ -202,6 +202,43 @@ function selectorDocument() {
   });
 }
 
+function selectorDefaultsDocument() {
+  return JSON.stringify({
+    blueprint: {
+      entities: [
+        {
+          entity_number: 20,
+          name: 'selector-combinator',
+          position: { x: 2, y: 3 },
+          direction: 4,
+          control_behavior: { index_constant: 7, index_comparator: '=' },
+        },
+        {
+          entity_number: 21,
+          name: 'selector-combinator',
+          position: { x: 5, y: 7 },
+          direction: 8,
+          control_behavior: {
+            select_max: false,
+            index_signal: { name: 'signal-index' },
+          },
+        },
+        {
+          entity_number: 22,
+          name: 'selector-combinator',
+          position: { x: 9, y: 1 },
+          direction: 0,
+          control_behavior: {},
+        },
+      ],
+      wires: [
+        [20, 3, 21, 1],
+        [21, 3, 22, 1],
+      ],
+    },
+  });
+}
+
 async function temporaryFile(name: string, content: string | Uint8Array): Promise<string> {
   const directory = await mkdtemp(join(tmpdir(), 'comblang-blueprint-import-'));
   directories.push(directory);
@@ -839,6 +876,78 @@ describe('blueprint source import CLI', () => {
     });
     expect(compile).toHaveBeenCalledTimes(2);
     await expect(stat(refusalOutput)).rejects.toMatchObject({ code: 'ENOENT' });
+  });
+
+  test('imports documented Selector defaults through JSON and exchange with exact source topology', async () => {
+    const host = await canonicalHost();
+    const sourceText = selectorDefaultsDocument();
+    const jsonInput = await temporaryFile('selector-defaults.json', sourceText);
+    const exchangeInput = await exchangeFile('selector-defaults.exchange', sourceText);
+    const compile = vi.spyOn(sourceApi, 'compileSourceProgram');
+    const { log, error } = capture();
+
+    for (const input of [jsonInput, exchangeInput]) {
+      log.mockClear();
+      expect(await run(['blueprint', 'import', '--json', input], host.environment)).toBe(0);
+      const report = reportAt(log);
+      expect(error).not.toHaveBeenCalled();
+      expect(report).toMatchObject({
+        ok: true,
+        verification: { state: 'verified', entityCount: 3 },
+        correspondence: {
+          entities: [
+            { entityNumber: 20, family: 'selector', attachmentSpans: expect.any(Array) },
+            { entityNumber: 21, family: 'selector', attachmentSpans: expect.any(Array) },
+            { entityNumber: 22, family: 'selector', attachmentSpans: [] },
+          ],
+        },
+      });
+      expect(report.source.text).toMatch(/operation:"select",selectMax:true,index:7/);
+      expect(report.source.text).toMatch(
+        /operation:"select",selectMax:false,index:Signal\("item","signal-index"\)/,
+      );
+      expect(report.source.text).toMatch(/operation:"select",selectMax:true,index:0/);
+      expect(report.source.text).not.toContain('index_comparator');
+
+      const compilation = compile.mock.results.at(-1)?.value as ReturnType<
+        typeof sourceApi.compileSourceProgram
+      >;
+      const ir = compilation.resolvedCircuit?.ir;
+      expect(ir?.entities).toHaveLength(3);
+      expect(ir?.entities.map(({ placement }) => placement)).toEqual([
+        { x: 2, y: 3, direction: 4 },
+        { x: 5, y: 7, direction: 8 },
+        { x: 9, y: 1, direction: 0 },
+      ]);
+      expect(ir?.entities.map(({ configuration }) => configuration)).toMatchObject([
+        { mode: 'selector', operation: 'select', selectMax: true, index: 7 },
+        {
+          mode: 'selector',
+          operation: 'select',
+          selectMax: false,
+          index: { type: 'item', name: 'signal-index' },
+        },
+        { mode: 'selector', operation: 'select', selectMax: true, index: 0 },
+      ]);
+      const producers = ir?.producers.filter((producer) => producer.kind === 'selector');
+      expect(producers).toHaveLength(3);
+      const first = producers?.[0];
+      const second = producers?.[1];
+      const third = producers?.[2];
+      if (first?.kind !== 'selector' || second?.kind !== 'selector' || third?.kind !== 'selector') {
+        throw new Error('Expected three reconstructed Select producers with paired inputs.');
+      }
+      const secondInput = second.config.input;
+      const thirdInput = third.config.input;
+      if (secondInput.refKind !== 'pair' || thirdInput.refKind !== 'pair') {
+        throw new Error('Expected paired red and green Selector inputs.');
+      }
+      expect(first.destinations).toContain(secondInput.networks[0]);
+      expect(second.destinations).toContain(thirdInput.networks[0]);
+      expect(ir?.networks.find(({ id }) => id === secondInput.networks[0])?.color).toBe('red');
+    }
+    expect(compile).toHaveBeenCalledTimes(2);
+    expect(compile.mock.calls[0]?.[0].text).toBe(compile.mock.calls[1]?.[0].text);
   });
 
   test('imports omitted native Decider and placement defaults through the CLI', async () => {

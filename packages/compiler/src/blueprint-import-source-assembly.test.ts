@@ -501,6 +501,52 @@ describe('canonical blueprint full-source assembly', () => {
     expect(result.source.text).not.toContain(`to(${count.name}`);
   });
 
+  test('reconstructs placed wired Selectors with omitted defaults and explicit equality', () => {
+    const result = generateSource(
+      '{"blueprint":{"entities":[{"entity_number":20,"name":"selector-combinator","position":{"x":2,"y":3},"direction":4,"control_behavior":{"index_constant":7,"index_comparator":"="}},{"entity_number":21,"name":"selector-combinator","position":{"x":5,"y":7},"direction":8,"control_behavior":{"select_max":false,"index_signal":{"name":"signal-index"}}},{"entity_number":22,"name":"selector-combinator","position":{"x":9,"y":1},"direction":0,"control_behavior":{}}],"wires":[[20,3,21,1],[21,3,22,1]]}}',
+    );
+    expect(result.state).toBe('complete');
+    if (result.state !== 'complete') throw new Error(JSON.stringify(result.diagnostics));
+
+    expect(
+      result.correspondence.entities.map(({ entityNumber, family }) => [entityNumber, family]),
+    ).toEqual([
+      [20, 'selector'],
+      [21, 'selector'],
+      [22, 'selector'],
+    ]);
+    const [maximum, minimum, defaulted] = result.correspondence.entities;
+    if (maximum === undefined || minimum === undefined || defaulted === undefined) {
+      throw new Error('Expected all three reconstructed Selectors.');
+    }
+    const expression = (entry: (typeof result.correspondence.entities)[number]) =>
+      result.source.text.slice(entry.constructionSpan.start, entry.constructionSpan.end);
+    expect(expression(maximum)).toMatch(
+      /^Selector\(\{input:pair\(import_network_\d+,import_network_\d+\),operation:"select",selectMax:true,index:7\}\)$/,
+    );
+    expect(expression(minimum)).toMatch(
+      /^Selector\(\{input:pair\(import_network_\d+,import_network_\d+\),operation:"select",selectMax:false,index:Signal\("item","signal-index"\)\}\)$/,
+    );
+    expect(expression(defaulted)).toMatch(
+      /^Selector\(\{input:pair\(import_network_\d+,import_network_\d+\),operation:"select",selectMax:true,index:0\}\)$/,
+    );
+    expect(result.source.text.slice(maximum.placementSpan.start, maximum.placementSpan.end)).toBe(
+      `${maximum.name}.at(2,3,4)`,
+    );
+    expect(result.source.text.slice(minimum.placementSpan.start, minimum.placementSpan.end)).toBe(
+      `${minimum.name}.at(5,7,8)`,
+    );
+    expect(
+      result.source.text.slice(defaulted.placementSpan.start, defaulted.placementSpan.end),
+    ).toBe(`${defaulted.name}.at(9,1,0)`);
+    expect(maximum.attachmentSpans).toHaveLength(1);
+    expect(minimum.attachmentSpans).toHaveLength(1);
+    expect(defaulted.attachmentSpans).toEqual([]);
+    expect(result.source.text).not.toContain('index_comparator');
+    expect(result.source.text).toContain('Network<R>()');
+    expect(result.source.text).toContain('Network<G>()');
+  });
+
   test('turns a late Selector printer TypeError into an all-or-empty source refusal', () => {
     const source = JSON.stringify({
       blueprint: {

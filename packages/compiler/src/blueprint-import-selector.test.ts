@@ -113,8 +113,7 @@ describe('inverse Selector control_behavior conversion', () => {
     }
   });
 
-  test('requires exact Select fields and rejects numeric normalization or unsupported variants', () => {
-    expectBlocked({ operation: 'select', index_constant: 0 }, '.select_max');
+  test('requires explicit Select field values when present and rejects numeric normalization', () => {
     expectBlocked({ operation: 'select', select_max: 1, index_constant: 0 }, '.select_max');
     expectBlocked(
       {
@@ -142,12 +141,89 @@ describe('inverse Selector control_behavior conversion', () => {
       expect(result.diagnostics[0]?.path, literal).toBe('$.index_constant');
     }
     expectBlocked(
-      { operation: 'select', select_max: false, index_constant: 0, index_comparator: '>' },
-      '.index_comparator',
-    );
-    expectBlocked(
       { operation: 'select', select_max: false, index_constant: 0, select_highest_quality: true },
       '.select_highest_quality',
+    );
+  });
+
+  test('normalizes documented absent Select fields without changing the lossless input', () => {
+    const cases = [
+      ['{}', { operation: 'select', selectMax: true, index: 0 }],
+      ['{"operation":"select"}', { operation: 'select', selectMax: true, index: 0 }],
+      ['{"select_max":false}', { operation: 'select', selectMax: false, index: 0 }],
+      ['{"index_constant":7}', { operation: 'select', selectMax: true, index: 7 }],
+      [
+        '{"select_max":false,"index_constant":-2}',
+        { operation: 'select', selectMax: false, index: -2 },
+      ],
+      [
+        '{"select_max":true,"index_signal":{"name":"signal-B"}}',
+        { operation: 'select', selectMax: true, index: Signal('item', 'signal-B') },
+      ],
+      [
+        '{"select_max":false,"index_signal":{"name":"signal-A"}}',
+        { operation: 'select', selectMax: false, index: Signal('item', 'signal-A') },
+      ],
+    ] as const;
+
+    for (const [text, expected] of cases) {
+      const original = parseLosslessJson(text);
+      const originalText = stringifyLosslessJson(original);
+      const result = decodeBlueprintSelectorControlBehavior(original, {
+        refKind: 'single',
+        network: green,
+      });
+      expect(result, text).toMatchObject({
+        state: 'complete',
+        configuration: { ...expected, input: { refKind: 'single', network: green } },
+        diagnostics: [],
+      });
+      expect(stringifyLosslessJson(original), text).toBe(originalText);
+      if (result.state !== 'complete') continue;
+      expect(emittedBehavior(result.configuration)).toMatchObject({
+        operation: 'select',
+        select_max: expected.selectMax,
+      });
+      expect(emittedBehavior(result.configuration)).toHaveProperty(
+        typeof expected.index === 'number' ? 'index_constant' : 'index_signal',
+      );
+    }
+
+    const explicitValues = decodeText(
+      '{"operation":"select","select_max":false,"index_constant":0}',
+    );
+    expect(explicitValues).toMatchObject({
+      state: 'complete',
+      configuration: { operation: 'select', selectMax: false, index: 0 },
+    });
+  });
+
+  test('accepts only the documented equality index comparator and normalizes it away', () => {
+    const original = parseLosslessJson('{"index_comparator":"="}');
+    const originalText = stringifyLosslessJson(original);
+    const result = decodeBlueprintSelectorControlBehavior(original, {
+      refKind: 'single',
+      network: red,
+    });
+    expect(result).toMatchObject({
+      state: 'complete',
+      configuration: { operation: 'select', selectMax: true, index: 0 },
+      diagnostics: [],
+    });
+    expect(stringifyLosslessJson(original)).toBe(originalText);
+    if (result.state === 'complete') {
+      expect(emittedBehavior(result.configuration)).not.toHaveProperty('index_comparator');
+    }
+
+    for (const comparator of ['>', '<', '≥', '>=', '≤', '<=', '≠', '!=']) {
+      expectBlocked({ operation: 'select', index_comparator: comparator }, '.index_comparator');
+    }
+    for (const comparator of [null, true, 1, {}, []]) {
+      expectBlocked({ operation: 'select', index_comparator: comparator }, '.index_comparator');
+    }
+    expectBlocked(
+      { operation: 'count', count_signal: { name: 'iron-plate' }, index_comparator: '=' },
+      '.index_comparator',
     );
   });
 
@@ -192,7 +268,7 @@ describe('inverse Selector control_behavior conversion', () => {
     );
   });
 
-  test('decodes Count and refuses missing operations and cross-operation fields', () => {
+  test('decodes Count and refuses invalid operations and cross-operation fields', () => {
     const result = decode(
       { operation: 'count', count_signal: { name: 'iron-plate' } },
       {
@@ -210,7 +286,6 @@ describe('inverse Selector control_behavior conversion', () => {
       diagnostics: [],
     });
 
-    expectBlocked({ select_max: false, index_constant: 0 }, '.operation');
     expectBlocked({ operation: 'quality-select', select_max: false }, '.operation');
     expectBlocked({ operation: 'count' }, '.count_signal');
     expectBlocked(
@@ -221,7 +296,13 @@ describe('inverse Selector control_behavior conversion', () => {
       { operation: 'select', select_max: false, count_signal: { name: 'x' }, index_constant: 0 },
       '.count_signal',
     );
-    expectBlocked({ operation: null, count_signal: { name: 'x' } }, '.operation');
+    for (const operation of [null, 'quality-select', 2]) {
+      expectBlocked({ operation, count_signal: { name: 'x' } }, '.operation');
+    }
+    for (const selectMax of [null, 1, 'true']) {
+      expectBlocked({ operation: 'select', select_max: selectMax }, '.select_max');
+    }
+    expectBlocked({ count_signal: { name: 'x' } }, '.count_signal');
   });
 
   test('quotes unknown keys at every accepted object depth and requires a lossless object root', () => {
