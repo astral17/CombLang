@@ -124,6 +124,68 @@ function blueprintDocument(multiplier = '0.5') {
   });
 }
 
+// Synthetic omission fixture for the pinned API defaults, not a game export.
+function arithmeticDefaultsBlueprintDocument() {
+  const signalConstant = (entity_number: number, y: number, count: number) => ({
+    entity_number,
+    name: 'constant-combinator',
+    position: { x: 0, y },
+    direction: y === 0 ? 4 : 8,
+    control_behavior: {
+      sections: {
+        sections: [
+          {
+            index: 1,
+            filters: [
+              {
+                index: 1,
+                name: 'signal-A',
+                type: 'virtual',
+                quality: 'normal',
+                comparator: '=',
+                count,
+              },
+            ],
+          },
+        ],
+      },
+    },
+  });
+  const arithmetic = (
+    entity_number: number,
+    x: number,
+    inputSignal: string,
+    outputSignal: string,
+    direction: number,
+  ) => ({
+    entity_number,
+    name: 'arithmetic-combinator',
+    position: { x, y: 1 },
+    direction,
+    control_behavior: {
+      arithmetic_conditions: {
+        first_signal: { type: 'virtual', name: inputSignal },
+        output_signal: { type: 'virtual', name: outputSignal },
+      },
+    },
+  });
+  return JSON.stringify({
+    blueprint: {
+      entities: [
+        signalConstant(1, 0, 3),
+        signalConstant(2, 2, 5),
+        arithmetic(10, 3, 'signal-A', 'signal-B', 4),
+        arithmetic(11, 6, 'signal-B', 'signal-C', 8),
+      ],
+      wires: [
+        [1, 1, 10, 1],
+        [2, 2, 10, 2],
+        [10, 3, 11, 1],
+      ],
+    },
+  });
+}
+
 function builtinBlueprintDocument() {
   return JSON.stringify({
     blueprint: {
@@ -734,6 +796,109 @@ describe('compiler Worker blueprint import endpoint', () => {
       throw new Error('Expected omitted-default Decider import to verify.');
     }
     expect(compile.mock.calls[2]?.[0]).toEqual(omittedDefaults.result.source);
+  });
+
+  test('imports documented Arithmetic defaults through JSON and exchange with exact topology', async () => {
+    const compile = vi.spyOn(sourceCompilation, 'compileSourceProgram');
+    const worker = runtime();
+    const documentText = arithmeticDefaultsBlueprintDocument();
+    const exchange = await blueprintExchangeCodec.encodeBlueprintExchange(
+      parseLosslessJson(documentText),
+    );
+    const json = await worker.handleImport(formattedRequest(1110, documentText, 'json'));
+    const encoded = await worker.handleImport(formattedRequest(1111, exchange, 'exchange'));
+
+    for (const response of [json, encoded]) {
+      expect(response.result.state).toBe('verified');
+      if (response.result.state !== 'verified') {
+        throw new Error(
+          `Expected verified Arithmetic defaults: ${JSON.stringify(response.result)}`,
+        );
+      }
+      expect(response.result.verification).toMatchObject({ state: 'verified', entityCount: 4 });
+      expect(
+        response.result.correspondence.entities.map(({ entityNumber, family }) => [
+          entityNumber,
+          family,
+        ]),
+      ).toEqual([
+        [1, 'constant'],
+        [2, 'constant'],
+        [10, 'arithmetic'],
+        [11, 'arithmetic'],
+      ]);
+      expect(response.result.source.text.match(/operation:"multiply",right:0/g)).toHaveLength(2);
+    }
+    if (json.result.state !== 'verified' || encoded.result.state !== 'verified') {
+      throw new Error('Expected both Arithmetic JSON and exchange imports to verify.');
+    }
+    expect(encoded.result.source).toEqual(json.result.source);
+    expect(encoded.result.correspondence).toEqual(json.result.correspondence);
+    expect(encoded.result.verification).toEqual(json.result.verification);
+
+    for (const { value } of compile.mock.results) {
+      const ir = (value as ReturnType<typeof sourceCompilation.compileSourceProgram>)
+        .resolvedCircuit?.ir;
+      expect(ir?.entities).toHaveLength(4);
+      expect(ir?.entities.map(({ placement }) => placement)).toEqual([
+        { x: 0, y: 0, direction: 4 },
+        { x: 0, y: 2, direction: 8 },
+        { x: 3, y: 1, direction: 4 },
+        { x: 6, y: 1, direction: 8 },
+      ]);
+      const producers = ir?.producers.filter((producer) => producer.kind === 'arithmetic');
+      expect(producers).toHaveLength(2);
+      const first = producers?.[0];
+      const second = producers?.[1];
+      if (first?.kind !== 'arithmetic' || second?.kind !== 'arithmetic') {
+        throw new Error('Expected both reconstructed Arithmetic producers.');
+      }
+      expect(first.config).toMatchObject({
+        operation: 'multiply',
+        left: { kind: 'signal', signal: { type: 'virtual', name: 'signal-A' } },
+        right: { kind: 'constant', value: 0 },
+        output: { kind: 'signal', signal: { type: 'virtual', name: 'signal-B' } },
+      });
+      expect(second.config).toMatchObject({
+        operation: 'multiply',
+        left: { kind: 'signal', signal: { type: 'virtual', name: 'signal-B' } },
+        right: { kind: 'constant', value: 0 },
+        output: { kind: 'signal', signal: { type: 'virtual', name: 'signal-C' } },
+      });
+      const firstInput = first.config.left;
+      const secondInput = second.config.left;
+      if (
+        firstInput.kind !== 'signal' ||
+        firstInput.refKind !== 'pair' ||
+        secondInput.kind !== 'signal' ||
+        secondInput.refKind !== 'pair'
+      ) {
+        throw new Error('Expected both defaulted Signal reads to use paired input Networks.');
+      }
+      expect(first.destinations).toContain(secondInput.networks[0]);
+      expect(
+        firstInput.networks.map((network) => ir?.networks.find(({ id }) => id === network)?.color),
+      ).toEqual(['red', 'green']);
+      expect(ir?.networks.find(({ id }) => id === secondInput.networks[0])?.color).toBe('red');
+    }
+
+    const malformedText = documentText.replace(
+      '"arithmetic_conditions":{"first_signal"',
+      '"arithmetic_conditions":{"operation":null,"first_signal"',
+    );
+    const malformed = await worker.handleImport(formattedRequest(1112, malformedText, 'json'));
+    expect(malformed.result).toMatchObject({
+      state: 'blocked',
+      diagnostics: [
+        expect.objectContaining({
+          category: 'unsupported-arithmetic-configuration',
+          path: '$.blueprint.entities[2].control_behavior.arithmetic_conditions.operation',
+        }),
+      ],
+    });
+    expect(malformed.result).not.toHaveProperty('source');
+    expect(malformed.result).not.toHaveProperty('correspondence');
+    expect(compile).toHaveBeenCalledTimes(2);
   });
 
   test('imports Selector JSON and exchange through ordinary builtin provisioning', async () => {

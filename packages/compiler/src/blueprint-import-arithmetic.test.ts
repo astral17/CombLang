@@ -179,6 +179,149 @@ describe('inverse Arithmetic control_behavior conversion', () => {
     });
   });
 
+  test('defaults absent operation and numeric operand forms to multiply and zero', () => {
+    const implicit = decode(
+      config({ operation: undefined, first_constant: undefined, second_constant: undefined }),
+      {},
+    );
+    expect(implicit).toMatchObject({
+      state: 'complete',
+      configuration: {
+        left: { kind: 'constant', value: 0 },
+        operation: 'multiply',
+        right: { kind: 'constant', value: 0 },
+        output: { kind: 'signal', signal: Signal('signal-A') },
+      },
+      diagnostics: [],
+    });
+
+    const explicitZero = decode(
+      config({ operation: undefined, first_constant: 0, second_constant: 0 }),
+      {},
+    );
+    expect(explicitZero).toMatchObject({
+      state: 'complete',
+      configuration: {
+        left: { kind: 'constant', value: 0 },
+        operation: 'multiply',
+        right: { kind: 'constant', value: 0 },
+      },
+    });
+
+    const implicitLeft = decode(
+      config({
+        operation: undefined,
+        first_constant: undefined,
+        first_signal: undefined,
+        first_signal_networks: undefined,
+        second_constant: undefined,
+        second_signal: { name: 'signal-B' },
+        second_signal_networks: undefined,
+      }),
+      networks,
+    );
+    expect(implicitLeft).toMatchObject({
+      state: 'complete',
+      configuration: {
+        left: { kind: 'constant', value: 0 },
+        operation: 'multiply',
+        right: {
+          kind: 'signal',
+          signal: Signal('item', 'signal-B'),
+          refKind: 'pair',
+          networks: [red, green],
+        },
+      },
+    });
+  });
+
+  test('defaults absent and partial Signal masks independently for both operands', () => {
+    const absentMask = decode(
+      config({
+        operation: '*',
+        first_constant: undefined,
+        first_signal: { name: 'signal-A' },
+        first_signal_networks: undefined,
+        second_constant: undefined,
+        second_signal: { name: 'signal-B' },
+        second_signal_networks: {},
+      }),
+      networks,
+    );
+    expect(absentMask).toMatchObject({
+      state: 'complete',
+      configuration: {
+        left: {
+          kind: 'signal',
+          signal: Signal('item', 'signal-A'),
+          refKind: 'pair',
+          networks: [red, green],
+        },
+        operation: 'multiply',
+        right: {
+          kind: 'signal',
+          signal: Signal('item', 'signal-B'),
+          refKind: 'pair',
+          networks: [red, green],
+        },
+      },
+    });
+
+    const partialMasks = decode(
+      config({
+        operation: '+',
+        first_constant: undefined,
+        first_signal: { name: 'signal-A' },
+        first_signal_networks: { red: false },
+        second_constant: undefined,
+        second_signal: { name: 'signal-B' },
+        second_signal_networks: { green: false },
+      }),
+      networks,
+    );
+    expect(partialMasks).toMatchObject({
+      state: 'complete',
+      configuration: {
+        left: {
+          kind: 'signal',
+          signal: Signal('item', 'signal-A'),
+          refKind: 'single',
+          network: green,
+        },
+        operation: 'add',
+        right: {
+          kind: 'signal',
+          signal: Signal('item', 'signal-B'),
+          refKind: 'single',
+          network: red,
+        },
+      },
+    });
+  });
+
+  test('defaults Each masks and preserves all omitted fields in the original lossless document', () => {
+    const source =
+      '{"arithmetic_conditions":{"first_signal":{"type":"virtual","name":"signal-each"},' +
+      '"output_signal":{"type":"virtual","name":"signal-result"}}}';
+    const input = parseLosslessJson(source);
+    const original = stringifyLosslessJson(input);
+    const result = decodeBlueprintArithmeticControlBehavior(input, networks);
+
+    expect(result).toMatchObject({
+      state: 'complete',
+      configuration: {
+        left: { kind: 'each', refKind: 'pair', networks: [red, green] },
+        operation: 'multiply',
+        right: { kind: 'constant', value: 0 },
+        output: { kind: 'signal', signal: Signal('virtual', 'signal-result') },
+      },
+    });
+    expect(stringifyLosslessJson(input)).toBe(original);
+    expect(original).not.toContain('operation');
+    expect(original).not.toContain('first_signal_networks');
+    expect(original).not.toContain('second_constant');
+  });
+
   test('uses selected host colors independently and preserves pair order and repeated references', () => {
     const result = decode(
       config({
@@ -318,26 +461,48 @@ describe('inverse Arithmetic control_behavior conversion', () => {
     );
   });
 
-  test('requires complete masks and the selected host Network IDs', () => {
+  test('defaults omitted mask flags but still requires every selected host Network ID', () => {
+    const both = decode(
+      config({
+        first_constant: undefined,
+        first_signal: { name: 'signal-A' },
+        first_signal_networks: undefined,
+      }),
+      networks,
+    );
+    expect(both).toMatchObject({
+      state: 'complete',
+      configuration: { left: { refKind: 'pair', networks: [red, green] } },
+    });
+    const emptyMask = decode(
+      config({
+        first_constant: undefined,
+        first_signal: { name: 'signal-A' },
+        first_signal_networks: {},
+      }),
+      networks,
+    );
+    expect(emptyMask).toMatchObject({
+      state: 'complete',
+      configuration: { left: { refKind: 'pair', networks: [red, green] } },
+    });
+    const greenOnly = decode(
+      config({
+        first_constant: undefined,
+        first_signal: { name: 'signal-A' },
+        first_signal_networks: { red: false },
+      }),
+      { green },
+    );
+    expect(greenOnly).toMatchObject({
+      state: 'complete',
+      configuration: { left: { refKind: 'single', network: green } },
+    });
+
     expectBlocked(
       config({ first_constant: undefined, first_signal: { name: 'signal-A' } }),
-      '.arithmetic_conditions.first_signal_networks',
-    );
-    expectBlocked(
-      config({
-        first_constant: undefined,
-        first_signal: { name: 'signal-A' },
-        first_signal_networks: { red: true },
-      }),
       '.arithmetic_conditions.first_signal_networks.green',
-    );
-    expectBlocked(
-      config({
-        first_constant: undefined,
-        first_signal: { name: 'signal-A' },
-        first_signal_networks: { red: false, green: false },
-      }),
-      '.arithmetic_conditions.first_signal_networks',
+      { red },
     );
     expectBlocked(
       config({
@@ -363,8 +528,33 @@ describe('inverse Arithmetic control_behavior conversion', () => {
       '.arithmetic_conditions.first_signal_networks',
     );
     expectBlocked(config({ operation: 'and' }), '.arithmetic_conditions.operation');
-    expectBlocked(config({ operation: undefined }), '.arithmetic_conditions.operation');
+    expectBlocked(config({ operation: null }), '.arithmetic_conditions.operation');
+    expectBlocked(config({ operation: 2 }), '.arithmetic_conditions.operation');
     expectBlocked(config({ output_signal: undefined }), '.arithmetic_conditions.output_signal');
+    expectBlocked(config({ first_constant: null }), '.arithmetic_conditions.first_constant');
+    expectBlocked(config({ first_constant: '0' }), '.arithmetic_conditions.first_constant');
+    expectBlocked(
+      config({ first_constant: undefined, first_signal_networks: {} }),
+      '.arithmetic_conditions.first_signal_networks',
+    );
+    for (const flag of [null, 0, 'true']) {
+      expectBlocked(
+        config({
+          first_constant: undefined,
+          first_signal: { name: 'signal-A' },
+          first_signal_networks: { red: flag },
+        }),
+        '.arithmetic_conditions.first_signal_networks.red',
+      );
+    }
+    expectBlocked(
+      config({
+        first_constant: undefined,
+        first_signal: { name: 'signal-A' },
+        first_signal_networks: null,
+      }),
+      '.arithmetic_conditions.first_signal_networks',
+    );
     expectBlocked(
       config({
         first_constant: undefined,
@@ -384,6 +574,27 @@ describe('inverse Arithmetic control_behavior conversion', () => {
       const result = decodeBlueprintArithmeticControlBehavior(parseLosslessJson(source), {});
       expect(result.state).toBe('blocked');
       expect(result.diagnostics[0]?.path).toBe('$.arithmetic_conditions.first_constant');
+    }
+  });
+
+  test('does not infer absent Arithmetic control_behavior or conditions envelopes', () => {
+    const missingBehavior = decodeBlueprintArithmeticControlBehavior(undefined, networks, {
+      path: '$.blueprint.entities[0].control_behavior',
+    });
+    expect(missingBehavior).toMatchObject({
+      state: 'blocked',
+      diagnostics: [expect.objectContaining({ path: '$.blueprint.entities[0].control_behavior' })],
+    });
+
+    for (const input of [
+      parseLosslessJson('{}'),
+      parseLosslessJson('{"arithmetic_conditions":null}'),
+    ]) {
+      const missingConditions = decodeBlueprintArithmeticControlBehavior(input, networks);
+      expect(missingConditions).toMatchObject({
+        state: 'blocked',
+        diagnostics: [expect.objectContaining({ path: '$.arithmetic_conditions' })],
+      });
     }
   });
 

@@ -116,6 +116,68 @@ function blueprintDocument(
   });
 }
 
+// Synthetic omission fixture for the pinned API defaults, not a game export.
+function arithmeticDefaultsDocument() {
+  const signalConstant = (entity_number: number, y: number, count: number) => ({
+    entity_number,
+    name: 'constant-combinator',
+    position: { x: 0, y },
+    direction: y === 0 ? 4 : 8,
+    control_behavior: {
+      sections: {
+        sections: [
+          {
+            index: 1,
+            filters: [
+              {
+                index: 1,
+                name: 'signal-A',
+                type: 'virtual',
+                quality: 'normal',
+                comparator: '=',
+                count,
+              },
+            ],
+          },
+        ],
+      },
+    },
+  });
+  const arithmetic = (
+    entity_number: number,
+    x: number,
+    inputSignal: string,
+    outputSignal: string,
+    direction: number,
+  ) => ({
+    entity_number,
+    name: 'arithmetic-combinator',
+    position: { x, y: 1 },
+    direction,
+    control_behavior: {
+      arithmetic_conditions: {
+        first_signal: { type: 'virtual', name: inputSignal },
+        output_signal: { type: 'virtual', name: outputSignal },
+      },
+    },
+  });
+  return JSON.stringify({
+    blueprint: {
+      entities: [
+        signalConstant(1, 0, 3),
+        signalConstant(2, 2, 5),
+        arithmetic(10, 3, 'signal-A', 'signal-B', 4),
+        arithmetic(11, 6, 'signal-B', 'signal-C', 8),
+      ],
+      wires: [
+        [1, 1, 10, 1],
+        [2, 2, 10, 2],
+        [10, 3, 11, 1],
+      ],
+    },
+  });
+}
+
 function deciderDocument(
   options: { readonly implicitCopyInput?: boolean; readonly omittedDefaults?: boolean } = {},
 ) {
@@ -970,6 +1032,106 @@ describe('blueprint source import CLI', () => {
     });
     expect(compile).toHaveBeenCalledOnce();
     expect(await readFile(output, 'utf8')).toBe(reportAt(log).source.text);
+  });
+
+  test('imports documented Arithmetic defaults through JSON and exchange with exact topology', async () => {
+    const host = await canonicalHost();
+    const sourceText = arithmeticDefaultsDocument();
+    const jsonInput = await temporaryFile('arithmetic-defaults.json', sourceText);
+    const exchangeInput = await exchangeFile('arithmetic-defaults.exchange', sourceText);
+    const malformedText = sourceText.replace(
+      '"arithmetic_conditions":{"first_signal"',
+      '"arithmetic_conditions":{"operation":null,"first_signal"',
+    );
+    const malformedInput = await temporaryFile('arithmetic-malformed-default.json', malformedText);
+    const malformedOutput = join(dirname(malformedInput), 'arithmetic-malformed.factorio.ts');
+    const compile = vi.spyOn(sourceApi, 'compileSourceProgram');
+    const { log, error } = capture();
+
+    for (const input of [jsonInput, exchangeInput]) {
+      log.mockClear();
+      expect(await run(['blueprint', 'import', '--json', input], host.environment)).toBe(0);
+      const report = reportAt(log);
+      expect(error).not.toHaveBeenCalled();
+      expect(report).toMatchObject({
+        ok: true,
+        verification: { state: 'verified', entityCount: 4 },
+        correspondence: {
+          entities: [
+            { entityNumber: 1, family: 'constant' },
+            { entityNumber: 2, family: 'constant' },
+            { entityNumber: 10, family: 'arithmetic' },
+            { entityNumber: 11, family: 'arithmetic' },
+          ],
+        },
+      });
+      expect(report.source.text.match(/operation:"multiply",right:0/g)).toHaveLength(2);
+
+      const compilation = compile.mock.results.at(-1)?.value as ReturnType<
+        typeof sourceApi.compileSourceProgram
+      >;
+      const ir = compilation.resolvedCircuit?.ir;
+      expect(ir?.entities).toHaveLength(4);
+      expect(ir?.entities.map(({ placement }) => placement)).toEqual([
+        { x: 0, y: 0, direction: 4 },
+        { x: 0, y: 2, direction: 8 },
+        { x: 3, y: 1, direction: 4 },
+        { x: 6, y: 1, direction: 8 },
+      ]);
+      const producers = ir?.producers.filter((producer) => producer.kind === 'arithmetic');
+      expect(producers).toHaveLength(2);
+      const first = producers?.[0];
+      const second = producers?.[1];
+      if (first?.kind !== 'arithmetic' || second?.kind !== 'arithmetic') {
+        throw new Error('Expected both reconstructed Arithmetic producers.');
+      }
+      expect(first.config).toMatchObject({
+        operation: 'multiply',
+        left: { kind: 'signal', signal: { type: 'virtual', name: 'signal-A' } },
+        right: { kind: 'constant', value: 0 },
+        output: { kind: 'signal', signal: { type: 'virtual', name: 'signal-B' } },
+      });
+      expect(second.config).toMatchObject({
+        operation: 'multiply',
+        left: { kind: 'signal', signal: { type: 'virtual', name: 'signal-B' } },
+        right: { kind: 'constant', value: 0 },
+        output: { kind: 'signal', signal: { type: 'virtual', name: 'signal-C' } },
+      });
+      const firstInput = first.config.left;
+      const secondInput = second.config.left;
+      if (
+        firstInput.kind !== 'signal' ||
+        firstInput.refKind !== 'pair' ||
+        secondInput.kind !== 'signal' ||
+        secondInput.refKind !== 'pair'
+      ) {
+        throw new Error('Expected both defaulted Signal reads to use paired input Networks.');
+      }
+      expect(first.destinations).toContain(secondInput.networks[0]);
+      expect(
+        firstInput.networks.map((network) => ir?.networks.find(({ id }) => id === network)?.color),
+      ).toEqual(['red', 'green']);
+      expect(ir?.networks.find(({ id }) => id === secondInput.networks[0])?.color).toBe('red');
+    }
+    expect(compile).toHaveBeenCalledTimes(2);
+
+    log.mockClear();
+    expect(
+      await run(
+        ['blueprint', 'import', '--json', '--output', malformedOutput, malformedInput],
+        host.environment,
+      ),
+    ).toBe(2);
+    expect(reportAt(log)).toMatchObject({
+      ok: false,
+      error: {
+        code: 'CLIBP1006',
+        path: '$.blueprint.entities[2].control_behavior.arithmetic_conditions.operation',
+      },
+      diagnostics: [expect.objectContaining({ category: 'unsupported-arithmetic-configuration' })],
+    });
+    expect(compile).toHaveBeenCalledTimes(2);
+    await expect(stat(malformedOutput)).rejects.toMatchObject({ code: 'ENOENT' });
   });
 
   test('accepts only the exchange file terminal-newline exception and preserves JSON whitespace', async () => {

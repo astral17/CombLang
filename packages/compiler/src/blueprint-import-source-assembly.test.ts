@@ -424,6 +424,98 @@ describe('canonical blueprint full-source assembly', () => {
     ).toContain('elseOutputs:');
   });
 
+  // Constructed from the pinned API defaults; this is not a Factorio export.
+  test('reconstructs documented Arithmetic defaults across placed red and green wires', () => {
+    const signalConstant = (entity_number: number, y: number, count: number) => ({
+      entity_number,
+      name: 'constant-combinator',
+      position: { x: 0, y },
+      direction: y === 0 ? 4 : 8,
+      control_behavior: {
+        sections: {
+          sections: [
+            {
+              index: 1,
+              filters: [
+                {
+                  index: 1,
+                  name: 'signal-A',
+                  type: 'virtual',
+                  quality: 'normal',
+                  comparator: '=',
+                  count,
+                },
+              ],
+            },
+          ],
+        },
+      },
+    });
+    const arithmetic = (
+      entity_number: number,
+      x: number,
+      y: number,
+      direction: number,
+      inputSignal: string,
+      outputSignal: string,
+    ) => ({
+      entity_number,
+      name: 'arithmetic-combinator',
+      position: { x, y },
+      direction,
+      control_behavior: {
+        arithmetic_conditions: {
+          first_signal: { type: 'virtual', name: inputSignal },
+          output_signal: { type: 'virtual', name: outputSignal },
+        },
+      },
+    });
+    const result = generate({
+      entities: [
+        signalConstant(1, 0, 3),
+        signalConstant(2, 2, 5),
+        arithmetic(10, 3, 1, 4, 'signal-A', 'signal-B'),
+        arithmetic(11, 6, 1, 8, 'signal-B', 'signal-C'),
+      ],
+      wires: [
+        [1, 1, 10, 1],
+        [2, 2, 10, 2],
+        [10, 3, 11, 1],
+      ],
+    });
+
+    expect(result.state).toBe('complete');
+    if (result.state !== 'complete') throw new Error(JSON.stringify(result.diagnostics));
+    expect(
+      result.correspondence.entities.map(({ entityNumber, family }) => [entityNumber, family]),
+    ).toEqual([
+      [1, 'constant'],
+      [2, 'constant'],
+      [10, 'arithmetic'],
+      [11, 'arithmetic'],
+    ]);
+    const arithmeticEntities = result.correspondence.entities.filter(
+      ({ family }) => family === 'arithmetic',
+    );
+    expect(arithmeticEntities).toHaveLength(2);
+    for (const [index, entity] of arithmeticEntities.entries()) {
+      const construction = result.source.text.slice(
+        entity.constructionSpan.start,
+        entity.constructionSpan.end,
+      );
+      expect(construction).toMatch(
+        /^Arithmetic\(\{left:pair\(import_network_\d+,import_network_\d+\)\[Signal\("virtual","signal-[AB]"\)\],operation:"multiply",right:0,output:Signal\("virtual","signal-[BC]"\)\}\)$/,
+      );
+      expect(result.source.text.slice(entity.placementSpan.start, entity.placementSpan.end)).toBe(
+        index === 0 ? `${entity.name}.at(3,1,4)` : `${entity.name}.at(6,1,8)`,
+      );
+      if (index === 0) expect(entity.attachmentSpans).toHaveLength(1);
+      else expect(entity.attachmentSpans).toEqual([]);
+    }
+    expect(result.source.text).toContain('Network<R>()');
+    expect(result.source.text).toContain('Network<G>()');
+  });
+
   test('treats an explicitly empty native Decider else branch as omitted source', () => {
     const source = (else_outputs: readonly unknown[] | undefined) =>
       JSON.stringify({

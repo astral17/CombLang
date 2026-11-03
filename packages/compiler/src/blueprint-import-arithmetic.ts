@@ -332,19 +332,24 @@ function selectedNetworks(
   budget: StringByteBudget,
   signal: AbortSignal | undefined,
 ): LogicalNetworkRef | BlueprintArithmeticImportResult {
-  if (!isObjectNode(value)) return blocked('Expected an input network mask object.', path);
-  const unknown = unknownField(value, ['red', 'green'], path, signal);
-  if (unknown !== undefined) {
-    const diagnostics: readonly [BlueprintArithmeticImportDiagnostic] = Object.freeze([unknown]);
-    return Object.freeze({ state: 'blocked', configuration: undefined, diagnostics });
+  checkAborted(signal);
+  let redValue: LosslessJsonValue | undefined;
+  let greenValue: LosslessJsonValue | undefined;
+  if (value !== undefined) {
+    if (!isObjectNode(value)) return blocked('Expected an input network mask object.', path);
+    const unknown = unknownField(value, ['red', 'green'], path, signal);
+    if (unknown !== undefined) {
+      const diagnostics: readonly [BlueprintArithmeticImportDiagnostic] = Object.freeze([unknown]);
+      return Object.freeze({ state: 'blocked', configuration: undefined, diagnostics });
+    }
+    if (has(value, 'red')) redValue = value.get('red');
+    if (has(value, 'green')) greenValue = value.get('green');
   }
   const redPath = `${path}.red`;
   const greenPath = `${path}.green`;
-  const redValue = value.get('red');
-  const greenValue = value.get('green');
-  if (redValue === undefined) return blocked('Required red selection is missing.', redPath);
+  if (redValue === undefined) redValue = true;
+  if (greenValue === undefined) greenValue = true;
   if (typeof redValue !== 'boolean') return blocked('Expected a boolean.', redPath);
-  if (greenValue === undefined) return blocked('Required green selection is missing.', greenPath);
   if (typeof greenValue !== 'boolean') return blocked('Expected a boolean.', greenPath);
   if (!redValue && !greenValue) return blocked('At least one input color must be selected.', path);
   if (redValue && hostNetworks.red === undefined) {
@@ -389,7 +394,10 @@ function operandValue(
     return blocked('An operand cannot specify both constant and signal forms.', signalPath);
   }
   if (!constantPresent && !signalPresent) {
-    return blocked('Required operand form is missing.', constantPath);
+    if (networksPresent) {
+      return blocked('A constant operand cannot have an input network mask.', networksPath);
+    }
+    return Object.freeze({ kind: 'constant', value: 0 });
   }
   if (constantPresent) {
     if (networksPresent) {
@@ -401,7 +409,6 @@ function operandValue(
     return Object.freeze({ kind: 'constant', value });
   }
 
-  if (!networksPresent) return blocked('Required signal network mask is missing.', networksPath);
   const decoded = signalValue(conditions.get(signalKey), signalPath, budget, signal);
   if ('state' in decoded) return decoded;
   const reference = selectedNetworks(
@@ -431,7 +438,10 @@ function serializedByteLength(configuration: ArithmeticProducerConfig): number {
   return new TextEncoder().encode(JSON.stringify(configuration)).byteLength;
 }
 
-/** Decodes only the current exporter's explicit Arithmetic control_behavior form. */
+/**
+ * Decodes the bounded native Arithmetic subset, applying documented defaults
+ * only to absent fields while keeping present malformed values strict.
+ */
 export function decodeBlueprintArithmeticControlBehavior(
   value: LosslessJsonValue | undefined,
   inputNetworks: BlueprintArithmeticInputNetworks,
@@ -483,10 +493,9 @@ export function decodeBlueprintArithmeticControlBehavior(
   }
 
   const operationPath = `${conditionsPath}.operation`;
-  const operationValue = conditions.get('operation');
-  if (operationValue === undefined) return blocked('Required operation is missing.', operationPath);
+  const operationValue = has(conditions, 'operation') ? conditions.get('operation') : '*';
   if (typeof operationValue !== 'string' || !Object.hasOwn(operationFromNative, operationValue)) {
-    return blocked('Expected a supported explicit Arithmetic operation.', operationPath);
+    return blocked('Expected a supported Arithmetic operation.', operationPath);
   }
   const operation = operationFromNative[operationValue]!;
   const budget: StringByteBudget = { bytes: 0 };

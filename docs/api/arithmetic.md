@@ -51,6 +51,19 @@ and `All`/`Everything` are not Arithmetic operands. Concrete selections and Each
 participate in the existing wildcard compatibility checks; they are not arbitrary
 JavaScript numeric values. Safe-integer constants are normalized to signed int32.
 
+These source-constructor requirements are separate from native blueprint
+import. The pinned local Factorio 2.1.21 API documents a default `"*"`
+operation, numeric operands of `0`, and red/green Signal-network masks that
+default to both colors. Import applies those defaults only to absent fields in
+an existing `arithmetic_conditions` object; missing Signal-mask flags default
+independently to `true`. `output_signal` remains required. Missing behavior
+envelopes, explicit malformed values, mixed signal/constant operands, masks on
+constant operands, unknown fields and selected host Networks that are
+unavailable remain refusals. The original lossless JSON keeps its omissions;
+reconstructed source and native export write the normalized values explicitly.
+The pinned schema and synthetic regressions document the import subset; they do
+not constitute a new native Factorio capture.
+
 An exact numeric constant operand may also be a local expression formed from
 owning number parameters and finite numbers with `+`, `-`, `*`, `/`, `**`, unary
 `-`, and the registered Math functions listed in [Param](parameters.md).
