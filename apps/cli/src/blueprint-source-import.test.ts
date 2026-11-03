@@ -12,6 +12,7 @@ import {
   createTrustedEntityReplayContext,
   syntheticZeroPortEntityProfile,
 } from '@comblang/compiler';
+import type { BlueprintSourceCorrespondence } from '@comblang/compiler/blueprint-import-source-assembly';
 import type { EntityProfile, EntityProfileId } from '@comblang/compiler/entity';
 import * as blueprintImportApi from '@comblang/runtime/blueprint-source-import';
 import * as sourceApi from '@comblang/runtime/source-compilation';
@@ -272,6 +273,43 @@ async function canonicalHost() {
   };
 }
 
+async function pinnedCanonicalHost() {
+  const providerSource = await readFile(
+    new URL('../../../packages/prototypes/generated/space-age-2.1.17.json', import.meta.url),
+    'utf8',
+  );
+  const { prototypes } = await loadPrototypeDatabase(JSON.parse(providerSource));
+  const database = { schemaVersion: prototypes.schemaVersion, identity: prototypes.identity };
+  const families = [
+    'constant-combinator',
+    'arithmetic-combinator',
+    'decider-combinator',
+    'selector-combinator',
+  ] as const;
+  const profiles = families.map((family, index): EntityProfile => ({
+    ...structuredClone(syntheticZeroPortEntityProfile),
+    ref: {
+      ...syntheticZeroPortEntityProfile.ref,
+      database,
+      prototypeKey: `entity:${family}` as EntityProfile['ref']['prototypeKey'],
+      profileId: `profile:pinned-blueprint-import-${index}` as EntityProfileId,
+    },
+    prototypeType: family,
+  }));
+  const trustedEntityReplayContext = createTrustedEntityReplayContext({
+    database,
+    source: 'synthetic',
+    evidenceIdentity: 'pinned-blueprint-import-regression',
+    policyIdentity: 'pinned-blueprint-import-regression-policy',
+    profiles,
+  });
+  return {
+    providerSource,
+    prototypes,
+    trustedEntityReplayContext,
+  };
+}
+
 function capture() {
   return {
     log: vi.spyOn(console, 'log').mockImplementation(() => undefined),
@@ -446,6 +484,121 @@ describe('blueprint source import CLI', () => {
     );
     expect(arithmetic?.kind).toBe('arithmetic');
     expect(arithmetic?.provenance.source).toBeDefined();
+  });
+
+  test('imports and recompiles the complete placed native capture through JSON and exchange with the pinned provider', async () => {
+    // Factorio/Space Age 2.1.24 capture; roots iron-chest and sulfuric-acid;
+    // raw owner report SHA-256: 544a2e80de465625ea579d0ef2eaf6dee4db8fb80c18141e911c6a8ac45033d0.
+    const fixture = await readFile(
+      new URL(
+        '../../../packages/compiler/src/fixtures/native-parameterization-placed.blueprint.json',
+        import.meta.url,
+      ),
+      'utf8',
+    );
+    const original = JSON.parse(fixture) as {
+      blueprint: { entities: unknown[]; wires: unknown[] };
+    };
+    expect(original.blueprint.entities).toHaveLength(19);
+    expect(original.blueprint.wires).toHaveLength(11);
+
+    const pinned = await pinnedCanonicalHost();
+    const input = await temporaryFile('placed-native.json', fixture);
+    const provider = await temporaryFile('space-age-2.1.17.json', pinned.providerSource);
+    const output = join(dirname(input), 'placed-native.factorio.ts');
+    const { log, error } = capture();
+    const compile = vi.spyOn(sourceApi, 'compileSourceProgram');
+
+    expect(
+      await run(
+        [
+          'blueprint',
+          'import',
+          '--json',
+          '--prototypes',
+          provider,
+          '--prototype-identity',
+          pinned.prototypes.identity,
+          '--output',
+          output,
+          input,
+        ],
+        { trustedEntityReplayContext: pinned.trustedEntityReplayContext },
+      ),
+    ).toBe(0);
+
+    const report = reportAt(log);
+    expect(error).not.toHaveBeenCalled();
+    expect(report).toMatchObject({
+      ok: true,
+      verification: { state: 'verified', entityCount: 19 },
+    });
+    expect(report.correspondence.entities).toHaveLength(19);
+    expect(report.source.text.match(/\.at\(/g)).toHaveLength(19);
+    expect(report.source.text).toContain('importFrom:"nauvis"');
+    expect(report.source.text).toContain('index:0');
+    expect(await readFile(output, 'utf8')).toBe(report.source.text);
+    expect(compile).toHaveBeenCalledOnce();
+    const compilation = compile.mock.results[0]?.value as ReturnType<
+      typeof sourceApi.compileSourceProgram
+    >;
+    expect(compilation.pipelineDiagnostics.filter(({ severity }) => severity === 'error')).toEqual(
+      [],
+    );
+    expect(compilation.resolvedCircuit?.ir.entities).toHaveLength(19);
+
+    const exchange = await encodeBlueprintExchange(parseLosslessJson(fixture));
+    const exchangeInput = await temporaryFile('placed-native.exchange', exchange);
+    const exchangeOutput = join(dirname(input), 'placed-native-exchange.factorio.ts');
+    log.mockClear();
+    expect(
+      await run(
+        [
+          'blueprint',
+          'import',
+          '--json',
+          '--prototypes',
+          provider,
+          '--prototype-identity',
+          pinned.prototypes.identity,
+          '--output',
+          exchangeOutput,
+          exchangeInput,
+        ],
+        { trustedEntityReplayContext: pinned.trustedEntityReplayContext },
+      ),
+    ).toBe(0);
+    const exchangeReport = reportAt(log);
+    const originalCorrespondence = report.correspondence as BlueprintSourceCorrespondence;
+    const exchangeCorrespondence = exchangeReport.correspondence as BlueprintSourceCorrespondence;
+    expect(error).not.toHaveBeenCalled();
+    expect(exchangeReport).toMatchObject({
+      ok: true,
+      verification: { state: 'verified', entityCount: 19 },
+    });
+    expect(exchangeReport.source.text).toBe(report.source.text);
+    expect(
+      exchangeCorrespondence.entities.map(({ entityNumber, path, name, family }) => [
+        entityNumber,
+        path,
+        name,
+        family,
+      ]),
+    ).toEqual(
+      originalCorrespondence.entities.map(({ entityNumber, path, name, family }) => [
+        entityNumber,
+        path,
+        name,
+        family,
+      ]),
+    );
+    expect(exchangeCorrespondence.networks.map(({ network, name }) => [network, name])).toEqual(
+      originalCorrespondence.networks.map(({ network, name }) => [network, name]),
+    );
+    expect(exchangeReport.verification).toEqual(report.verification);
+    expect(await readFile(exchangeOutput, 'utf8')).toBe(report.source.text);
+    expect(await readFile(input, 'utf8')).toBe(fixture);
+    expect(compile).toHaveBeenCalledTimes(2);
   });
 
   test('imports JSON and exchange files through the same core once with equal verified results', async () => {

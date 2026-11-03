@@ -32,6 +32,7 @@ interface NormalizedConstantFilters {
   readonly filters: readonly {
     readonly signal: unknown;
     readonly value: unknown;
+    readonly importFrom?: unknown;
   }[];
   readonly hasParameterSlots: boolean;
   readonly hasRecipeIngredientReferences: boolean;
@@ -240,7 +241,11 @@ function normalizeFilters(
     };
   }
 
-  const filters: { readonly signal: unknown; readonly value: unknown }[] = [];
+  const filters: {
+    readonly signal: unknown;
+    readonly value: unknown;
+    readonly importFrom?: unknown;
+  }[] = [];
   let hasParameterSlots = false;
   let hasRecipeIngredientReferences = false;
   directRows.forEach((candidate, index) => {
@@ -256,7 +261,7 @@ function normalizeFilters(
 
     const row = ownDataRecord(candidate, rowPath);
     for (const key of Object.keys(row)) {
-      if (key !== 'signal' && key !== 'value') {
+      if (key !== 'signal' && key !== 'value' && key !== 'importFrom') {
         fail(`${rowPath}.${key}`, 'unknown direct filter field.');
       }
     }
@@ -355,7 +360,13 @@ function normalizeFilters(
     const count = amountIngredient
       ? rawCount
       : (numberSlot ?? normalizeSignalCount(rawCount, `${rowPath}.value`));
-    filters.push(Object.freeze({ signal, value: count }));
+    filters.push(
+      Object.freeze({
+        signal,
+        value: count,
+        ...(Object.hasOwn(row, 'importFrom') ? { importFrom: row.importFrom } : {}),
+      }),
+    );
     hasRecipeIngredientReferences ||=
       signalIngredient !== undefined || amountIngredient !== undefined;
     hasParameterSlots ||=

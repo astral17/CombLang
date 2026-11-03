@@ -1,7 +1,7 @@
 import { readFile } from 'node:fs/promises';
 
 import { constantConfigurationLimits, Signal } from '@comblang/factorio';
-import { parseLosslessJson } from '@comblang/blueprint/document';
+import { parseLosslessJson, stringifyLosslessJson } from '@comblang/blueprint/document';
 import type { NetworkId, ProducerId } from '@comblang/shared';
 import { describe, expect, test } from 'vitest';
 
@@ -116,7 +116,6 @@ describe('inverse Selector control_behavior conversion', () => {
   test('requires exact Select fields and rejects numeric normalization or unsupported variants', () => {
     expectBlocked({ operation: 'select', index_constant: 0 }, '.select_max');
     expectBlocked({ operation: 'select', select_max: 1, index_constant: 0 }, '.select_max');
-    expectBlocked({ operation: 'select', select_max: false }, '.index_constant');
     expectBlocked(
       {
         operation: 'select',
@@ -149,6 +148,47 @@ describe('inverse Selector control_behavior conversion', () => {
     expectBlocked(
       { operation: 'select', select_max: false, index_constant: 0, select_highest_quality: true },
       '.select_highest_quality',
+    );
+  });
+
+  test('defaults an absent Select index to zero while retaining input and select_max', () => {
+    const input = { refKind: 'pair', networks: [green, red] } as const;
+    const original = parseLosslessJson('{"operation":"select","select_max":true}');
+    const originalText = stringifyLosslessJson(original);
+    const result = decodeBlueprintSelectorControlBehavior(original, input);
+
+    expect(result).toMatchObject({
+      state: 'complete',
+      configuration: { operation: 'select', input, selectMax: true, index: 0 },
+      diagnostics: [],
+    });
+    if (result.state !== 'complete') throw new Error('Expected missing native index default.');
+    expect(emittedBehavior(result.configuration)).toMatchObject({
+      operation: 'select',
+      select_max: true,
+      index_constant: 0,
+    });
+    expect(stringifyLosslessJson(original)).toBe(originalText);
+    expect(stringifyLosslessJson(original)).not.toContain('index_constant');
+
+    const explicitZero = decode(
+      { operation: 'select', select_max: true, index_constant: 0 },
+      input,
+    );
+    expect(explicitZero).toMatchObject({ state: 'complete', configuration: result.configuration });
+    if (explicitZero.state === 'complete') {
+      expect(emittedBehavior(explicitZero.configuration)).toEqual(
+        emittedBehavior(result.configuration),
+      );
+    }
+
+    expectBlocked(
+      { operation: 'select', select_max: false, index_constant: null },
+      '.index_constant',
+    );
+    expectBlocked(
+      { operation: 'select', select_max: false, index_constant: 0, index_signal: { name: 'x' } },
+      '.index_signal',
     );
   });
 

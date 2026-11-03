@@ -91,6 +91,16 @@ describe('blueprint import source expressions', () => {
     );
   });
 
+  test('prints concrete Constant importFrom metadata in the exact filter row', () => {
+    const configuration = decodeConstant(
+      String.raw`{"sections":{"sections":[{"index":1,"filters":[{"index":1,"name":"iron-chest","quality":"normal","comparator":"=","count":1,"import_from":"nauvis"}]}]}}`,
+    );
+
+    expect(printBlueprintConstantExpression(configuration)).toBe(
+      'Constant({isOn:true,sections:[{active:true,multiplier:1,filters:[{signal:Signal("item","iron-chest","normal"),value:1,importFrom:"nauvis"}]}]})',
+    );
+  });
+
   test('preserves an explicitly empty group and round-trips finite double extremes', () => {
     const configuration = decodeConstant(
       String.raw`{"is_on":true,"sections":{"sections":[{"index":1,"active":true,"group":"","multiplier":5e-324,"filters":[]},{"index":2,"active":true,"multiplier":1.7976931348623157e+308,"filters":[]}]}}`,

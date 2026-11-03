@@ -409,12 +409,6 @@ export function decodeBlueprintSelectorControlBehavior(
 
     const hasConstant = has(value, 'index_constant');
     const hasSignal = has(value, 'index_signal');
-    if (!hasConstant && !hasSignal) {
-      return blocked(
-        'Exactly one Select index field is required.',
-        `${resolved.path}.index_constant`,
-      );
-    }
     if (hasConstant && hasSignal) {
       return blocked(
         'Select cannot specify both index_constant and index_signal.',
@@ -423,7 +417,9 @@ export function decodeBlueprintSelectorControlBehavior(
     }
 
     let index: SelectorIndex;
-    if (hasConstant) {
+    if (!hasConstant && !hasSignal) {
+      index = 0;
+    } else if (hasConstant) {
       const indexPath = `${resolved.path}.index_constant`;
       const decoded = exactInt32(value.get('index_constant'));
       if (decoded === undefined) return blocked('Expected an exact signed int32 index.', indexPath);

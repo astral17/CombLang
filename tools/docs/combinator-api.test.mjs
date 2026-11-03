@@ -127,7 +127,7 @@ describe('combinator API documentation', () => {
       [1, 2, 1, 3, 1, 1, 1, 2, 2, 2, 2],
       [false, true, true, true, true, true, true, false, false, true, false],
     ],
-    ['constant', [1, 1, 1, 1, 1], [false, false, true, true, true]],
+    ['constant', [1, 1, 1, 1, 1, 1], [false, false, true, true, true, true]],
     ['selector', [4, 3, 3], [true, true, true]],
   ])(
     'compiles every %s ts block as a standalone program with the stated prerequisites',
@@ -355,6 +355,27 @@ describe('combinator API documentation', () => {
     expect(() => compilation.execution.circuit.createSimulation().step()).toThrowError(
       expect.objectContaining({ code: 'FC1003', reasons: ['non-unit-multiplier', 'group'] }),
     );
+  });
+
+  test('retains direct Constant importFrom metadata while simulation emits its Signal count', () => {
+    const source = exampleUnderHeading('api/constant.md', 'Retained import location');
+    const compilation = compile(source, true);
+    run(
+      compilation,
+      `
+      tick(1);
+      expectSignal(network('output'), Signal('item', 'iron-chest')).toBe(1);
+    `,
+    );
+    expect(
+      generateBlueprintJson(compilation.resolvedCircuit.ir).blueprint.entities[0],
+    ).toMatchObject({
+      control_behavior: {
+        sections: {
+          sections: [{ filters: [{ count: 1, import_from: 'nauvis' }] }],
+        },
+      },
+    });
   });
 
   test('checks default select, ascending select and count after the input tick', () => {

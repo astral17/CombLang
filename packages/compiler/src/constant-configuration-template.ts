@@ -55,6 +55,7 @@ export type ConstantTemplateSignalSlot =
 export interface ConstantConfigurationTemplateFilter {
   readonly signal: ConstantTemplateSignalSlot;
   readonly value: ConstantTemplateNumberSlot | BlueprintNumericExpression;
+  readonly importFrom?: string;
 }
 
 export interface ConstantConfigurationTemplateSection {
@@ -435,7 +436,7 @@ export function createConstantConfigurationTemplate(
               try {
                 assertConstantExactKeys(
                   filter.value,
-                  ['signal', 'value'],
+                  ['signal', 'value', 'importFrom'],
                   filterPath,
                   'unknown Constant template field.',
                 );
@@ -443,6 +444,9 @@ export function createConstantConfigurationTemplate(
                   string,
                   unknown
                 >;
+                if (Object.hasOwn(filter.value, 'importFrom')) {
+                  preparedFilter.importFrom = filter.value.importFrom;
+                }
                 let signalReference: BlueprintSignalParameterHandle | undefined;
                 let signalIngredientReference:
                   RegisteredBlueprintRecipeIngredientReference['reference'] | undefined;
@@ -619,6 +623,7 @@ export function createConstantConfigurationTemplate(
           return {
             signal: filterSlots.signal ?? filter.signal,
             value: filterSlots.value ?? filter.value,
+            ...(filter.importFrom === undefined ? {} : { importFrom: filter.importFrom }),
           };
         }),
       };

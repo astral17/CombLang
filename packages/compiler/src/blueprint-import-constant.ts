@@ -315,7 +315,7 @@ export function decodeBlueprintConstantControlBehavior(
       }
       const filterUnknown = unknownField(
         filterValue,
-        ['index', 'name', 'type', 'quality', 'comparator', 'count'],
+        ['index', 'name', 'type', 'quality', 'comparator', 'count', 'import_from'],
         filterPath,
         resolved.signal,
       );
@@ -395,7 +395,23 @@ export function decodeBlueprintConstantControlBehavior(
         if (!(error instanceof TypeError)) throw error;
         return blocked(error.message, namePath);
       }
-      filters.push(Object.freeze({ signal, value: count }));
+      const importFromValue = filterValue.get('import_from');
+      if (
+        importFromValue !== undefined &&
+        (typeof importFromValue !== 'string' || importFromValue.length === 0)
+      ) {
+        return blocked('Expected a non-empty import location string.', `${filterPath}.import_from`);
+      }
+      if (typeof importFromValue === 'string' && importFromValue.includes('\u0000')) {
+        return blocked('Import location contains NUL.', `${filterPath}.import_from`);
+      }
+      filters.push(
+        Object.freeze({
+          signal,
+          value: count,
+          ...(typeof importFromValue === 'string' ? { importFrom: importFromValue } : {}),
+        }),
+      );
     }
 
     sections.push(

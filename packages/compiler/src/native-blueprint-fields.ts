@@ -41,6 +41,7 @@ export function constantEntityControlBehavior(
           quality: filter.signal.quality ?? 'normal',
           comparator: '=',
           count: filter.value,
+          ...(filter.importFrom === undefined ? {} : { import_from: filter.importFrom }),
         })),
       })),
     },

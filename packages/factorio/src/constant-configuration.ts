@@ -5,6 +5,7 @@ import { SparseBus } from './sparse-bus.js';
 export interface ConstantConfigurationFilter {
   readonly signal: SignalId;
   readonly value: CircuitValue;
+  readonly importFrom?: string;
 }
 
 export interface ConstantConfigurationSection {
@@ -229,6 +230,17 @@ function groupValue(value: unknown, path: string, stringBudget: StringBudget): s
   return value;
 }
 
+function importFromValue(value: unknown, path: string, stringBudget: StringBudget): string {
+  if (typeof value !== 'string' || value.length === 0) {
+    invalid('FC1001', path, 'expected a non-empty import location string.');
+  }
+  if (value.includes('\u0000')) {
+    invalid('FC1001', path, 'import location cannot contain NUL (U+0000).');
+  }
+  accountString(value, path, stringBudget, 'Constant import location');
+  return value;
+}
+
 function circuitValue(value: unknown, path: string): CircuitValue {
   if (typeof value !== 'number' || !Number.isSafeInteger(value)) {
     invalid('FC1001', path, 'expected a safe integer circuit value.');
@@ -310,7 +322,7 @@ function canonicalFilter(
   visit(value, path, depth, state, limits);
   try {
     const record = dataRecord(value, path);
-    exactKeys(record, ['signal', 'value'], path);
+    exactKeys(record, ['signal', 'value', 'importFrom'], path);
     return Object.freeze({
       signal: canonicalSignal(
         record.signal,
@@ -321,6 +333,9 @@ function canonicalFilter(
         limits,
       ),
       value: circuitValue(record.value, `${path}.value`),
+      ...('importFrom' in record
+        ? { importFrom: importFromValue(record.importFrom, `${path}.importFrom`, stringBudget) }
+        : {}),
     });
   } finally {
     leave(value, state);

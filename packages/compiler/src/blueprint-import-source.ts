@@ -147,6 +147,10 @@ function appendConstantConfiguration(
       appendSignal(builder, filter.signal);
       builder.append(',value:');
       appendNumber(builder, filter.value);
+      if (filter.importFrom !== undefined) {
+        builder.append(',importFrom:');
+        builder.appendString(filter.importFrom);
+      }
       builder.append('}');
     });
     builder.append(']}');

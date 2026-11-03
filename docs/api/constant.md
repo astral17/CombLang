@@ -228,3 +228,24 @@ rules and the separate native-template export subset.
 Related: [Decider output rows](decider.md#conditions-and-outputs), [Network](network.md),
 [detailed Constant reference](../language-reference.md#constant-combinator) and
 [Testbench](../testbench.md#executable-files).
+
+## Retained import location
+
+Direct exact filter rows may carry the optional `importFrom` string when source
+is reconstructed from a native logistic filter's `import_from` field. It is
+preserved in canonical configuration and native export, but it does not affect
+Signal counts or local circuit simulation. It must be a non-empty bounded string
+without NUL; it is not a Signal or parameter slot.
+
+Complete source with trusted Constant authority:
+
+```ts
+const chest = Signal('item', 'iron-chest');
+const output = new Network();
+output += Constant({
+  sections: [{ filters: [{ signal: chest, value: 1, importFrom: 'nauvis' }] }],
+});
+```
+
+The native filter retains `import_from: 'nauvis'`; the local simulation emits
+one iron-chest Signal at T1.

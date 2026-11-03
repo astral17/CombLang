@@ -43,6 +43,11 @@ index Signal means count 0. Count emits the number of distinct non-zero combined
 Signals on its configured output, not the sum of their values; empty input gives
 zero (absent on the sparse bus).
 
+Native blueprint import also accepts `operation: 'select'` with both
+`index_constant` and `index_signal` absent as the native default numeric index 0. The original lossless document keeps that omission; reconstructed source and
+native export write the normalized index explicitly as 0. A present null or
+wrongly typed index, or both index fields together, remains an import error.
+
 Each constructor adds one device and one tick from its input. It reads without
 consuming the Network owner. The result supports [Combinator](combinator.md)
 placement, output attachment and two output lanes; pair colors must fit the

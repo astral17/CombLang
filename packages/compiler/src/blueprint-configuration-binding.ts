@@ -555,6 +555,7 @@ function constantFilterSequenceMatches(
       concrete !== undefined &&
       templateSlotMatches(filter.signal, concrete.signal) &&
       templateSlotMatches(filter.value, concrete.value) &&
+      filter.importFrom === concrete.importFrom &&
       match(templateIndex + 1, concreteIndex + 1);
     const result = consumes || (mayBeAbsent && match(templateIndex + 1, concreteIndex));
     memo.set(key, result);

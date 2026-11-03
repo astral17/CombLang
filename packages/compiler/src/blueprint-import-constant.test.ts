@@ -178,6 +178,47 @@ describe('inverse Constant control_behavior conversion', () => {
     expect(Object.isFrozen(result.configuration?.sections[0]?.filters[0]?.signal)).toBe(true);
   });
 
+  test('retains native import_from metadata and preserves its exact absence on export', () => {
+    const source =
+      '{"is_on":true,"sections":{"sections":[{"index":1,"filters":[' +
+      '{"index":1,"name":"iron-chest","quality":"normal","comparator":"=",' +
+      '"count":1,"import_from":"nauvis"},' +
+      '{"index":2,"name":"sulfuric-acid","type":"fluid","quality":"normal",' +
+      '"comparator":"=","count":4}] }]}}';
+    const result = decode(source);
+
+    expect(result.state).toBe('complete');
+    if (result.state !== 'complete') throw new Error(result.diagnostics[0]?.message);
+    expect(result.configuration.sections[0]?.filters).toEqual([
+      {
+        signal: { type: 'item', name: 'iron-chest', quality: 'normal' },
+        value: 1,
+        importFrom: 'nauvis',
+      },
+      { signal: { type: 'fluid', name: 'sulfuric-acid', quality: 'normal' }, value: 4 },
+    ]);
+    expect(Object.hasOwn(result.configuration.sections[0]!.filters[1]!, 'importFrom')).toBe(false);
+    expect(constantEntityControlBehavior(result.configuration).sections).toMatchObject({
+      sections: [
+        {
+          filters: [{ import_from: 'nauvis' }, { name: 'sulfuric-acid' }],
+        },
+      ],
+    });
+    const emittedSections = constantEntityControlBehavior(result.configuration).sections as {
+      sections: { filters: Record<string, unknown>[] }[];
+    };
+    expect(emittedSections.sections[0]?.filters[1]).not.toHaveProperty('import_from');
+  });
+
+  test.each([
+    [1, '$.sections.sections[0].filters[0].import_from'],
+    ['', '$.sections.sections[0].filters[0].import_from'],
+    ['bad\u0000location', '$.sections.sections[0].filters[0].import_from'],
+  ])('rejects malformed import_from %j at its native field path', (value, path) => {
+    expectBlocked(JSON.stringify(behavior([section(1, [filter({ import_from: value })])])), path);
+  });
+
   test('preserves empty structures, section state, group strings, and finite double values', () => {
     const source =
       '{"is_on":false,"sections":{"sections":[' +

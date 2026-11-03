@@ -261,7 +261,8 @@ function sameConstantConfiguration(
       const rightFilter = rightSection.filters[filterIndex]!;
       if (
         !sameSignal(leftFilter.signal, rightFilter.signal) ||
-        !sameNumber(leftFilter.value, rightFilter.value)
+        !sameNumber(leftFilter.value, rightFilter.value) ||
+        leftFilter.importFrom !== rightFilter.importFrom
       ) {
         return false;
       }

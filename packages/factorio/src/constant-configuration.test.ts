@@ -93,6 +93,42 @@ describe('Constant configuration semantic core', () => {
     });
   });
 
+  it('retains optional importFrom metadata without changing circuit signal values', () => {
+    const configuration = canonicalizeConstantConfiguration({
+      sections: [
+        {
+          filters: [
+            { signal: A, value: 4, importFrom: 'mod:surface-name' },
+            { signal: B, value: 2 },
+          ],
+        },
+      ],
+    });
+
+    expect(configuration.sections[0]?.filters).toEqual([
+      { signal: A, value: 4, importFrom: 'mod:surface-name' },
+      { signal: B, value: 2 },
+    ]);
+    expect(Object.hasOwn(configuration.sections[0]!.filters[1]!, 'importFrom')).toBe(false);
+    expect(constantConfigurationToSparseBus(configuration).entries()).toEqual([
+      [A, 4],
+      [B, 2],
+    ]);
+  });
+
+  it.each([
+    [undefined, '$.sections[0].filters[0].importFrom', 'FC1001'],
+    [7, '$.sections[0].filters[0].importFrom', 'FC1001'],
+    ['', '$.sections[0].filters[0].importFrom', 'FC1001'],
+    ['bad\u0000location', '$.sections[0].filters[0].importFrom', 'FC1001'],
+  ])('rejects malformed importFrom %j at its own field path', (importFrom, path, code) => {
+    expect(() =>
+      canonicalizeConstantConfiguration({
+        sections: [{ filters: [{ signal: A, value: 1, importFrom }] }],
+      }),
+    ).toThrowError(expect.objectContaining({ code, path }));
+  });
+
   it('rejects accessors without executing them and reports structural paths', () => {
     const value: Record<string, unknown> = {};
     Object.defineProperty(value, 'isOn', {

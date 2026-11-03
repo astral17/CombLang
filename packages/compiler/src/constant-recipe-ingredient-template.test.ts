@@ -29,7 +29,9 @@ describe('Constant recipe ingredient template slots', () => {
     const signalReference = projectBlueprintRecipeIngredientReference(root, 'signal', signalUse)!;
     const amountReference = projectBlueprintRecipeIngredientReference(root, 'amount', amountUse)!;
     const template = createConstantConfigurationTemplate(session, {
-      sections: [{ filters: [{ signal: signalReference, value: amountReference }] }],
+      sections: [
+        { filters: [{ signal: signalReference, value: amountReference, importFrom: 'nauvis' }] },
+      ],
     });
     const registration = inspectConstantConfigurationTemplate(template, '$.template');
 
@@ -49,7 +51,9 @@ describe('Constant recipe ingredient template slots', () => {
     const signalReference = projectBlueprintRecipeIngredientReference(root, 'signal', signalUse)!;
     const amountReference = projectBlueprintRecipeIngredientReference(root, 'amount', amountUse)!;
     const template = createConstantConfigurationTemplate(session, {
-      sections: [{ filters: [{ signal: signalReference, value: amountReference }] }],
+      sections: [
+        { filters: [{ signal: signalReference, value: amountReference, importFrom: 'nauvis' }] },
+      ],
     });
 
     expect(
@@ -68,7 +72,34 @@ describe('Constant recipe ingredient template slots', () => {
     const amountReference = projectBlueprintRecipeIngredientReference(root, 'amount', amountUse)!;
     const signalValue = signal('item', 'iron-plate');
     const template = createConstantConfigurationTemplate(session, {
-      sections: [{ filters: [{ signal: signalValue, value: amountReference }] }],
+      sections: [
+        { filters: [{ signal: signalValue, value: amountReference, importFrom: 'nauvis' }] },
+      ],
+    });
+
+    expect(
+      bindConstantConfigurationTemplate(
+        template,
+        [],
+        [
+          {
+            parameter: parent,
+            index: 4,
+            status: 'present',
+            signal: signalValue,
+            amount: 7,
+          },
+        ],
+      ),
+    ).toEqual({
+      isOn: true,
+      sections: [
+        {
+          active: true,
+          multiplier: 1,
+          filters: [{ signal: signalValue, value: 7, importFrom: 'nauvis' }],
+        },
+      ],
     });
 
     expect(() =>

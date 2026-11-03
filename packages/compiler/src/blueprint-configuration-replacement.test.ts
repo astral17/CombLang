@@ -333,7 +333,7 @@ describe('concrete NCIR configuration-set replacement', () => {
         {
           multiplier: multiplierExpression,
           filters: [
-            { signal: targetSignal, value: countExpression },
+            { signal: targetSignal, value: countExpression, importFrom: 'nauvis' },
             { signal: signal('virtual', 'signal-B'), value: 4 },
           ],
         },
@@ -363,7 +363,7 @@ describe('concrete NCIR configuration-set replacement', () => {
       sections: [
         {
           filters: [
-            { signal: targetSignal, value: 1 },
+            { signal: targetSignal, value: 1, importFrom: 'nauvis' },
             { signal: signal('virtual', 'signal-B'), value: 4 },
           ],
         },
@@ -418,7 +418,7 @@ describe('concrete NCIR configuration-set replacement', () => {
           {
             multiplier: 2.5,
             filters: [
-              { signal: targetSignal, value: 11 },
+              { signal: targetSignal, value: 11, importFrom: 'nauvis' },
               { signal: signal('virtual', 'signal-B'), value: 4 },
             ],
           },
@@ -430,7 +430,7 @@ describe('concrete NCIR configuration-set replacement', () => {
         {
           multiplier: 2.5,
           filters: [
-            { signal: targetSignal, value: 11 },
+            { signal: targetSignal, value: 11, importFrom: 'nauvis' },
             { signal: signal('virtual', 'signal-B'), value: 4 },
           ],
         },
@@ -450,6 +450,29 @@ describe('concrete NCIR configuration-set replacement', () => {
     ).toBe(1);
     expect(JSON.stringify(replaced)).not.toContain('entity multiplier');
     expect(JSON.stringify(replaced)).not.toContain('entity amount');
+    const mismatchedConfiguration = canonicalizeConstantConfiguration({
+      sections: [
+        {
+          multiplier: 0.5,
+          filters: [
+            { signal: targetSignal, value: 1, importFrom: 'fulgora' },
+            { signal: signal('virtual', 'signal-B'), value: 4 },
+          ],
+        },
+      ],
+    });
+    const mismatchedCircuit: NativeCircuitIr = {
+      ...circuit,
+      producers: [{ ...producer, config: { configuration: mismatchedConfiguration } }],
+      entities: [
+        { ...entity, configuration: { mode: 'constant', value: mismatchedConfiguration } },
+      ],
+    };
+    expect(() =>
+      replaceBlueprintConfigurationSetInNativeCircuitIr(set, mismatchedCircuit, [
+        { key: 'source', producerId: firstProducer },
+      ]),
+    ).toThrow();
     const replacedBeforeFailure = JSON.stringify(replaced);
     const circuitBeforeFailure = JSON.stringify(circuit);
     expect(() =>

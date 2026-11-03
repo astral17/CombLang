@@ -353,6 +353,55 @@ async function canonicalHost() {
   };
 }
 
+async function pinnedCanonicalHost() {
+  const [providerSource, assetManifest] = await Promise.all([
+    readFile(
+      new URL('../../../packages/prototypes/generated/space-age-2.1.17.json', import.meta.url),
+      'utf8',
+    ),
+    readFile(
+      new URL(
+        '../../../packages/prototypes/generated/space-age-2.1.17.json.manifest.json',
+        import.meta.url,
+      ),
+      'utf8',
+    ),
+  ]);
+  const { prototypes } = await loadPrototypeDatabase(JSON.parse(providerSource));
+  const database = { schemaVersion: prototypes.schemaVersion, identity: prototypes.identity };
+  const families = [
+    'constant-combinator',
+    'arithmetic-combinator',
+    'decider-combinator',
+    'selector-combinator',
+  ] as const;
+  const profiles: EntityProfile[] = families.map((family, index) => ({
+    ...structuredClone(syntheticZeroPortEntityProfile),
+    ref: {
+      ...syntheticZeroPortEntityProfile.ref,
+      database,
+      prototypeKey: `entity:${family}`,
+      profileId: `profile:web-pinned-blueprint-import-${index}` as EntityProfileId,
+    },
+    prototypeType: family,
+  }));
+  const trustedEntityReplayContext = createTrustedEntityReplayContext({
+    database,
+    source: 'synthetic',
+    evidenceIdentity: 'web-pinned-blueprint-import-regression',
+    policyIdentity: 'web-pinned-blueprint-import-regression-policy',
+    profiles,
+  });
+  const entityReplayContext = entityReplayContextTransport(trustedEntityReplayContext);
+  return {
+    providerSource,
+    assetManifest,
+    prototypes,
+    trustedEntityReplayContext,
+    entityReplayContext,
+  };
+}
+
 const host = await canonicalHost();
 
 function runtime() {
@@ -398,6 +447,78 @@ function formattedRequest(
 }
 
 describe('compiler Worker blueprint import endpoint', () => {
+  test('imports and recompiles the complete placed native capture through JSON and exchange with the pinned provider', async () => {
+    // Factorio/Space Age 2.1.24 capture; roots iron-chest and sulfuric-acid;
+    // raw owner report SHA-256: 544a2e80de465625ea579d0ef2eaf6dee4db8fb80c18141e911c6a8ac45033d0.
+    const documentText = await readFile(
+      new URL(
+        '../../../packages/compiler/src/fixtures/native-parameterization-placed.blueprint.json',
+        import.meta.url,
+      ),
+      'utf8',
+    );
+    const original = JSON.parse(documentText) as {
+      blueprint: { entities: unknown[]; wires: unknown[] };
+    };
+    expect(original.blueprint.entities).toHaveLength(19);
+    expect(original.blueprint.wires).toHaveLength(11);
+
+    const pinned = await pinnedCanonicalHost();
+    const worker = new CompilerWorkerRuntime({
+      resolveEntityReplayContext(transport) {
+        return entityReplayContextIdentity(transport) ===
+          entityReplayContextIdentity(pinned.entityReplayContext)
+          ? { trustedEntityReplayContext: pinned.trustedEntityReplayContext }
+          : undefined;
+      },
+    });
+    const result = await worker.handleImport({
+      ...request(1225),
+      document: { text: documentText, format: 'json' },
+      prototypeProfile: {
+        source: pinned.providerSource,
+        assetManifest: pinned.assetManifest,
+        expectedIdentity: pinned.prototypes.identity,
+      },
+      entityReplayContext: pinned.entityReplayContext,
+      sourcePath: 'placed-native.factorio.ts',
+    });
+
+    expect(result.result.state).toBe('verified');
+    if (result.result.state !== 'verified') {
+      throw new Error(`Expected authentic capture import: ${JSON.stringify(result.result)}`);
+    }
+    expect(result.result.verification).toMatchObject({ state: 'verified', entityCount: 19 });
+    expect(result.result.correspondence.entities).toHaveLength(19);
+    expect(result.result.source.text.match(/\.at\(/g)).toHaveLength(19);
+    expect(result.result.source.text).toContain('importFrom:"nauvis"');
+    expect(result.result.source.text).toContain('index:0');
+
+    const exchange = await blueprintExchangeCodec.encodeBlueprintExchange(
+      parseLosslessJson(documentText),
+    );
+    const exchangeResult = await worker.handleImport({
+      ...request(1226),
+      document: { text: exchange, format: 'exchange' },
+      prototypeProfile: {
+        source: pinned.providerSource,
+        assetManifest: pinned.assetManifest,
+        expectedIdentity: pinned.prototypes.identity,
+      },
+      entityReplayContext: pinned.entityReplayContext,
+      sourcePath: 'placed-native.factorio.ts',
+    });
+    expect(exchangeResult.result.state).toBe('verified');
+    if (exchangeResult.result.state !== 'verified') {
+      throw new Error(
+        `Expected authentic exchange import: ${JSON.stringify(exchangeResult.result)}`,
+      );
+    }
+    expect(exchangeResult.result.source.text).toBe(result.result.source.text);
+    expect(exchangeResult.result.correspondence).toEqual(result.result.correspondence);
+    expect(exchangeResult.result.verification).toEqual(result.result.verification);
+  });
+
   test('imports native-derived Constant defaults from JSON and exchange', async () => {
     const compile = vi.spyOn(sourceCompilation, 'compileSourceProgram');
     const worker = runtime();

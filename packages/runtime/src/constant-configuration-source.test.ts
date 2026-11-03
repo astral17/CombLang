@@ -91,7 +91,11 @@ describe('exact Constant source configuration', () => {
       start: 2,
       end: 3,
     });
-    const filterRow: { signal: unknown; value: unknown } = { signal: channel, value: count };
+    const filterRow: { signal: unknown; value: unknown; importFrom?: string } = {
+      signal: channel,
+      value: count,
+      importFrom: 'nauvis',
+    };
     const source = {
       sections: [{ multiplier: expressionSource, filters: [filterRow] }],
     };
@@ -105,7 +109,7 @@ describe('exact Constant source configuration', () => {
     });
     expect(prepared.template.sections[0]).toMatchObject({
       multiplier: expression,
-      filters: [{ signal: channel, value: count }],
+      filters: [{ signal: channel, value: count, importFrom: 'nauvis' }],
     });
 
     filterRow.value = 99;
@@ -122,7 +126,7 @@ describe('exact Constant source configuration', () => {
         {
           active: true,
           multiplier: 3,
-          filters: [{ signal: B, value: 7 }],
+          filters: [{ signal: B, value: 7, importFrom: 'nauvis' }],
         },
       ],
     });
@@ -341,14 +345,49 @@ describe('exact Constant source configuration', () => {
 
   test('keeps signal and value as ordinary signal keys in map-style filter rows', () => {
     const configuration = normalizeConstantConfigurationSource(
-      { sections: [{ filters: [{ signal: 2, value: 3 }, { value: 5 }] }] },
+      {
+        sections: [{ filters: [{ signal: 2, value: 3 }, { value: 5 }, { importFrom: 6 }] }],
+      },
       context,
     );
     expect(configuration.sections[0]?.filters).toEqual([
       { signal: signal('item', 'signal'), value: 2 },
       { signal: signal('item', 'value'), value: 3 },
       { signal: signal('item', 'value'), value: 5 },
+      { signal: signal('item', 'importFrom'), value: 6 },
     ]);
+  });
+
+  test.each([undefined, 4, '', 'bad\u0000location'])(
+    'rejects invalid direct filter importFrom %j without coercion',
+    (importFrom) => {
+      const row = { signal: A, value: 1, importFrom };
+      expect(() =>
+        normalizeConstantConfigurationSource({ sections: [{ filters: [row] }] }, context),
+      ).toThrowError(
+        expect.objectContaining({
+          name: 'ConstantConfigurationSourceError',
+          path: '$.sections[0].filters[0].importFrom',
+        }),
+      );
+    },
+  );
+
+  test('does not accept a parameter handle in the concrete importFrom field', () => {
+    const session = createBlueprintParameterSession();
+    const symbolic = session.number('Location');
+    expect(() =>
+      normalizeConstantConfigurationSourceWithParameters(
+        { sections: [{ filters: [{ signal: A, value: 1, importFrom: symbolic }] }] },
+        context,
+        session,
+      ),
+    ).toThrowError(
+      expect.objectContaining({
+        name: 'ConstantConfigurationSourceError',
+        path: '$.sections[0].filters[0].importFrom',
+      }),
+    );
   });
 
   test.each([

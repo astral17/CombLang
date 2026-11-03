@@ -305,6 +305,7 @@ export function bindConstantConfigurationTemplate(
         return {
           signal: signalValue,
           value: ingredientAmount ?? resolveCount(filter.value, `${filterPath}.value`),
+          ...(filter.importFrom === undefined ? {} : { importFrom: filter.importFrom }),
         };
       }),
     };
