@@ -16,6 +16,7 @@ import {
   BlueprintParameterError,
   canonicalBlueprintParameterHandle,
   inspectBlueprintParameterHandle,
+  type BlueprintSignalParameterHandle,
   type BlueprintNumberParameterMetadata,
   type BlueprintParameterHandle,
   type BlueprintParameterRegistration,
@@ -59,9 +60,20 @@ export type SourceResolvedParameterSnapshot =
       readonly defaultValue?: SignalId;
     });
 
+export interface SourceRecipeIngredientAmountOriginal {
+  readonly parameter: BlueprintSignalParameterHandle;
+  readonly index: number;
+  readonly original: number;
+  readonly source: SourceSpan;
+}
+
 /** Host-local binding context; snapshots are not authentic registry registrations. */
 export interface SourceResolvedNumberDefaultContext {
   readonly declarations: readonly SourceResolvedParameterSnapshot[];
+  recipeIngredientAmountOriginalFor(
+    parameter: BlueprintParameterHandle,
+    index: number,
+  ): number | undefined;
   bindingsForConstantTemplate(
     template: ConstantConfigurationTemplate,
     overrides?: unknown,
@@ -373,6 +385,7 @@ export function createSourceResolvedNumberDefaultContext(
   session: BlueprintParameterSession,
   declarationsValue: readonly CapturedBlueprintParameter[],
   choicesValue: unknown,
+  amountOriginalsValue: readonly SourceRecipeIngredientAmountOriginal[] = [],
 ): SourceResolvedNumberDefaultContext {
   const declarations = inspectSourceResolvedNumberDefaultDeclarations(session, declarationsValue);
   const chosenDefaults = validateChoices(session, declarations, choicesValue);
@@ -388,6 +401,79 @@ export function createSourceResolvedNumberDefaultContext(
       return snapshotDeclaration(handle, registration, effectiveDefault);
     }),
   );
+  if (
+    !Array.isArray(amountOriginalsValue) ||
+    amountOriginalsValue.length > constantConfigurationLimits.maxNodes
+  ) {
+    fail(
+      'CP1000',
+      '$.recipeIngredientAmountOriginals',
+      `derived amount originals exceed the node limit of ${constantConfigurationLimits.maxNodes}.`,
+    );
+  }
+  const amountOriginalsByParameter = new Map<BlueprintSignalParameterHandle, Map<number, number>>();
+  amountOriginalsValue.forEach((entry, index) => {
+    const path = `$.recipeIngredientAmountOriginals[${index}]`;
+    const parameter = canonicalBlueprintParameterHandle(entry?.parameter);
+    const declaration = parameter === undefined ? undefined : declarationByHandle.get(parameter);
+    if (
+      parameter === undefined ||
+      parameter.kind !== 'signal' ||
+      declaration?.registration.kind !== 'signal'
+    ) {
+      fail(
+        'CP1001',
+        `${path}.parameter`,
+        'derived amount original requires an authentic owned Signal parameter.',
+        entry?.source,
+      );
+    }
+    if (!Number.isSafeInteger(entry.index) || entry.index < 0) {
+      fail(
+        'CP1000',
+        `${path}.index`,
+        'derived amount original requires a non-negative safe ingredient index.',
+        entry.source,
+      );
+    }
+    if (
+      !Number.isSafeInteger(entry.original) ||
+      entry.original < -2147483648 ||
+      entry.original > 2147483647
+    ) {
+      fail(
+        'CP1000',
+        `${path}.original`,
+        'derived amount original must be a signed int32 integer.',
+        entry.source,
+      );
+    }
+    if (
+      entry.source === null ||
+      typeof entry.source !== 'object' ||
+      typeof entry.source.fileId !== 'string'
+    ) {
+      fail(
+        'CP1000',
+        `${path}.source`,
+        'derived amount original requires an authentic source location.',
+      );
+    }
+    let byIndex = amountOriginalsByParameter.get(parameter);
+    if (byIndex === undefined) {
+      byIndex = new Map();
+      amountOriginalsByParameter.set(parameter, byIndex);
+    }
+    if (byIndex.has(entry.index)) {
+      fail(
+        'CP1001',
+        `${path}.index`,
+        'duplicate derived amount original for one owning Signal and ingredient index.',
+        entry.source,
+      );
+    }
+    byIndex.set(entry.index, entry.original);
+  });
 
   const project = (
     templateSession: BlueprintParameterSession,
@@ -470,6 +556,11 @@ export function createSourceResolvedNumberDefaultContext(
 
   return Object.freeze({
     declarations: declarationsSnapshot,
+    recipeIngredientAmountOriginalFor(parameter: BlueprintParameterHandle, index: number) {
+      return amountOriginalsByParameter
+        .get(parameter as BlueprintSignalParameterHandle)
+        ?.get(index);
+    },
     bindingsForConstantTemplate(template: ConstantConfigurationTemplate, overrides?: unknown) {
       const inspected = inspectConstantConfigurationTemplate(template, '$.template');
       return project(inspected.session, inspected.usedParameters, overrides);

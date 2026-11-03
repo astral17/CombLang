@@ -81,7 +81,7 @@ export interface ConstantConfigurationTemplateRegistration {
 export interface ConstantRecipeIngredientResolution {
   readonly parameter: BlueprintSignalParameterHandle;
   readonly index: number;
-  readonly status: 'absent' | 'present';
+  readonly status: 'absent' | 'present' | 'unresolved';
   readonly signal?: SignalId;
   readonly amount?: number;
 }

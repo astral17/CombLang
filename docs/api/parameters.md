@@ -254,7 +254,7 @@ condition, copied-output and weighted constant-output occurrences. Bare
 `channel` output values, wildcard-bound Signal parameters and Decider
 `.as(channel)` remain unsupported.
 
-#### Recipe ingredient binding groundwork
+#### Recipe ingredient binding and Constant amount formulas
 
 Source `.ingredient(index).signal` and `.amount` bindings resolve the exact
 same-name recipe from the fixed prototype provider and use its zero-based
@@ -262,10 +262,14 @@ ingredient sequence. Raw Factorio imports normalize that sequence to effective
 game order; already-normalized provider arrays are consumed as stored. When the
 recipe exists but the index is outside its array, including an empty ingredient
 list, host resolution records an absent dependency. Invalid indices, missing
-bindings, unavailable recipe data and unknown recipes remain errors. Local
-source binding is supported. Native parameter-template export is limited to
-derived `.signal` in exact Constant filter Signal and Selector select-index
-slots; `.amount` formulas and other derived uses remain located refusals.
+bindings and unavailable recipe data remain errors. A valid item, fluid, or
+virtual Signal whose prototype data is available but which has no exact-name
+recipe leaves an amount-only formula unresolved and retains its allocated
+original. Unavailable prototype data remains an error. Unknown recipes remain
+errors for `.signal` uses. Local source binding is supported. Native
+parameter-template export supports derived
+`.signal` in exact Constant filter Signal and Selector select-index slots, and
+`.amount` only as an exact Constant filter count.
 
 Bounded Factorio 2.1.23 observations show missing IDs are handled by field role:
 Constant filters disappear; a missing Decider left Signal removes that
@@ -286,16 +290,13 @@ runtime snapshot matched normalized ingredient identities and amounts for all
 The explicit false path follows the documented prototype property and was not
 sampled in that game run.
 
-Two controlled Factorio 2.1.24 placements selected `sulfuric-acid` and
-`plastic-bar`, using different parameter-row orders. Both evaluated `2*3+1`
-to 7 and `2*x+3` to 11 with `x=4`. The first root evaluated `p0_i1` to 1,
-`p0_i2` to 5, and `2*p0_i1+3` to 5. The second evaluated `p1_i1` to 1 and
-`2*p1_i1+3` to 5. Tested fluid and absent ingredient references retained their
-original numbers rather than becoming zero. These observations do not provide
-a general native formula for fluid quantities or a universal absent-value rule.
-Earlier all-zero captures, which also failed arithmetic controls, must not be
-used to define ingredient amounts. Native source `.amount` export remains
-unsupported; exact local quantities still come from prototype data.
+The pinned Factorio 2.1.24 quantity capture records three roots and ordered
+runtime ingredients. Native formulas `p0_i1..i3` and `p1_i1..i2` produced the
+captured item amounts; fluid and absent rows retained their original counts.
+Literal and arithmetic controls passed. Earlier all-zero captures, which also
+failed arithmetic controls, do not define ingredient amounts. This bounded
+evidence supports the exact Constant count bridge below; it does not claim a
+new import, placement, edit, or save/reopen check for generated amount rows.
 
 An isolated Constant filter control retained count 1337 with explicit quality
 `normal`; an otherwise matching virtual filter with omitted quality exported
@@ -521,9 +522,11 @@ devices or ticks.
 
 Automatic allocation is accepted only when every live physical Entity in the
 source is accounted for by one of those supported exact producer families. An
-unsupported, generic or unlinked Entity causes a located `CP1002` rather than an
-unverified collision claim. Existing explicit-default-only source is not subject
-to this new whole-source gate. Existing typed numeric expressions may also
+implicit recipe-ingredient quantity original uses this same whole-source gate,
+even when the source declares no automatic `Param.number`. An unsupported,
+generic or unlinked Entity causes a located `CP1002` rather than an unverified
+collision claim. Existing explicit-default-only source is not subject to this
+new whole-source gate. Existing typed numeric expressions may also
 depend on automatically defaulted numbers in the supported source producer
 slots described below; this does not enable arbitrary JavaScript arithmetic or
 new parameterized fields.
@@ -1289,28 +1292,52 @@ counts. Concrete counts use the same signed-int32 normalization. Local binding
 does not require a native variable name; native export of a count expression
 requires each owning number dependency to declare a valid explicit
 `metadata.variable`, as in the example. Export does not invent variable names.
-Expressions involving a weighted row, `.amount`, or use as an
-Arithmetic/Decider value are unsupported.
+`.amount` is supported only as the count value of an exact Constant filter; it
+does not add expression operators or support in Arithmetic/Decider slots.
 
-When local binding selects a recipe with no ingredient at an index, the filter
+When local binding selects a recipe with no ingredient at an index, a filter
 whose derived `.signal` is absent is omitted before its count is evaluated. The
 device, section, neighboring filters and circuit topology remain. A present
-derived Signal resolves to the provider's actual item or fluid identity. If an
-ordinary present Signal is paired with a derived `.amount` that is absent,
-binding fails with located `CP1002`; present amounts use the exact Constant count
-domain. Only the parent `Recipe` and declared count parameters are listed,
-required or bindable; derived ingredient slots are not separate parameters.
-These references are local and binding does not rerun source.
+derived Signal resolves to the provider's actual item or fluid identity. An
+amount-only filter, or an ordinary Signal paired with `.amount`, uses the actual
+quantity for an item ingredient. For fluid, absent, or unresolved amount
+formulas it uses the same immutable original that native export writes. Raw
+prototype data still reports fluid quantities such as water=100; that value is
+not substituted for an unresolved native formula.
 
-Native `.amount` formulas remain unsupported. In two separate Factorio 2.1.24
-captures, the native `pN_iK` controls produced numeric values for observed item
-slots, while tested fluid and absent slots retained their original marker counts.
-That result does not define a general formula rule. Native ingredient placeholders
-also use the item namespace, including for a fluid, so the local provider's full
-ingredient order cannot be mapped to a native amount formula by index. Native
-parameter-template export accepts derived `.signal` only in an exact Constant
-filter Signal slot or a Selector `operation: 'select'` index slot; any used
-`.amount` still produces a located native-export `CP1002`.
+The original is selected once per source build by the existing unused signed
+int32 allocator. It reserves declared and automatic number originals, concrete
+numeric slots, expression results, and other amount originals. Repeated calls
+and aliases for one parent/index share a value. The original is not a new
+parameter: only the parent `Recipe` and declared count parameters are listed,
+required, or bindable, and no extra device or ingredient-ID row is created for
+an amount-only use. Binding, reset, and export reuse the same captured value;
+source does not rerun.
+
+This exact Constant count example uses the third effective ingredient:
+
+```typescript
+const recipe = Param.signal('Recipe');
+const output = new Network();
+output += Constant({
+  sections: [
+    {
+      filters: [{ signal: Signal('virtual', 'signal-A'), value: recipe.ingredient(2).amount }],
+    },
+  ],
+});
+```
+
+Bind `Recipe` to `Signal('item', 'engine-unit')` and local binding uses the
+captured item amount 2. Binding it to `Signal('item', 'concrete')` selects water
+at that index, so local binding retains the allocated original. Native export
+emits that same count as a dependent numeric parameter with formula `pN_i3`,
+where `pN` uses the parent Signal's actual allocated native index. The suffix
+`i3` is the one-based formula spelling of the zero-based source index 2. The
+game may replace an item formula result and leaves fluid/absent/unresolved
+originals intact, as in the pinned Factorio 2.1.24 capture. This is the existing
+Constant count role, not arbitrary numeric expressions or a general property
+API.
 
 ## Recipe ingredient Signal in Selector select-index
 
@@ -1356,7 +1383,7 @@ ingredient Signals. The Selector's `index_signal` points to that child ID, and
 using the same leaf in Constant and Selector shares one child. Sparse ingredient
 indices reserve preceding child rows. Parent defaults and explicit bindings
 continue to require normal quality for native ID parameters. `.amount`, Selector
-count-output, and other roles remain unsupported. This describes local binding
+count-output, and other Selector roles remain unsupported. This describes local binding
 and structural export; it does not establish Factorio's in-game replacement,
 import, or placement behavior for these Selector references.
 
@@ -1407,11 +1434,14 @@ The native placeholders use the item namespace even when the selected ingredient
 is a fluid. Parent defaults and explicit bindings must satisfy the existing
 normal-quality native Signal restrictions.
 
-The `.amount` value remains available to local binding but is never lowered to a
-native amount formula. The native checkpoint observed unused preceding rows on
-initial import and placement in Factorio 2.1.23; it did not verify preservation
-after arbitrary edits, save, and reopen. Generated output and codec round trips
-are structural evidence, not a new in-game acceptance claim.
+An amount-only Constant count creates a dependent numeric parameter row with the
+allocated original and exact formula `pN_iK`; it does not allocate an
+`ingredient-of` child ID. If the same parent/index also uses `.signal`, that
+Signal keeps its normal child ID. The native checkpoint observed unused
+preceding ingredient Signal rows on initial import and placement in Factorio
+2.1.23; it did not verify preservation after arbitrary edits, save, and reopen.
+Generated amount rows and codec round trips are structural evidence, not a new
+in-game acceptance claim.
 
 ## Local numeric expressions in Arithmetic, Constant and Decider slots
 

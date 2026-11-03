@@ -58,13 +58,27 @@ export interface AbsentRecipeIngredientDependency {
   readonly source: SourceSpan;
   readonly recipe: RecipePrototypeKey;
   readonly index: number;
+  readonly amount?: number;
+}
+
+export interface UnresolvedRecipeIngredientDependency {
+  readonly status: 'unresolved';
+  readonly dependency: RecipeIngredientDependency;
+  readonly source: SourceSpan;
+  readonly amount: number;
 }
 
 export type ResolvedRecipeIngredientDependency =
-  PresentRecipeIngredientDependency | AbsentRecipeIngredientDependency;
+  | PresentRecipeIngredientDependency
+  | AbsentRecipeIngredientDependency
+  | UnresolvedRecipeIngredientDependency;
 
 export type RecipeIngredientDependencyFailureReason =
-  'recipes-unavailable' | 'unknown-recipe' | 'invalid-index';
+  | 'recipes-unavailable'
+  | 'fluids-unavailable'
+  | 'virtual-signals-unavailable'
+  | 'unknown-recipe'
+  | 'invalid-index';
 
 export class RecipeIngredientDependencyError extends Error {
   readonly reason: RecipeIngredientDependencyFailureReason;
@@ -75,9 +89,13 @@ export class RecipeIngredientDependencyError extends Error {
     const detail =
       reason === 'recipes-unavailable'
         ? 'prototype provider does not provide recipe data.'
-        : reason === 'unknown-recipe'
-          ? 'no recipe has the exact selected Signal name.'
-          : 'the selected local ingredient index is invalid.';
+        : reason === 'fluids-unavailable'
+          ? 'prototype provider does not provide fluid data.'
+          : reason === 'virtual-signals-unavailable'
+            ? 'prototype provider does not provide virtual Signal data.'
+            : reason === 'unknown-recipe'
+              ? 'no recipe has the exact selected Signal name.'
+              : 'the selected local ingredient index is invalid.';
     super(`${path}: ${detail}`);
     this.name = 'RecipeIngredientDependencyError';
     this.reason = reason;
@@ -93,6 +111,7 @@ export interface RecipeIngredientDependencyContext {
     handle: BlueprintSignalParameterHandle,
     index: number,
     source: SourceSpan,
+    unresolvedAmount?: number,
   ): RecipeIngredientDependency;
   resolve(overrides?: unknown): readonly ResolvedRecipeIngredientDependency[];
   reset(): readonly ResolvedRecipeIngredientDependency[];
@@ -105,6 +124,7 @@ interface DependencyRegistration {
   readonly registration: BlueprintParameterRegistration;
   readonly index: number;
   readonly source: SourceSpan;
+  readonly unresolvedAmount?: number;
 }
 
 function fail(
@@ -226,6 +246,7 @@ class RecipeIngredientDependencyContextImpl implements RecipeIngredientDependenc
     handleValue: BlueprintSignalParameterHandle,
     indexValue: number,
     sourceValue: SourceSpan,
+    unresolvedAmountValue?: number,
   ): RecipeIngredientDependency {
     const source = canonicalSource(sourceValue, '$.dependency.source');
     if (!Number.isSafeInteger(indexValue) || indexValue < 0) {
@@ -259,6 +280,19 @@ class RecipeIngredientDependencyContextImpl implements RecipeIngredientDependenc
         source,
       );
     }
+    if (
+      unresolvedAmountValue !== undefined &&
+      (!Number.isSafeInteger(unresolvedAmountValue) ||
+        unresolvedAmountValue < -2147483648 ||
+        unresolvedAmountValue > 2147483647)
+    ) {
+      fail(
+        'CP1000',
+        '$.dependency.unresolvedAmount',
+        'fallback amount must be a signed int32 integer.',
+        source,
+      );
+    }
     const nodes = 2;
     const bytes = new TextEncoder().encode(
       JSON.stringify({ index: indexValue, label: registration.label, source }),
@@ -287,6 +321,7 @@ class RecipeIngredientDependencyContextImpl implements RecipeIngredientDependenc
       registration,
       index: indexValue,
       source,
+      ...(unresolvedAmountValue === undefined ? {} : { unresolvedAmount: unresolvedAmountValue }),
     });
     this.#entriesByToken.set(token, entry);
     this.#entries.push(entry);
@@ -330,6 +365,59 @@ class RecipeIngredientDependencyContextImpl implements RecipeIngredientDependenc
       );
       const recipe = this.#provider.getRecipe(signalValue.name);
       if (recipe === undefined || recipe.name !== signalValue.name) {
+        if (entry.unresolvedAmount !== undefined) {
+          if (signalValue.type === 'item') {
+            if (this.#provider.getItem(signalValue.name) !== undefined) {
+              next.push(
+                Object.freeze({
+                  status: 'unresolved',
+                  dependency: entry.token,
+                  source: entry.source,
+                  amount: entry.unresolvedAmount,
+                }),
+              );
+              continue;
+            }
+          } else if (signalValue.type === 'fluid') {
+            if (!this.#provider.capabilities.fluids) {
+              throw new RecipeIngredientDependencyError(
+                'fluids-unavailable',
+                `${path}.prototype`,
+                entry.source,
+              );
+            }
+            if (this.#provider.getFluid(signalValue.name) !== undefined) {
+              next.push(
+                Object.freeze({
+                  status: 'unresolved',
+                  dependency: entry.token,
+                  source: entry.source,
+                  amount: entry.unresolvedAmount,
+                }),
+              );
+              continue;
+            }
+          } else if (signalValue.type === 'virtual') {
+            if (!this.#provider.capabilities.virtualSignals) {
+              throw new RecipeIngredientDependencyError(
+                'virtual-signals-unavailable',
+                `${path}.prototype`,
+                entry.source,
+              );
+            }
+            if (this.#provider.getVirtualSignal(signalValue.name) !== undefined) {
+              next.push(
+                Object.freeze({
+                  status: 'unresolved',
+                  dependency: entry.token,
+                  source: entry.source,
+                  amount: entry.unresolvedAmount,
+                }),
+              );
+              continue;
+            }
+          }
+        }
         throw new RecipeIngredientDependencyError('unknown-recipe', `${path}.recipe`, entry.source);
       }
       const selection = selectRecipeIngredientFromRecipe(recipe, entry.index);
@@ -342,6 +430,7 @@ class RecipeIngredientDependencyContextImpl implements RecipeIngredientDependenc
               source: entry.source,
               recipe: recipe.key,
               index: entry.index,
+              ...(entry.unresolvedAmount === undefined ? {} : { amount: entry.unresolvedAmount }),
             }),
           );
           continue;
@@ -396,6 +485,10 @@ export function resolveConstantRecipeIngredientReferences(
   provider: PrototypeProvider | undefined,
   bindings: readonly BlueprintParameterBinding[] = [],
   skipParameters: ReadonlySet<BlueprintParameterHandle> = new Set(),
+  amountOriginalFor?: (
+    parameter: BlueprintSignalParameterHandle,
+    index: number,
+  ) => number | undefined,
 ): readonly ConstantRecipeIngredientResolution[] {
   const references = templates.flatMap((template) => {
     const registration = inspectConstantConfigurationTemplate(template, '$.constantTemplate');
@@ -409,6 +502,7 @@ export function resolveConstantRecipeIngredientReferences(
     provider,
     bindings,
     skipParameters,
+    amountOriginalFor,
   );
 }
 
@@ -419,6 +513,10 @@ export function resolveSourceRecipeIngredientReferences(
   provider: PrototypeProvider | undefined,
   bindings: readonly BlueprintParameterBinding[] = [],
   skipParameters: ReadonlySet<BlueprintParameterHandle> = new Set(),
+  amountOriginalFor?: (
+    parameter: BlueprintSignalParameterHandle,
+    index: number,
+  ) => number | undefined,
 ): readonly ConstantRecipeIngredientResolution[] {
   const constantReferences = constantTemplates.flatMap((template) =>
     inspectConstantConfigurationTemplate(
@@ -443,6 +541,7 @@ export function resolveSourceRecipeIngredientReferences(
     provider,
     bindings,
     skipParameters,
+    amountOriginalFor,
   );
 }
 
@@ -452,6 +551,10 @@ export function resolveSelectorRecipeIngredientReferences(
   provider: PrototypeProvider | undefined,
   bindings: readonly BlueprintParameterBinding[] = [],
   skipParameters: ReadonlySet<BlueprintParameterHandle> = new Set(),
+  amountOriginalFor?: (
+    parameter: BlueprintSignalParameterHandle,
+    index: number,
+  ) => number | undefined,
 ): readonly ConstantRecipeIngredientResolution[] {
   const references = templates.flatMap((template) =>
     inspectSelectorConfigurationTemplate(
@@ -467,6 +570,7 @@ export function resolveSelectorRecipeIngredientReferences(
     provider,
     bindings,
     skipParameters,
+    amountOriginalFor,
   );
 }
 
@@ -478,6 +582,10 @@ function resolveRecipeIngredientReferenceRegistrations(
   provider: PrototypeProvider | undefined,
   bindings: readonly BlueprintParameterBinding[],
   skipParameters: ReadonlySet<BlueprintParameterHandle>,
+  amountOriginalFor?: (
+    parameter: BlueprintSignalParameterHandle,
+    index: number,
+  ) => number | undefined,
 ): readonly ConstantRecipeIngredientResolution[] {
   const references = registrations.filter(
     ({ registration }) => !skipParameters.has(registration.parameter),
@@ -505,21 +613,59 @@ function resolveRecipeIngredientReferenceRegistrations(
   }
   const session = references[0]!.registration.session;
   const context = createRecipeIngredientDependencyContext(session, provider);
-  const dependencies = new Map<
+  const referencesByParameter = new Map<
     BlueprintSignalParameterHandle,
-    Map<number, RecipeIngredientDependency>
+    Map<number, typeof references>
   >();
-  for (const { registration: reference, errorSource } of references) {
-    let byIndex = dependencies.get(reference.parameter);
+  for (const reference of references) {
+    let byIndex = referencesByParameter.get(reference.registration.parameter);
     if (byIndex === undefined) {
       byIndex = new Map();
-      dependencies.set(reference.parameter, byIndex);
+      referencesByParameter.set(reference.registration.parameter, byIndex);
     }
-    if (!byIndex.has(reference.index)) {
-      byIndex.set(
-        reference.index,
-        context.dependency(reference.parameter, reference.index, errorSource),
+    const related = byIndex.get(reference.registration.index) ?? [];
+    related.push(reference);
+    byIndex.set(reference.registration.index, related);
+  }
+  const dependencies = new Map<
+    BlueprintSignalParameterHandle,
+    Map<number, { readonly token: RecipeIngredientDependency; readonly amountOriginal?: number }>
+  >();
+  for (const [parameter, referencesByIndex] of referencesByParameter) {
+    let byIndex = dependencies.get(parameter);
+    if (byIndex === undefined) {
+      byIndex = new Map();
+      dependencies.set(parameter, byIndex);
+    }
+    for (const [ingredientIndex, related] of referencesByIndex) {
+      const firstReference = related[0]!;
+      const errorSource = firstReference.errorSource;
+      const hasAmountReference = related.some(
+        ({ registration: candidate }) => candidate.slot === 'amount',
       );
+      const amountOnly = related.every(
+        ({ registration: candidate }) => candidate.slot === 'amount',
+      );
+      const amountOriginal = hasAmountReference
+        ? amountOriginalFor?.(parameter, ingredientIndex)
+        : undefined;
+      if (hasAmountReference && amountOriginal === undefined) {
+        fail(
+          'CP1002',
+          '$.recipeIngredientReferences',
+          'recipe ingredient amount has no allocated original.',
+          errorSource,
+        );
+      }
+      byIndex.set(ingredientIndex, {
+        token: context.dependency(
+          parameter,
+          ingredientIndex,
+          errorSource,
+          amountOnly ? amountOriginal : undefined,
+        ),
+        ...(amountOriginal === undefined ? {} : { amountOriginal }),
+      });
     }
   }
 
@@ -540,13 +686,33 @@ function resolveRecipeIngredientReferenceRegistrations(
   const resultByToken = new Map(resolved.map((entry) => [entry.dependency, entry] as const));
   const output: ConstantRecipeIngredientResolution[] = [];
   for (const [parameter, byIndex] of dependencies) {
-    for (const [index, token] of byIndex) {
-      const entry = resultByToken.get(token);
+    for (const [index, dependency] of byIndex) {
+      const entry = resultByToken.get(dependency.token);
       if (entry === undefined) {
         fail('CP1002', '$.recipeIngredientReferences', 'recipe dependency did not resolve.');
       }
       if (entry.status === 'absent') {
-        output.push(Object.freeze({ parameter, index, status: 'absent' }));
+        output.push(
+          Object.freeze({
+            parameter,
+            index,
+            status: 'absent',
+            ...(dependency.amountOriginal === undefined
+              ? {}
+              : { amount: dependency.amountOriginal }),
+          }),
+        );
+        continue;
+      }
+      if (entry.status === 'unresolved') {
+        output.push(
+          Object.freeze({
+            parameter,
+            index,
+            status: 'unresolved',
+            amount: entry.amount,
+          }),
+        );
         continue;
       }
       const prototype = entry.selection.ingredient.prototype;
@@ -566,7 +732,10 @@ function resolveRecipeIngredientReferenceRegistrations(
           index,
           status: 'present',
           signal: signal(type, prototype.slice(separator + 1)),
-          amount: entry.selection.ingredient.amount,
+          amount:
+            dependency.amountOriginal === undefined || type === 'item'
+              ? entry.selection.ingredient.amount
+              : dependency.amountOriginal,
         }),
       );
     }

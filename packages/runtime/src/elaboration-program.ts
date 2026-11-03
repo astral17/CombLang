@@ -226,7 +226,10 @@ import {
   isBlueprintParameterShaped,
   lookupBlueprintParameterSlot,
 } from '../../compiler/src/blueprint-parameter-validation.js';
-import { createProducerNumberDefaultContext } from './source-producer-number-defaults.js';
+import {
+  createProducerNumberDefaultContext,
+  type SourceRecipeIngredientAmountOriginalRequest,
+} from './source-producer-number-defaults.js';
 import type { SourceResolvedNumberDefaultContext } from './source-resolved-number-defaults.js';
 import {
   createSourceSignalTemplateContext,
@@ -1313,7 +1316,10 @@ class ElaborationRecorder {
               const hasRequiredSignal = inspected.usedParameters.some(
                 (parameter) => parameter.kind === 'signal' && parameter.defaultValue === undefined,
               );
-              if (!hasRequiredSignal) {
+              const hasIngredientAmount = inspected.recipeIngredientReferences.some(
+                (reference) => reference.slot === 'amount',
+              );
+              if (!hasRequiredSignal && !hasIngredientAmount) {
                 const recipeIngredientBindings = resolveConstantRecipeIngredientReferences(
                   [prepared.template],
                   this.#prototypes,
@@ -1328,16 +1334,42 @@ class ElaborationRecorder {
               configuration = bindConstantConfigurationTemplate(prepared.template);
             }
           } else {
-            const normalized = normalizeConstantConfigurationSourceWithParameters(
-              first!.value,
-              context,
-              this.#parameterCapture?.session,
-              '$.configuration',
-              (constantTemplate) =>
-                resolveConstantRecipeIngredientReferences([constantTemplate], this.#prototypes),
-            );
-            configuration = normalized.configuration;
-            template = normalized.template;
+            if (this.#parameterCapture === undefined) {
+              configuration = normalizeConstantConfigurationSourceWithParameters(
+                first!.value,
+                context,
+                undefined,
+                '$.configuration',
+              ).configuration;
+            } else {
+              const prepared = prepareConstantConfigurationSource(
+                first!.value,
+                context,
+                this.#parameterCapture.session,
+                '$.configuration',
+              );
+              const inspected = inspectConstantConfigurationTemplate(
+                prepared.template,
+                '$.configuration',
+              );
+              const hasIngredientAmount = inspected.recipeIngredientReferences.some(
+                (reference) => reference.slot === 'amount',
+              );
+              if (hasIngredientAmount) {
+                if (prepared.hasParameterSlots) template = prepared.template;
+              } else {
+                const normalized = normalizeConstantConfigurationSourceWithParameters(
+                  first!.value,
+                  context,
+                  this.#parameterCapture.session,
+                  '$.configuration',
+                  (constantTemplate) =>
+                    resolveConstantRecipeIngredientReferences([constantTemplate], this.#prototypes),
+                );
+                configuration = normalized.configuration;
+                template = normalized.template;
+              }
+            }
           }
         } catch (error) {
           if (error instanceof ConstantConfigurationSourceError) {
@@ -3525,6 +3557,25 @@ class ElaborationRecorder {
         ({ registration }) =>
           registration.kind === 'signal' && registration.defaultValue === undefined,
       );
+      const amountOriginalRequests: SourceRecipeIngredientAmountOriginalRequest[] =
+        this.#constantTemplates.flatMap(({ template }) =>
+          inspectConstantConfigurationTemplate(template, '$.constantTemplate')
+            .recipeIngredientReferences.filter((reference) => reference.slot === 'amount')
+            .map((reference) => ({
+              parameter: reference.parameter,
+              index: reference.index,
+              source: reference.source,
+            })),
+        );
+      if (this.#hasAutomaticNumberDefaults() || amountOriginalRequests.length > 0) {
+        this.#validateAutomaticNumberEntityCoverage();
+        this.#resolvedNumberDefaultContext = createProducerNumberDefaultContext(
+          this.#parameterCapture!.session,
+          capturedDeclarations,
+          producerDescriptors,
+          amountOriginalRequests,
+        );
+      }
       if (missingSignal !== undefined && this.#parameterCapture !== undefined) {
         const arithmeticTemplateCaptures = this.#effectiveArithmeticTemplateCaptures();
         this.#resolvedSignalTemplateContext = createSourceSignalTemplateContext(
@@ -3542,14 +3593,7 @@ class ElaborationRecorder {
             ),
             selectors: this.#selectorTemplates,
           },
-        );
-      }
-      if (this.#hasAutomaticNumberDefaults()) {
-        this.#validateAutomaticNumberEntityCoverage();
-        this.#resolvedNumberDefaultContext = createProducerNumberDefaultContext(
-          this.#parameterCapture!.session,
-          this.#parameterCapture!.declarations(),
-          producerDescriptors,
+          this.#resolvedNumberDefaultContext?.recipeIngredientAmountOriginalFor,
         );
       }
       this.#installPendingCombinatorConfigurations();
@@ -4702,6 +4746,7 @@ class ElaborationRecorder {
                   this.#prototypes,
                   [],
                   skippedParameters,
+                  this.#resolvedNumberDefaultContext?.recipeIngredientAmountOriginalFor,
                 ),
                 ...(this.#resolvedSignalTemplateContext?.bindingsForRecipeIngredientReferences(
                   pending.template,

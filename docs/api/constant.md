@@ -38,7 +38,8 @@ row form too: `2 * recipe.ingredient(0).signal` or
 parameter or registered numeric expression accepted by exact Constant filter
 counts. These rows work through the existing CC/Section row containers. Native
 export of expressions still requires explicit variable metadata for each number
-dependency. They do not provide ingredient amount formulas; see
+dependency. Weighted CC/Section rows accept ingredient `.signal`; an ingredient
+`.amount` is supported only as the count in an exact Constant filter. See
 [recipe ingredient parameters](parameters.md#recipe-ingredient-references-in-constant-filters).
 
 Counts must be finite safe integers, normalized to signed int32. For example

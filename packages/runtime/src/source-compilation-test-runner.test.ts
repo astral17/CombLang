@@ -5,6 +5,7 @@ import {
   syntheticZeroPortEntityProfile,
 } from '@comblang/compiler';
 import { signal } from '@comblang/factorio';
+import { loadPrototypeDatabase, syntheticPrototypeDatabase } from '@comblang/prototypes';
 import type { EntityProfile } from '@comblang/compiler/entity';
 import type { EntityPrototype } from '@comblang/prototypes';
 import { parseDiagnosticPolicy } from '@comblang/shared';
@@ -65,7 +66,9 @@ function expectOutput(signalName: string, value: number, quality?: string): stri
   return `tick(); expectSignal(network('output'), ${signalExpression}).toBe(${value});`;
 }
 
-function canonicalEntityHost(): {
+function canonicalEntityHost(
+  database: EntityProfile['ref']['database'] = syntheticZeroPortEntityProfile.ref.database,
+): {
   trustedEntityReplayContext: ReturnType<typeof createTrustedEntityReplayContext>;
   entityPrototypeResolver: EntityPrototypeResolver;
 } {
@@ -81,6 +84,7 @@ function canonicalEntityHost(): {
     prototypeType,
     ref: {
       ...syntheticZeroPortEntityProfile.ref,
+      database,
       prototypeKey: `entity:${name}` as EntityProfile['ref']['prototypeKey'],
       profileId: `profile:parameter-scenario-${index}` as EntityProfile['ref']['profileId'],
     },
@@ -107,6 +111,54 @@ function canonicalEntityHost(): {
 }
 
 describe('source compilation test runner parameter scenarios', () => {
+  test('rebinds item and fluid ingredient amounts independently and restores the captured original', async () => {
+    const { prototypes } = await loadPrototypeDatabase(syntheticPrototypeDatabase());
+    const host = {
+      ...canonicalEntityHost({
+        schemaVersion: prototypes.schemaVersion,
+        identity: prototypes.identity,
+      }),
+      prototypes,
+    };
+    const compilation = compile(
+      `globalThis.${runSourceCounter} = Number(globalThis.${runSourceCounter} ?? 0) + 1;
+const recipe = Param.signal('Recipe', Signal('item', 'water-cycle'));
+const output = new Network();
+output += Constant({ sections: [{ filters: [{
+  signal: Signal('virtual', 'signal-A'), value: recipe.ingredient(0).amount
+}] }] });`,
+      host,
+    );
+    const defaultCount = compilation.resolvedCircuit!.ir.producers.find(
+      ({ kind }) => kind === 'constant',
+    );
+    if (defaultCount?.kind !== 'constant' || defaultCount.config.configuration === undefined) {
+      throw new Error('Missing original Constant configuration.');
+    }
+    const retainedOriginal = defaultCount.config.configuration.sections[0]!.filters[0]!.value;
+    expect(retainedOriginal).not.toBe(10);
+
+    const result = runSourceCompilationTests(
+      compilation,
+      `test('item recipe quantity', ({ network, expectSignal, tick }) => {
+  tick();
+  expectSignal(network('output'), Signal('virtual', 'signal-A')).toBe(3);
+}, { parameters: [{ id: 0, value: Signal('item', 'modded-gear-wheel') }] });
+test('fluid recipe keeps original', ({ network, expectSignal, tick }) => {
+  tick();
+  expectSignal(network('output'), Signal('virtual', 'signal-A')).toBe(${retainedOriginal});
+}, { parameters: [{ id: 0, value: Signal('item', 'water-cycle') }] });
+test('empty snapshot resets to source default', ({ network, expectSignal, tick }) => {
+  tick();
+  expectSignal(network('output'), Signal('virtual', 'signal-A')).toBe(${retainedOriginal});
+}, { parameters: [] });`,
+    );
+    expect(result).toMatchObject({ passed: 3, failed: 0 });
+    expect(result.results.map(({ status }) => status)).toEqual(['passed', 'passed', 'passed']);
+    expect(Number((globalThis as Record<string, unknown>)[runSourceCounter])).toBe(1);
+    expect(compilation.plan!.producers).toHaveLength(1);
+  });
+
   test('does not run callbacks from a compilation rejected by diagnostic policy without parameters', () => {
     const compilation = compileSourceProgram(
       {

@@ -61,7 +61,10 @@ import {
   type BlueprintSignalParameterHandle,
   type BlueprintNumberParameterMetadata,
 } from '../../compiler/src/blueprint-parameters.js';
-import { inspectConstantConfigurationTemplate } from '../../compiler/src/constant-configuration-template.js';
+import {
+  inspectConstantConfigurationTemplate,
+  type ConstantRecipeIngredientResolution,
+} from '../../compiler/src/constant-configuration-template.js';
 import { inspectBlueprintRecipeIngredientReference } from '../../compiler/src/blueprint-recipe-ingredient-reference.js';
 import { inspectArithmeticConfigurationTemplate } from '../../compiler/src/arithmetic-configuration-template.js';
 import {
@@ -610,6 +613,8 @@ export function bindSourceCompilationParameters(
     state.source.selectorTemplates.map(({ template }) => template),
     state.prototypes,
     effectiveBindings,
+    new Set(),
+    state.source.resolvedNumberDefaults?.recipeIngredientAmountOriginalFor,
   );
   return bindCapturedSourceConfigurationTemplates(
     state.source,
@@ -976,6 +981,13 @@ export function exportSourceCompilationNativeBlueprint(
       }
     | {
         kind: 'constant-ingredient-signal';
+        sectionIndex: number;
+        filterIndex: number;
+        parameter: BlueprintSignalParameterHandle;
+        ingredientIndex: number;
+      }
+    | {
+        kind: 'constant-ingredient-amount';
         sectionIndex: number;
         filterIndex: number;
         parameter: BlueprintSignalParameterHandle;
@@ -1544,17 +1556,8 @@ export function exportSourceCompilationNativeBlueprint(
   state.source.constantTemplates.forEach((capture, captureIndex) => {
     const path = `$.constantTemplates[${captureIndex}]`;
     const registration = inspectConstantConfigurationTemplate(capture.template, path);
-    const amountReference = registration.recipeIngredientReferences.find(
-      (reference) => reference.slot === 'amount',
-    );
-    if (amountReference !== undefined) {
-      reject(
-        `${path}.recipeIngredientReferences`,
-        'native source export does not support recipe ingredient amounts.',
-        amountReference.source,
-      );
-    }
     const collectedIngredientReferences = new Set<object>();
+    const collectedIngredientAmountReferences = new Set<object>();
     const accepted = new Set<BlueprintParameterHandle>();
     capture.template.sections.forEach((section, sectionIndex) => {
       const sectionPath = `${path}.sections[${sectionIndex}]`;
@@ -1569,6 +1572,33 @@ export function exportSourceCompilationNativeBlueprint(
       section.filters.forEach((filter, filterIndex) => {
         const filterPath = `${sectionPath}.filters[${filterIndex}]`;
         reserveNativeNumericLiteral(filter.value, `${filterPath}.value`, 'int32');
+        const amountReference = inspectBlueprintRecipeIngredientReference(filter.value);
+        if (amountReference !== undefined) {
+          if (
+            amountReference.slot !== 'amount' ||
+            amountReference.session !== registration.session ||
+            !signalInfoByParameter.has(amountReference.parameter)
+          ) {
+            reject(
+              `${filterPath}.value`,
+              'native source export supports only authenticated declared Signal ingredient amounts in exact Constant filter count slots.',
+              amountReference.source,
+            );
+          }
+          collectedIngredientAmountReferences.add(amountReference.reference);
+          accepted.add(amountReference.parameter);
+          used.add(amountReference.parameter);
+          occurrences.push({
+            kind: 'constant-ingredient-amount',
+            captureId: capture.captureId,
+            sectionIndex,
+            filterIndex,
+            parameter: amountReference.parameter,
+            ingredientIndex: amountReference.index,
+            path: `${filterPath}.value`,
+            source: amountReference.source,
+          });
+        }
         const ingredientReference = inspectBlueprintRecipeIngredientReference(filter.signal);
         if (ingredientReference !== undefined) {
           if (
@@ -1712,6 +1742,18 @@ export function exportSourceCompilationNativeBlueprint(
         path,
         'native source export supports ingredient Signal references only in exact Constant filter Signal slots.',
         unprojectedIngredientReference.source,
+      );
+    }
+    const unprojectedAmountReference = registration.recipeIngredientReferences.find(
+      (reference) =>
+        reference.slot === 'amount' &&
+        !collectedIngredientAmountReferences.has(reference.reference),
+    );
+    if (unprojectedAmountReference !== undefined) {
+      reject(
+        path,
+        'native source export supports ingredient amount references only in exact Constant filter count slots.',
+        unprojectedAmountReference.source,
       );
     }
     if (registration.usedParameters.some((parameter) => !accepted.has(parameter))) {
@@ -1895,6 +1937,7 @@ export function exportSourceCompilationNativeBlueprint(
 
   const numberOriginals = new Map<number, SourceCompilationParameter>();
   const allocatedSignalNames = new Map<BlueprintParameterHandle, string>();
+  const allocatedSignalIndices = new Map<BlueprintParameterHandle, number>();
   const parameters: NativeBlueprintParameter[] = declarations.map((declaration, index) => {
     if (!used.has(declaration.parameter)) {
       reject(
@@ -1926,6 +1969,17 @@ export function exportSourceCompilationNativeBlueprint(
     );
     if (templatePlaceholder !== undefined) {
       allocatedSignalNames.set(declaration.parameter, templatePlaceholder);
+      const templateIndex = state.source.resolvedSignalTemplates?.parameterIndexFor(
+        declaration.parameter,
+      );
+      if (templateIndex === undefined) {
+        reject(
+          `$.parameters[${index}]`,
+          'default-free Signal placeholder has no authenticated native index allocation.',
+          declaration.source,
+        );
+      }
+      allocatedSignalIndices.set(declaration.parameter, templateIndex);
       reservedSignalPlaceholderNames.add(templatePlaceholder);
       return Object.freeze({
         type: 'id',
@@ -1947,6 +2001,7 @@ export function exportSourceCompilationNativeBlueprint(
       const name = `parameter-${candidate}`;
       if (!reservedSignalPlaceholderNames.has(name)) {
         placeholder = name;
+        allocatedSignalIndices.set(declaration.parameter, candidate);
         reservedSignalPlaceholderNames.add(name);
         break;
       }
@@ -1999,6 +2054,157 @@ export function exportSourceCompilationNativeBlueprint(
     nativeIngredientSignalUses.map(({ parameter }) => parameter),
   );
   parameters.push(...nativeIngredientExport.parameters);
+
+  const amountOriginalsByParameter = new Map<
+    BlueprintSignalParameterHandle,
+    Map<number, { readonly original: number; readonly formula: string }>
+  >();
+  const amountOriginalOwners = new Map<
+    number,
+    {
+      readonly parameter: BlueprintSignalParameterHandle;
+      readonly ingredientIndex: number;
+      readonly path: string;
+      readonly source: SourceSpan;
+    }
+  >();
+  const amountFormulaRows: NativeBlueprintParameter[] = [];
+  for (const occurrence of occurrences) {
+    if (occurrence.kind !== 'constant-ingredient-amount') continue;
+    const nativeIndex = allocatedSignalIndices.get(occurrence.parameter);
+    if (nativeIndex === undefined) {
+      reject(
+        occurrence.path,
+        'native ingredient amount has no allocated parent Signal parameter index.',
+        occurrence.source,
+      );
+    }
+    const original = state.source.resolvedNumberDefaults?.recipeIngredientAmountOriginalFor(
+      occurrence.parameter,
+      occurrence.ingredientIndex,
+    );
+    if (
+      original === undefined ||
+      !Number.isSafeInteger(original) ||
+      original < -2147483648 ||
+      original > 2147483647
+    ) {
+      reject(
+        occurrence.path,
+        'native ingredient amount has no allocated signed-int32 original.',
+        occurrence.source,
+      );
+    }
+    if (numberOriginals.has(original)) {
+      reject(
+        occurrence.path,
+        `derived amount original ${String(original)} collides with a declared number original.`,
+        occurrence.source,
+      );
+    }
+    const literalPath = nativeNumericLiterals.get(original);
+    if (literalPath !== undefined) {
+      reject(
+        occurrence.path,
+        `derived amount original ${String(original)} collides with a concrete numeric literal at ${literalPath}.`,
+        occurrence.source,
+      );
+    }
+    const formulaCollision = measuredNativeNumericFormulas.find(
+      (measured) => measured.defaultValue === original,
+    );
+    if (formulaCollision !== undefined) {
+      reject(
+        occurrence.path,
+        `derived amount original ${String(original)} collides with another derived formula at ${formulaCollision.path}.`,
+        occurrence.source,
+      );
+    }
+    const formulaIngredientIndex = (BigInt(occurrence.ingredientIndex) + 1n).toString();
+    const formula = `p${nativeIndex}_i${formulaIngredientIndex}`;
+    const previousOwner = amountOriginalOwners.get(original);
+    if (previousOwner !== undefined) {
+      if (
+        previousOwner.parameter !== occurrence.parameter ||
+        previousOwner.ingredientIndex !== occurrence.ingredientIndex
+      ) {
+        reject(
+          occurrence.path,
+          `derived amount original ${String(original)} is shared by a different parent/index formula at ${previousOwner.path}.`,
+          occurrence.source,
+        );
+      }
+    } else {
+      amountOriginalOwners.set(original, {
+        parameter: occurrence.parameter,
+        ingredientIndex: occurrence.ingredientIndex,
+        path: occurrence.path,
+        source: occurrence.source,
+      });
+    }
+    let byIndex = amountOriginalsByParameter.get(occurrence.parameter);
+    if (byIndex === undefined) {
+      byIndex = new Map();
+      amountOriginalsByParameter.set(occurrence.parameter, byIndex);
+    }
+    const previous = byIndex.get(occurrence.ingredientIndex);
+    if (previous !== undefined) {
+      if (previous.original !== original || previous.formula !== formula) {
+        reject(
+          occurrence.path,
+          'shared ingredient amount did not retain its immutable original/formula.',
+          occurrence.source,
+        );
+      }
+      continue;
+    }
+    byIndex.set(occurrence.ingredientIndex, Object.freeze({ original, formula }));
+    amountFormulaRows.push(
+      Object.freeze({
+        type: 'number',
+        number: String(original),
+        formula,
+        dependent: true,
+      }),
+    );
+  }
+  parameters.push(...amountFormulaRows);
+
+  const nativeRecipeIngredientResolutions = new Map<
+    BlueprintSignalParameterHandle,
+    Map<number, ConstantRecipeIngredientResolution>
+  >();
+  for (const resolution of nativeIngredientExport.resolutions) {
+    let byIndex = nativeRecipeIngredientResolutions.get(resolution.parameter);
+    if (byIndex === undefined) {
+      byIndex = new Map();
+      nativeRecipeIngredientResolutions.set(resolution.parameter, byIndex);
+    }
+    byIndex.set(resolution.index, resolution);
+  }
+  for (const [parameter, byIndex] of amountOriginalsByParameter) {
+    let nativeByIndex = nativeRecipeIngredientResolutions.get(parameter);
+    if (nativeByIndex === undefined) {
+      nativeByIndex = new Map();
+      nativeRecipeIngredientResolutions.set(parameter, nativeByIndex);
+    }
+    for (const [index, { original }] of byIndex) {
+      const signalResolution = nativeByIndex.get(index);
+      nativeByIndex.set(
+        index,
+        Object.freeze({
+          parameter,
+          index,
+          status: signalResolution === undefined ? 'unresolved' : 'present',
+          ...(signalResolution?.signal === undefined ? {} : { signal: signalResolution.signal }),
+          amount: original,
+        }),
+      );
+    }
+  }
+  const nativeIngredientResolutions = Object.freeze(
+    [...nativeRecipeIngredientResolutions.values()].flatMap((byIndex) => [...byIndex.values()]),
+  );
 
   if (measuredNativeNumericFormulas.length > 0) {
     const firstFormula = pendingNativeNumericFormulas[0]!;
@@ -2115,7 +2321,7 @@ export function exportSourceCompilationNativeBlueprint(
     state.source,
     state.execution,
     sourceConfigurationBindings(state.source, nativeBindings),
-    nativeIngredientExport.resolutions,
+    nativeIngredientResolutions,
   );
   const projected = buildNativeBlueprintFcir(replacement.circuit, options);
   const relations = new Map(
@@ -2274,7 +2480,8 @@ export function exportSourceCompilationNativeBlueprint(
       occurrence.kind === 'constant-count' ||
       occurrence.kind === 'constant-count-expression' ||
       occurrence.kind === 'constant-signal' ||
-      occurrence.kind === 'constant-ingredient-signal'
+      occurrence.kind === 'constant-ingredient-signal' ||
+      occurrence.kind === 'constant-ingredient-amount'
         ? 'constant'
         : occurrence.kind === 'arithmetic-operand' ||
             occurrence.kind === 'arithmetic-operand-expression' ||
@@ -2868,6 +3075,29 @@ export function exportSourceCompilationNativeBlueprint(
         reject(
           occurrence.path,
           'marked Constant ingredient Signal did not survive authenticated native projection in its exact filter slot.',
+          occurrence.source,
+        );
+      }
+      continue;
+    }
+    if (occurrence.kind === 'constant-ingredient-amount') {
+      const amount = amountOriginalsByParameter
+        .get(occurrence.parameter)
+        ?.get(occurrence.ingredientIndex);
+      const nativeFormula =
+        amount === undefined
+          ? undefined
+          : parameters.find(
+              (parameter) =>
+                parameter.type === 'number' &&
+                parameter.number === String(amount.original) &&
+                parameter.formula === amount.formula &&
+                parameter.dependent === true,
+            );
+      if (amount === undefined || nativeFormula === undefined || filter.count !== amount.original) {
+        reject(
+          occurrence.path,
+          'marked Constant ingredient amount did not retain its allocated original and dependent native formula row.',
           occurrence.source,
         );
       }
@@ -3525,6 +3755,8 @@ export function bindSourceCompilationCircuit(
     state.source.selectorTemplates.map(({ template }) => template),
     state.prototypes,
     effectiveBindings,
+    new Set(),
+    state.source.resolvedNumberDefaults?.recipeIngredientAmountOriginalFor,
   );
   const replacement = bindCapturedSourceConfigurationTemplatesWithRelations(
     state.source,

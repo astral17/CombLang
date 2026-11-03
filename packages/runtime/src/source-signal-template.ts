@@ -6,6 +6,7 @@ import {
   BlueprintParameterError,
   type BlueprintParameterHandle,
   type BlueprintParameterSession,
+  type BlueprintSignalParameterHandle,
 } from '../../compiler/src/blueprint-parameters.js';
 import {
   inspectArithmeticConfigurationTemplate,
@@ -41,6 +42,7 @@ interface CapturedArithmeticTemplate extends CapturedTemplate<ArithmeticConfigur
 
 export interface SourceSignalTemplateContext {
   readonly requiredParameters: readonly BlueprintParameterHandle[];
+  parameterIndexFor(parameter: BlueprintParameterHandle): number | undefined;
   bindingsForConstantTemplate(
     template: ConstantConfigurationTemplate,
   ): readonly { readonly parameter: BlueprintParameterHandle; readonly value: SignalId }[];
@@ -151,6 +153,7 @@ export function createSourceSignalTemplateContext(
     readonly deciders: readonly CapturedTemplate<DeciderConfigurationTemplate>[];
     readonly selectors: readonly CapturedTemplate<SelectorConfigurationTemplate>[];
   },
+  amountOriginalFor?: (parameter: BlueprintParameterHandle, index: number) => number | undefined,
 ): SourceSignalTemplateContext | undefined {
   const usedSignals = new Set<BlueprintParameterHandle>();
   const directConstantSignalSlots = new Set<BlueprintParameterHandle>();
@@ -390,6 +393,7 @@ export function createSourceSignalTemplateContext(
   }
 
   const placeholders = new Map<BlueprintParameterHandle, string>();
+  const placeholderIndices = new Map<BlueprintParameterHandle, number>();
   for (const { handle } of declarations) {
     if (handle.kind !== 'signal' || !usedSignals.has(handle)) continue;
     let allocated: string | undefined;
@@ -398,6 +402,7 @@ export function createSourceSignalTemplateContext(
       if (!reservedNames.has(name)) {
         reservedNames.add(name);
         allocated = name;
+        placeholderIndices.set(handle, candidate);
         break;
       }
     }
@@ -420,7 +425,7 @@ export function createSourceSignalTemplateContext(
     ]),
   );
   const ingredientResolutionsByParameter = new Map<
-    BlueprintParameterHandle,
+    BlueprintSignalParameterHandle,
     Map<number, ConstantRecipeIngredientResolution>
   >();
   let ingredientOrdinal = 0;
@@ -434,22 +439,49 @@ export function createSourceSignalTemplateContext(
         inspectSelectorConfigurationTemplate(template, '$.selector').recipeIngredientReferences,
     ),
   ];
+  const ingredientReferencesByParameter = new Map<
+    BlueprintSignalParameterHandle,
+    Map<number, typeof ingredientReferences>
+  >();
   for (const reference of ingredientReferences) {
     if (!bindings.has(reference.parameter)) continue;
-    let byIndex = ingredientResolutionsByParameter.get(reference.parameter);
+    let byIndex = ingredientReferencesByParameter.get(reference.parameter);
     if (byIndex === undefined) {
       byIndex = new Map();
-      ingredientResolutionsByParameter.set(reference.parameter, byIndex);
+      ingredientReferencesByParameter.set(reference.parameter, byIndex);
     }
-    if (!byIndex.has(reference.index)) {
-      byIndex.set(
-        reference.index,
+    const referencesForIndex = byIndex.get(reference.index) ?? [];
+    referencesForIndex.push(reference);
+    byIndex.set(reference.index, referencesForIndex);
+  }
+  for (const [parameter, referencesByIndex] of ingredientReferencesByParameter) {
+    for (const [index, referencesForIndex] of referencesByIndex) {
+      const hasSignalUse = referencesForIndex.some((candidate) => candidate.slot === 'signal');
+      const hasAmountUse = referencesForIndex.some((candidate) => candidate.slot === 'amount');
+      const amountOriginal = hasAmountUse ? amountOriginalFor?.(parameter, index) : undefined;
+      if (hasAmountUse && amountOriginal === undefined) {
+        fail(
+          '$.recipeIngredientReferences',
+          'recipe ingredient amount has no allocated original.',
+          referencesForIndex[0]!.source,
+        );
+      }
+      const signalValue = hasSignalUse
+        ? signal('item', `parameter-ingredient-${ingredientOrdinal++}`)
+        : undefined;
+      let resolutionsByIndex = ingredientResolutionsByParameter.get(parameter);
+      if (resolutionsByIndex === undefined) {
+        resolutionsByIndex = new Map();
+        ingredientResolutionsByParameter.set(parameter, resolutionsByIndex);
+      }
+      resolutionsByIndex.set(
+        index,
         Object.freeze({
-          parameter: reference.parameter,
-          index: reference.index,
-          status: 'present',
-          signal: signal('item', `parameter-ingredient-${ingredientOrdinal++}`),
-          amount: 0,
+          parameter,
+          index,
+          status: hasSignalUse ? 'present' : 'unresolved',
+          ...(signalValue === undefined ? {} : { signal: signalValue }),
+          ...(amountOriginal === undefined ? {} : { amount: amountOriginal }),
         }),
       );
     }
@@ -460,7 +492,7 @@ export function createSourceSignalTemplateContext(
     >[],
   ): readonly ConstantRecipeIngredientResolution[] => {
     const results = new Map<
-      BlueprintParameterHandle,
+      BlueprintSignalParameterHandle,
       Map<number, ConstantRecipeIngredientResolution>
     >();
     for (const reference of references) {
@@ -480,6 +512,9 @@ export function createSourceSignalTemplateContext(
   };
   return Object.freeze({
     requiredParameters,
+    parameterIndexFor(parameter: BlueprintParameterHandle) {
+      return placeholderIndices.get(parameter);
+    },
     placeholderFor(parameter: BlueprintParameterHandle) {
       return placeholders.get(parameter);
     },

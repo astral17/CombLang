@@ -276,16 +276,19 @@ function addConstantSections(
         section.multiplier,
         1,
       );
-      forEachBounded(traversal, section.filters, `${sectionPath}.filters`, (filter, filterIndex) =>
-        pushSlot(
-          traversal,
-          'constant',
-          'filter-value',
-          'int32',
-          `${sectionPath}.filters[${filterIndex}].value`,
-          filter.value,
-          2,
-        ),
+      forEachBounded(
+        traversal,
+        section.filters,
+        `${sectionPath}.filters`,
+        (filter, filterIndex) => {
+          const fieldPath = `${sectionPath}.filters[${filterIndex}].value`;
+          const ingredient = inspectBlueprintRecipeIngredientReference(filter.value);
+          if (ingredient?.slot === 'amount') {
+            consume(traversal, fieldPath, 2);
+            return;
+          }
+          pushSlot(traversal, 'constant', 'filter-value', 'int32', fieldPath, filter.value, 2);
+        },
       );
     } finally {
       traversal.budget.nodes = precedingNodes;

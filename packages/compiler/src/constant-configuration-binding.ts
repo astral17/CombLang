@@ -102,10 +102,14 @@ export function bindConstantConfigurationTemplate(
         owned.source,
       );
     }
-    if (resolution.status !== 'absent' && resolution.status !== 'present') {
+    if (
+      resolution.status !== 'absent' &&
+      resolution.status !== 'present' &&
+      resolution.status !== 'unresolved'
+    ) {
       fail(
         `$.recipeIngredientResolutions[${index}].status`,
-        'expected an absent or present recipe ingredient resolution.',
+        'expected an absent, present, or unresolved recipe ingredient resolution.',
         owned.source,
       );
     }
@@ -249,6 +253,14 @@ export function bindConstantConfigurationTemplate(
     if (ingredient === undefined) return resolve(value, 'signal', path, 'signal');
     slotSources.set(path, { span: ingredient.reference.source });
     if (ingredient.resolution.status === 'absent') return omittedFilter;
+    if (ingredient.resolution.status === 'unresolved') {
+      fail(
+        path,
+        'recipe ingredient Signal cannot resolve without an exact selected recipe.',
+        ingredient.reference.source,
+        'CP1002',
+      );
+    }
     if (ingredient.resolution.signal === undefined) {
       fail(
         path,
@@ -267,10 +279,24 @@ export function bindConstantConfigurationTemplate(
     const ingredient = ingredientResolution(value, 'amount', path);
     if (ingredient === undefined) return undefined;
     slotSources.set(path, { span: ingredient.reference.source });
-    if (ingredient.resolution.status === 'absent') {
+    if (
+      ingredient.resolution.status === 'absent' ||
+      ingredient.resolution.status === 'unresolved'
+    ) {
+      if (ingredient.resolution.amount !== undefined) {
+        return assertBlueprintParameterNumberValue(
+          ingredient.resolution.amount,
+          path,
+          'safe-integer',
+          ingredient.reference.source,
+          'stored recipe ingredient amount originals used as Constant filter counts must be safe integers.',
+        );
+      }
       fail(
         path,
-        'recipe ingredient amount is absent for the selected Signal.',
+        ingredient.resolution.status === 'absent'
+          ? 'recipe ingredient amount is absent for the selected Signal.'
+          : 'recipe ingredient amount has no resolved local value or stored original.',
         ingredient.reference.source,
         'CP1002',
       );

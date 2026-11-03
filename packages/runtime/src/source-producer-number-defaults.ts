@@ -6,12 +6,14 @@ import {
   type BlueprintParameterBinding,
 } from '../../compiler/src/blueprint-parameter-validation.js';
 import {
+  assertBlueprintParameterFromSession,
   canonicalBlueprintParameterHandle,
   BlueprintParameterError,
   findBlueprintParameterHandle,
   type BlueprintParameterHandle,
   type BlueprintParameterRegistration,
   type BlueprintParameterSession,
+  type BlueprintSignalParameterHandle,
 } from '../../compiler/src/blueprint-parameters.js';
 import {
   evaluateRegisteredBlueprintNumericExpression,
@@ -25,6 +27,7 @@ import { collectPreinstallationNumericSlots } from './source-preinstallation-num
 import {
   createSourceResolvedNumberDefaultContext,
   inspectSourceResolvedNumberDefaultDeclarations,
+  type SourceRecipeIngredientAmountOriginal,
   type SourceResolvedNumberDefaultContext,
 } from './source-resolved-number-defaults.js';
 import { selectAutomaticNumberDefaults } from './source-automatic-number-defaults.js';
@@ -34,7 +37,7 @@ const INT32_MIN = -2_147_483_648;
 const INT32_MAX = 2_147_483_647;
 
 function fail(
-  code: 'CP1001' | 'CP1002',
+  code: 'CP1000' | 'CP1001' | 'CP1002',
   path: string,
   message: string,
   source?: SourceSpan,
@@ -116,6 +119,90 @@ function finalSlotValue(slot: PreinstallationNumericSlot, value: number): number
 
 interface InspectedProducerExpression {
   readonly automaticDependencies: readonly BlueprintParameterHandle[];
+}
+
+export interface SourceRecipeIngredientAmountOriginalRequest {
+  readonly parameter: BlueprintSignalParameterHandle;
+  readonly index: number;
+  readonly source: SourceSpan;
+}
+
+function uniqueAmountOriginalRequests(
+  session: BlueprintParameterSession,
+  declarationsByHandle: ReadonlyMap<BlueprintParameterHandle, CapturedBlueprintParameter>,
+  requestsValue: readonly SourceRecipeIngredientAmountOriginalRequest[],
+): readonly SourceRecipeIngredientAmountOriginalRequest[] {
+  if (!Array.isArray(requestsValue)) {
+    fail(
+      'CP1001',
+      '$.recipeIngredientAmountOriginals',
+      'derived amount original requests must be an ordered array.',
+    );
+  }
+  const byParameter = new Map<BlueprintSignalParameterHandle, Set<number>>();
+  const unique: SourceRecipeIngredientAmountOriginalRequest[] = [];
+  requestsValue.forEach((request, index) => {
+    const path = `$.recipeIngredientAmountOriginals[${index}]`;
+    const parameter = canonicalBlueprintParameterHandle(request?.parameter);
+    if (parameter === undefined || parameter.kind !== 'signal') {
+      fail(
+        'CP1001',
+        `${path}.parameter`,
+        'derived amount original requires an authentic Signal handle.',
+        request?.source,
+      );
+    }
+    const registration = assertBlueprintParameterFromSession(
+      session,
+      parameter,
+      `${path}.parameter`,
+    );
+    if (
+      registration.kind !== 'signal' ||
+      declarationsByHandle.get(parameter)?.registration !== registration
+    ) {
+      fail(
+        'CP1001',
+        `${path}.parameter`,
+        'derived amount original is outside the owning declaration list.',
+        request.source,
+      );
+    }
+    if (!Number.isSafeInteger(request.index) || request.index < 0) {
+      fail(
+        'CP1000',
+        `${path}.index`,
+        'derived amount original requires a non-negative safe ingredient index.',
+        request.source,
+      );
+    }
+    if (
+      request.source === null ||
+      typeof request.source !== 'object' ||
+      typeof request.source.fileId !== 'string' ||
+      !Number.isSafeInteger(request.source.start) ||
+      !Number.isSafeInteger(request.source.end) ||
+      request.source.start < 0 ||
+      request.source.end < request.source.start
+    ) {
+      fail('CP1000', `${path}.source`, 'derived amount original requires a valid source span.');
+    }
+    let indices = byParameter.get(parameter);
+    if (indices === undefined) {
+      indices = new Set();
+      byParameter.set(parameter, indices);
+    }
+    if (indices.has(request.index)) return;
+    indices.add(request.index);
+    unique.push(
+      Object.freeze({
+        parameter,
+        index: request.index,
+        source: Object.freeze({ ...request.source }),
+      }),
+    );
+  });
+  return Object.freeze(unique);
 }
 
 function inspectExpressionDependencies(
@@ -297,10 +384,16 @@ export function createProducerNumberDefaultContext(
   session: BlueprintParameterSession,
   declarationsValue: readonly CapturedBlueprintParameter[],
   producers: readonly CombinatorDescriptor[],
+  amountOriginalRequestsValue: readonly SourceRecipeIngredientAmountOriginalRequest[] = [],
 ): SourceResolvedNumberDefaultContext {
   const declarations = inspectSourceResolvedNumberDefaultDeclarations(session, declarationsValue);
   const declarationsByHandle = new Map(
     declarations.map((declaration) => [declaration.handle, declaration] as const),
+  );
+  const amountOriginalRequests = uniqueAmountOriginalRequests(
+    session,
+    declarationsByHandle,
+    amountOriginalRequestsValue,
   );
   const reservations = new Set<number>();
   reserveExplicitDefaults(declarations, reservations);
@@ -330,6 +423,7 @@ export function createProducerNumberDefaultContext(
     ({ registration }) => registration.kind === 'number' && registration.defaultValue === undefined,
   );
   const chosen = selectAutomaticNumberDefaults([...reservations], missingNumbers.length);
+  for (const value of chosen) reservations.add(value);
   const choices: BlueprintParameterBinding[] = missingNumbers.map(({ handle }, index) =>
     Object.freeze({ parameter: handle, value: chosen[index]! }),
   );
@@ -337,7 +431,7 @@ export function createProducerNumberDefaultContext(
     missingNumbers.map(({ handle }, index) => [handle, chosen[index]!] as const),
   );
   for (const { slot, expression, automaticDependencies } of deferredExpressions) {
-    resolveExpression(
+    const value = resolveExpression(
       slot,
       expression,
       automaticDependencies,
@@ -345,6 +439,14 @@ export function createProducerNumberDefaultContext(
       choicesByHandle,
       evaluatedExpressions,
     );
+    if (isInt32(value)) reservations.add(value);
   }
-  return createSourceResolvedNumberDefaultContext(session, declarations, choices);
+  const amountOriginalValues = selectAutomaticNumberDefaults(
+    [...reservations],
+    amountOriginalRequests.length,
+  );
+  const amountOriginals: SourceRecipeIngredientAmountOriginal[] = amountOriginalRequests.map(
+    (request, index) => Object.freeze({ ...request, original: amountOriginalValues[index]! }),
+  );
+  return createSourceResolvedNumberDefaultContext(session, declarations, choices, amountOriginals);
 }

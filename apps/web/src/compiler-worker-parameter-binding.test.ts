@@ -231,6 +231,89 @@ output += CC([row]);`,
     ]);
   });
 
+  test('exports and independently binds exact Constant ingredient amount originals in the Worker', async () => {
+    resetRunCount();
+    const prototypeSource = JSON.stringify(syntheticPrototypeDatabase());
+    const loaded = await prototypeApi.loadPrototypeInputJson(prototypeSource);
+    const providerHost = parameterHost({
+      schemaVersion: loaded.prototypes.schemaVersion,
+      identity: loaded.prototypes.identity,
+    });
+    const runtime = new CompilerWorkerRuntime({
+      resolveEntityReplayContext: () => ({
+        trustedEntityReplayContext: providerHost.trustedEntityReplayContext,
+        entityPrototypeResolver: providerHost.entityPrototypeResolver,
+      }),
+    });
+    const parsed = structuredClone(
+      await runtime.handle(
+        parseRequest(880, {
+          entityReplayContext: providerHost.entityReplayContext,
+          prototypeProfile: { source: prototypeSource },
+          file: {
+            path: 'worker-native-ingredient-amount.factorio.ts',
+            text: `globalThis.__worker_parameter_runs = Number(globalThis.__worker_parameter_runs ?? 0) + 1;
+const recipe = Param.signal('Recipe');
+const output = new Network();
+output += Constant({ sections: [{ filters: [{
+  signal: Signal('virtual', 'signal-A'), value: recipe.ingredient(0).amount
+}] }] });`,
+          },
+          parameterBinding: true,
+          blueprintExport: { parameters: true },
+        }),
+      ),
+    );
+    if (parsed.kind !== 'parsed') throw new Error('Expected a Worker amount parse response.');
+    expect(parsed.result.pipelineDiagnostics).toEqual([]);
+    expect(parsed.parameterBinding).toMatchObject({
+      ok: true,
+      parameters: [{ kind: 'signal', label: 'Recipe' }],
+    });
+    const exported = parsed.result.blueprintExport;
+    if (!exported?.ok) throw new Error(JSON.stringify(exported));
+    const original = exported.document.blueprint.parameters?.find(
+      (parameter) => parameter.type === 'number' && parameter.formula === 'p0_i1',
+    );
+    expect(original?.type).toBe('number');
+    if (original?.type !== 'number') throw new Error('Missing Worker amount original.');
+    expect(exported.document.blueprint.parameters?.filter(({ type }) => type === 'id')).toEqual([
+      {
+        type: 'id',
+        id: 'parameter-0',
+        name: 'Recipe',
+        'quality-condition': { quality: 'normal', comparator: '=' },
+      },
+    ]);
+    expect(exported.document.blueprint.entities[0]!.control_behavior).toMatchObject({
+      sections: { sections: [{ filters: [{ name: 'signal-A', count: Number(original.number) }] }] },
+    });
+
+    const binding = parsed.parameterBinding;
+    if (binding?.ok !== true || binding.token === undefined) {
+      throw new Error('Expected a retained Worker amount binding session.');
+    }
+    const item = runtime.bindParameters(binding.token, parsed.revision, [
+      { id: 0, value: signal('item', 'modded-gear-wheel') },
+    ]);
+    const fluid = runtime.bindParameters(binding.token, parsed.revision, [
+      { id: 0, value: signal('item', 'water-cycle') },
+    ]);
+    const filters = (bound: BoundSourceCompilationCircuit) => {
+      const producer = bound.plan.producers.find(({ kind }) => kind === 'constant');
+      if (producer?.kind !== 'constant' || producer.configuration === undefined) {
+        throw new Error('Missing Worker Constant configuration.');
+      }
+      return producer.configuration.sections[0]!.filters;
+    };
+    expect(filters(item)).toEqual([{ signal: signal('virtual', 'signal-A'), value: 3 }]);
+    expect(filters(fluid)).toEqual([
+      { signal: signal('virtual', 'signal-A'), value: Number(original.number) },
+    ]);
+    expect(Number(original.number)).not.toBe(10);
+    expect(runCount()).toBe(1);
+  });
+
   test('routes cloneable browser cases through independent Worker bindings without changing preview/export', async () => {
     resetRunCount();
     const runtime = parameterRuntime();

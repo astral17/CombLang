@@ -613,6 +613,81 @@ output += Constant({ sections: [{ filters: [
     }
   });
 
+  test('exports and locally binds exact Constant ingredient amount originals for item and fluid recipes', async () => {
+    const { environment } = await parameterHost();
+    const source = `const recipe = Param.signal('Recipe');
+const output = new Network();
+output += Constant({ sections: [{ filters: [{
+  signal: Signal('virtual', 'signal-A'), value: recipe.ingredient(0).amount
+}] }] });`;
+    const path = await sourceFile(source);
+    const nativeCapture = capture();
+    try {
+      expect(await run(['blueprint', 'export', '--parameters', '--json', path], environment)).toBe(
+        0,
+      );
+      expect(nativeCapture.error).not.toHaveBeenCalled();
+      const document = JSON.parse(String(nativeCapture.log.mock.calls[0]?.[0])).document;
+      const original = document.blueprint.parameters.find(
+        (parameter: { formula?: string }) => parameter.formula === 'p0_i1',
+      );
+      expect(original).toMatchObject({ type: 'number', formula: 'p0_i1', dependent: true });
+      expect(
+        document.blueprint.parameters.filter(({ type }: { type: string }) => type === 'id'),
+      ).toEqual([
+        {
+          type: 'id',
+          id: 'parameter-0',
+          name: 'Recipe',
+          'quality-condition': { quality: 'normal', comparator: '=' },
+        },
+      ]);
+      expect(
+        document.blueprint.entities[0].control_behavior.sections.sections[0].filters,
+      ).toMatchObject([{ name: 'signal-A', count: Number(original.number) }]);
+
+      const overridesPath = await sourceFile('', 'amount-overrides.json');
+      await writeFile(
+        overridesPath,
+        JSON.stringify([{ id: 0, value: { type: 'item', name: 'modded-gear-wheel' } }]),
+      );
+      nativeCapture.log.mockClear();
+      expect(
+        await run(
+          ['blueprint', 'export', '--json', '--overrides', overridesPath, path],
+          environment,
+        ),
+      ).toBe(0);
+      const itemBound = JSON.parse(String(nativeCapture.log.mock.calls[0]?.[0])).document;
+      expect(itemBound.blueprint).not.toHaveProperty('parameters');
+      expect(
+        itemBound.blueprint.entities[0].control_behavior.sections.sections[0].filters,
+      ).toMatchObject([{ name: 'signal-A', count: 3 }]);
+
+      await writeFile(
+        overridesPath,
+        JSON.stringify([{ id: 0, value: { type: 'item', name: 'water-cycle' } }]),
+      );
+      nativeCapture.log.mockClear();
+      expect(
+        await run(
+          ['blueprint', 'export', '--json', '--overrides', overridesPath, path],
+          environment,
+        ),
+      ).toBe(0);
+      const fluidBound = JSON.parse(String(nativeCapture.log.mock.calls[0]?.[0])).document;
+      expect(
+        fluidBound.blueprint.entities[0].control_behavior.sections.sections[0].filters,
+      ).toMatchObject([{ name: 'signal-A', count: Number(original.number) }]);
+      expect(Number(original.number)).not.toBe(10);
+      expect(nativeCapture.error).not.toHaveBeenCalled();
+    } finally {
+      nativeCapture.log.mockRestore();
+      nativeCapture.error.mockRestore();
+      nativeCapture.warn.mockRestore();
+    }
+  });
+
   test('exports and tests an absent recipe ingredient used as a Selector index', async () => {
     const { environment } = await parameterHost();
     const runKey = '__comblang_cli_selector_ingredient_runs';

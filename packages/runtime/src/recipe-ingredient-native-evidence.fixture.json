@@ -1,5 +1,84 @@
 {
   "gameVersion": "2.1.24",
+  "nativeQuantityCapture": {
+    "report": "comblang-native-ingredient-properties.json",
+    "rawSha256": "8c0e1538f0ba20d33c97bc0bdbda8f47dc339efd4b68272e557008cf1c852fae",
+    "blueprintSha256": "d9ae2e90b51bff33f2f77461edd66589ac1e2ec457d7fd7ed9b294612d4105d8",
+    "exchangeSha256": "17599713c9c4ec88cb49e359d61b126e385e5958c3a4283bd8012ba2ae37737f",
+    "activeMods": {
+      "base": "2.1.24",
+      "elevated-rails": "2.1.24",
+      "recycler": "2.1.24",
+      "quality": "2.1.24",
+      "space-age": "2.1.24"
+    },
+    "roots": [
+      {
+        "parameter": "parameter-0",
+        "recipe": "engine-unit",
+        "type": "item",
+        "ingredients": [
+          { "index": 0, "type": "item", "name": "steel-plate", "amount": 1 },
+          { "index": 1, "type": "item", "name": "iron-gear-wheel", "amount": 1 },
+          { "index": 2, "type": "item", "name": "pipe", "amount": 2 }
+        ],
+        "productStackSize": 50,
+        "observations": [
+          { "formula": "p0_i1", "original": 61001, "observed": 1 },
+          { "formula": "p0_i2", "original": 61002, "observed": 1 },
+          { "formula": "p0_i3", "original": 61003, "observed": 2 },
+          { "formula": "p0_i4", "original": 61004, "observed": 61004 },
+          { "formula": "p0_s", "original": 61005, "observed": 50 }
+        ]
+      },
+      {
+        "parameter": "parameter-1",
+        "recipe": "concrete",
+        "type": "item",
+        "ingredients": [
+          { "index": 0, "type": "item", "name": "iron-ore", "amount": 1 },
+          { "index": 1, "type": "item", "name": "stone-brick", "amount": 5 },
+          { "index": 2, "type": "fluid", "name": "water", "amount": 100 }
+        ],
+        "productStackSize": 100,
+        "observations": [
+          { "formula": "p1_i1", "original": 62001, "observed": 1 },
+          { "formula": "p1_i2", "original": 62002, "observed": 5 },
+          { "formula": "p1_i3", "original": 62003, "observed": 62003 },
+          { "formula": "p1_i4", "original": 62004, "observed": 62004 },
+          { "formula": "p1_s", "original": 62005, "observed": 100 }
+        ]
+      },
+      {
+        "parameter": "parameter-2",
+        "recipe": "sulfuric-acid",
+        "type": "fluid",
+        "ingredients": [
+          { "index": 0, "type": "item", "name": "iron-plate", "amount": 1 },
+          { "index": 1, "type": "item", "name": "sulfur", "amount": 5 },
+          { "index": 2, "type": "fluid", "name": "water", "amount": 100 }
+        ],
+        "observations": [
+          { "formula": "p2_i1", "original": 63001, "observed": 1 },
+          { "formula": "p2_i2", "original": 63002, "observed": 5 },
+          { "formula": "p2_i3", "original": 63003, "observed": 63003 },
+          { "formula": "p2_i4", "original": 63004, "observed": 63004 },
+          { "formula": "p2_s", "original": 63005, "observed": 63005 }
+        ]
+      }
+    ],
+    "controls": [
+      { "formula": "x", "original": 4, "observed": 4 },
+      { "formula": "7", "original": 64001, "observed": 7 },
+      { "formula": "2*x+3", "original": 64002, "observed": 11 }
+    ],
+    "stateCounts": {
+      "replaced-numeric-value": 9,
+      "retained-original": 6,
+      "failed-control": 0,
+      "missing-filter/count": 0
+    }
+  },
   "sessions": [
     {
       "label": "A",

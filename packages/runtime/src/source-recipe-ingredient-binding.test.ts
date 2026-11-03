@@ -20,6 +20,7 @@ import type {
   RecipeIngredient,
 } from '../../prototypes/src/schema.js';
 import { emitNativeBlueprintJson } from '../../compiler/src/native-blueprint-emitter.js';
+import type { NativeBlueprintParameter } from '../../compiler/src/native-blueprint-ir.js';
 import { describe, expect, test } from 'vitest';
 
 import {
@@ -156,6 +157,22 @@ describe('source recipe ingredient references in source configuration slots', ()
         sourceQuality: { present: boolean; value?: string };
         observed: { state: string; value: number };
       }[];
+      nativeQuantityCapture: {
+        rawSha256: string;
+        blueprintSha256: string;
+        exchangeSha256: string;
+        activeMods: Record<string, string>;
+        roots: readonly {
+          parameter: string;
+          recipe: string;
+          type: string;
+          ingredients: readonly { index: number; type: string; name: string; amount: number }[];
+          productStackSize?: number;
+          observations: readonly { formula: string; original: number; observed: number }[];
+        }[];
+        controls: readonly { formula: string; original: number; observed: number }[];
+        stateCounts: Record<string, number>;
+      };
     };
 
     expect(evidence.gameVersion).toBe('2.1.24');
@@ -210,6 +227,527 @@ describe('source recipe ingredient references in source configuration slots', ()
         observed: { state: 'explicit-zero', value: 0 },
       },
     ]);
+    const quantityCapture = evidence.nativeQuantityCapture;
+    expect({
+      rawSha256: quantityCapture.rawSha256,
+      blueprintSha256: quantityCapture.blueprintSha256,
+      exchangeSha256: quantityCapture.exchangeSha256,
+    }).toEqual({
+      rawSha256: '8c0e1538f0ba20d33c97bc0bdbda8f47dc339efd4b68272e557008cf1c852fae',
+      blueprintSha256: 'd9ae2e90b51bff33f2f77461edd66589ac1e2ec457d7fd7ed9b294612d4105d8',
+      exchangeSha256: '17599713c9c4ec88cb49e359d61b126e385e5958c3a4283bd8012ba2ae37737f',
+    });
+    expect(
+      quantityCapture.roots.map(({ parameter, recipe, type }) => [parameter, recipe, type]),
+    ).toEqual([
+      ['parameter-0', 'engine-unit', 'item'],
+      ['parameter-1', 'concrete', 'item'],
+      ['parameter-2', 'sulfuric-acid', 'fluid'],
+    ]);
+    expect(quantityCapture.roots.map(({ ingredients }) => ingredients)).toEqual([
+      [
+        { index: 0, type: 'item', name: 'steel-plate', amount: 1 },
+        { index: 1, type: 'item', name: 'iron-gear-wheel', amount: 1 },
+        { index: 2, type: 'item', name: 'pipe', amount: 2 },
+      ],
+      [
+        { index: 0, type: 'item', name: 'iron-ore', amount: 1 },
+        { index: 1, type: 'item', name: 'stone-brick', amount: 5 },
+        { index: 2, type: 'fluid', name: 'water', amount: 100 },
+      ],
+      [
+        { index: 0, type: 'item', name: 'iron-plate', amount: 1 },
+        { index: 1, type: 'item', name: 'sulfur', amount: 5 },
+        { index: 2, type: 'fluid', name: 'water', amount: 100 },
+      ],
+    ]);
+    expect(quantityCapture.roots.map(({ observations }) => observations)).toEqual([
+      [
+        { formula: 'p0_i1', original: 61001, observed: 1 },
+        { formula: 'p0_i2', original: 61002, observed: 1 },
+        { formula: 'p0_i3', original: 61003, observed: 2 },
+        { formula: 'p0_i4', original: 61004, observed: 61004 },
+        { formula: 'p0_s', original: 61005, observed: 50 },
+      ],
+      [
+        { formula: 'p1_i1', original: 62001, observed: 1 },
+        { formula: 'p1_i2', original: 62002, observed: 5 },
+        { formula: 'p1_i3', original: 62003, observed: 62003 },
+        { formula: 'p1_i4', original: 62004, observed: 62004 },
+        { formula: 'p1_s', original: 62005, observed: 100 },
+      ],
+      [
+        { formula: 'p2_i1', original: 63001, observed: 1 },
+        { formula: 'p2_i2', original: 63002, observed: 5 },
+        { formula: 'p2_i3', original: 63003, observed: 63003 },
+        { formula: 'p2_i4', original: 63004, observed: 63004 },
+        { formula: 'p2_s', original: 63005, observed: 63005 },
+      ],
+    ]);
+    expect(quantityCapture.controls).toEqual([
+      { formula: 'x', original: 4, observed: 4 },
+      { formula: '7', original: 64001, observed: 7 },
+      { formula: '2*x+3', original: 64002, observed: 11 },
+    ]);
+    expect(quantityCapture.stateCounts).toMatchObject({
+      'replaced-numeric-value': 9,
+      'retained-original': 6,
+      'failed-control': 0,
+      'missing-filter/count': 0,
+    });
+  });
+
+  test('allocates native amount formulas from the authentic root and keeps amount-only roots reachable', async () => {
+    const { prototypes } = await loadPrototypeDatabase(builtinPrototypeDatabase);
+    const compilation = compileSourceProgram(
+      {
+        path: 'recipe-ingredient-amount-native.factorio.ts',
+        text: `const recipe = Param.signal('Recipe');
+const output = new Network();
+output += Constant({ sections: [{ filters: [
+  { signal: Signal('virtual', 'signal-A'), value: recipe.ingredient(2).amount },
+  { signal: Signal('virtual', 'signal-B'), value: recipe.ingredient(2).amount },
+  { signal: Signal('virtual', 'signal-C'), value: recipe.ingredient(3).amount }
+] }] });`,
+      },
+      sourceHost(prototypes),
+    );
+    expect(compilation.pipelineDiagnostics).toEqual([]);
+
+    const native = exportSourceCompilationNativeBlueprint(compilation, {
+      label: 'Recipe ingredient amount native export',
+      maxDeciderConditionRows: 1024,
+    });
+    const nativeParameters = native.parameters ?? [];
+    expect(nativeParameters).toContainEqual(
+      expect.objectContaining({ type: 'number', formula: 'p0_i3', dependent: true }),
+    );
+    expect(nativeParameters).toContainEqual(
+      expect.objectContaining({ type: 'number', formula: 'p0_i4', dependent: true }),
+    );
+    expect(nativeParameters.filter(({ type }) => type === 'id')).toEqual([
+      expect.objectContaining({ type: 'id', id: 'parameter-0', name: 'Recipe' }),
+    ]);
+    const expectedDocument = parseLosslessJson(JSON.stringify(emitNativeBlueprintJson(native)));
+    const exchange = await encodeBlueprintExchange(expectedDocument);
+    const decoded = await decodeBlueprintExchange(exchange);
+    expect(stringifyLosslessJson(decoded)).toBe(stringifyLosslessJson(expectedDocument));
+    const recipe = listSourceCompilationParameters(compilation)[0]!.parameter;
+    const itemBound = configurationOf(
+      bindSourceCompilationCircuit(compilation, [
+        { parameter: recipe, value: signal('item', 'engine-unit') },
+      ]),
+    ).sections[0]!.filters;
+    expect(itemBound.slice(0, 2)).toEqual([
+      { signal: signal('virtual', 'signal-A'), value: 2 },
+      { signal: signal('virtual', 'signal-B'), value: 2 },
+    ]);
+    const absentOriginal = nativeParameters.find(
+      (parameter) => parameter.type === 'number' && parameter.formula === 'p0_i4',
+    );
+    expect(itemBound[2]!.value).toBe(
+      Number(absentOriginal?.type === 'number' ? absentOriginal.number : NaN),
+    );
+  });
+
+  test('does not replace a fluid ingredient amount with its raw prototype quantity', async () => {
+    const { prototypes } = await loadPrototypeDatabase(builtinPrototypeDatabase);
+    const compilation = compileSourceProgram(
+      {
+        path: 'recipe-ingredient-amount-fallback.factorio.ts',
+        text: `const recipe = Param.signal('Recipe');
+const output = new Network();
+output += Constant({ sections: [{ filters: [{
+  signal: Signal('virtual', 'signal-A'), value: recipe.ingredient(2).amount
+}] }] });`,
+      },
+      sourceHost(prototypes),
+    );
+    const recipe = listSourceCompilationParameters(compilation)[0]!.parameter;
+    const bound = bindSourceCompilationCircuit(compilation, [
+      { parameter: recipe, value: signal('item', 'concrete') },
+    ]);
+    const count = configurationOf(bound).sections[0]!.filters[0]!.value;
+    expect(count).not.toBe(100);
+
+    const native = exportSourceCompilationNativeBlueprint(compilation, {
+      label: 'Recipe ingredient amount fallback export',
+      maxDeciderConditionRows: 1024,
+    });
+    const nativeParameters = native.parameters ?? [];
+    const originalFor = (formula: string): number => {
+      const row = nativeParameters.find(
+        (parameter) => parameter.type === 'number' && parameter.formula === formula,
+      );
+      if (row?.type !== 'number') throw new Error(`Missing native original for ${formula}.`);
+      return Number(row.number);
+    };
+    expect(count).toBe(originalFor('p0_i3'));
+  });
+
+  test('uses the same native original when a selected recipe has no ingredient at the index', async () => {
+    const { prototypes } = await loadPrototypeDatabase(builtinPrototypeDatabase);
+    const compilation = compileSourceProgram(
+      {
+        path: 'recipe-ingredient-absent-amount-fallback.factorio.ts',
+        text: `const recipe = Param.signal('Recipe');
+const output = new Network();
+output += Constant({ sections: [{ filters: [{
+  signal: Signal('virtual', 'signal-A'), value: recipe.ingredient(3).amount
+}] }] });`,
+      },
+      sourceHost(prototypes),
+    );
+    const recipe = listSourceCompilationParameters(compilation)[0]!.parameter;
+    const bound = bindSourceCompilationCircuit(compilation, [
+      { parameter: recipe, value: signal('item', 'engine-unit') },
+    ]);
+    const count = configurationOf(bound).sections[0]!.filters[0]!.value;
+    const native = exportSourceCompilationNativeBlueprint(compilation, {
+      label: 'Recipe ingredient absent amount fallback export',
+      maxDeciderConditionRows: 1024,
+    });
+    const original = (native.parameters ?? []).find(
+      (parameter) => parameter.type === 'number' && parameter.formula === 'p0_i4',
+    );
+    expect(original?.type).toBe('number');
+    if (original?.type !== 'number') throw new Error('Missing absent amount native original.');
+    expect(count).toBe(Number(original.number));
+  });
+
+  test('keeps an amount-only formula unresolved for a valid prototype without a recipe', async () => {
+    const { prototypes } = await loadPrototypeDatabase(builtinPrototypeDatabase);
+    expect(prototypes.getFluid('steam')).toBeDefined();
+    expect(prototypes.getRecipe('steam')).toBeUndefined();
+    const compilation = compileSourceProgram(
+      {
+        path: 'recipe-ingredient-unresolved-amount.factorio.ts',
+        text: `const recipe = Param.signal('Recipe');
+const output = new Network();
+output += Constant({ sections: [{ filters: [{
+  signal: Signal('virtual', 'signal-A'), value: recipe.ingredient(0).amount
+}] }] });`,
+      },
+      sourceHost(prototypes),
+    );
+    expect(compilation.pipelineDiagnostics).toEqual([]);
+    const recipe = listSourceCompilationParameters(compilation)[0]!.parameter;
+    const bound = bindSourceCompilationCircuit(compilation, [
+      { parameter: recipe, value: signal('fluid', 'steam') },
+    ]);
+    const count = configurationOf(bound).sections[0]!.filters[0]!.value;
+    const native = exportSourceCompilationNativeBlueprint(compilation, {
+      label: 'Unresolved recipe ingredient amount native export',
+      maxDeciderConditionRows: 1024,
+    });
+    const nativeParameters = native.parameters ?? [];
+    const original = nativeParameters.find(
+      (parameter) => parameter.type === 'number' && parameter.formula === 'p0_i1',
+    );
+    expect(original?.type).toBe('number');
+    if (original?.type !== 'number') throw new Error('Missing unresolved amount native original.');
+    expect(count).toBe(Number(original.number));
+    expect(nativeParameters.filter((parameter) => parameter.type === 'id')).toEqual([
+      expect.objectContaining({ type: 'id', id: 'parameter-0', name: 'Recipe' }),
+    ]);
+
+    const providerHost = sourceHost(prototypes);
+    const hostWithoutProvider = {
+      trustedEntityReplayContext: providerHost.trustedEntityReplayContext,
+      entityPrototypeResolver: providerHost.entityPrototypeResolver,
+    };
+    const unavailable = compileSourceProgram(
+      {
+        path: 'recipe-ingredient-amount-no-provider.factorio.ts',
+        text: `const recipe = Param.signal('Recipe');
+const output = new Network();
+output += Constant({ sections: [{ filters: [{
+  signal: Signal('virtual', 'signal-A'), value: recipe.ingredient(0).amount
+}] }] });`,
+      },
+      hostWithoutProvider,
+    );
+    expect(unavailable.pipelineDiagnostics).toEqual([]);
+    expect(
+      exportSourceCompilationNativeBlueprint(unavailable, {
+        label: 'Provider-independent native amount formula',
+        maxDeciderConditionRows: 1024,
+      }).parameters,
+    ).toContainEqual(
+      expect.objectContaining({ type: 'number', formula: 'p0_i1', dependent: true }),
+    );
+    const unavailableRecipe = listSourceCompilationParameters(unavailable)[0]!.parameter;
+    expect(() =>
+      bindSourceCompilationCircuit(unavailable, [
+        { parameter: unavailableRecipe, value: signal('fluid', 'steam') },
+      ]),
+    ).toThrowError(
+      expect.objectContaining({
+        code: 'CP1002',
+        message: expect.stringContaining('PrototypeProvider with recipe data is required'),
+      }),
+    );
+  });
+
+  test.each([
+    {
+      name: 'default-free',
+      declaration: "Param.signal('Recipe')",
+      defaultFree: true,
+    },
+    {
+      name: 'source-defaulted',
+      declaration: "Param.signal('Recipe', Signal('virtual', 'signal-A'))",
+      defaultFree: false,
+    },
+  ])(
+    'retains and resets the amount original for a valid virtual root without a recipe ($name)',
+    async ({ name, declaration, defaultFree }) => {
+      const { prototypes } = await loadPrototypeDatabase(builtinPrototypeDatabase);
+      let sourceExecutions = 0;
+      const compilation = compileSourceProgram(
+        {
+          path: `recipe-ingredient-amount-virtual-root-${name}.factorio.ts`,
+          text: `const recipe = ${declaration};
+const output = new Network();
+output += Constant({sections:[{filters:[{
+  signal: Signal('virtual', 'signal-A'), value: recipe.ingredient(1).amount
+}]}]});`,
+        },
+        sourceHost(prototypes),
+        [],
+        (event) => {
+          if (event === 'execute') sourceExecutions += 1;
+        },
+      );
+      expect(compilation.pipelineDiagnostics).toEqual([]);
+      const exported = exportSourceCompilationNativeBlueprint(compilation, {
+        label: 'Unresolved virtual root quantity',
+        maxDeciderConditionRows: 1024,
+      });
+      const original = exported.parameters?.find(
+        (row) => row.type === 'number' && row.formula === 'p0_i2' && row.dependent === true,
+      );
+      if (original?.type !== 'number') throw new Error('Expected the native quantity original.');
+      expect(listSourceCompilationParameters(compilation)).toHaveLength(1);
+      const parameter = listSourceCompilationParameters(compilation)[0]!.parameter;
+      const virtualBinding = defaultFree
+        ? [{ parameter, value: signal('virtual', 'signal-A') }]
+        : [];
+      const originalValue = Number(original.number);
+      const first = bindSourceCompilationCircuit(compilation, virtualBinding);
+      expect(configurationOf(first).sections[0]!.filters[0]!.value).toBe(originalValue);
+      const changed = bindSourceCompilationCircuit(compilation, [
+        { parameter, value: signal('item', 'concrete') },
+      ]);
+      expect(configurationOf(changed).sections[0]!.filters[0]!.value).toBe(5);
+      const reset = bindSourceCompilationCircuit(compilation, virtualBinding);
+      expect(configurationOf(reset).sections[0]!.filters[0]!.value).toBe(originalValue);
+      expect(configurationOf(bindSourceCompilationCircuit(compilation, virtualBinding))).toEqual(
+        configurationOf(reset),
+      );
+      expect(
+        exportSourceCompilationNativeBlueprint(compilation, {
+          label: 'Unresolved virtual root quantity',
+          maxDeciderConditionRows: 1024,
+        }).parameters,
+      ).toEqual(exported.parameters);
+      expect(sourceExecutions).toBe(1);
+    },
+  );
+
+  test('does not treat unknown virtual names or unavailable virtual data as valid amount roots', async () => {
+    const { prototypes } = await loadPrototypeDatabase(builtinPrototypeDatabase);
+    const source = {
+      path: 'recipe-ingredient-amount-invalid-virtual-root.factorio.ts',
+      text: `const recipe = Param.signal('Recipe');
+const output = new Network();
+output += Constant({sections:[{filters:[{
+  signal: Signal('virtual', 'signal-A'), value: recipe.ingredient(0).amount
+}]}]});`,
+    };
+    const compilation = compileSourceProgram(source, sourceHost(prototypes));
+    expect(compilation.pipelineDiagnostics).toEqual([]);
+    const parameter = listSourceCompilationParameters(compilation)[0]!.parameter;
+    expect(() =>
+      bindSourceCompilationCircuit(compilation, [
+        { parameter, value: signal('virtual', 'not-a-prototype') },
+      ]),
+    ).toThrowError(
+      expect.objectContaining({
+        code: 'CP1002',
+        message: expect.stringContaining('no recipe has the exact selected Signal name'),
+      }),
+    );
+
+    const sourceDatabase = builtinPrototypeDatabase as PrototypeDatabaseV1;
+    const { prototypes: providerWithoutVirtualSignals } = await loadPrototypeDatabase({
+      ...sourceDatabase,
+      capabilities: { ...sourceDatabase.capabilities, virtualSignals: false },
+    });
+    const unavailable = compileSourceProgram(source, sourceHost(providerWithoutVirtualSignals));
+    expect(unavailable.pipelineDiagnostics).toEqual([]);
+    const unavailableParameter = listSourceCompilationParameters(unavailable)[0]!.parameter;
+    expect(() =>
+      bindSourceCompilationCircuit(unavailable, [
+        { parameter: unavailableParameter, value: signal('virtual', 'signal-A') },
+      ]),
+    ).toThrowError(
+      expect.objectContaining({
+        code: 'CP1002',
+        message: expect.stringContaining('virtual Signal data'),
+      }),
+    );
+  });
+
+  test.each([
+    { name: 'default-free', declaration: "Param.signal('Recipe')" },
+    {
+      name: 'source-defaulted',
+      declaration: "Param.signal('Recipe', Signal('item', 'engine-unit'))",
+    },
+  ])(
+    'checks Entity numeric coverage for amount originals with a $name root',
+    async ({ name, declaration }) => {
+      const { prototypes } = await loadPrototypeDatabase(builtinPrototypeDatabase);
+      const compilation = compileSourceProgram(
+        {
+          path: `recipe-ingredient-amount-unaccounted-entity-${name}.factorio.ts`,
+          text: `const recipe = ${declaration};
+const output = new Network();
+output += Constant({sections:[{filters:[{
+  signal: Signal('virtual', 'signal-A'), value: recipe.ingredient(0).amount
+}]}]});
+const generic = Entity('constant-combinator');`,
+        },
+        sourceHost(prototypes),
+      );
+      expect(compilation.pipelineDiagnostics).toContainEqual(
+        expect.objectContaining({
+          code: 'CP1002',
+          message: expect.stringContaining(
+            'automatic numeric allocation requires exactly one supported linked producer',
+          ),
+        }),
+      );
+    },
+  );
+
+  test.each([
+    {
+      name: 'default-free',
+      declaration: "Param.signal('Recipe')",
+      defaultFree: true,
+    },
+    {
+      name: 'source-defaulted',
+      declaration: "Param.signal('Recipe', Signal('item', 'engine-unit'))",
+      defaultFree: false,
+    },
+  ])(
+    'allows amount originals with complete supported Entity coverage ($name)',
+    async ({ name, declaration, defaultFree }) => {
+      const { prototypes } = await loadPrototypeDatabase(builtinPrototypeDatabase);
+      const compilation = compileSourceProgram(
+        {
+          path: `recipe-ingredient-amount-supported-entity-${name}.factorio.ts`,
+          text: `const recipe = ${declaration};
+const output = new Network();
+output += Constant({sections:[{filters:[{
+  signal: Signal('virtual', 'signal-A'), value: recipe.ingredient(0).amount
+}]}]});`,
+        },
+        sourceHost(prototypes),
+      );
+      expect(compilation.pipelineDiagnostics).toEqual([]);
+      const parameter = listSourceCompilationParameters(compilation)[0]!.parameter;
+      const bindings = defaultFree ? [{ parameter, value: signal('item', 'engine-unit') }] : [];
+      const bound = bindSourceCompilationCircuit(compilation, bindings);
+      expect(configurationOf(bound).sections[0]!.filters[0]!.value).toBe(1);
+      const exported = exportSourceCompilationNativeBlueprint(compilation, {
+        label: 'Supported Entity quantity original',
+        maxDeciderConditionRows: 1024,
+      });
+      expect(exported.parameters).toContainEqual(
+        expect.objectContaining({ type: 'number', formula: 'p0_i1', dependent: true }),
+      );
+      expect(exported.parameters?.filter((row) => row.type === 'id')).toHaveLength(1);
+    },
+  );
+
+  test('deduplicates amount aliases across roots and reserves ordinary and automatic numeric values', async () => {
+    const { prototypes } = await loadPrototypeDatabase(builtinPrototypeDatabase);
+    let sourceExecutions = 0;
+    const compilation = compileSourceProgram(
+      {
+        path: 'recipe-ingredient-amount-allocation.factorio.ts',
+        text: `const first = Param.signal('First recipe', Signal('item', 'concrete'));
+const second = Param.signal('Second recipe', Signal('item', 'sulfuric-acid'));
+const automatic = Param.number('Automatic count', undefined, { variable: 'automatic' });
+const expression = automatic + 1;
+const firstAmount = first.ingredient(2).amount;
+const firstAlias = firstAmount;
+const output = new Network();
+output += Constant({ sections: [{ filters: [
+  { signal: Signal('item', 'parameter-0'), value: 1 },
+  { signal: Signal('virtual', 'signal-A'), value: firstAmount },
+  { signal: Signal('virtual', 'signal-B'), value: firstAlias },
+  { signal: Signal('virtual', 'signal-C'), value: second.ingredient(2).amount },
+  { signal: Signal('virtual', 'signal-D'), value: automatic },
+  { signal: Signal('virtual', 'signal-G'), value: expression },
+  { signal: Signal('virtual', 'signal-E'), value: 2 },
+  { signal: Signal('virtual', 'signal-F'), value: 3 }
+] }] });`,
+      },
+      sourceHost(prototypes),
+      [],
+      (event) => {
+        if (event === 'execute') sourceExecutions += 1;
+      },
+    );
+    expect(compilation.pipelineDiagnostics).toEqual([]);
+    expect(sourceExecutions).toBe(1);
+    expect(compilation.resolvedCircuit?.ir.producers).toHaveLength(1);
+    expect(listSourceCompilationParameters(compilation).map(({ label }) => label)).toEqual([
+      'First recipe',
+      'Second recipe',
+      'Automatic count',
+    ]);
+
+    const native = exportSourceCompilationNativeBlueprint(compilation, {
+      label: 'Recipe ingredient amount collision export',
+      maxDeciderConditionRows: 1024,
+    });
+    const amountRows =
+      native.parameters?.filter(
+        (parameter): parameter is Extract<NativeBlueprintParameter, { type: 'number' }> =>
+          parameter.type === 'number' &&
+          parameter.dependent === true &&
+          parameter.formula?.startsWith('p') === true,
+      ) ?? [];
+    expect(amountRows).toHaveLength(2);
+    expect(amountRows.map(({ formula }) => formula)).toEqual(['p1_i3', 'p2_i3']);
+    expect(amountRows.map(({ number }) => Number(number))).not.toContain(1);
+    expect(amountRows.map(({ number }) => Number(number))).not.toContain(2);
+    expect(amountRows.map(({ number }) => Number(number))).not.toContain(3);
+    const automaticValue = listSourceCompilationParameters(compilation).find(
+      ({ label }) => label === 'Automatic count',
+    )?.defaultValue;
+    expect(amountRows.map(({ number }) => Number(number))).not.toContain(automaticValue);
+    expect(amountRows.map(({ number }) => Number(number))).not.toContain(
+      Number(automaticValue) + 1,
+    );
+
+    const firstBound = configurationOf(bindSourceCompilationCircuit(compilation)).sections[0]!
+      .filters;
+    const repeatedBound = configurationOf(bindSourceCompilationCircuit(compilation)).sections[0]!
+      .filters;
+    expect(firstBound).toEqual(repeatedBound);
+    const repeatedNative = exportSourceCompilationNativeBlueprint(compilation, {
+      label: 'Recipe ingredient amount collision export',
+      maxDeciderConditionRows: 1024,
+    });
+    expect(repeatedNative.parameters).toEqual(native.parameters);
   });
 
   test('accepts weighted ingredient Signals in both orders through CC and Section collections', async () => {
@@ -961,22 +1499,42 @@ output += Constant({ sections: [{ filters: [${filters}] }] });`,
         ({ label }) => label === 'Recipe',
       );
       if (declaration === undefined) throw new Error('Missing Recipe parameter.');
-      return (recipeName: string) =>
-        configurationOf(
+      return (recipeName: string) => {
+        const filters = configurationOf(
           bindSourceCompilationCircuit(compilation, [
             { parameter: declaration.parameter, value: signal('item', recipeName) },
           ]),
         ).sections[0]!.filters;
+        const native = exportSourceCompilationNativeBlueprint(compilation, {
+          label: 'Bundled ingredient amount original',
+          maxDeciderConditionRows: 1024,
+        });
+        return {
+          filters,
+          originalForIndex(index: number) {
+            const row = native.parameters?.find(
+              (parameter) =>
+                parameter.type === 'number' &&
+                parameter.formula === `p0_i${index + 1}` &&
+                parameter.dependent === true,
+            );
+            return row?.type === 'number' ? Number(row.number) : undefined;
+          },
+        };
+      };
     };
 
-    expect(compileSlots([0, 1, 2])('concrete')).toEqual([
+    const concrete = compileSlots([0, 1, 2])('concrete');
+    expect(concrete.filters).toEqual([
       { signal: signal('item', 'iron-ore'), value: 1 },
       { signal: signal('item', 'stone-brick'), value: 5 },
-      { signal: signal('fluid', 'water'), value: 100 },
+      { signal: signal('fluid', 'water'), value: concrete.originalForIndex(2) },
     ]);
-    expect(compileSlots([0, 1])('plastic-bar')).toEqual([
+    expect(concrete.filters[2]!.value).not.toBe(100);
+    const plasticBar = compileSlots([0, 1])('plastic-bar');
+    expect(plasticBar.filters).toEqual([
       { signal: signal('item', 'coal'), value: 1 },
-      { signal: signal('fluid', 'petroleum-gas'), value: 20 },
+      { signal: signal('fluid', 'petroleum-gas'), value: plasticBar.originalForIndex(1) },
     ]);
   });
 
@@ -1939,7 +2497,7 @@ output += Selector({ input, operation: 'count', output: recipe.ingredient(0).sig
     });
   });
 
-  test('reports an absent surviving amount, unknown recipe and fractional fluid amount at source use', async () => {
+  test('preserves originals for absent and fractional fluid amounts while retaining unknown Signal errors', async () => {
     const { prototypes } = await recipeProvider({ fractionalWater: true });
     const host = sourceHost(prototypes);
     const missingAmount = `const part = Param.signal('Recipe');
@@ -1953,45 +2511,21 @@ output += Constant({ sections: [{ filters: [{
       host,
     );
     expect(absentCompilation.pipelineDiagnostics).toEqual([]);
-    expect(() =>
-      exportSourceCompilationNativeBlueprint(absentCompilation, {
-        label: 'Unsupported ingredient amount native export',
-        maxDeciderConditionRows: 1024,
-      }),
-    ).toThrowError(
-      expect.objectContaining({
-        code: 'CP1002',
-        span: {
-          fileId: absentCompilation.fileId,
-          start: missingAmount.indexOf('part.ingredient(1).amount'),
-          end:
-            missingAmount.indexOf('part.ingredient(1).amount') + 'part.ingredient(1).amount'.length,
-        },
-      }),
+    const absentNative = exportSourceCompilationNativeBlueprint(absentCompilation, {
+      label: 'Absent ingredient amount native export',
+      maxDeciderConditionRows: 1024,
+    });
+    const absentOriginal = absentNative.parameters?.find(
+      (parameter) => parameter.type === 'number' && parameter.formula === 'p0_i2',
     );
+    if (absentOriginal?.type !== 'number') throw new Error('Missing absent amount original.');
     const amountParameter = listSourceCompilationParameters(absentCompilation)[0]!.parameter;
-    expect(() =>
-      bindSourceCompilationCircuit(absentCompilation, [
-        { parameter: amountParameter, value: signal('item', 'iron-gear-wheel') },
-      ]),
-    ).toThrowError(
-      expect.objectContaining({
-        code: 'CP1002',
-        span: {
-          fileId: absentCompilation.fileId,
-          start: missingAmount.indexOf('part.ingredient(1).amount'),
-          end:
-            missingAmount.indexOf('part.ingredient(1).amount') + 'part.ingredient(1).amount'.length,
-        },
-      }),
-    );
-    expect(
-      configurationOf(
-        bindSourceCompilationCircuit(absentCompilation, [
-          { parameter: amountParameter, value: signal('item', 'modded-gear-wheel') },
-        ]),
-      ).sections[0]!.filters,
-    ).toEqual([{ signal: signal('item', 'iron-plate'), value: 4 }]);
+    const absentBound = bindSourceCompilationCircuit(absentCompilation, [
+      { parameter: amountParameter, value: signal('item', 'iron-gear-wheel') },
+    ]);
+    expect(configurationOf(absentBound).sections[0]!.filters).toEqual([
+      { signal: signal('item', 'iron-plate'), value: Number(absentOriginal.number) },
+    ]);
 
     const fractional = `const part = Param.signal('Recipe');
 const output = new Network();
@@ -2006,20 +2540,24 @@ output += Constant({ sections: [{ filters: [{
     expect(fractionalCompilation.pipelineDiagnostics).toEqual([]);
     const fractionalParameter =
       listSourceCompilationParameters(fractionalCompilation)[0]!.parameter;
-    expect(() =>
-      bindSourceCompilationCircuit(fractionalCompilation, [
-        { parameter: fractionalParameter, value: signal('item', 'water-cycle') },
-      ]),
-    ).toThrowError(
-      expect.objectContaining({
-        code: 'CP1000',
-        span: {
-          fileId: fractionalCompilation.fileId,
-          start: fractional.indexOf('part.ingredient(0).amount'),
-          end: fractional.indexOf('part.ingredient(0).amount') + 'part.ingredient(0).amount'.length,
-        },
-      }),
+    const fractionalNative = exportSourceCompilationNativeBlueprint(fractionalCompilation, {
+      label: 'Fractional fluid ingredient amount native export',
+      maxDeciderConditionRows: 1024,
+    });
+    const fractionalOriginal = fractionalNative.parameters?.find(
+      (parameter) => parameter.type === 'number' && parameter.formula === 'p0_i1',
     );
+    if (fractionalOriginal?.type !== 'number')
+      throw new Error('Missing fractional amount native original.');
+    expect(
+      configurationOf(
+        bindSourceCompilationCircuit(fractionalCompilation, [
+          { parameter: fractionalParameter, value: signal('item', 'water-cycle') },
+        ]),
+      ).sections[0]!.filters,
+    ).toEqual([
+      { signal: signal('virtual', 'signal-A'), value: Number(fractionalOriginal.number) },
+    ]);
 
     const unknown = `const part = Param.signal('Recipe', Signal('item', 'missing-recipe'));
 const output = new Network();
