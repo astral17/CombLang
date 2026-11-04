@@ -31,7 +31,10 @@ import {
   type ConstantConfigurationTemplate,
   type ConstantRecipeIngredientResolution,
 } from '../../compiler/src/constant-configuration-template.js';
-import type { RegisteredBlueprintRecipeIngredientReference } from '../../compiler/src/blueprint-recipe-ingredient-reference.js';
+import {
+  inspectBlueprintRecipeIngredientReference,
+  type RegisteredBlueprintRecipeIngredientReference,
+} from '../../compiler/src/blueprint-recipe-ingredient-reference.js';
 
 declare const dependencyBrand: unique symbol;
 
@@ -490,15 +493,9 @@ export function resolveConstantRecipeIngredientReferences(
     index: number,
   ) => number | undefined,
 ): readonly ConstantRecipeIngredientResolution[] {
-  const references = templates.flatMap((template) => {
-    const registration = inspectConstantConfigurationTemplate(template, '$.constantTemplate');
-    return registration.recipeIngredientReferences.map((reference) => ({
-      registration: reference,
-      errorSource: reference.callSource,
-    }));
-  });
-  return resolveRecipeIngredientReferenceRegistrations(
-    references,
+  return resolveRecipeIngredientReferencesSelectionFirst(
+    templates,
+    [],
     provider,
     bindings,
     skipParameters,
@@ -513,6 +510,27 @@ export function resolveSourceRecipeIngredientReferences(
   provider: PrototypeProvider | undefined,
   bindings: readonly BlueprintParameterBinding[] = [],
   skipParameters: ReadonlySet<BlueprintParameterHandle> = new Set(),
+  amountOriginalFor?: (
+    parameter: BlueprintSignalParameterHandle,
+    index: number,
+  ) => number | undefined,
+): readonly ConstantRecipeIngredientResolution[] {
+  return resolveRecipeIngredientReferencesSelectionFirst(
+    constantTemplates,
+    selectorTemplates,
+    provider,
+    bindings,
+    skipParameters,
+    amountOriginalFor,
+  );
+}
+
+function resolveRecipeIngredientReferencesSelectionFirst(
+  constantTemplates: readonly ConstantConfigurationTemplate[],
+  selectorTemplates: readonly SelectorConfigurationTemplate[],
+  provider: PrototypeProvider | undefined,
+  bindings: readonly BlueprintParameterBinding[],
+  skipParameters: ReadonlySet<BlueprintParameterHandle>,
   amountOriginalFor?: (
     parameter: BlueprintSignalParameterHandle,
     index: number,
@@ -536,8 +554,78 @@ export function resolveSourceRecipeIngredientReferences(
       errorSource: reference.source,
     })),
   );
+  const references = [...constantReferences, ...selectorReferences].filter(
+    ({ registration }) => !skipParameters.has(registration.parameter),
+  );
+  const signalReferences = references.filter(({ registration }) => registration.slot === 'signal');
+  const signalResolutions = resolveRecipeIngredientReferenceRegistrations(
+    signalReferences,
+    provider,
+    bindings,
+    skipParameters,
+    amountOriginalFor,
+  );
+  const signalResolutionByParameter = new Map<
+    BlueprintSignalParameterHandle,
+    Map<number, ConstantRecipeIngredientResolution>
+  >();
+  for (const resolution of signalResolutions) {
+    let byIndex = signalResolutionByParameter.get(resolution.parameter);
+    if (byIndex === undefined) {
+      byIndex = new Map();
+      signalResolutionByParameter.set(resolution.parameter, byIndex);
+    }
+    byIndex.set(resolution.index, resolution);
+  }
+
+  const requiredAmounts = new Map<BlueprintSignalParameterHandle, Set<number>>();
+  const requireAmount = (reference: RegisteredBlueprintRecipeIngredientReference) => {
+    let indices = requiredAmounts.get(reference.parameter);
+    if (indices === undefined) {
+      indices = new Set();
+      requiredAmounts.set(reference.parameter, indices);
+    }
+    indices.add(reference.index);
+  };
+  const hasRequiredAmount = (reference: RegisteredBlueprintRecipeIngredientReference) =>
+    requiredAmounts.get(reference.parameter)?.has(reference.index) === true;
+  const pairedAmountReferences = new Set<object>();
+  for (const template of constantTemplates) {
+    const { sections } = template;
+    for (const section of sections) {
+      for (const filter of section.filters) {
+        const amount = inspectBlueprintRecipeIngredientReference(filter.value);
+        if (amount?.slot !== 'amount') continue;
+        pairedAmountReferences.add(amount.reference);
+        const selection = inspectBlueprintRecipeIngredientReference(filter.signal);
+        const selectionResolution =
+          selection?.slot === 'signal'
+            ? signalResolutionByParameter.get(selection.parameter)?.get(selection.index)
+            : undefined;
+        if (
+          selectionResolution?.status !== 'absent' &&
+          selectionResolution?.status !== 'unresolved'
+        ) {
+          requireAmount(amount);
+        }
+      }
+    }
+  }
+  for (const { registration } of references) {
+    if (
+      registration.slot === 'amount' &&
+      (selectorReferences.some(
+        ({ registration: candidate }) => candidate.reference === registration.reference,
+      ) ||
+        !pairedAmountReferences.has(registration.reference))
+    ) {
+      requireAmount(registration);
+    }
+  }
   return resolveRecipeIngredientReferenceRegistrations(
-    [...constantReferences, ...selectorReferences],
+    references.filter(
+      ({ registration }) => registration.slot !== 'amount' || hasRequiredAmount(registration),
+    ),
     provider,
     bindings,
     skipParameters,

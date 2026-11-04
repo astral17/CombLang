@@ -231,7 +231,7 @@ output += CC([row]);`,
     ]);
   });
 
-  test('exports and independently binds exact Constant ingredient amount originals in the Worker', async () => {
+  test('exports and independently binds weighted ingredient amount rows in the Worker', async () => {
     resetRunCount();
     const prototypeSource = JSON.stringify(syntheticPrototypeDatabase());
     const loaded = await prototypeApi.loadPrototypeInputJson(prototypeSource);
@@ -255,9 +255,7 @@ output += CC([row]);`,
             text: `globalThis.__worker_parameter_runs = Number(globalThis.__worker_parameter_runs ?? 0) + 1;
 const recipe = Param.signal('Recipe');
 const output = new Network();
-output += Constant({ sections: [{ filters: [{
-  signal: Signal('virtual', 'signal-A'), value: recipe.ingredient(0).amount
-}] }] });`,
+output += CC(recipe.ingredient(0).amount * Signal('virtual', 'signal-A'));`,
           },
           parameterBinding: true,
           blueprintExport: { parameters: true },
@@ -266,6 +264,7 @@ output += Constant({ sections: [{ filters: [{
     );
     if (parsed.kind !== 'parsed') throw new Error('Expected a Worker amount parse response.');
     expect(parsed.result.pipelineDiagnostics).toEqual([]);
+    const preservedSourceArtifact = structuredClone(parsed.result);
     expect(parsed.parameterBinding).toMatchObject({
       ok: true,
       parameters: [{ kind: 'signal', label: 'Recipe' }],
@@ -311,6 +310,7 @@ output += Constant({ sections: [{ filters: [{
       { signal: signal('virtual', 'signal-A'), value: Number(original.number) },
     ]);
     expect(Number(original.number)).not.toBe(10);
+    expect(parsed.result).toEqual(preservedSourceArtifact);
     expect(runCount()).toBe(1);
   });
 

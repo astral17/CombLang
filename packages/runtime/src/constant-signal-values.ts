@@ -6,7 +6,10 @@ import type {
   BlueprintSignalParameterHandle,
 } from '../../compiler/src/blueprint-parameters.js';
 import type { BlueprintNumericExpression } from '../../compiler/src/blueprint-numeric-expression.js';
-import type { BlueprintRecipeIngredientReference } from '../../compiler/src/blueprint-recipe-ingredient-reference.js';
+import {
+  inspectBlueprintRecipeIngredientReference,
+  type BlueprintRecipeIngredientReference,
+} from '../../compiler/src/blueprint-recipe-ingredient-reference.js';
 import type { ParameterSignalValue } from './elaboration-values.js';
 import type { RecipeIngredientSignalCountValue } from './elaboration-values.js';
 
@@ -21,7 +24,11 @@ export interface SignalCountEntry {
 
 export interface ParameterSignalCountEntry {
   readonly signal: SignalId | BlueprintSignalParameterHandle | BlueprintRecipeIngredientReference;
-  readonly value: number | BlueprintNumberParameterHandle | BlueprintNumericExpression;
+  readonly value:
+    | number
+    | BlueprintNumberParameterHandle
+    | BlueprintNumericExpression
+    | BlueprintRecipeIngredientReference;
   readonly sourcePath: string;
   readonly ordinal: number;
   readonly symbolic: true;
@@ -181,6 +188,48 @@ export function normalizeSignalValueSources(
     );
   };
 
+  const containsWeightedRow = (
+    value: unknown,
+    path: string,
+    depth: number,
+    seen: Set<object>,
+  ): boolean => {
+    if (depth > MAX_SOURCE_DEPTH) return true;
+    if (
+      context.isSignalValue(value) ||
+      ('isParameterSignalValue' in context && context.isParameterSignalValue(value)) ||
+      ('isRecipeIngredientSignalCountValue' in context &&
+        context.isRecipeIngredientSignalCountValue(value))
+    ) {
+      return true;
+    }
+    if (inspectBlueprintRecipeIngredientReference(value) !== undefined) return false;
+    if (Array.isArray(value)) {
+      assertDataArray(value, path);
+      if (seen.has(value)) return false;
+      seen.add(value);
+      const found = value.some((item, index) =>
+        containsWeightedRow(item, `${path}[${index}]`, depth + 1, seen),
+      );
+      seen.delete(value);
+      return found;
+    }
+    if (typeof value !== 'object' || value === null || !isPlainObject(value)) return false;
+    const keys = dataObjectKeys(value, path);
+    if (seen.has(value)) return false;
+    seen.add(value);
+    const found = keys.some((key) =>
+      containsWeightedRow(
+        (value as Record<string, unknown>)[key],
+        `${path}.object[${JSON.stringify(key)}]`,
+        depth + 1,
+        seen,
+      ),
+    );
+    seen.delete(value);
+    return found;
+  };
+
   const visit = (value: unknown, path: string, depth: number): void => {
     if (depth > MAX_SOURCE_DEPTH) fail(path, `source nesting exceeds ${MAX_SOURCE_DEPTH} levels.`);
     if (context.isSignalValue(value)) {
@@ -255,13 +304,38 @@ export function normalizeSignalValueSources(
       return;
     }
     if (typeof value === 'object' && value !== null && isPlainObject(value)) {
-      for (const key of dataObjectKeys(value, path)) {
-        const entryPath = `${path}.object[${JSON.stringify(key)}]`;
-        append(
-          signalKey(key, `${entryPath}.key`, context),
+      const keys = dataObjectKeys(value, path);
+      const hasNestedRows = keys.some((key) =>
+        containsWeightedRow(
           (value as Record<string, unknown>)[key],
-          entryPath,
-        );
+          `${path}.object[${JSON.stringify(key)}]`,
+          depth + 1,
+          new Set([value]),
+        ),
+      );
+      if (hasNestedRows) {
+        if (active.has(value)) fail(path, 'cyclic signal-value source.');
+        active.add(value);
+        try {
+          for (const key of keys) {
+            visit(
+              (value as Record<string, unknown>)[key],
+              `${path}.object[${JSON.stringify(key)}]`,
+              depth + 1,
+            );
+          }
+        } finally {
+          active.delete(value);
+        }
+      } else {
+        for (const key of keys) {
+          const entryPath = `${path}.object[${JSON.stringify(key)}]`;
+          append(
+            signalKey(key, `${entryPath}.key`, context),
+            (value as Record<string, unknown>)[key],
+            entryPath,
+          );
+        }
       }
       return;
     }

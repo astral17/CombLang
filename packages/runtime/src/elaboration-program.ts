@@ -201,6 +201,7 @@ import { type SelectorConfigurationTemplate } from '../../compiler/src/selector-
 import {
   inspectBlueprintRecipeIngredientReference,
   projectBlueprintRecipeIngredientReference,
+  type BlueprintRecipeIngredientReference,
 } from '../../compiler/src/blueprint-recipe-ingredient-reference.js';
 import {
   createBlueprintParameterSourceView,
@@ -3099,41 +3100,48 @@ class ElaborationRecorder {
               : undefined;
         const count = leftIngredient === undefined ? left : right;
         const session = this.#parameterCapture?.session;
-        if (
-          sourceExpression &&
-          operator === '*' &&
-          ingredient !== undefined &&
-          ingredient.session === session &&
-          session !== undefined
-        ) {
+        if (sourceExpression && operator === '*' && session !== undefined) {
           try {
-            const value = this.#normalizeConstantCountValue(count, '$.constantSignal.value');
-            this.#recordDslCall();
-            const source = this.#span(rawSpan);
-            const rejectInspection = (): never => {
-              throw new ElaborationExecutionError(
-                'Weighted recipe ingredient Signal values are opaque Constant rows and cannot be coerced, inspected, or copied.',
-                source,
-                'RT2027',
+            if (ingredient !== undefined && ingredient.session === session) {
+              const value = this.#normalizeConstantCountValue(count, '$.constantSignal.value');
+              return this.#createRecipeIngredientSignalCountValue(
+                ingredient.reference,
+                value,
+                rawSpan,
               );
-            };
-            const handle = new Proxy(Object.freeze(Object.create(null) as object), {
-              get: rejectInspection,
-              set: rejectInspection,
-              has: rejectInspection,
-              ownKeys: rejectInspection,
-              getOwnPropertyDescriptor: rejectInspection,
-              defineProperty: rejectInspection,
-              deleteProperty: rejectInspection,
-              getPrototypeOf: rejectInspection,
-              setPrototypeOf: rejectInspection,
-              isExtensible: rejectInspection,
-              preventExtensions: rejectInspection,
-            });
-            return this.#runtimeValues.brandRecipeIngredientSignalCountValue(
-              handle as RecipeIngredientSignalCountValue,
-              Object.freeze({ reference: ingredient.reference, value, source }),
-            );
+            }
+
+            const amountIngredient =
+              leftIngredient?.slot === 'amount'
+                ? leftIngredient
+                : rightIngredient?.slot === 'amount'
+                  ? rightIngredient
+                  : undefined;
+            if (amountIngredient !== undefined && amountIngredient.session === session) {
+              const amountOnLeft = leftIngredient?.slot === 'amount';
+              const selectionReference = amountOnLeft ? rightIngredient : leftIngredient;
+              if (selectionReference !== undefined && selectionReference.slot !== 'signal') {
+                throw new BlueprintParameterError(
+                  'CP1001',
+                  '$.constantSignal.signal',
+                  'weighted Constant rows require one Signal selection.',
+                  selectionReference.source,
+                );
+              }
+              const selectionValue = amountOnLeft ? right : left;
+              const selection = this.#constantRowSignalSelection(
+                selectionValue,
+                session,
+                '$.constantSignal.signal',
+              );
+              if (selection !== undefined) {
+                return this.#createRecipeIngredientSignalCountValue(
+                  selection,
+                  amountIngredient.reference,
+                  rawSpan,
+                );
+              }
+            }
           } catch (error) {
             if (error instanceof BlueprintParameterError) {
               const message = error.message.startsWith(`${error.path}: `)
@@ -3147,7 +3155,7 @@ class ElaborationRecorder {
               );
             }
             throw new ElaborationExecutionError(
-              error instanceof Error ? error.message : 'Invalid weighted ingredient Signal count.',
+              error instanceof Error ? error.message : 'Invalid weighted Constant row.',
               this.#span(rawSpan),
               'RT2027',
               undefined,
@@ -3158,7 +3166,7 @@ class ElaborationRecorder {
         throw new BlueprintParameterError(
           'CP1001',
           '$.ingredient.binaryOperand',
-          'only a fixed numeric count may be multiplied by an owning recipe ingredient Signal leaf for Constant rows.',
+          'only a fixed count may be multiplied by one owning recipe ingredient Signal leaf or amount leaf and one valid Signal selection for Constant rows.',
           this.#span(rawSpan),
         );
       }
@@ -6865,6 +6873,66 @@ class ElaborationRecorder {
     return slot.handle as BlueprintNumberParameterHandle;
   }
 
+  #constantRowSignalSelection(
+    value: unknown,
+    session: BlueprintParameterSession,
+    path: string,
+  ): SignalId | BlueprintSignalParameterHandle | BlueprintRecipeIngredientReference | undefined {
+    if (this.#isSignal(value)) return this.#signalSnapshot(value);
+    const ingredient = inspectBlueprintRecipeIngredientReference(value);
+    if (ingredient !== undefined) {
+      if (ingredient.slot !== 'signal') return undefined;
+      if (ingredient.session !== session) {
+        throw new BlueprintParameterError(
+          'CP1001',
+          path,
+          'recipe ingredient Signal selection requires its owning parameter session.',
+          ingredient.source,
+        );
+      }
+      return ingredient.reference;
+    }
+    const slot = lookupBlueprintParameterSlot(value, 'signal', session, path);
+    return slot?.handle as BlueprintSignalParameterHandle | undefined;
+  }
+
+  #createRecipeIngredientSignalCountValue(
+    reference: SignalId | BlueprintSignalParameterHandle | BlueprintRecipeIngredientReference,
+    value:
+      | number
+      | BlueprintNumberParameterHandle
+      | BlueprintNumericExpression
+      | BlueprintRecipeIngredientReference,
+    rawSpan: RawSpan,
+  ): RecipeIngredientSignalCountValue {
+    this.#recordDslCall();
+    const source = this.#span(rawSpan);
+    const rejectInspection = (): never => {
+      throw new ElaborationExecutionError(
+        'Weighted recipe ingredient Signal values are opaque Constant rows and cannot be coerced, inspected, or copied.',
+        source,
+        'RT2027',
+      );
+    };
+    const handle = new Proxy(Object.freeze(Object.create(null) as object), {
+      get: rejectInspection,
+      set: rejectInspection,
+      has: rejectInspection,
+      ownKeys: rejectInspection,
+      getOwnPropertyDescriptor: rejectInspection,
+      defineProperty: rejectInspection,
+      deleteProperty: rejectInspection,
+      getPrototypeOf: rejectInspection,
+      setPrototypeOf: rejectInspection,
+      isExtensible: rejectInspection,
+      preventExtensions: rejectInspection,
+    });
+    return this.#runtimeValues.brandRecipeIngredientSignalCountValue(
+      handle as RecipeIngredientSignalCountValue,
+      Object.freeze({ reference, value, source }),
+    );
+  }
+
   #parameterizedSignalValueSourceContext(): ParameterizedSignalValueSourceContext {
     return {
       isSignal: (value): value is SignalHandle => this.#isSignal(value),
@@ -6886,19 +6954,48 @@ class ElaborationRecorder {
   ): Omit<ParameterSignalCountEntry, 'sourcePath' | 'ordinal' | 'symbolic'> {
     const session = this.#parameterCapture?.session;
     const state = this.#recipeIngredientSignalCountState(value);
-    const ingredient = inspectBlueprintRecipeIngredientReference(state.reference);
-    if (
-      session === undefined ||
-      ingredient === undefined ||
-      ingredient.reference !== state.reference ||
-      ingredient.slot !== 'signal' ||
-      ingredient.session !== session
-    ) {
-      throw new Error('Weighted ingredient Signal value is not owned by this parameter session.');
+    if (session === undefined) {
+      throw new Error('Weighted Constant rows require their owning parameter session.');
+    }
+    const selectionIngredient = inspectBlueprintRecipeIngredientReference(state.reference);
+    let signal: SignalId | BlueprintSignalParameterHandle | BlueprintRecipeIngredientReference;
+    if (selectionIngredient !== undefined) {
+      if (
+        selectionIngredient.reference !== state.reference ||
+        selectionIngredient.slot !== 'signal' ||
+        selectionIngredient.session !== session
+      ) {
+        throw new Error('Weighted ingredient Signal selection is not owned by this session.');
+      }
+      signal = state.reference;
+    } else {
+      const signalSlot = lookupBlueprintParameterSlot(
+        state.reference,
+        'signal',
+        session,
+        `${path}.signal`,
+      );
+      signal =
+        (signalSlot?.handle as BlueprintSignalParameterHandle | undefined) ??
+        (state.reference as SignalId);
+    }
+    const amountIngredient = inspectBlueprintRecipeIngredientReference(state.value);
+    let count: ParameterSignalCountEntry['value'];
+    if (amountIngredient !== undefined) {
+      if (
+        amountIngredient.reference !== state.value ||
+        amountIngredient.slot !== 'amount' ||
+        amountIngredient.session !== session
+      ) {
+        throw new Error('Weighted ingredient amount is not owned by this parameter session.');
+      }
+      count = state.value;
+    } else {
+      count = this.#normalizeConstantCountValue(state.value, `${path}.value`);
     }
     return {
-      signal: state.reference,
-      value: this.#normalizeConstantCountValue(state.value, `${path}.value`),
+      signal,
+      value: count,
       source: state.source,
     };
   }

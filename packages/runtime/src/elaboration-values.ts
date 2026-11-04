@@ -103,8 +103,13 @@ export interface RecipeIngredientSignalCountValue {
 
 /** Authenticated data retained for one opaque weighted ingredient Constant row. */
 export interface RecipeIngredientSignalCountState {
-  readonly reference: BlueprintRecipeIngredientReference;
-  readonly value: number | BlueprintNumberParameterHandle | BlueprintNumericExpression;
+  readonly reference:
+    SignalId | BlueprintSignalParameterHandle | BlueprintRecipeIngredientReference;
+  readonly value:
+    | number
+    | BlueprintNumberParameterHandle
+    | BlueprintNumericExpression
+    | BlueprintRecipeIngredientReference;
   readonly source: SourceSpan;
 }
 

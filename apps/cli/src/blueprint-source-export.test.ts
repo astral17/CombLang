@@ -613,13 +613,11 @@ output += Constant({ sections: [{ filters: [
     }
   });
 
-  test('exports and locally binds exact Constant ingredient amount originals for item and fluid recipes', async () => {
+  test('exports and locally binds weighted ingredient amount rows for item and fluid recipes', async () => {
     const { environment } = await parameterHost();
     const source = `const recipe = Param.signal('Recipe');
 const output = new Network();
-output += Constant({ sections: [{ filters: [{
-  signal: Signal('virtual', 'signal-A'), value: recipe.ingredient(0).amount
-}] }] });`;
+output += CC(recipe.ingredient(0).amount * Signal('virtual', 'signal-A'));`;
     const path = await sourceFile(source);
     const nativeCapture = capture();
     try {
@@ -680,6 +678,7 @@ output += Constant({ sections: [{ filters: [{
         fluidBound.blueprint.entities[0].control_behavior.sections.sections[0].filters,
       ).toMatchObject([{ name: 'signal-A', count: Number(original.number) }]);
       expect(Number(original.number)).not.toBe(10);
+      expect(await readFile(path, 'utf8')).toBe(source);
       expect(nativeCapture.error).not.toHaveBeenCalled();
     } finally {
       nativeCapture.log.mockRestore();

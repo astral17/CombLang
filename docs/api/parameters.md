@@ -267,9 +267,10 @@ virtual Signal whose prototype data is available but which has no exact-name
 recipe leaves an amount-only formula unresolved and retains its allocated
 original. Unavailable prototype data remains an error. Unknown recipes remain
 errors for `.signal` uses. Local source binding is supported. Native
-parameter-template export supports derived
-`.signal` in exact Constant filter Signal and Selector select-index slots, and
-`.amount` only as an exact Constant filter count.
+parameter-template export supports derived `.signal` in exact Constant filter
+Signal and Selector select-index slots, and `.amount` in Constant filter-count
+slots. The weighted `amount * Signal` form normalizes into that same Constant
+row; it does not add an Arithmetic or Decider amount role.
 
 Bounded Factorio 2.1.23 observations show missing IDs are handled by field role:
 Constant filters disappear; a missing Decider left Signal removes that
@@ -1239,35 +1240,44 @@ See also [Signal](signal.md), [Decider](decider.md), [Constant](constant.md),
 
 ## Recipe ingredient references in Constant filters
 
-The provisional `ingredient(index)` API derives opaque `.signal` and `.amount` slots from an
-existing Signal parameter. The index is zero-based in the owning compilation's
-normalized prototype-provider recipe array; it is not a Factorio formula
-ingredient index. A finite safe-integer value, owning number parameter, or
-registered numeric expression in the exact Constant count domain can weight an
-authentic derived `.signal` in either order, then pass it through aliases and
-ordinary row collections to CC:
+The provisional `ingredient(index)` API derives opaque `.signal` and `.amount`
+slots from an existing Signal parameter. The index is zero-based in the owning
+compilation's normalized prototype-provider recipe array; it is not a Factorio
+formula ingredient index. A finite safe-integer value, owning number parameter,
+or registered numeric expression in the exact Constant count domain can weight
+an authentic derived `.signal` in either order. An authentic `.amount` can also
+be used as the count in a weighted Constant row, with a concrete Signal, owning
+Signal parameter, or owning ingredient `.signal` as its selection. Both forms
+pass through aliases and ordinary row collections to CC/Section:
 
 ```typescript
-const recipe = Param.signal('Recipe', Signal('item', 'iron-gear-wheel'));
-const count = Param.number('Count', 2, { variable: 'count' });
-const ingredientRow = (count + 1) * recipe.ingredient(0).signal;
-const rows = [ingredientRow, 5 * Signal('virtual', 'signal-A')];
+const recipe = Param.signal('Recipe', Signal('item', 'modded-gear-wheel'));
+const selectedSignal = Param.signal('Selected signal', Signal('item', 'iron-gear-wheel'));
+const direct = recipe.ingredient(0).amount * Signal('virtual', 'signal-A');
+const reversed = Signal('item', 'iron-plate') * recipe.ingredient(1).amount;
+const parameterized = recipe.ingredient(0).amount * selectedSignal;
+const rows = { direct, nested: [reversed, { parameterized }] };
+const fallback = Section({ active: false, group: 'fallback' }, rows);
 const output = new Network();
-output += CC(rows);
+output += CC(1.5 * fallback);
 ```
 
 The equivalent exact Constant template spells out the same filter rows:
 
 ```typescript
-const recipe = Param.signal('Recipe', Signal('item', 'iron-gear-wheel'));
-const count = Param.number('Count', 2, { variable: 'count' });
+const recipe = Param.signal('Recipe', Signal('item', 'modded-gear-wheel'));
+const selectedSignal = Param.signal('Selected signal', Signal('item', 'iron-gear-wheel'));
 const output = new Network();
 output += Constant({
   sections: [
     {
+      active: false,
+      group: 'fallback',
+      multiplier: 1.5,
       filters: [
-        { signal: recipe.ingredient(0).signal, value: count + 1 },
-        { signal: Signal('virtual', 'signal-A'), value: 5 },
+        { signal: Signal('virtual', 'signal-A'), value: recipe.ingredient(0).amount },
+        { signal: Signal('item', 'iron-plate'), value: recipe.ingredient(1).amount },
+        { signal: selectedSignal, value: recipe.ingredient(0).amount },
       ],
     },
   ],
@@ -1288,22 +1298,26 @@ const bound = bindSourceCompilationCircuit(compilation, [
 
 The weighted shorthand accepts the same finite safe-integer values, owning
 number parameters, and registered numeric expressions as exact Constant filter
-counts. Concrete counts use the same signed-int32 normalization. Local binding
-does not require a native variable name; native export of a count expression
-requires each owning number dependency to declare a valid explicit
-`metadata.variable`, as in the example. Export does not invent variable names.
-`.amount` is supported only as the count value of an exact Constant filter; it
-does not add expression operators or support in Arithmetic/Decider slots.
+counts. Concrete counts use the same signed-int32 normalization. An ingredient
+`.amount` may instead serve directly as the count of a weighted Constant row;
+this is configuration shorthand, not a numeric expression. `.amount * 2`,
+addition, two amount leaves, a wildcard/Network selection, chaining arithmetic,
+and Arithmetic/Decider use remain unsupported. Local binding of numeric
+expressions does not require a native variable name; native export of an
+expression count requires each owning number dependency to declare a valid
+explicit `metadata.variable`. Export does not invent variable names.
 
 When local binding selects a recipe with no ingredient at an index, a filter
 whose derived `.signal` is absent is omitted before its count is evaluated. The
 device, section, neighboring filters and circuit topology remain. A present
 derived Signal resolves to the provider's actual item or fluid identity. An
-amount-only filter, or an ordinary Signal paired with `.amount`, uses the actual
-quantity for an item ingredient. For fluid, absent, or unresolved amount
-formulas it uses the same immutable original that native export writes. Raw
-prototype data still reports fluid quantities such as water=100; that value is
-not substituted for an unresolved native formula.
+amount-only filter, an ordinary Signal paired with `.amount`, or an ingredient
+`.signal` paired with its `.amount` uses the actual quantity for an item
+ingredient. For fluid, absent, or unresolved amount formulas it uses the same
+immutable original that native export writes. Raw prototype data still reports
+fluid quantities such as water=100; that value is not substituted for an
+unresolved native formula. If the selected ingredient Signal is absent, the row
+is removed before a count from that or another parent is evaluated.
 
 The original is selected once per source build by the existing unused signed
 int32 allocator. It reserves declared and automatic number originals, concrete

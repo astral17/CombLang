@@ -32,14 +32,15 @@ See [Entity construction](../language-reference.md#provider--and-host-bound-enti
 | `Map<Signal\|string, count>`    | Preserve Map entry order.                                |
 | `{ [A]: 5, 'iron-plate': 2 }`   | SignalRef-keyed dictionary in `Object.keys` order.       |
 
-In captured source, an authentic recipe ingredient Signal can use the weighted
-row form too: `2 * recipe.ingredient(0).signal` or
-`recipe.ingredient(0).signal * 2`. Its count may also be an owning number
-parameter or registered numeric expression accepted by exact Constant filter
-counts. These rows work through the existing CC/Section row containers. Native
-export of expressions still requires explicit variable metadata for each number
-dependency. Weighted CC/Section rows accept ingredient `.signal`; an ingredient
-`.amount` is supported only as the count in an exact Constant filter. See
+In captured source, a weighted Constant row can use a recipe ingredient Signal
+as its selection (`count * recipe.ingredient(0).signal`) or an authentic
+ingredient amount as its count (`recipe.ingredient(0).amount * Signal(...)`).
+For the amount form, reverse order, owning Signal parameters, and owning
+ingredient Signal selections are supported too. These are Constant-row
+configuration shorthands, not general numeric expressions: `.amount * 2`,
+addition, chaining arithmetic, wildcard selections and Network selections stay
+unsupported. The rows use the existing CC/Section normalization and preserve
+the same count formula and binding policy as exact Constant filters. See
 [recipe ingredient parameters](parameters.md#recipe-ingredient-references-in-constant-filters).
 
 Counts must be finite safe integers, normalized to signed int32. For example
@@ -212,13 +213,16 @@ Section options do not accept raw `multiplier` or `filters` fields. No additiona
 native slot-capacity or placement guarantee is implied by these examples.
 
 Exact filter Signal fields accept direct Signal parameters; filter counts accept
-direct number parameters or local numeric expressions from owning number
-parameters. The shorthand weighted value accepts an owning Signal parameter or
-a concrete Signal with a literal, number parameter or local numeric expression
-as its count, in either operand order (for example, `CC(count * A)` and
-`CC(A * count)`). The same weighted values are accepted inside `Section(...)`.
-These rows stay in the existing Constant configuration slots and preserve
-section order, active/group fields, multipliers and duplicate-row behavior.
+direct number parameters, local numeric expressions, and authentic ingredient
+`.amount` references. Weighted rows still accept ordinary count values in either
+order; a recipe ingredient `.amount` can also multiply a concrete Signal, an
+owning Signal parameter, or an owning ingredient `.signal` selection. This
+amount form only constructs a weighted Constant row. It does not enable
+`.amount * 2`, other arithmetic on amount references, or use in Arithmetic or
+Decider slots. The same rows work inside `Section(...)` and retain section order,
+active/group fields, multipliers and duplicate-row behavior. Item quantities,
+fluid/absent fallbacks and native originals follow the exact Constant rules
+described in [recipe ingredient parameters](parameters.md#recipe-ingredient-references-in-constant-filters).
 Count results must be safe integers before int32 normalization, while
 multipliers remain finite doubles; Section scaling itself still accepts only a
 finite literal multiplier. See the
