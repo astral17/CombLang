@@ -28,6 +28,7 @@ import {
   createSourceResolvedNumberDefaultContext,
   inspectSourceResolvedNumberDefaultDeclarations,
   type SourceRecipeIngredientAmountOriginal,
+  type SourceNumericExpressionOriginal,
   type SourceResolvedNumberDefaultContext,
 } from './source-resolved-number-defaults.js';
 import { selectAutomaticNumberDefaults } from './source-automatic-number-defaults.js';
@@ -119,6 +120,7 @@ function finalSlotValue(slot: PreinstallationNumericSlot, value: number): number
 
 interface InspectedProducerExpression {
   readonly automaticDependencies: readonly BlueprintParameterHandle[];
+  readonly hasIngredientDependencies: boolean;
 }
 
 export interface SourceRecipeIngredientAmountOriginalRequest {
@@ -248,7 +250,10 @@ function inspectExpressionDependencies(
     }
   }
 
-  return { automaticDependencies: Object.freeze(automaticDependencies) };
+  return {
+    automaticDependencies: Object.freeze(automaticDependencies),
+    hasIngredientDependencies: inspection.ingredientDependencies.length > 0,
+  };
 }
 
 function resolveExpression(
@@ -292,6 +297,10 @@ type SlotResolution =
   | { readonly kind: 'automatic' }
   | { readonly kind: 'resolved'; readonly value: number }
   | {
+      readonly kind: 'final-original';
+      readonly expression: BlueprintNumericExpression;
+    }
+  | {
       readonly kind: 'deferred';
       readonly expression: BlueprintNumericExpression;
       readonly automaticDependencies: readonly BlueprintParameterHandle[];
@@ -326,12 +335,15 @@ function resolveSlotValue(
   }
 
   if (isRegisteredBlueprintNumericExpression(slot.root)) {
-    const { automaticDependencies } = inspectExpressionDependencies(
+    const { automaticDependencies, hasIngredientDependencies } = inspectExpressionDependencies(
       slot,
       slot.root,
       session,
       declarationsByHandle,
     );
+    if (hasIngredientDependencies) {
+      return { kind: 'final-original', expression: slot.root };
+    }
     if (automaticDependencies.length > 0) {
       return {
         kind: 'deferred',
@@ -410,12 +422,27 @@ export function createProducerNumberDefaultContext(
     readonly expression: BlueprintNumericExpression;
     readonly automaticDependencies: readonly BlueprintParameterHandle[];
   }> = [];
+  const expressionOriginalRequests: Array<{
+    readonly expression: BlueprintNumericExpression;
+    readonly source: SourceSpan;
+  }> = [];
+  const expressionOriginalRoots = new Set<BlueprintNumericExpression>();
   for (const slot of slots) {
     const resolution = resolveSlotValue(slot, session, declarationsByHandle, evaluatedExpressions);
     if (resolution.kind === 'resolved' && isInt32(resolution.value)) {
       reservations.add(resolution.value);
     } else if (resolution.kind === 'deferred') {
       deferredExpressions.push({ slot, ...resolution });
+    } else if (resolution.kind === 'final-original') {
+      if (!expressionOriginalRoots.has(resolution.expression)) {
+        expressionOriginalRoots.add(resolution.expression);
+        expressionOriginalRequests.push(
+          Object.freeze({
+            expression: resolution.expression,
+            source: Object.freeze({ ...slot.source }),
+          }),
+        );
+      }
     }
   }
 
@@ -441,12 +468,25 @@ export function createProducerNumberDefaultContext(
     );
     if (isInt32(value)) reservations.add(value);
   }
-  const amountOriginalValues = selectAutomaticNumberDefaults(
+  const derivedOriginalValues = selectAutomaticNumberDefaults(
     [...reservations],
-    amountOriginalRequests.length,
+    amountOriginalRequests.length + expressionOriginalRequests.length,
   );
   const amountOriginals: SourceRecipeIngredientAmountOriginal[] = amountOriginalRequests.map(
-    (request, index) => Object.freeze({ ...request, original: amountOriginalValues[index]! }),
+    (request, index) => Object.freeze({ ...request, original: derivedOriginalValues[index]! }),
   );
-  return createSourceResolvedNumberDefaultContext(session, declarations, choices, amountOriginals);
+  const expressionOriginals: SourceNumericExpressionOriginal[] = expressionOriginalRequests.map(
+    (request, index) =>
+      Object.freeze({
+        ...request,
+        original: derivedOriginalValues[amountOriginalRequests.length + index]!,
+      }),
+  );
+  return createSourceResolvedNumberDefaultContext(
+    session,
+    declarations,
+    choices,
+    amountOriginals,
+    expressionOriginals,
+  );
 }

@@ -35,12 +35,17 @@ See [Entity construction](../language-reference.md#provider--and-host-bound-enti
 In captured source, a weighted Constant row can use a recipe ingredient Signal
 as its selection (`count * recipe.ingredient(0).signal`) or an authentic
 ingredient amount as its count (`recipe.ingredient(0).amount * Signal(...)`).
-For the amount form, reverse order, owning Signal parameters, and owning
-ingredient Signal selections are supported too. These are Constant-row
-configuration shorthands, not general numeric expressions: `.amount * 2`,
-addition, chaining arithmetic, wildcard selections and Network selections stay
-unsupported. The rows use the existing CC/Section normalization and preserve
-the same count formula and binding policy as exact Constant filters. See
+Amount leaves can also compose with the existing bounded numeric operators and
+registered `Math` functions in a Constant count, for example
+`recipe.ingredient(2).amount * 2 + 3`. Reverse order, owning Signal parameters,
+and owning ingredient Signal selections are supported too. These expressions
+remain confined to Constant filter counts; wildcard/Network selections, Section
+multipliers, Arithmetic, Decider and Selector roles do not accept amount
+expressions. Item quantities are evaluated locally. If any required leaf is
+fluid, absent or unresolved, binding retains the original for the whole count
+expression rather than doing arithmetic on a leaf fallback. Native export uses
+the allocated `pN_iK` ingredient variables and that same final original. The
+rows use existing CC/Section normalization. See
 [recipe ingredient parameters](parameters.md#recipe-ingredient-references-in-constant-filters).
 
 Counts must be finite safe integers, normalized to signed int32. For example
@@ -214,15 +219,13 @@ native slot-capacity or placement guarantee is implied by these examples.
 
 Exact filter Signal fields accept direct Signal parameters; filter counts accept
 direct number parameters, local numeric expressions, and authentic ingredient
-`.amount` references. Weighted rows still accept ordinary count values in either
-order; a recipe ingredient `.amount` can also multiply a concrete Signal, an
-owning Signal parameter, or an owning ingredient `.signal` selection. This
-amount form only constructs a weighted Constant row. It does not enable
-`.amount * 2`, other arithmetic on amount references, or use in Arithmetic or
-Decider slots. The same rows work inside `Section(...)` and retain section order,
-active/group fields, multipliers and duplicate-row behavior. Item quantities,
-fluid/absent fallbacks and native originals follow the exact Constant rules
-described in [recipe ingredient parameters](parameters.md#recipe-ingredient-references-in-constant-filters).
+`.amount` references or bounded numeric expressions containing them. Weighted
+rows still accept ordinary count values in either order; a recipe ingredient
+`.amount` can also multiply a concrete Signal, an owning Signal parameter, or
+an owning ingredient `.signal` selection. Amount expressions are valid only in
+the final Constant filter-count role. Item quantities, whole-expression
+fluid/absent fallbacks and native originals follow the rules described in
+[recipe ingredient parameters](parameters.md#recipe-ingredient-references-in-constant-filters).
 Count results must be safe integers before int32 normalization, while
 multipliers remain finite doubles; Section scaling itself still accepts only a
 finite literal multiplier. See the

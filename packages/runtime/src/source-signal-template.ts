@@ -163,6 +163,7 @@ export function createSourceSignalTemplateContext(
   const directDeciderCopyOutputSignalSlots = new Set<BlueprintParameterHandle>();
   const directDeciderConstantOutputSignalSlots = new Set<BlueprintParameterHandle>();
   const unsupportedSignalUses = new Set<BlueprintParameterHandle>();
+  const directAmountReferences = new Set<object>();
 
   for (const capture of templates.constants) {
     const inspected = inspectConstantConfigurationTemplate(capture.template, '$.constant');
@@ -179,6 +180,10 @@ export function createSourceSignalTemplateContext(
       for (const filter of section.filters) {
         const parameter = canonicalBlueprintParameterHandle(filter.signal);
         if (parameter?.kind === 'signal') directConstantSignalSlots.add(parameter);
+        const amountReference = inspectBlueprintRecipeIngredientReference(filter.value);
+        if (amountReference?.slot === 'amount') {
+          directAmountReferences.add(amountReference.reference);
+        }
       }
     }
   }
@@ -457,9 +462,12 @@ export function createSourceSignalTemplateContext(
   for (const [parameter, referencesByIndex] of ingredientReferencesByParameter) {
     for (const [index, referencesForIndex] of referencesByIndex) {
       const hasSignalUse = referencesForIndex.some((candidate) => candidate.slot === 'signal');
-      const hasAmountUse = referencesForIndex.some((candidate) => candidate.slot === 'amount');
-      const amountOriginal = hasAmountUse ? amountOriginalFor?.(parameter, index) : undefined;
-      if (hasAmountUse && amountOriginal === undefined) {
+      const hasDirectAmountUse = referencesForIndex.some(
+        (candidate) =>
+          candidate.slot === 'amount' && directAmountReferences.has(candidate.reference),
+      );
+      const amountOriginal = hasDirectAmountUse ? amountOriginalFor?.(parameter, index) : undefined;
+      if (hasDirectAmountUse && amountOriginal === undefined) {
         fail(
           '$.recipeIngredientReferences',
           'recipe ingredient amount has no allocated original.',

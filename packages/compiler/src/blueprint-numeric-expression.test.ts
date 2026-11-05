@@ -31,6 +31,7 @@ describe('host-local blueprint numeric expressions', () => {
           throw new Error('unused test adapter');
         },
         evaluate: () => 0,
+        evaluateResult: () => ({ status: 'resolved', value: 0 }),
       }),
     ).toThrowError(/conflicting blueprint numeric expression adapter/);
   });

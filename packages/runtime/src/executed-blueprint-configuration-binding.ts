@@ -20,6 +20,7 @@ import {
   type ConstantRecipeIngredientResolution,
   type ConstantConfigurationTemplate,
 } from '../../compiler/src/constant-configuration-template.js';
+import type { BlueprintNumericExpression } from '../../compiler/src/blueprint-numeric-expression.js';
 import {
   createDeciderConfigurationTemplate,
   inspectDeciderConfigurationTemplate,
@@ -368,6 +369,7 @@ function bindExecutedPlanConfigurationSetWithConfigurations(
   bindingsValue: readonly BlueprintParameterBinding[] = [],
   captureIndex?: CaptureRelationIndex,
   recipeIngredientResolutions: readonly ConstantRecipeIngredientResolution[] = [],
+  numericExpressionOriginalFor?: (expression: BlueprintNumericExpression) => number | undefined,
 ) {
   const registration = inspectBlueprintConfigurationSet(setValue, '$.set');
   const index = captureIndex ?? buildCaptureRelationIndex(execution);
@@ -386,6 +388,7 @@ function bindExecutedPlanConfigurationSetWithConfigurations(
     assignments,
     bindingsValue,
     recipeIngredientResolutions,
+    numericExpressionOriginalFor,
   );
 }
 
@@ -642,6 +645,7 @@ function bindCapturedSourceConfigurationTemplatesInternal(
   execution: ExecutedDirectPlan,
   bindingsValue: readonly BlueprintParameterBinding[] = [],
   recipeIngredientResolutions: readonly ConstantRecipeIngredientResolution[] = [],
+  numericExpressionOriginalFor?: (expression: BlueprintNumericExpression) => number | undefined,
 ) {
   if (
     !isDataRecord(source) ||
@@ -1107,6 +1111,7 @@ function bindCapturedSourceConfigurationTemplatesInternal(
     bindingsValue,
     captureIndex,
     recipeIngredientResolutions,
+    numericExpressionOriginalFor,
   );
   const capturesById = new Map(captures.map((capture) => [capture.capture.key, capture] as const));
   const captureRelations = bound.configurations.map((configuration) => {
@@ -1136,12 +1141,14 @@ export function bindCapturedSourceConfigurationTemplatesWithRelations(
   execution: ExecutedDirectPlan,
   bindingsValue: readonly BlueprintParameterBinding[] = [],
   recipeIngredientResolutions: readonly ConstantRecipeIngredientResolution[] = [],
+  numericExpressionOriginalFor?: (expression: BlueprintNumericExpression) => number | undefined,
 ) {
   const { bound, captureRelations } = bindCapturedSourceConfigurationTemplatesInternal(
     source,
     execution,
     bindingsValue,
     recipeIngredientResolutions,
+    numericExpressionOriginalFor,
   );
   return Object.freeze({ ...bound, captureRelations });
 }
@@ -1152,12 +1159,14 @@ export function bindCapturedSourceConfigurationTemplatesWithConfigurations(
   execution: ExecutedDirectPlan,
   bindingsValue: readonly BlueprintParameterBinding[] = [],
   recipeIngredientResolutions: readonly ConstantRecipeIngredientResolution[] = [],
+  numericExpressionOriginalFor?: (expression: BlueprintNumericExpression) => number | undefined,
 ) {
   return bindCapturedSourceConfigurationTemplatesInternal(
     source,
     execution,
     bindingsValue,
     recipeIngredientResolutions,
+    numericExpressionOriginalFor,
   ).bound;
 }
 
@@ -1167,11 +1176,13 @@ export function bindCapturedSourceConfigurationTemplates(
   execution: ExecutedDirectPlan,
   bindingsValue: readonly BlueprintParameterBinding[] = [],
   recipeIngredientResolutions: readonly ConstantRecipeIngredientResolution[] = [],
+  numericExpressionOriginalFor?: (expression: BlueprintNumericExpression) => number | undefined,
 ) {
   return bindCapturedSourceConfigurationTemplatesWithConfigurations(
     source,
     execution,
     bindingsValue,
     recipeIngredientResolutions,
+    numericExpressionOriginalFor,
   ).circuit;
 }

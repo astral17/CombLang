@@ -382,6 +382,253 @@ output += CC(
     expect(configurationOf(weightedBound).sections[0]!.filters).toEqual(itemBound);
   });
 
+  test('evaluates amount expressions as whole Constant counts with final-slot originals', async () => {
+    const { prototypes } = await loadPrototypeDatabase(builtinPrototypeDatabase);
+    const sourceFor = (form: 'weighted' | 'exact') => {
+      const rows =
+        form === 'weighted'
+          ? `output += CC(
+  recipe.ingredient(2).amount * A,
+  itemCount * B,
+  absentCount * C
+);`
+          : `output += Constant({ sections: [{ filters: [
+  { signal: A, value: recipe.ingredient(2).amount },
+  { signal: B, value: itemCount },
+  { signal: C, value: absentCount }
+] }] });`;
+      return `const recipe = Param.signal('Recipe', Signal('item', 'engine-unit'));
+const A = Signal('virtual', 'signal-A');
+const B = Signal('virtual', 'signal-B');
+const C = Signal('virtual', 'signal-C');
+const itemCount = recipe.ingredient(2).amount * 2 + 3;
+const absentCount = recipe.ingredient(3).amount * 2 + 3;
+const output = new Network();
+${rows}`;
+    };
+    const executions = { weighted: 0, exact: 0 };
+    const compile = (form: 'weighted' | 'exact') =>
+      compileSourceProgram(
+        { path: `amount-expression-${form}.factorio.ts`, text: sourceFor(form) },
+        sourceHost(prototypes),
+        [],
+        (stage) => {
+          if (stage === 'execute') executions[form] += 1;
+        },
+      );
+    const weighted = compile('weighted');
+    const exact = compile('exact');
+    expect(weighted.pipelineDiagnostics).toEqual([]);
+    expect(exact.pipelineDiagnostics).toEqual([]);
+    expect(executions).toEqual({ weighted: 1, exact: 1 });
+
+    const options = {
+      label: 'Recipe amount expressions',
+      maxDeciderConditionRows: 1024,
+    };
+    const weightedNative = exportSourceCompilationNativeBlueprint(weighted, options);
+    const exactNative = exportSourceCompilationNativeBlueprint(exact, options);
+    expect(weightedNative.parameters).toEqual(exactNative.parameters);
+    const parameters = weightedNative.parameters ?? [];
+    const nativeOriginal = (formula: string): number => {
+      const row = parameters.find(
+        (parameter) => parameter.type === 'number' && parameter.formula === formula,
+      );
+      if (row?.type !== 'number') throw new Error(`Missing native original for ${formula}.`);
+      return Number(row.number);
+    };
+    const expressionOriginal = (root: string): { formula: string; value: number } => {
+      const row = parameters.find(
+        (parameter) =>
+          parameter.type === 'number' &&
+          parameter.dependent === true &&
+          typeof parameter.formula === 'string' &&
+          parameter.formula !== root &&
+          parameter.formula.includes(root),
+      );
+      if (row?.type !== 'number' || typeof row.formula !== 'string') {
+        throw new Error(`Missing final expression original for ${root}.`);
+      }
+      return { formula: row.formula, value: Number(row.number) };
+    };
+    const directThirdOriginal = nativeOriginal('p0_i3');
+    const thirdExpression = expressionOriginal('p0_i3');
+    const fourthExpression = expressionOriginal('p0_i4');
+    expect(thirdExpression.value).not.toBe(2 * directThirdOriginal + 3);
+
+    const recipe = listSourceCompilationParameters(weighted).find(
+      ({ label }) => label === 'Recipe',
+    )!.parameter;
+    const artifact = structuredClone(sourceCompilationArtifact(weighted));
+    const defaults = configurationOf(bindSourceCompilationCircuit(weighted));
+    expect(defaults).toEqual(configurationOf(bindSourceCompilationCircuit(exact)));
+    expect(defaults.sections[0]!.filters.map(({ value }) => value)).toEqual([
+      2,
+      7,
+      fourthExpression.value,
+    ]);
+    const fluidBound = configurationOf(
+      bindSourceCompilationCircuit(weighted, [
+        { parameter: recipe, value: signal('item', 'concrete') },
+      ]),
+    );
+    expect(fluidBound.sections[0]!.filters.map(({ value }) => value)).toEqual([
+      directThirdOriginal,
+      thirdExpression.value,
+      fourthExpression.value,
+    ]);
+    expect(fluidBound.sections[0]!.filters[1]!.value).not.toBe(203);
+    expect(fluidBound.sections[0]!.filters[1]!.value).not.toBe(
+      2 * fluidBound.sections[0]!.filters[0]!.value + 3,
+    );
+    expect(fluidBound).toEqual(
+      configurationOf(
+        bindSourceCompilationCircuit(exact, [
+          {
+            parameter: listSourceCompilationParameters(exact).find(
+              ({ label }) => label === 'Recipe',
+            )!.parameter,
+            value: signal('item', 'concrete'),
+          },
+        ]),
+      ),
+    );
+    expect(sourceCompilationArtifact(weighted)).toEqual(artifact);
+    expect(executions).toEqual({ weighted: 1, exact: 1 });
+  });
+
+  test('composes amount leaves, Number variables, Math functions, and aliases in Constant counts', async () => {
+    const { prototypes } = await loadPrototypeDatabase(builtinPrototypeDatabase);
+    const compilation = compileSourceProgram(
+      {
+        path: 'recipe-ingredient-composed-count.factorio.ts',
+        text: `const firstRecipe = Param.signal('First', Signal('item', 'engine-unit'));
+const secondRecipe = Param.signal('Second');
+const factor = Param.number('Factor', 2, { variable: 'factor' });
+const A = Signal('virtual', 'signal-A');
+const B = Signal('virtual', 'signal-B');
+const C = Signal('virtual', 'signal-C');
+const output = new Network();
+const firstAmount = firstRecipe.ingredient(2).amount;
+const expression = Math.abs(
+  firstAmount * factor + firstAmount +
+  secondRecipe.ingredient(2).amount - 3
+);
+const alias = expression;
+const forward = expression * A;
+const reverse = B * alias;
+const rows = { forward: [forward], nested: { reverse } };
+const section = Section({ active: false, group: 'composed' }, rows);
+const sectionAlias = section;
+output += CC(sectionAlias);
+output += Constant({ sections: [{ filters: [{ signal: C, value: expression }] }] });`,
+      },
+      sourceHost(prototypes),
+    );
+    expect(compilation.pipelineDiagnostics).toEqual([]);
+    const artifact = structuredClone(sourceCompilationArtifact(compilation));
+    const configurations = (bound: ReturnType<typeof bindSourceCompilationCircuit>) =>
+      bound.plan.producers.flatMap((producer) =>
+        producer.kind === 'constant' && producer.configuration !== undefined
+          ? [producer.configuration]
+          : [],
+      );
+    const defaultBound = bindSourceCompilationCircuit(compilation, [
+      {
+        parameter: listSourceCompilationParameters(compilation).find(
+          ({ label }) => label === 'Second',
+        )!.parameter,
+        value: signal('item', 'engine-unit'),
+      },
+    ]);
+    expect(configurations(defaultBound).map(({ sections }) => sections[0]!.filters)).toEqual([
+      [
+        { signal: signal('virtual', 'signal-A'), value: 5 },
+        { signal: signal('virtual', 'signal-B'), value: 5 },
+      ],
+      [{ signal: signal('virtual', 'signal-C'), value: 5 }],
+    ]);
+
+    const parameters = listSourceCompilationParameters(compilation);
+    const firstRecipe = parameters.find(({ label }) => label === 'First')!.parameter;
+    const secondRecipe = parameters.find(({ label }) => label === 'Second')!.parameter;
+    const native = exportSourceCompilationNativeBlueprint(compilation, {
+      label: 'Composed recipe amount counts',
+      maxDeciderConditionRows: 1024,
+    });
+    const formulaRows = (native.parameters ?? []).filter(
+      (parameter) =>
+        parameter.type === 'number' &&
+        parameter.dependent === true &&
+        parameter.formula?.includes('p0_i3') === true &&
+        parameter.formula.includes('p1_i3'),
+    );
+    expect(formulaRows).toHaveLength(1);
+    const finalOriginal = Number(formulaRows[0]!.type === 'number' ? formulaRows[0]!.number : NaN);
+    expect(native.parameters?.filter(({ type }) => type === 'id')).toHaveLength(2);
+
+    const fluidBound = bindSourceCompilationCircuit(compilation, [
+      { parameter: secondRecipe, value: signal('item', 'concrete') },
+    ]);
+    expect(configurations(fluidBound).map(({ sections }) => sections[0]!.filters)).toEqual([
+      [
+        { signal: signal('virtual', 'signal-A'), value: finalOriginal },
+        { signal: signal('virtual', 'signal-B'), value: finalOriginal },
+      ],
+      [{ signal: signal('virtual', 'signal-C'), value: finalOriginal }],
+    ]);
+    expect(finalOriginal).not.toBe(103);
+    const unresolvedBound = bindSourceCompilationCircuit(compilation, [
+      { parameter: secondRecipe, value: signal('item', 'copper-plate') },
+    ]);
+    expect(configurations(unresolvedBound).map(({ sections }) => sections[0]!.filters)).toEqual([
+      [
+        { signal: signal('virtual', 'signal-A'), value: finalOriginal },
+        { signal: signal('virtual', 'signal-B'), value: finalOriginal },
+      ],
+      [{ signal: signal('virtual', 'signal-C'), value: finalOriginal }],
+    ]);
+    expect(
+      configurations(
+        bindSourceCompilationCircuit(compilation, [
+          { parameter: firstRecipe, value: signal('item', 'engine-unit') },
+          { parameter: secondRecipe, value: signal('item', 'engine-unit') },
+        ]),
+      ).map(({ sections }) => sections[0]!.filters.map(({ value }) => value)),
+    ).toEqual([[5, 5], [5]]);
+    expect(sourceCompilationArtifact(compilation)).toEqual(artifact);
+  });
+
+  test('omits an absent selected row before resolving a shared amount expression used by a survivor', async () => {
+    const { prototypes } = await loadPrototypeDatabase(builtinPrototypeDatabase);
+    const compilation = compileSourceProgram(
+      {
+        path: 'recipe-ingredient-expression-selection-first.factorio.ts',
+        text: `const recipe = Param.signal('Recipe', Signal('item', 'engine-unit'));
+const A = Signal('virtual', 'signal-A');
+const output = new Network();
+const count = recipe.ingredient(2).amount * 2 + 3;
+output += CC(count * recipe.ingredient(3).signal, count * A);`,
+      },
+      sourceHost(prototypes),
+    );
+    expect(compilation.pipelineDiagnostics).toEqual([]);
+    const defaults = configurationOf(bindSourceCompilationCircuit(compilation));
+    expect(defaults.sections[0]!.filters).toEqual([
+      { signal: signal('virtual', 'signal-A'), value: 7 },
+    ]);
+    const fluid = configurationOf(
+      bindSourceCompilationCircuit(compilation, [
+        {
+          parameter: listSourceCompilationParameters(compilation)[0]!.parameter,
+          value: signal('item', 'concrete'),
+        },
+      ]),
+    );
+    expect(fluid.sections[0]!.filters).toHaveLength(1);
+    expect(fluid.sections[0]!.filters[0]!.value).not.toBe(203);
+  });
+
   test('does not replace a fluid ingredient amount with its raw prototype quantity', async () => {
     const { prototypes } = await loadPrototypeDatabase(builtinPrototypeDatabase);
     const compilation = compileSourceProgram(
@@ -1508,28 +1755,9 @@ const invalid = leaf * forged;`,
       code: 'CP1001',
     },
     {
-      label: 'amount slot',
-      body: 'const invalid = recipe.ingredient(0).amount * 2;',
-      needle: 'recipe.ingredient(0).amount * 2',
-      code: 'CP1001',
-    },
-    {
       label: 'amount arithmetic',
       body: "const invalid = recipe.ingredient(0).amount + Signal('virtual', 'signal-A');",
       needle: "recipe.ingredient(0).amount + Signal('virtual', 'signal-A')",
-      code: 'CP1001',
-    },
-    {
-      label: 'amount multiplied by a number parameter',
-      body: `const count = Param.number('Count', 2);
-const invalid = recipe.ingredient(0).amount * count;`,
-      needle: 'recipe.ingredient(0).amount * count',
-      code: 'CP1001',
-    },
-    {
-      label: 'two amount leaves',
-      body: 'const invalid = recipe.ingredient(0).amount * recipe.ingredient(1).amount;',
-      needle: 'recipe.ingredient(0).amount * recipe.ingredient(1).amount',
       code: 'CP1001',
     },
     {
@@ -2356,6 +2584,36 @@ output += Constant({ sections: [{ filters: [
         ]),
       ),
     ).toEqual(configurationOf(bound));
+
+    const sectionSource = examples.find((example) =>
+      example.includes("const itemRecipe = Param.signal('Item recipe'"),
+    );
+    if (sectionSource === undefined) {
+      throw new Error('Missing documented composed Section example.');
+    }
+    const { prototypes: builtinPrototypes } = await loadPrototypeDatabase(builtinPrototypeDatabase);
+    const sectionCompilation = compileSourceProgram(
+      { path: 'documented-recipe-amount-section.factorio.ts', text: sectionSource },
+      sourceHost(builtinPrototypes),
+    );
+    expect(sectionCompilation.pipelineDiagnostics).toEqual([]);
+    const sectionRows = configurationOf(bindSourceCompilationCircuit(sectionCompilation))
+      .sections[0]!.filters;
+    const sectionNative = exportSourceCompilationNativeBlueprint(sectionCompilation, {
+      label: 'Documented recipe amount Section',
+      maxDeciderConditionRows: 1024,
+    });
+    const fluidOriginal = sectionNative.parameters?.find(
+      (parameter) =>
+        parameter.type === 'number' &&
+        parameter.dependent === true &&
+        parameter.formula?.includes('p1_i3') === true,
+    );
+    if (fluidOriginal?.type !== 'number') {
+      throw new Error('Missing documented fluid expression original.');
+    }
+    expect(sectionRows.map(({ value }) => value)).toEqual([7, Number(fluidOriginal.number)]);
+    expect(sectionRows[1]!.value).not.toBe(203);
   });
 
   test('executes the documented native ingredient Signal export example', async () => {

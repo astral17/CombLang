@@ -1409,6 +1409,67 @@ output += Constant({ sections: [{ filters: [
     await expect(stat(outputPath)).rejects.toMatchObject({ code: 'ENOENT' });
   });
 
+  test('exports and concretely binds Constant recipe amount expressions', async () => {
+    const { environment } = await parameterHost();
+    const key = '__comblang_cli_amount_expression_runs';
+    const globals = globalThis as Record<string, unknown>;
+    const previous = globals[key];
+    globals[key] = 0;
+    try {
+      const path = await sourceFile(`globalThis.${key} = Number(globalThis.${key} ?? 0) + 1;
+const recipe = Param.signal('Recipe', Signal('item', 'water-cycle'));
+const scale = Param.number('Scale', 2, { variable: 'scale' });
+const output = new Network();
+output += CC((recipe.ingredient(0).amount * scale + 3) * Signal('virtual', 'signal-A'));`);
+      const overridePath = join(dirname(path), 'amount-expression-overrides.json');
+      await writeFile(
+        overridePath,
+        JSON.stringify([
+          { id: 0, value: { type: 'item', name: 'modded-gear-wheel' } },
+          { id: 1, value: 4 },
+        ]),
+      );
+      const { log, error } = capture();
+      expect(await run(['blueprint', 'export', '--parameters', '--json', path], environment)).toBe(
+        0,
+      );
+      const nativeReport = JSON.parse(String(log.mock.calls.at(-1)?.[0]));
+      const native = nativeReport.document.blueprint;
+      const formula = native.parameters.find(
+        (parameter: { type: string; formula?: string; dependent?: boolean }) =>
+          parameter.type === 'number' &&
+          parameter.dependent === true &&
+          parameter.formula?.includes('p0_i1'),
+      );
+      expect(formula).toMatchObject({
+        type: 'number',
+        formula: '((p0_i1 * scale) + 3)',
+        dependent: true,
+      });
+      expect(native.entities[0].control_behavior.sections.sections[0].filters[0].count).toBe(
+        Number(formula.number),
+      );
+      expect(Number(formula.number)).not.toBe(9);
+
+      expect(
+        await run(
+          ['blueprint', 'export', '--json', '--overrides', overridePath, path],
+          environment,
+        ),
+      ).toBe(0);
+      const concreteReport = JSON.parse(String(log.mock.calls.at(-1)?.[0]));
+      expect(
+        concreteReport.document.blueprint.entities[0].control_behavior.sections.sections[0]
+          .filters[0].count,
+      ).toBe(15);
+      expect(globals[key]).toBe(2);
+      expect(error).not.toHaveBeenCalled();
+    } finally {
+      if (previous === undefined) delete globals[key];
+      else globals[key] = previous;
+    }
+  });
+
   test('exports native Constant Signal parameters through the existing opt-in CLI route', async () => {
     const { environment } = await parameterHost();
     const key = '__comblang_cli_native_signal_runs';

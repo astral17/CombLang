@@ -84,6 +84,8 @@ export interface ConstantRecipeIngredientResolution {
   readonly status: 'absent' | 'present' | 'unresolved';
   readonly signal?: SignalId;
   readonly amount?: number;
+  /** False when an exported placeholder keeps a quantity unresolved locally. */
+  readonly amountResolved?: boolean;
 }
 
 interface TemplateBudget extends BlueprintParameterDataBudget {
@@ -193,8 +195,18 @@ function accountExpression(
   session: BlueprintParameterSession,
   path: string,
   budget: TemplateBudget,
+  allowIngredientAmounts = false,
 ): BlueprintNumericExpression {
   const inspection = inspectRegisteredBlueprintNumericExpression(session, expression, path);
+  if (inspection.ingredientDependencies.length > 0 && !allowIngredientAmounts) {
+    const dependency = inspection.ingredientDependencies[0]!;
+    throw new BlueprintParameterError(
+      'CP1001',
+      path,
+      'recipe ingredient amounts are allowed only in Constant filter counts.',
+      dependency.source,
+    );
+  }
   if (!budget.expressionRoots.has(expression)) {
     budget.expressionRoots.add(expression);
     budget.nodes += inspection.nodeCount;
@@ -215,6 +227,9 @@ function accountExpression(
     }
     for (const dependency of inspection.dependencies) {
       budget.usedParameters.add(dependency);
+    }
+    for (const dependency of inspection.ingredientDependencies) {
+      accountRecipeIngredientReference(dependency, path, budget);
     }
   }
   return expression;
@@ -524,6 +539,7 @@ export function createConstantConfigurationTemplate(
                       session,
                       `${filterPath}.value`,
                       budget,
+                      true,
                     );
                     preparedFilter.value = 0;
                   } else {

@@ -14,6 +14,10 @@ import {
   type BlueprintNumberParameterHandle,
   type BlueprintParameterSession,
 } from '../../compiler/src/blueprint-parameters.js';
+import {
+  inspectBlueprintRecipeIngredientReference,
+  type RegisteredBlueprintRecipeIngredientReference,
+} from '../../compiler/src/blueprint-recipe-ingredient-reference.js';
 
 export interface MeasuredNativeNumericFormula {
   readonly expression: BlueprintNumericExpression;
@@ -73,6 +77,10 @@ export function createNativeNumericFormulaRenderer(
   session: BlueprintParameterSession,
   variableFor: (parameter: BlueprintNumberParameterHandle) => string | undefined,
   defaultBindings: readonly BlueprintParameterBinding[] = [],
+  ingredientVariableFor?: (
+    reference: RegisteredBlueprintRecipeIngredientReference,
+  ) => string | undefined,
+  expressionOriginalFor?: (expression: BlueprintNumericExpression) => number | undefined,
 ): NativeNumericFormulaRenderer {
   const canonicalNodes = new Map<string, number>();
   const defaultBindingsByHandle = new Map(
@@ -109,6 +117,25 @@ export function createNativeNumericFormulaRenderer(
         return nativeNumericLiteralText(expression.value, path, source);
       case 'parameter':
         return resolveVariable(expression, path, source);
+      case 'ingredient-amount': {
+        const registration = inspectBlueprintRecipeIngredientReference(expression.reference);
+        if (
+          registration === undefined ||
+          registration.session !== session ||
+          registration.slot !== 'amount'
+        ) {
+          fail(path, 'native formula ingredient amount is not an authentic owned leaf.', source);
+        }
+        const variable = ingredientVariableFor?.(registration);
+        if (variable === undefined || !/^p[0-9]+_i[1-9][0-9]*$/.test(variable)) {
+          fail(
+            path,
+            'native formula ingredient amount has no allocated pN_iK variable.',
+            registration.source,
+          );
+        }
+        return variable;
+      }
       case 'negate':
         return `(-${render(expression.operand, path, source)})`;
       case 'binary': {
@@ -179,6 +206,32 @@ export function createNativeNumericFormulaRenderer(
             };
             break;
           }
+          case 'ingredient-amount': {
+            const registration = inspectBlueprintRecipeIngredientReference(node.reference);
+            if (
+              registration === undefined ||
+              registration.session !== session ||
+              registration.slot !== 'amount'
+            ) {
+              fail(
+                path,
+                'native formula ingredient amount is not an authentic owned leaf.',
+                inspection.source,
+              );
+            }
+            const key = intern(
+              JSON.stringify([
+                'ingredient-amount',
+                registration.parameter.label,
+                registration.index,
+              ]),
+            );
+            nodeMeasure = {
+              key,
+              renderedBytes: 4 + String(registration.index + 1).length,
+            };
+            break;
+          }
           case 'negate': {
             const operand = measureNode(node.operand);
             nodeMeasure = {
@@ -226,25 +279,37 @@ export function createNativeNumericFormulaRenderer(
         fail(path, 'rendered native numeric formula exceeds the byte limit.', inspection.source);
       }
       let defaultValue: number;
-      try {
-        const expressionBindings = inspection.dependencies.flatMap((parameter) => {
-          const binding = defaultBindingsByHandle.get(parameter);
-          return binding === undefined ? [] : [binding];
-        });
-        defaultValue = evaluateRegisteredBlueprintNumericExpression(
-          session,
-          expression,
-          expressionBindings,
-        );
-      } catch (error) {
-        if (error instanceof BlueprintParameterError) {
+      if (inspection.ingredientDependencies.length > 0) {
+        const original = expressionOriginalFor?.(expression);
+        if (original === undefined) {
           fail(
             path,
-            'native numeric formula default could not be evaluated from owned defaults.',
-            error.span ?? inspection.source,
+            'native formula with ingredient amounts has no allocated final original.',
+            inspection.source,
           );
         }
-        throw error;
+        defaultValue = original;
+      } else {
+        try {
+          const expressionBindings = inspection.dependencies.flatMap((parameter) => {
+            const binding = defaultBindingsByHandle.get(parameter);
+            return binding === undefined ? [] : [binding];
+          });
+          defaultValue = evaluateRegisteredBlueprintNumericExpression(
+            session,
+            expression,
+            expressionBindings,
+          );
+        } catch (error) {
+          if (error instanceof BlueprintParameterError) {
+            fail(
+              path,
+              'native numeric formula default could not be evaluated from owned defaults.',
+              error.span ?? inspection.source,
+            );
+          }
+          throw error;
+        }
       }
       if (!int32(defaultValue)) {
         fail(

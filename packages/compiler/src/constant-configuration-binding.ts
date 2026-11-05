@@ -21,7 +21,7 @@ import {
   type BlueprintParameterBinding,
 } from './blueprint-parameter-validation.js';
 import {
-  evaluateRegisteredBlueprintNumericExpression,
+  evaluateRegisteredBlueprintNumericExpressionResult,
   inspectRegisteredBlueprintNumericExpression,
   isRegisteredBlueprintNumericExpression,
 } from './blueprint-numeric-expression-bridge.js';
@@ -52,6 +52,7 @@ export function bindConstantConfigurationTemplate(
   templateValue: unknown,
   bindingsValue: readonly BlueprintParameterBinding[] = [],
   recipeIngredientResolutions: readonly ConstantRecipeIngredientResolution[] = [],
+  numericExpressionOriginalFor?: (expression: BlueprintNumericExpression) => number | undefined,
 ): ConstantConfiguration {
   const { session, usedParameters } = inspectConstantConfigurationTemplate(
     templateValue,
@@ -170,6 +171,14 @@ export function bindConstantConfigurationTemplate(
     domain: 'count' | 'multiplier',
   ): number => {
     const inspection = inspectRegisteredBlueprintNumericExpression(session, value, path);
+    if (inspection.ingredientDependencies.length > 0 && domain !== 'count') {
+      fail(
+        path,
+        'recipe ingredient amount expressions are supported only as Constant filter counts.',
+        inspection.source,
+        'CP1001',
+      );
+    }
     const dependencies = new Set<object>(inspection.dependencies);
     for (const dependency of inspection.dependencies) used.add(dependency);
     const expressionBindings = bindings
@@ -177,7 +186,72 @@ export function bindConstantConfigurationTemplate(
       .map(({ parameter, value: bindingValue }) => ({ parameter, value: bindingValue }));
     let evaluated: number;
     try {
-      evaluated = evaluateRegisteredBlueprintNumericExpression(session, value, expressionBindings);
+      const result = evaluateRegisteredBlueprintNumericExpressionResult(
+        session,
+        value,
+        expressionBindings,
+        (reference) => {
+          const resolution = ingredientResolutions.get(reference.parameter)?.get(reference.index);
+          if (resolution === undefined) {
+            fail(
+              path,
+              'recipe ingredient amount was not resolved for this Constant expression.',
+              reference.source,
+              'CP1002',
+            );
+          }
+          if (resolution.status !== 'present') return undefined;
+          if (resolution.amountResolved === false) return undefined;
+          if (resolution.signal === undefined) {
+            fail(
+              path,
+              'present recipe ingredient resolution has no Signal.',
+              reference.source,
+              'CP1002',
+            );
+          }
+          const resolvedSignal = canonicalizeBlueprintParameterSignal(
+            resolution.signal,
+            `${path}.ingredient`,
+            reference.source,
+          );
+          if (resolvedSignal.type !== 'item') return undefined;
+          if (resolution.amount === undefined) {
+            fail(
+              path,
+              'present item ingredient resolution has no amount.',
+              reference.source,
+              'CP1002',
+            );
+          }
+          return assertBlueprintParameterNumberValue(
+            resolution.amount,
+            `${path}.ingredient.amount`,
+            'safe-integer',
+            reference.source,
+            'recipe ingredient amounts used in Constant expressions must be safe integers.',
+          );
+        },
+      );
+      if (result.status === 'resolved') {
+        evaluated = result.value;
+      } else {
+        const original = numericExpressionOriginalFor?.(value);
+        if (
+          original === undefined ||
+          !Number.isSafeInteger(original) ||
+          original < -2147483648 ||
+          original > 2147483647
+        ) {
+          fail(
+            path,
+            'unresolved Constant count expression has no allocated signed-int32 final original.',
+            inspection.source,
+            'CP1002',
+          );
+        }
+        evaluated = original;
+      }
     } catch (error) {
       prefixExpressionError(error, path);
     }

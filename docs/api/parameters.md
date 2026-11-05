@@ -1299,13 +1299,49 @@ const bound = bindSourceCompilationCircuit(compilation, [
 The weighted shorthand accepts the same finite safe-integer values, owning
 number parameters, and registered numeric expressions as exact Constant filter
 counts. Concrete counts use the same signed-int32 normalization. An ingredient
-`.amount` may instead serve directly as the count of a weighted Constant row;
-this is configuration shorthand, not a numeric expression. `.amount * 2`,
-addition, two amount leaves, a wildcard/Network selection, chaining arithmetic,
-and Arithmetic/Decider use remain unsupported. Local binding of numeric
-expressions does not require a native variable name; native export of an
-expression count requires each owning number dependency to declare a valid
-explicit `metadata.variable`. Export does not invent variable names.
+`.amount` may serve directly as a count or as a leaf in a bounded numeric
+expression in that final count slot. Expressions use the existing `+`, `-`,
+`*`, `/`, `**`, unary minus, and registered `Math.abs`, `Math.log2`,
+`Math.sign`, `Math.min`, and `Math.max` operations. For example:
+
+```typescript
+const recipe = Param.signal('Recipe', Signal('item', 'engine-unit'));
+const scale = Param.number('Scale', 2, { variable: 'scale' });
+const count = recipe.ingredient(2).amount * scale + 3;
+const output = new Network();
+output += CC(count * Signal('virtual', 'signal-A'));
+```
+
+The item quantity 2 binds locally to count 7. Here is a complete Section example
+with independent item and fluid recipe roots:
+
+```typescript
+const itemRecipe = Param.signal('Item recipe', Signal('item', 'engine-unit'));
+const fluidRecipe = Param.signal('Fluid recipe', Signal('item', 'sulfuric-acid'));
+const A = Signal('virtual', 'signal-A');
+const B = Signal('virtual', 'signal-B');
+const itemCount = itemRecipe.ingredient(2).amount * 2 + 3;
+const fluidCount = fluidRecipe.ingredient(2).amount * 2 + 3;
+const rows = { item: itemCount * A, nested: [fluidCount * B] };
+const section = Section({ active: true, group: 'amounts' }, rows);
+const sectionAlias = section;
+const output = new Network();
+output += CC(sectionAlias);
+```
+
+Local binding produces count 7 for the item row. The fluid row retains its own
+allocated final-expression original; binding never substitutes a leaf original
+or raw fluid quantity and then performs arithmetic on it. If any required leaf
+is absent or unresolved, that whole expression also retains its own original.
+Direct amount counts keep their existing parent/index original. Aliases of one
+expression root share its final original; independently constructed roots are
+allocated separately. These expressions remain confined to Constant filter
+counts: Section multipliers, Arithmetic, Decider and Selector roles,
+wildcard/Network selections, and calculations on a finished weighted row remain
+unsupported. Local binding does not require a native variable name; native
+export of a count expression with Number dependencies requires every owning
+Number parameter to declare a valid explicit `metadata.variable`. Export does
+not invent variable names.
 
 When local binding selects a recipe with no ingredient at an index, a filter
 whose derived `.signal` is absent is omitted before its count is evaluated. The
@@ -1319,14 +1355,15 @@ fluid quantities such as water=100; that value is not substituted for an
 unresolved native formula. If the selected ingredient Signal is absent, the row
 is removed before a count from that or another parent is evaluated.
 
-The original is selected once per source build by the existing unused signed
-int32 allocator. It reserves declared and automatic number originals, concrete
-numeric slots, expression results, and other amount originals. Repeated calls
-and aliases for one parent/index share a value. The original is not a new
-parameter: only the parent `Recipe` and declared count parameters are listed,
-required, or bindable, and no extra device or ingredient-ID row is created for
-an amount-only use. Binding, reset, and export reuse the same captured value;
-source does not rerun.
+Direct amount originals and final expression originals are selected once per
+source build by the existing unused signed-int32 allocator. It reserves
+declared and automatic number originals, concrete numeric slots, resolved
+expression results and other derived originals. Repeated direct uses of one
+parent/index share a value; aliases of one expression root share another value.
+Neither original is a new source parameter: only the parent `Recipe` and
+declared Number parameters are listed, required, or bindable. Amount-only uses
+create no extra device or ingredient-ID row. Binding, reset, and export reuse
+the captured values; source does not rerun.
 
 This exact Constant count example uses the third effective ingredient:
 
@@ -1345,13 +1382,15 @@ output += Constant({
 Bind `Recipe` to `Signal('item', 'engine-unit')` and local binding uses the
 captured item amount 2. Binding it to `Signal('item', 'concrete')` selects water
 at that index, so local binding retains the allocated original. Native export
-emits that same count as a dependent numeric parameter with formula `pN_i3`,
-where `pN` uses the parent Signal's actual allocated native index. The suffix
-`i3` is the one-based formula spelling of the zero-based source index 2. The
-game may replace an item formula result and leaves fluid/absent/unresolved
-originals intact, as in the pinned Factorio 2.1.24 capture. This is the existing
-Constant count role, not arbitrary numeric expressions or a general property
-API.
+emits the direct count as a dependent numeric parameter with formula `pN_i3`,
+where `pN` uses the parent Signal's allocated native index and `i3` spells the
+one-based formula index for source index 2. A composed count such as
+`recipe.ingredient(2).amount * 2 + 3` renders the registered expression with
+that same `pN_i3` leaf and receives a separate final-expression original. The
+existing Factorio 2.1.24 capture covers direct item formula replacement and
+fluid/absent original retention; it does not establish native execution of
+composed amount formulas. Those formulas remain within the Constant count role,
+not a general property API.
 
 ## Recipe ingredient Signal in Selector select-index
 

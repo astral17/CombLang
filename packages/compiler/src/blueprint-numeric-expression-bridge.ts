@@ -1,6 +1,8 @@
 import type {
+  BlueprintNumericExpressionEvaluation,
   BlueprintNumericExpression,
   BlueprintNumericExpressionInspection,
+  BlueprintNumericIngredientAmountResolver,
 } from './blueprint-numeric-expression.js';
 import type { BlueprintParameterBinding } from './blueprint-parameter-validation.js';
 import type { BlueprintParameterSession } from './blueprint-parameters.js';
@@ -17,6 +19,12 @@ export interface BlueprintNumericExpressionAdapter {
     expression: BlueprintNumericExpression,
     bindings: readonly BlueprintParameterBinding[],
   ) => number;
+  readonly evaluateResult: (
+    session: BlueprintParameterSession,
+    expression: BlueprintNumericExpression,
+    bindings: readonly BlueprintParameterBinding[],
+    ingredientAmountFor?: BlueprintNumericIngredientAmountResolver,
+  ) => BlueprintNumericExpressionEvaluation;
 }
 
 let adapter: BlueprintNumericExpressionAdapter | undefined;
@@ -37,7 +45,8 @@ export function registerBlueprintNumericExpressionAdapter(
   if (
     adapter.isRegistered === candidate.isRegistered &&
     adapter.inspect === candidate.inspect &&
-    adapter.evaluate === candidate.evaluate
+    adapter.evaluate === candidate.evaluate &&
+    adapter.evaluateResult === candidate.evaluateResult
   ) {
     return;
   }
@@ -64,4 +73,13 @@ export function evaluateRegisteredBlueprintNumericExpression(
   bindings: readonly BlueprintParameterBinding[],
 ): number {
   return requireAdapter().evaluate(session, expression, bindings);
+}
+
+export function evaluateRegisteredBlueprintNumericExpressionResult(
+  session: BlueprintParameterSession,
+  expression: BlueprintNumericExpression,
+  bindings: readonly BlueprintParameterBinding[],
+  ingredientAmountFor?: BlueprintNumericIngredientAmountResolver,
+): BlueprintNumericExpressionEvaluation {
+  return requireAdapter().evaluateResult(session, expression, bindings, ingredientAmountFor);
 }

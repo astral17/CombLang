@@ -18,6 +18,11 @@ import {
   readBlueprintParameterBindings,
   type BlueprintParameterBinding,
 } from './blueprint-parameter-validation.js';
+import {
+  inspectBlueprintRecipeIngredientReference,
+  type BlueprintRecipeIngredientReference,
+  type RegisteredBlueprintRecipeIngredientReference,
+} from './blueprint-recipe-ingredient-reference.js';
 
 const numericExpressionBrand: unique symbol = Symbol('blueprint-numeric-expression');
 const textEncoder = new TextEncoder();
@@ -34,6 +39,11 @@ export interface BlueprintNumericLiteralExpression extends NumericExpressionNode
 export interface BlueprintNumericParameterExpression extends NumericExpressionNodeBase {
   readonly kind: 'parameter';
   readonly parameter: BlueprintNumberParameterHandle;
+}
+
+export interface BlueprintNumericIngredientAmountExpression extends NumericExpressionNodeBase {
+  readonly kind: 'ingredient-amount';
+  readonly reference: BlueprintRecipeIngredientReference;
 }
 
 export interface BlueprintNumericNegateExpression extends NumericExpressionNodeBase {
@@ -96,6 +106,7 @@ export interface BlueprintNumericCallExpression extends NumericExpressionNodeBas
 export type BlueprintNumericExpression =
   | BlueprintNumericLiteralExpression
   | BlueprintNumericParameterExpression
+  | BlueprintNumericIngredientAmountExpression
   | BlueprintNumericNegateExpression
   | BlueprintNumericBinaryExpression
   | BlueprintNumericCallExpression;
@@ -103,6 +114,7 @@ export type BlueprintNumericExpression =
 export interface BlueprintNumericExpressionInspection {
   readonly session: BlueprintParameterSession;
   readonly dependencies: readonly BlueprintNumberParameterHandle[];
+  readonly ingredientDependencies: readonly RegisteredBlueprintRecipeIngredientReference[];
   readonly nodeCount: number;
   readonly byteLength: number;
   readonly source?: SourceSpan;
@@ -118,6 +130,10 @@ export function isRegisteredBlueprintNumericExpression(
 type NumericExpressionNode =
   | { readonly kind: 'literal'; readonly value: number }
   | { readonly kind: 'parameter'; readonly parameter: BlueprintNumberParameterHandle }
+  | {
+      readonly kind: 'ingredient-amount';
+      readonly reference: BlueprintRecipeIngredientReference;
+    }
   | { readonly kind: 'negate'; readonly operand: BlueprintNumericExpression }
   | {
       readonly kind: 'binary';
@@ -149,10 +165,16 @@ interface BuildState {
   bytes: number;
 }
 
-interface EvaluationValue {
-  readonly value: number;
-  readonly source?: SourceSpan;
-}
+type EvaluationValue =
+  | { readonly status: 'resolved'; readonly value: number; readonly source?: SourceSpan }
+  | { readonly status: 'unresolved'; readonly source?: SourceSpan };
+
+export type BlueprintNumericExpressionEvaluation =
+  { readonly status: 'resolved'; readonly value: number } | { readonly status: 'unresolved' };
+
+export type BlueprintNumericIngredientAmountResolver = (
+  reference: RegisteredBlueprintRecipeIngredientReference,
+) => number | undefined;
 
 const registeredExpressions = new WeakMap<object, RegisteredNumericExpression>();
 
@@ -177,6 +199,7 @@ function expressionNode<T extends object>(node: T): BlueprintNumericExpression {
 function nodeByteCost(
   node: NumericExpressionNode,
   registration?: BlueprintParameterRegistration,
+  ingredient?: RegisteredBlueprintRecipeIngredientReference,
 ): number {
   let local: unknown;
   switch (node.kind) {
@@ -185,6 +208,15 @@ function nodeByteCost(
       break;
     case 'parameter':
       local = { kind: node.kind, parameter: registration ?? null };
+      break;
+    case 'ingredient-amount':
+      local = {
+        kind: node.kind,
+        parameter: ingredient?.parameter.label ?? null,
+        index: ingredient?.index ?? null,
+        slot: ingredient?.slot ?? null,
+        source: ingredient?.source ?? null,
+      };
       break;
     case 'negate':
       local = { kind: node.kind, operand: null };
@@ -208,6 +240,7 @@ function chargeNode(
   node: NumericExpressionNode,
   path: string,
   registration?: BlueprintParameterRegistration,
+  ingredient?: RegisteredBlueprintRecipeIngredientReference,
 ): void {
   state.nodes += 1;
   if (state.nodes > constantConfigurationLimits.maxNodes) {
@@ -217,13 +250,13 @@ function chargeNode(
       `expression exceeds the node limit of ${constantConfigurationLimits.maxNodes}.`,
     );
   }
-  state.bytes += nodeByteCost(node, registration);
+  state.bytes += nodeByteCost(node, registration, ingredient);
   if (state.bytes > constantConfigurationLimits.maxBytes) {
     fail(
       'CP1000',
       path,
       `expression exceeds the byte limit of ${constantConfigurationLimits.maxBytes}.`,
-      registration?.source,
+      registration?.source ?? ingredient?.source,
     );
   }
 }
@@ -237,6 +270,8 @@ export function inspectBlueprintNumericExpression(
   assertBlueprintParameterSession(session, '$.session');
   const dependencies: BlueprintNumberParameterHandle[] = [];
   const dependencySet = new Set<object>();
+  const ingredientDependencies: RegisteredBlueprintRecipeIngredientReference[] = [];
+  const ingredientDependencySet = new Set<object>();
   const active = new WeakSet<object>();
   const visited = new WeakSet<object>();
   let nodeCount = 0;
@@ -285,6 +320,7 @@ export function inspectBlueprintNumericExpression(
     }
 
     let parameterRegistration: BlueprintParameterRegistration | undefined;
+    let ingredientRegistration: RegisteredBlueprintRecipeIngredientReference | undefined;
     if (registered.node.kind === 'parameter') {
       parameterRegistration = assertBlueprintParameterFromSession(
         session,
@@ -312,9 +348,41 @@ export function inspectBlueprintNumericExpression(
         dependencySet.add(parameter);
         dependencies.push(parameter);
       }
+    } else if (registered.node.kind === 'ingredient-amount') {
+      ingredientRegistration = inspectBlueprintRecipeIngredientReference(registered.node.reference);
+      if (
+        ingredientRegistration === undefined ||
+        ingredientRegistration.reference !== registered.node.reference ||
+        ingredientRegistration.session !== session ||
+        ingredientRegistration.slot !== 'amount'
+      ) {
+        fail(
+          'CP1001',
+          nodePath,
+          'numeric ingredient amount is not an authentic amount leaf owned by this session.',
+          registered.source,
+        );
+      }
+      const ingredientParameter = assertBlueprintParameterFromSession(
+        session,
+        ingredientRegistration.parameter,
+        `${nodePath}.parameter`,
+      );
+      if (ingredientParameter.kind !== 'signal') {
+        fail(
+          'CP1001',
+          `${nodePath}.parameter`,
+          'numeric ingredient amounts require an owning Signal parameter.',
+          ingredientParameter.source,
+        );
+      }
+      if (!ingredientDependencySet.has(ingredientRegistration.reference)) {
+        ingredientDependencySet.add(ingredientRegistration.reference);
+        ingredientDependencies.push(ingredientRegistration);
+      }
     }
 
-    byteLength += nodeByteCost(registered.node, parameterRegistration);
+    byteLength += nodeByteCost(registered.node, parameterRegistration, ingredientRegistration);
     if (byteLength > constantConfigurationLimits.maxBytes) {
       fail(
         'CP1000',
@@ -342,6 +410,7 @@ export function inspectBlueprintNumericExpression(
   return Object.freeze({
     session,
     dependencies: Object.freeze(dependencies),
+    ingredientDependencies: Object.freeze(ingredientDependencies),
     nodeCount,
     byteLength,
     ...(source ? { source } : {}),
@@ -510,6 +579,10 @@ function visitRegisteredExpression(
   if (normalized !== undefined) return normalized;
 
   state.active.add(value);
+  const ingredientRegistration =
+    registered.node.kind === 'ingredient-amount'
+      ? inspectBlueprintRecipeIngredientReference(registered.node.reference)
+      : undefined;
   chargeNode(
     state,
     registered.node,
@@ -517,6 +590,7 @@ function visitRegisteredExpression(
     registered.node.kind === 'parameter'
       ? inspectBlueprintParameterHandle(registered.node.parameter, `${path}.parameter`)
       : undefined,
+    ingredientRegistration,
   );
   if (registered.node.kind === 'negate') {
     visit(registered.node.operand, `${path}.operand`, depth + 1, state);
@@ -568,6 +642,36 @@ function visit(
   const registered = registeredExpressions.get(value);
   if (registered !== undefined) {
     return visitRegisteredExpression(value, registered, state, path, depth);
+  }
+
+  const ingredient = inspectBlueprintRecipeIngredientReference(value);
+  if (ingredient !== undefined) {
+    if (ingredient.session !== state.session || ingredient.slot !== 'amount') {
+      fail(
+        'CP1001',
+        path,
+        'numeric expressions accept only an owning recipe ingredient amount leaf.',
+        ingredient.source,
+      );
+    }
+    const registration = assertBlueprintParameterFromSession(
+      state.session,
+      ingredient.parameter,
+      `${path}.parameter`,
+    );
+    if (registration.kind !== 'signal') {
+      fail(
+        'CP1001',
+        `${path}.parameter`,
+        'numeric ingredient amounts require an owning Signal parameter.',
+        registration.source,
+      );
+    }
+    const node = { kind: 'ingredient-amount' as const, reference: ingredient.reference };
+    chargeNode(state, node, path, undefined, ingredient);
+    const expression = brandAndStage(state, node, ingredient.source);
+    state.normalized.set(value, expression);
+    return expression;
   }
 
   const record = readPlainRecord(value, path);
@@ -697,11 +801,12 @@ export function createBlueprintNumericExpression(
 }
 
 /** Evaluates a registered expression against one session's defaults and bindings. */
-export function evaluateBlueprintNumericExpression(
+export function evaluateBlueprintNumericExpressionResult(
   session: BlueprintParameterSession,
   expression: BlueprintNumericExpression,
   bindingsValue: readonly BlueprintParameterBinding[] = [],
-): number {
+  ingredientAmountFor?: BlueprintNumericIngredientAmountResolver,
+): BlueprintNumericExpressionEvaluation {
   assertBlueprintParameterSession(session, '$.session');
   if (!isObject(expression)) {
     fail('CP1001', '$.expression', 'value is not a registered numeric expression.');
@@ -755,7 +860,7 @@ export function evaluateBlueprintNumericExpression(
     let result: EvaluationValue;
     switch (registered.node.kind) {
       case 'literal':
-        result = { value: registered.node.value };
+        result = { status: 'resolved', value: registered.node.value };
         break;
       case 'parameter': {
         const parameter = registered.node.parameter;
@@ -793,24 +898,69 @@ export function evaluateBlueprintNumericExpression(
             declaration.source,
           );
         }
-        result = { value, ...(declaration.source ? { source: declaration.source } : {}) };
+        result = {
+          status: 'resolved',
+          value,
+          ...(declaration.source ? { source: declaration.source } : {}),
+        };
+        break;
+      }
+      case 'ingredient-amount': {
+        const ingredient = inspectBlueprintRecipeIngredientReference(registered.node.reference);
+        if (
+          ingredient === undefined ||
+          ingredient.reference !== registered.node.reference ||
+          ingredient.session !== session ||
+          ingredient.slot !== 'amount'
+        ) {
+          fail(
+            'CP1001',
+            path,
+            'numeric ingredient amount is not an authentic amount leaf owned by this session.',
+            registered.source,
+          );
+        }
+        const value = ingredientAmountFor?.(ingredient);
+        if (value === undefined) {
+          result = { status: 'unresolved', source: ingredient.source };
+          break;
+        }
+        const resolved = assertBlueprintParameterNumberValue(
+          value,
+          `${path}.value`,
+          'finite',
+          ingredient.source,
+        );
+        result = { status: 'resolved', value: resolved, source: ingredient.source };
         break;
       }
       case 'negate': {
         const operand = evaluate(registered.node.operand, `${path}.operand`);
+        if (operand.status === 'unresolved') {
+          result = operand;
+          break;
+        }
         const value = assertBlueprintParameterNumberValue(
           -operand.value,
           `${path}.value`,
           'finite',
           operand.source,
         );
-        result = { value, ...(operand.source ? { source: operand.source } : {}) };
+        result = {
+          status: 'resolved',
+          value,
+          ...(operand.source ? { source: operand.source } : {}),
+        };
         break;
       }
       case 'binary': {
         const left = evaluate(registered.node.left, `${path}.left`);
         const right = evaluate(registered.node.right, `${path}.right`);
         const source = left.source ?? right.source;
+        if (left.status === 'unresolved' || right.status === 'unresolved') {
+          result = { status: 'unresolved', ...(source ? { source } : {}) };
+          break;
+        }
         const unvalidated =
           registered.node.operator === 'add'
             ? left.value + right.value
@@ -827,7 +977,7 @@ export function evaluateBlueprintNumericExpression(
           'finite',
           source,
         );
-        result = { value, ...(source ? { source } : {}) };
+        result = { status: 'resolved', value, ...(source ? { source } : {}) };
         break;
       }
       case 'call': {
@@ -837,7 +987,16 @@ export function evaluateBlueprintNumericExpression(
         const source = argumentsValue.find(
           ({ source: argumentSource }) => argumentSource !== undefined,
         )?.source;
-        const values = argumentsValue.map(({ value }) => value);
+        if (argumentsValue.some(({ status }) => status === 'unresolved')) {
+          result = { status: 'unresolved', ...(source ? { source } : {}) };
+          break;
+        }
+        const values = argumentsValue.map((argument) => {
+          if (argument.status !== 'resolved') {
+            fail('CP1001', path, 'resolved numeric expression argument lost its value.');
+          }
+          return argument.value;
+        });
         const unvalidated = Reflect.apply(
           originalNumericFunctions[registered.node.function],
           undefined,
@@ -851,7 +1010,7 @@ export function evaluateBlueprintNumericExpression(
           'finite',
           source,
         );
-        result = { value, ...(source ? { source } : {}) };
+        result = { status: 'resolved', value, ...(source ? { source } : {}) };
         break;
       }
     }
@@ -870,6 +1029,25 @@ export function evaluateBlueprintNumericExpression(
       );
     }
   }
+  return result.status === 'resolved'
+    ? { status: 'resolved', value: result.value }
+    : { status: 'unresolved' };
+}
+
+/** Evaluates a registered expression and refuses unresolved ingredient quantities. */
+export function evaluateBlueprintNumericExpression(
+  session: BlueprintParameterSession,
+  expression: BlueprintNumericExpression,
+  bindingsValue: readonly BlueprintParameterBinding[] = [],
+): number {
+  const result = evaluateBlueprintNumericExpressionResult(session, expression, bindingsValue);
+  if (result.status === 'unresolved') {
+    fail(
+      'CP1002',
+      '$.expression',
+      'numeric expression contains an unresolved recipe ingredient amount.',
+    );
+  }
   return result.value;
 }
 
@@ -878,4 +1056,6 @@ registerBlueprintNumericExpressionAdapter({
   inspect: inspectBlueprintNumericExpression,
   evaluate: (session, expression, bindings) =>
     evaluateBlueprintNumericExpression(session, expression, bindings),
+  evaluateResult: (session, expression, bindings, ingredientAmountFor) =>
+    evaluateBlueprintNumericExpressionResult(session, expression, bindings, ingredientAmountFor),
 });

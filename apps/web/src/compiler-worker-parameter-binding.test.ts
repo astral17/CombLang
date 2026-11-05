@@ -314,6 +314,104 @@ output += CC(recipe.ingredient(0).amount * Signal('virtual', 'signal-A'));`,
     expect(runCount()).toBe(1);
   });
 
+  test('binds amount expressions in the owning Worker session and preserves the final original', async () => {
+    resetRunCount();
+    const prototypeSource = JSON.stringify(syntheticPrototypeDatabase());
+    const loaded = await prototypeApi.loadPrototypeInputJson(prototypeSource);
+    const providerHost = parameterHost({
+      schemaVersion: loaded.prototypes.schemaVersion,
+      identity: loaded.prototypes.identity,
+    });
+    const runtime = new CompilerWorkerRuntime({
+      resolveEntityReplayContext: () => ({
+        trustedEntityReplayContext: providerHost.trustedEntityReplayContext,
+        entityPrototypeResolver: providerHost.entityPrototypeResolver,
+      }),
+    });
+    const parsed = structuredClone(
+      await runtime.handle(
+        parseRequest(881, {
+          entityReplayContext: providerHost.entityReplayContext,
+          prototypeProfile: { source: prototypeSource },
+          file: {
+            path: 'worker-recipe-amount-expression.factorio.ts',
+            text: `globalThis.__worker_parameter_runs = Number(globalThis.__worker_parameter_runs ?? 0) + 1;
+const recipe = Param.signal('Recipe');
+const scale = Param.number('Scale', 2, { variable: 'scale' });
+const A = Signal('virtual', 'signal-A');
+const output = new Network();
+const count = recipe.ingredient(0).amount * scale + 3;
+output += CC(count * A);`,
+          },
+          parameterBinding: true,
+          blueprintExport: { parameters: true },
+        }),
+      ),
+    );
+    if (parsed.kind !== 'parsed') throw new Error('Expected a Worker expression response.');
+    expect(parsed.result.pipelineDiagnostics).toEqual([]);
+    const preservedSourceArtifact = structuredClone(parsed.result);
+    expect(parsed.parameterBinding).toMatchObject({
+      ok: true,
+      parameters: [
+        { id: 0, kind: 'signal', label: 'Recipe' },
+        { id: 1, kind: 'number', label: 'Scale', defaultValue: 2 },
+      ],
+    });
+    const exported = parsed.result.blueprintExport;
+    if (exported?.ok !== true) throw new Error(JSON.stringify(exported));
+    const parameters = exported.document.blueprint.parameters ?? [];
+    const finalOriginal = parameters.find(
+      (parameter) =>
+        parameter.type === 'number' &&
+        parameter.dependent === true &&
+        parameter.formula === '((p0_i1 * scale) + 3)',
+    );
+    if (finalOriginal?.type !== 'number') {
+      throw new Error('Missing Worker final amount-expression original.');
+    }
+    expect(parameters.filter(({ type }) => type === 'id')).toEqual([
+      {
+        type: 'id',
+        id: 'parameter-0',
+        name: 'Recipe',
+        'quality-condition': { quality: 'normal', comparator: '=' },
+      },
+    ]);
+    expect(exported.document.blueprint.entities[0]!.control_behavior).toMatchObject({
+      sections: {
+        sections: [{ filters: [{ name: 'signal-A', count: Number(finalOriginal.number) }] }],
+      },
+    });
+
+    const binding = parsed.parameterBinding;
+    if (binding?.ok !== true || binding.token === undefined) {
+      throw new Error('Expected a retained Worker amount-expression capture.');
+    }
+    const boundFilters = (overrides: readonly { id: number; value: unknown }[]) => {
+      const bound = runtime.bindParameters(binding.token!, parsed.revision, overrides);
+      const producer = bound.plan.producers.find(({ kind }) => kind === 'constant');
+      if (producer?.kind !== 'constant' || producer.configuration === undefined) {
+        throw new Error('Missing bound Worker Constant.');
+      }
+      return producer.configuration.sections[0]!.filters;
+    };
+    expect(boundFilters([{ id: 0, value: signal('item', 'modded-gear-wheel') }])).toEqual([
+      { signal: signal('virtual', 'signal-A'), value: 9 },
+    ]);
+    expect(boundFilters([{ id: 0, value: signal('item', 'water-cycle') }])).toEqual([
+      { signal: signal('virtual', 'signal-A'), value: Number(finalOriginal.number) },
+    ]);
+    expect(
+      boundFilters([
+        { id: 0, value: signal('item', 'modded-gear-wheel') },
+        { id: 1, value: 4 },
+      ]),
+    ).toEqual([{ signal: signal('virtual', 'signal-A'), value: 15 }]);
+    expect(parsed.result).toEqual(preservedSourceArtifact);
+    expect(runCount()).toBe(1);
+  });
+
   test('routes cloneable browser cases through independent Worker bindings without changing preview/export', async () => {
     resetRunCount();
     const runtime = parameterRuntime();

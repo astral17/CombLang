@@ -39,6 +39,11 @@ import {
   type SelectorConfigurationTemplate,
 } from '../../compiler/src/selector-configuration-template.js';
 import type { CapturedBlueprintParameter } from './blueprint-parameter-capture.js';
+import type { BlueprintNumericExpression } from '../../compiler/src/blueprint-numeric-expression.js';
+import {
+  inspectRegisteredBlueprintNumericExpression,
+  isRegisteredBlueprintNumericExpression,
+} from '../../compiler/src/blueprint-numeric-expression-bridge.js';
 
 const INT32_MIN = -2_147_483_648;
 const INT32_MAX = 2_147_483_647;
@@ -67,6 +72,12 @@ export interface SourceRecipeIngredientAmountOriginal {
   readonly source: SourceSpan;
 }
 
+export interface SourceNumericExpressionOriginal {
+  readonly expression: BlueprintNumericExpression;
+  readonly original: number;
+  readonly source: SourceSpan;
+}
+
 /** Host-local binding context; snapshots are not authentic registry registrations. */
 export interface SourceResolvedNumberDefaultContext {
   readonly declarations: readonly SourceResolvedParameterSnapshot[];
@@ -74,6 +85,7 @@ export interface SourceResolvedNumberDefaultContext {
     parameter: BlueprintParameterHandle,
     index: number,
   ): number | undefined;
+  constantNumericExpressionOriginalFor(expression: BlueprintNumericExpression): number | undefined;
   bindingsForConstantTemplate(
     template: ConstantConfigurationTemplate,
     overrides?: unknown,
@@ -386,6 +398,7 @@ export function createSourceResolvedNumberDefaultContext(
   declarationsValue: readonly CapturedBlueprintParameter[],
   choicesValue: unknown,
   amountOriginalsValue: readonly SourceRecipeIngredientAmountOriginal[] = [],
+  expressionOriginalsValue: readonly SourceNumericExpressionOriginal[] = [],
 ): SourceResolvedNumberDefaultContext {
   const declarations = inspectSourceResolvedNumberDefaultDeclarations(session, declarationsValue);
   const chosenDefaults = validateChoices(session, declarations, choicesValue);
@@ -475,6 +488,81 @@ export function createSourceResolvedNumberDefaultContext(
     byIndex.set(entry.index, entry.original);
   });
 
+  if (
+    !Array.isArray(expressionOriginalsValue) ||
+    expressionOriginalsValue.length > constantConfigurationLimits.maxNodes
+  ) {
+    fail(
+      'CP1000',
+      '$.constantNumericExpressionOriginals',
+      `derived expression originals exceed the node limit of ${constantConfigurationLimits.maxNodes}.`,
+    );
+  }
+  const expressionOriginals = new WeakMap<object, number>();
+  expressionOriginalsValue.forEach((entry, index) => {
+    const path = `$.constantNumericExpressionOriginals[${index}]`;
+    if (!isRegisteredBlueprintNumericExpression(entry?.expression)) {
+      fail('CP1001', `${path}.expression`, 'expected an authentic registered numeric expression.');
+    }
+    let inspection: ReturnType<typeof inspectRegisteredBlueprintNumericExpression>;
+    try {
+      inspection = inspectRegisteredBlueprintNumericExpression(
+        session,
+        entry.expression,
+        `${path}.expression`,
+      );
+    } catch (error) {
+      if (error instanceof BlueprintParameterError) {
+        fail(error.code, `${path}.expression`, error.message, error.span);
+      }
+      throw error;
+    }
+    if (inspection.ingredientDependencies.length === 0) {
+      fail(
+        'CP1001',
+        `${path}.expression`,
+        'final expression originals are reserved only for expressions with ingredient amount dependencies.',
+        entry.source,
+      );
+    }
+    if (
+      !Number.isSafeInteger(entry.original) ||
+      entry.original < INT32_MIN ||
+      entry.original > INT32_MAX
+    ) {
+      fail(
+        'CP1000',
+        `${path}.original`,
+        'derived expression original must be a signed int32 integer.',
+        entry.source,
+      );
+    }
+    if (
+      entry.source === null ||
+      typeof entry.source !== 'object' ||
+      typeof entry.source.fileId !== 'string' ||
+      !Number.isSafeInteger(entry.source.start) ||
+      !Number.isSafeInteger(entry.source.end) ||
+      entry.source.start < 0 ||
+      entry.source.end < entry.source.start
+    ) {
+      fail(
+        'CP1000',
+        `${path}.source`,
+        'derived expression original requires a valid source location.',
+      );
+    }
+    if (expressionOriginals.has(entry.expression)) {
+      fail(
+        'CP1001',
+        `${path}.expression`,
+        'duplicate final original for one registered numeric expression.',
+        entry.source,
+      );
+    }
+    expressionOriginals.set(entry.expression, entry.original);
+  });
+
   const project = (
     templateSession: BlueprintParameterSession,
     usedParameters: readonly BlueprintParameterHandle[],
@@ -560,6 +648,9 @@ export function createSourceResolvedNumberDefaultContext(
       return amountOriginalsByParameter
         .get(parameter as BlueprintSignalParameterHandle)
         ?.get(index);
+    },
+    constantNumericExpressionOriginalFor(expression: BlueprintNumericExpression) {
+      return expressionOriginals.get(expression);
     },
     bindingsForConstantTemplate(template: ConstantConfigurationTemplate, overrides?: unknown) {
       const inspected = inspectConstantConfigurationTemplate(template, '$.template');

@@ -621,6 +621,7 @@ export function bindSourceCompilationParameters(
     state.execution,
     sourceConfigurationBindings(state.source, effectiveBindings),
     recipeIngredientResolutions,
+    state.source.resolvedNumberDefaults?.constantNumericExpressionOriginalFor,
   );
 }
 
@@ -857,6 +858,9 @@ export function exportSourceCompilationNativeBlueprint(
   const pendingNativeNumericFormulas: PendingNativeNumericFormula[] = [];
   const measuredNativeNumericFormulas: MeasuredNativeNumericFormula[] = [];
   const nativeNumericLiterals = new Map<number, string>();
+  const allocatedSignalNames = new Map<BlueprintParameterHandle, string>();
+  const allocatedSignalIndices = new Map<BlueprintParameterHandle, number>();
+  const nativeExpressionAmountReferences = new Map<BlueprintSignalParameterHandle, Set<number>>();
   const reserveNativeNumericLiteral = (
     value: unknown,
     path: string,
@@ -1679,7 +1683,10 @@ export function exportSourceCompilationNativeBlueprint(
             }
             throw error;
           }
-          if (inspection.dependencies.length === 0) {
+          if (
+            inspection.dependencies.length === 0 &&
+            inspection.ingredientDependencies.length === 0
+          ) {
             reject(
               `${filterPath}.value`,
               'native numeric formulas require at least one number parameter dependency.',
@@ -1697,6 +1704,24 @@ export function exportSourceCompilationNativeBlueprint(
           for (const dependency of inspection.dependencies) {
             accepted.add(dependency);
             used.add(dependency);
+          }
+          for (const dependency of inspection.ingredientDependencies) {
+            if (!signalInfoByParameter.has(dependency.parameter)) {
+              reject(
+                `${filterPath}.value`,
+                'native amount formulas require a declared owning Signal parameter.',
+                dependency.source,
+              );
+            }
+            accepted.add(dependency.parameter);
+            used.add(dependency.parameter);
+            collectedIngredientAmountReferences.add(dependency.reference);
+            let byIndex = nativeExpressionAmountReferences.get(dependency.parameter);
+            if (byIndex === undefined) {
+              byIndex = new Set();
+              nativeExpressionAmountReferences.set(dependency.parameter, byIndex);
+            }
+            byIndex.add(dependency.index);
           }
           pendingNativeNumericFormulas.push({
             kind: 'constant-count-expression',
@@ -1875,6 +1900,11 @@ export function exportSourceCompilationNativeBlueprint(
       ownerSession,
       (parameter) => variableByParameter.get(parameter),
       resolvedNumberBindings,
+      (reference) => {
+        const nativeIndex = allocatedSignalIndices.get(reference.parameter);
+        return nativeIndex === undefined ? undefined : `p${nativeIndex}_i${reference.index + 1}`;
+      },
+      state.source.resolvedNumberDefaults?.constantNumericExpressionOriginalFor,
     );
     for (const formula of pendingNativeNumericFormulas) {
       const measured = formulaRenderer.measure(formula.expression, formula.path);
@@ -1936,8 +1966,6 @@ export function exportSourceCompilationNativeBlueprint(
   }
 
   const numberOriginals = new Map<number, SourceCompilationParameter>();
-  const allocatedSignalNames = new Map<BlueprintParameterHandle, string>();
-  const allocatedSignalIndices = new Map<BlueprintParameterHandle, number>();
   const parameters: NativeBlueprintParameter[] = declarations.map((declaration, index) => {
     if (!used.has(declaration.parameter)) {
       reject(
@@ -2198,6 +2226,28 @@ export function exportSourceCompilationNativeBlueprint(
           status: signalResolution === undefined ? 'unresolved' : 'present',
           ...(signalResolution?.signal === undefined ? {} : { signal: signalResolution.signal }),
           amount: original,
+          amountResolved: false,
+        }),
+      );
+    }
+  }
+  for (const [parameter, indices] of nativeExpressionAmountReferences) {
+    let nativeByIndex = nativeRecipeIngredientResolutions.get(parameter);
+    if (nativeByIndex === undefined) {
+      nativeByIndex = new Map();
+      nativeRecipeIngredientResolutions.set(parameter, nativeByIndex);
+    }
+    for (const index of indices) {
+      const previous = nativeByIndex.get(index);
+      nativeByIndex.set(
+        index,
+        Object.freeze({
+          parameter,
+          index,
+          status: previous?.status ?? 'unresolved',
+          ...(previous?.signal === undefined ? {} : { signal: previous.signal }),
+          ...(previous?.amount === undefined ? {} : { amount: previous.amount }),
+          amountResolved: false,
         }),
       );
     }
@@ -2322,6 +2372,7 @@ export function exportSourceCompilationNativeBlueprint(
     state.execution,
     sourceConfigurationBindings(state.source, nativeBindings),
     nativeIngredientResolutions,
+    state.source.resolvedNumberDefaults?.constantNumericExpressionOriginalFor,
   );
   const projected = buildNativeBlueprintFcir(replacement.circuit, options);
   const relations = new Map(
@@ -3763,6 +3814,7 @@ export function bindSourceCompilationCircuit(
     state.execution,
     sourceConfigurationBindings(state.source, effectiveBindings),
     recipeIngredientResolutions,
+    state.source.resolvedNumberDefaults?.constantNumericExpressionOriginalFor,
   );
   const plan = materializeCapturedPlan(
     state.plan,

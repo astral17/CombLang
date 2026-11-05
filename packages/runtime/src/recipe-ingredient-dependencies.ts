@@ -35,6 +35,10 @@ import {
   inspectBlueprintRecipeIngredientReference,
   type RegisteredBlueprintRecipeIngredientReference,
 } from '../../compiler/src/blueprint-recipe-ingredient-reference.js';
+import {
+  inspectRegisteredBlueprintNumericExpression,
+  isRegisteredBlueprintNumericExpression,
+} from '../../compiler/src/blueprint-numeric-expression-bridge.js';
 
 declare const dependencyBrand: unique symbol;
 
@@ -68,7 +72,7 @@ export interface UnresolvedRecipeIngredientDependency {
   readonly status: 'unresolved';
   readonly dependency: RecipeIngredientDependency;
   readonly source: SourceSpan;
-  readonly amount: number;
+  readonly amount?: number;
 }
 
 export type ResolvedRecipeIngredientDependency =
@@ -115,6 +119,7 @@ export interface RecipeIngredientDependencyContext {
     index: number,
     source: SourceSpan,
     unresolvedAmount?: number,
+    resolveAmount?: boolean,
   ): RecipeIngredientDependency;
   resolve(overrides?: unknown): readonly ResolvedRecipeIngredientDependency[];
   reset(): readonly ResolvedRecipeIngredientDependency[];
@@ -128,6 +133,7 @@ interface DependencyRegistration {
   readonly index: number;
   readonly source: SourceSpan;
   readonly unresolvedAmount?: number;
+  readonly resolveAmount: boolean;
 }
 
 function fail(
@@ -250,6 +256,7 @@ class RecipeIngredientDependencyContextImpl implements RecipeIngredientDependenc
     indexValue: number,
     sourceValue: SourceSpan,
     unresolvedAmountValue?: number,
+    resolveAmountValue = unresolvedAmountValue !== undefined,
   ): RecipeIngredientDependency {
     const source = canonicalSource(sourceValue, '$.dependency.source');
     if (!Number.isSafeInteger(indexValue) || indexValue < 0) {
@@ -325,6 +332,7 @@ class RecipeIngredientDependencyContextImpl implements RecipeIngredientDependenc
       index: indexValue,
       source,
       ...(unresolvedAmountValue === undefined ? {} : { unresolvedAmount: unresolvedAmountValue }),
+      resolveAmount: resolveAmountValue,
     });
     this.#entriesByToken.set(token, entry);
     this.#entries.push(entry);
@@ -368,7 +376,7 @@ class RecipeIngredientDependencyContextImpl implements RecipeIngredientDependenc
       );
       const recipe = this.#provider.getRecipe(signalValue.name);
       if (recipe === undefined || recipe.name !== signalValue.name) {
-        if (entry.unresolvedAmount !== undefined) {
+        if (entry.resolveAmount) {
           if (signalValue.type === 'item') {
             if (this.#provider.getItem(signalValue.name) !== undefined) {
               next.push(
@@ -376,7 +384,9 @@ class RecipeIngredientDependencyContextImpl implements RecipeIngredientDependenc
                   status: 'unresolved',
                   dependency: entry.token,
                   source: entry.source,
-                  amount: entry.unresolvedAmount,
+                  ...(entry.unresolvedAmount === undefined
+                    ? {}
+                    : { amount: entry.unresolvedAmount }),
                 }),
               );
               continue;
@@ -395,7 +405,9 @@ class RecipeIngredientDependencyContextImpl implements RecipeIngredientDependenc
                   status: 'unresolved',
                   dependency: entry.token,
                   source: entry.source,
-                  amount: entry.unresolvedAmount,
+                  ...(entry.unresolvedAmount === undefined
+                    ? {}
+                    : { amount: entry.unresolvedAmount }),
                 }),
               );
               continue;
@@ -414,7 +426,9 @@ class RecipeIngredientDependencyContextImpl implements RecipeIngredientDependenc
                   status: 'unresolved',
                   dependency: entry.token,
                   source: entry.source,
-                  amount: entry.unresolvedAmount,
+                  ...(entry.unresolvedAmount === undefined
+                    ? {}
+                    : { amount: entry.unresolvedAmount }),
                 }),
               );
               continue;
@@ -594,19 +608,31 @@ function resolveRecipeIngredientReferencesSelectionFirst(
     const { sections } = template;
     for (const section of sections) {
       for (const filter of section.filters) {
-        const amount = inspectBlueprintRecipeIngredientReference(filter.value);
-        if (amount?.slot !== 'amount') continue;
-        pairedAmountReferences.add(amount.reference);
+        const directAmount = inspectBlueprintRecipeIngredientReference(filter.value);
+        const amountReferences =
+          directAmount?.slot === 'amount'
+            ? [directAmount]
+            : isRegisteredBlueprintNumericExpression(filter.value)
+              ? inspectRegisteredBlueprintNumericExpression(
+                  inspectConstantConfigurationTemplate(template, '$.constantTemplate').session,
+                  filter.value,
+                  '$.constantTemplate.filter.value',
+                ).ingredientDependencies
+              : [];
+        if (amountReferences.length === 0) continue;
         const selection = inspectBlueprintRecipeIngredientReference(filter.signal);
         const selectionResolution =
           selection?.slot === 'signal'
             ? signalResolutionByParameter.get(selection.parameter)?.get(selection.index)
             : undefined;
-        if (
-          selectionResolution?.status !== 'absent' &&
-          selectionResolution?.status !== 'unresolved'
-        ) {
-          requireAmount(amount);
+        for (const amount of amountReferences) {
+          pairedAmountReferences.add(amount.reference);
+          if (
+            selectionResolution?.status !== 'absent' &&
+            selectionResolution?.status !== 'unresolved'
+          ) {
+            requireAmount(amount);
+          }
         }
       }
     }
@@ -731,26 +757,16 @@ function resolveRecipeIngredientReferenceRegistrations(
       const hasAmountReference = related.some(
         ({ registration: candidate }) => candidate.slot === 'amount',
       );
-      const amountOnly = related.every(
-        ({ registration: candidate }) => candidate.slot === 'amount',
-      );
       const amountOriginal = hasAmountReference
         ? amountOriginalFor?.(parameter, ingredientIndex)
         : undefined;
-      if (hasAmountReference && amountOriginal === undefined) {
-        fail(
-          'CP1002',
-          '$.recipeIngredientReferences',
-          'recipe ingredient amount has no allocated original.',
-          errorSource,
-        );
-      }
       byIndex.set(ingredientIndex, {
         token: context.dependency(
           parameter,
           ingredientIndex,
           errorSource,
-          amountOnly ? amountOriginal : undefined,
+          amountOriginal,
+          hasAmountReference,
         ),
         ...(amountOriginal === undefined ? {} : { amountOriginal }),
       });
@@ -798,7 +814,7 @@ function resolveRecipeIngredientReferenceRegistrations(
             parameter,
             index,
             status: 'unresolved',
-            amount: entry.amount,
+            ...(entry.amount === undefined ? {} : { amount: entry.amount }),
           }),
         );
         continue;
