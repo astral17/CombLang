@@ -27,6 +27,10 @@ import {
   type SelectorConfigurationTemplate,
 } from '../../compiler/src/selector-configuration-template.js';
 import {
+  inspectArithmeticConfigurationTemplate,
+  type ArithmeticConfigurationTemplate,
+} from '../../compiler/src/arithmetic-configuration-template.js';
+import {
   inspectConstantConfigurationTemplate,
   type ConstantConfigurationTemplate,
   type ConstantRecipeIngredientResolution,
@@ -510,6 +514,7 @@ export function resolveConstantRecipeIngredientReferences(
   return resolveRecipeIngredientReferencesSelectionFirst(
     templates,
     [],
+    [],
     provider,
     bindings,
     skipParameters,
@@ -517,7 +522,7 @@ export function resolveConstantRecipeIngredientReferences(
   );
 }
 
-/** Resolves the authentic derived leaves used by exact Constant and Selector templates. */
+/** Resolves the shared authenticated ingredient roots used by captured templates. */
 export function resolveSourceRecipeIngredientReferences(
   constantTemplates: readonly ConstantConfigurationTemplate[],
   selectorTemplates: readonly SelectorConfigurationTemplate[],
@@ -528,10 +533,12 @@ export function resolveSourceRecipeIngredientReferences(
     parameter: BlueprintSignalParameterHandle,
     index: number,
   ) => number | undefined,
+  arithmeticTemplates: readonly ArithmeticConfigurationTemplate[] = [],
 ): readonly ConstantRecipeIngredientResolution[] {
   return resolveRecipeIngredientReferencesSelectionFirst(
     constantTemplates,
     selectorTemplates,
+    arithmeticTemplates,
     provider,
     bindings,
     skipParameters,
@@ -542,6 +549,7 @@ export function resolveSourceRecipeIngredientReferences(
 function resolveRecipeIngredientReferencesSelectionFirst(
   constantTemplates: readonly ConstantConfigurationTemplate[],
   selectorTemplates: readonly SelectorConfigurationTemplate[],
+  arithmeticTemplates: readonly ArithmeticConfigurationTemplate[],
   provider: PrototypeProvider | undefined,
   bindings: readonly BlueprintParameterBinding[],
   skipParameters: ReadonlySet<BlueprintParameterHandle>,
@@ -568,7 +576,16 @@ function resolveRecipeIngredientReferencesSelectionFirst(
       errorSource: reference.source,
     })),
   );
-  const references = [...constantReferences, ...selectorReferences].filter(
+  const arithmeticReferences = arithmeticTemplates.flatMap((template) =>
+    inspectArithmeticConfigurationTemplate(
+      template,
+      '$.arithmeticTemplate',
+    ).recipeIngredientReferences.map((reference) => ({
+      registration: reference,
+      errorSource: reference.source,
+    })),
+  );
+  const references = [...constantReferences, ...selectorReferences, ...arithmeticReferences].filter(
     ({ registration }) => !skipParameters.has(registration.parameter),
   );
   const signalReferences = references.filter(({ registration }) => registration.slot === 'signal');
@@ -603,6 +620,9 @@ function resolveRecipeIngredientReferencesSelectionFirst(
   };
   const hasRequiredAmount = (reference: RegisteredBlueprintRecipeIngredientReference) =>
     requiredAmounts.get(reference.parameter)?.has(reference.index) === true;
+  for (const { registration } of arithmeticReferences) {
+    if (registration.slot === 'amount') requireAmount(registration);
+  }
   const pairedAmountReferences = new Set<object>();
   for (const template of constantTemplates) {
     const { sections } = template;

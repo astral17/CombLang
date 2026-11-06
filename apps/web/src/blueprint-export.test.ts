@@ -904,4 +904,82 @@ pixels += (Each(rom) << digits[B]).as(EACH);`;
     });
     expect(error).not.toHaveBeenCalled();
   });
+
+  test('CLI and Worker retain direct and derived Arithmetic ingredient formulas', async () => {
+    const { database, environment } = await parameterHost();
+    const directory = await mkdtemp(join(tmpdir(), 'comblang-worker-arithmetic-amount-'));
+    directories.push(directory);
+    const path = join(directory, 'arithmetic-amount.factorio.ts');
+    const source = `const recipe = Param.signal('Recipe', Signal('item', 'modded-gear-wheel'));
+const scale = Param.number('Scale', 2, { variable: 'scale' });
+const A = Signal('virtual', 'signal-A');
+const B = Signal('virtual', 'signal-B');
+const input = new Network();
+const output = new Network();
+const direct = recipe.ingredient(0).amount;
+const derived = direct * scale + 3;
+output += input[A] + direct;
+output += derived + input[B];`;
+    await writeFile(path, source);
+    const log = vi.spyOn(console, 'log').mockImplementation(() => undefined);
+    const error = vi.spyOn(console, 'error').mockImplementation(() => undefined);
+    const cliExit = await run(['blueprint', 'export', '--json', '--parameters', path], environment);
+    if (cliExit !== 0) {
+      throw new Error(
+        `CLI ingredient Arithmetic export failed with exit ${cliExit}: ${[
+          ...error.mock.calls.map((call) => call.map(String).join(' ')),
+          ...log.mock.calls.map((call) => call.map(String).join(' ')),
+        ].join('\n')}`,
+      );
+    }
+    const cliDocument = JSON.parse(String(log.mock.calls.at(-1)?.[0])).document;
+    const runtime = new CompilerWorkerRuntime({
+      resolveEntityReplayContext: () => ({
+        ...environment,
+        entityPrototypeResolver: entityPrototypeResolverFromProvider(environment.prototypes),
+      }),
+    });
+    const response = await runtime.handle({
+      kind: 'parse',
+      revision: 82,
+      file: { path, text: source },
+      prototypeProfile: {
+        kind: 'custom',
+        source: JSON.stringify(database),
+        expectedIdentity: environment.prototypes.identity,
+      },
+      entityReplayContext: entityReplayContextTransport(environment.trustedEntityReplayContext),
+      parameterBinding: true,
+      blueprintExport: { parameters: true },
+    });
+    expect(response.result.pipelineDiagnostics).toEqual([]);
+    expect(response.result.blueprintExport).toEqual({ ok: true, document: cliDocument });
+    if (!response.result.blueprintExport?.ok) {
+      throw new Error('Worker ingredient Arithmetic export failed.');
+    }
+    const blueprint = response.result.blueprintExport.document.blueprint;
+    expect(blueprint.entities).toHaveLength(2);
+    const parameters = blueprint.parameters ?? [];
+    expect(parameters.filter(({ type }) => type === 'id')).toHaveLength(1);
+    const direct = parameters.find(
+      (parameter) => parameter.type === 'number' && parameter.formula === 'p0_i1',
+    );
+    const derived = parameters.find(
+      (parameter) =>
+        parameter.type === 'number' &&
+        parameter.dependent === true &&
+        parameter.formula?.includes('p0_i1') === true &&
+        parameter.formula.includes('scale'),
+    );
+    if (direct?.type !== 'number' || derived?.type !== 'number') {
+      throw new Error('Worker omitted an Arithmetic ingredient formula original.');
+    }
+    expect(blueprint.entities[0]!.control_behavior).toMatchObject({
+      arithmetic_conditions: { second_constant: Number(direct.number) },
+    });
+    expect(blueprint.entities[1]!.control_behavior).toMatchObject({
+      arithmetic_conditions: { first_constant: Number(derived.number) },
+    });
+    expect(error).not.toHaveBeenCalled();
+  });
 });

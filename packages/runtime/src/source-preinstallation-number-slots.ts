@@ -374,6 +374,11 @@ function addArithmeticOperand(
     if (!('value' in operand)) {
       refuse(`${path}.value`, 'concrete Arithmetic operand value is missing.', traversal.source);
     }
+    const ingredient = inspectBlueprintRecipeIngredientReference(operand.value);
+    if (ingredient?.slot === 'amount') {
+      consume(traversal, `${path}.value`, 1);
+      return;
+    }
     pushSlot(traversal, 'arithmetic', 'operand', 'int32', `${path}.value`, operand.value, 1);
   }
 }

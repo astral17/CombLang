@@ -615,13 +615,14 @@ export function bindSourceCompilationParameters(
     effectiveBindings,
     new Set(),
     state.source.resolvedNumberDefaults?.recipeIngredientAmountOriginalFor,
+    state.source.arithmeticTemplates.map(({ template }) => template),
   );
   return bindCapturedSourceConfigurationTemplates(
     state.source,
     state.execution,
     sourceConfigurationBindings(state.source, effectiveBindings),
     recipeIngredientResolutions,
-    state.source.resolvedNumberDefaults?.constantNumericExpressionOriginalFor,
+    state.source.resolvedNumberDefaults?.numericExpressionOriginalFor,
   );
 }
 
@@ -1008,6 +1009,12 @@ export function exportSourceCompilationNativeBlueprint(
         kind: 'arithmetic-operand-expression';
         side: 'first' | 'second';
         measured: MeasuredNativeNumericFormula;
+      }
+    | {
+        kind: 'arithmetic-operand-ingredient-amount';
+        side: 'first' | 'second';
+        parameter: BlueprintSignalParameterHandle;
+        ingredientIndex: number;
       }
     | {
         kind: 'selector-index-expression';
@@ -1486,6 +1493,32 @@ export function exportSourceCompilationNativeBlueprint(
       }
       if (operand.kind !== 'constant') continue;
       const operandPath = `${path}.${key}.value`;
+      const ingredientAmount = inspectBlueprintRecipeIngredientReference(operand.value);
+      if (ingredientAmount !== undefined) {
+        if (
+          ingredientAmount.slot !== 'amount' ||
+          ingredientAmount.session !== registration.session ||
+          !signalInfoByParameter.has(ingredientAmount.parameter)
+        ) {
+          reject(
+            operandPath,
+            'native source export supports only authenticated declared Signal ingredient amounts in Arithmetic numeric operand slots.',
+            ingredientAmount.source,
+          );
+        }
+        acceptedSignals.add(ingredientAmount.parameter);
+        used.add(ingredientAmount.parameter);
+        occurrences.push({
+          kind: 'arithmetic-operand-ingredient-amount',
+          captureId: capture.captureId,
+          side,
+          parameter: ingredientAmount.parameter,
+          ingredientIndex: ingredientAmount.index,
+          path: operandPath,
+          source: ingredientAmount.source,
+        });
+        continue;
+      }
       reserveNativeNumericLiteral(operand.value, operandPath, 'int32');
       if (isRegisteredBlueprintNumericExpression(operand.value)) {
         let inspection;
@@ -1505,7 +1538,10 @@ export function exportSourceCompilationNativeBlueprint(
           }
           throw error;
         }
-        if (inspection.dependencies.length === 0) {
+        if (
+          inspection.dependencies.length === 0 &&
+          inspection.ingredientDependencies.length === 0
+        ) {
           reject(
             operandPath,
             'native numeric formulas require at least one number parameter dependency.',
@@ -1521,6 +1557,23 @@ export function exportSourceCompilationNativeBlueprint(
         }
         formulaSession = registration.session;
         for (const dependency of inspection.dependencies) used.add(dependency);
+        for (const dependency of inspection.ingredientDependencies) {
+          if (!signalInfoByParameter.has(dependency.parameter)) {
+            reject(
+              operandPath,
+              'native amount formulas require a declared owning Signal parameter.',
+              dependency.source,
+            );
+          }
+          acceptedSignals.add(dependency.parameter);
+          used.add(dependency.parameter);
+          let byIndex = nativeExpressionAmountReferences.get(dependency.parameter);
+          if (byIndex === undefined) {
+            byIndex = new Set();
+            nativeExpressionAmountReferences.set(dependency.parameter, byIndex);
+          }
+          byIndex.add(dependency.index);
+        }
         pendingNativeNumericFormulas.push({
           kind: 'arithmetic-operand-expression',
           captureId: capture.captureId,
@@ -1904,7 +1957,7 @@ export function exportSourceCompilationNativeBlueprint(
         const nativeIndex = allocatedSignalIndices.get(reference.parameter);
         return nativeIndex === undefined ? undefined : `p${nativeIndex}_i${reference.index + 1}`;
       },
-      state.source.resolvedNumberDefaults?.constantNumericExpressionOriginalFor,
+      state.source.resolvedNumberDefaults?.numericExpressionOriginalFor,
     );
     for (const formula of pendingNativeNumericFormulas) {
       const measured = formulaRenderer.measure(formula.expression, formula.path);
@@ -2098,7 +2151,12 @@ export function exportSourceCompilationNativeBlueprint(
   >();
   const amountFormulaRows: NativeBlueprintParameter[] = [];
   for (const occurrence of occurrences) {
-    if (occurrence.kind !== 'constant-ingredient-amount') continue;
+    if (
+      occurrence.kind !== 'constant-ingredient-amount' &&
+      occurrence.kind !== 'arithmetic-operand-ingredient-amount'
+    ) {
+      continue;
+    }
     const nativeIndex = allocatedSignalIndices.get(occurrence.parameter);
     if (nativeIndex === undefined) {
       reject(
@@ -2372,7 +2430,7 @@ export function exportSourceCompilationNativeBlueprint(
     state.execution,
     sourceConfigurationBindings(state.source, nativeBindings),
     nativeIngredientResolutions,
-    state.source.resolvedNumberDefaults?.constantNumericExpressionOriginalFor,
+    state.source.resolvedNumberDefaults?.numericExpressionOriginalFor,
   );
   const projected = buildNativeBlueprintFcir(replacement.circuit, options);
   const relations = new Map(
@@ -2536,6 +2594,7 @@ export function exportSourceCompilationNativeBlueprint(
         ? 'constant'
         : occurrence.kind === 'arithmetic-operand' ||
             occurrence.kind === 'arithmetic-operand-expression' ||
+            occurrence.kind === 'arithmetic-operand-ingredient-amount' ||
             occurrence.kind === 'arithmetic-signal-output' ||
             occurrence.kind === 'arithmetic-signal-input'
           ? 'arithmetic'
@@ -3029,7 +3088,8 @@ export function exportSourceCompilationNativeBlueprint(
     }
     if (
       occurrence.kind === 'arithmetic-operand' ||
-      occurrence.kind === 'arithmetic-operand-expression'
+      occurrence.kind === 'arithmetic-operand-expression' ||
+      occurrence.kind === 'arithmetic-operand-ingredient-amount'
     ) {
       const behavior = entity?.native.control_behavior as
         | {
@@ -3043,13 +3103,18 @@ export function exportSourceCompilationNativeBlueprint(
       const expected =
         occurrence.kind === 'arithmetic-operand-expression'
           ? occurrence.measured.defaultValue
-          : defaults.get(occurrence.parameter);
+          : occurrence.kind === 'arithmetic-operand-ingredient-amount'
+            ? amountOriginalsByParameter.get(occurrence.parameter)?.get(occurrence.ingredientIndex)
+                ?.original
+            : defaults.get(occurrence.parameter);
       if (typeof expected !== 'number' || behavior?.arithmetic_conditions?.[field] !== expected) {
         reject(
           occurrence.path,
           occurrence.kind === 'arithmetic-operand-expression'
             ? 'marked Arithmetic expression did not survive native projection at its evaluated default.'
-            : 'marked Arithmetic operand did not survive native projection unchanged.',
+            : occurrence.kind === 'arithmetic-operand-ingredient-amount'
+              ? 'marked Arithmetic ingredient amount did not retain its allocated original in the exact numeric operand field.'
+              : 'marked Arithmetic operand did not survive native projection unchanged.',
           occurrence.source,
         );
       }
@@ -3808,13 +3873,14 @@ export function bindSourceCompilationCircuit(
     effectiveBindings,
     new Set(),
     state.source.resolvedNumberDefaults?.recipeIngredientAmountOriginalFor,
+    state.source.arithmeticTemplates.map(({ template }) => template),
   );
   const replacement = bindCapturedSourceConfigurationTemplatesWithRelations(
     state.source,
     state.execution,
     sourceConfigurationBindings(state.source, effectiveBindings),
     recipeIngredientResolutions,
-    state.source.resolvedNumberDefaults?.constantNumericExpressionOriginalFor,
+    state.source.resolvedNumberDefaults?.numericExpressionOriginalFor,
   );
   const plan = materializeCapturedPlan(
     state.plan,

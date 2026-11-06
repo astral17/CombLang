@@ -92,7 +92,12 @@ function bindEntry(
       return freezeConfigurationDataSkippingFrozen({
         key: entry.key,
         kind: entry.kind,
-        config: bindArithmeticConfigurationTemplate(entry.template, bindings),
+        config: bindArithmeticConfigurationTemplate(
+          entry.template,
+          bindings,
+          recipeIngredientResolutions,
+          numericExpressionOriginalFor,
+        ),
       });
     case 'decider':
       return freezeConfigurationDataSkippingFrozen({

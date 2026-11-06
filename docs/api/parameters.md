@@ -254,7 +254,7 @@ condition, copied-output and weighted constant-output occurrences. Bare
 `channel` output values, wildcard-bound Signal parameters and Decider
 `.as(channel)` remain unsupported.
 
-#### Recipe ingredient binding and Constant amount formulas
+#### Recipe ingredient binding, Constant counts, and Arithmetic inputs
 
 Source `.ingredient(index).signal` and `.amount` bindings resolve the exact
 same-name recipe from the fixed prototype provider and use its zero-based
@@ -269,8 +269,10 @@ original. Unavailable prototype data remains an error. Unknown recipes remain
 errors for `.signal` uses. Local source binding is supported. Native
 parameter-template export supports derived `.signal` in exact Constant filter
 Signal and Selector select-index slots, and `.amount` in Constant filter-count
-slots. The weighted `amount * Signal` form normalizes into that same Constant
-row; it does not add an Arithmetic or Decider amount role.
+slots and exact/source Arithmetic numeric operands. Arithmetic accepts a direct
+amount or a bounded expression containing amount leaves, paired with its existing
+circuit operand. The weighted `amount * Signal` form still normalizes into a
+Constant row; it does not add a Decider amount role.
 
 Bounded Factorio 2.1.23 observations show missing IDs are handled by field role:
 Constant filters disappear; a missing Decider left Signal removes that
@@ -296,8 +298,9 @@ runtime ingredients. Native formulas `p0_i1..i3` and `p1_i1..i2` produced the
 captured item amounts; fluid and absent rows retained their original counts.
 Literal and arithmetic controls passed. Earlier all-zero captures, which also
 failed arithmetic controls, do not define ingredient amounts. This bounded
-evidence supports the exact Constant count bridge below; it does not claim a
-new import, placement, edit, or save/reopen check for generated amount rows.
+evidence supports the exact Constant count bridge below. Arithmetic amount
+support is covered by local source binding and structural native-template tests;
+it adds no new native placement, edit, or save/reopen claim.
 
 An isolated Constant filter control retained count 1337 with explicit quality
 `normal`; an otherwise matching virtual filter with omitted quality exported
@@ -810,17 +813,19 @@ reject atomically with located `CP1002`.
 Real declaration rows retain declaration order. Generated rows follow collection
 order: Selector select indices first, Decider templates and recursive leaves
 second, Arithmetic templates third (left then right within each template), then
-Constant templates in section/filter order. This preserves existing Constant-only
-ordering and does not promise global source order across families.
+Constant templates in section/filter order. This deterministic family order now
+includes Arithmetic amount roots and does not promise global source order across
+families.
 
 Generated rows are derived exporter metadata, not source declarations or new
 local handles; they have no fabricated `name` or variable. Physical counts and
 placement remain unchanged. Factorio may replace ordinary numeric literals
-matching a parameter original as well, unlike local nominal binding. Only typed
-local expressions in exact or source operator Arithmetic constant operands, direct Constant count
-slots, constant-right Decider thresholds and Selector numeric select indices
-receive this treatment; symbolic multipliers and derived expressions in other
-slots remain unsupported. Native formula projection maps source `**` to native
+matching a parameter original as well, unlike local nominal binding. Direct
+ingredient amounts and typed local expressions in exact or source operator
+Arithmetic constant operands, direct Constant count slots, constant-right
+Decider thresholds and Selector numeric select indices receive this treatment;
+symbolic multipliers and derived expressions in other slots remain unsupported.
+Native formula projection maps source `**` to native
 `^` and fully parenthesizes both operands and the expression tree. Division and
 power formulas are only structurally projected: the pinned generic
 MathExpression grammar lists `/` and `^`, but this feature has no Factorio
@@ -1238,7 +1243,7 @@ verify the implemented model, not native formula, replacement or placement behav
 See also [Signal](signal.md), [Decider](decider.md), [Constant](constant.md),
 [Selector](selector.md) and the [embedding parameter APIs](../native-objects-deciders-and-parameters.md#descriptor-based-local-binding).
 
-## Recipe ingredient references in Constant filters
+## Recipe ingredient references in Constant filters and Arithmetic inputs
 
 The provisional `ingredient(index)` API derives opaque `.signal` and `.amount`
 slots from an existing Signal parameter. The index is zero-based in the owning
@@ -1335,8 +1340,8 @@ or raw fluid quantity and then performs arithmetic on it. If any required leaf
 is absent or unresolved, that whole expression also retains its own original.
 Direct amount counts keep their existing parent/index original. Aliases of one
 expression root share its final original; independently constructed roots are
-allocated separately. These expressions remain confined to Constant filter
-counts: Section multipliers, Arithmetic, Decider and Selector roles,
+allocated separately. These expressions are accepted in Constant filter counts
+and Arithmetic numeric inputs. Section multipliers, Decider and Selector roles,
 wildcard/Network selections, and calculations on a finished weighted row remain
 unsupported. Local binding does not require a native variable name; native
 export of a count expression with Number dependencies requires every owning
@@ -1349,8 +1354,9 @@ device, section, neighboring filters and circuit topology remain. A present
 derived Signal resolves to the provider's actual item or fluid identity. An
 amount-only filter, an ordinary Signal paired with `.amount`, or an ingredient
 `.signal` paired with its `.amount` uses the actual quantity for an item
-ingredient. For fluid, absent, or unresolved amount formulas it uses the same
-immutable original that native export writes. Raw prototype data still reports
+ingredient. Arithmetic numeric inputs use the same item resolution. For fluid,
+absent, or unresolved amount roots they retain the corresponding direct or
+whole-expression immutable original that native export writes. Raw prototype data still reports
 fluid quantities such as water=100; that value is not substituted for an
 unresolved native formula. If the selected ingredient Signal is absent, the row
 is removed before a count from that or another parent is evaluated.
@@ -1362,7 +1368,9 @@ expression results and other derived originals. Repeated direct uses of one
 parent/index share a value; aliases of one expression root share another value.
 Neither original is a new source parameter: only the parent `Recipe` and
 declared Number parameters are listed, required, or bindable. Amount-only uses
-create no extra device or ingredient-ID row. Binding, reset, and export reuse
+create no extra device or ingredient-ID row. Arithmetic amount inputs configure
+the existing Arithmetic device and share the same direct or final-expression
+original when a root is also used by Constant. Binding, reset, and export reuse
 the captured values; source does not rerun.
 
 This exact Constant count example uses the third effective ingredient:
@@ -1389,8 +1397,10 @@ one-based formula index for source index 2. A composed count such as
 that same `pN_i3` leaf and receives a separate final-expression original. The
 existing Factorio 2.1.24 capture covers direct item formula replacement and
 fluid/absent original retention; it does not establish native execution of
-composed amount formulas. Those formulas remain within the Constant count role,
-not a general property API.
+composed amount formulas. The local source bridge also accepts these bounded
+amount expressions in exact and source operator Arithmetic numeric inputs.
+Native formula projection there remains structural; this is not a general
+property API.
 
 ## Recipe ingredient Signal in Selector select-index
 

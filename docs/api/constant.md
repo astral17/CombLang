@@ -38,15 +38,17 @@ ingredient amount as its count (`recipe.ingredient(0).amount * Signal(...)`).
 Amount leaves can also compose with the existing bounded numeric operators and
 registered `Math` functions in a Constant count, for example
 `recipe.ingredient(2).amount * 2 + 3`. Reverse order, owning Signal parameters,
-and owning ingredient Signal selections are supported too. These expressions
-remain confined to Constant filter counts; wildcard/Network selections, Section
-multipliers, Arithmetic, Decider and Selector roles do not accept amount
-expressions. Item quantities are evaluated locally. If any required leaf is
+and owning ingredient Signal selections are supported too. Amounts and
+expressions containing them can also occupy an Arithmetic numeric input when
+paired with a readable circuit operand; see [Arithmetic ingredient inputs](arithmetic.md#recipe-ingredient-amounts-in-numeric-operands).
+Weighted rows remain Constant rows. Wildcard/Network selections, Section
+multipliers, Decider and Selector roles do not accept amount expressions. Item
+quantities are evaluated locally. If any required leaf is
 fluid, absent or unresolved, binding retains the original for the whole count
 expression rather than doing arithmetic on a leaf fallback. Native export uses
 the allocated `pN_iK` ingredient variables and that same final original. The
 rows use existing CC/Section normalization. See
-[recipe ingredient parameters](parameters.md#recipe-ingredient-references-in-constant-filters).
+[recipe ingredient parameters](parameters.md#recipe-ingredient-references-in-constant-filters-and-arithmetic-inputs).
 
 Counts must be finite safe integers, normalized to signed int32. For example
 4,294,967,297 becomes 1; fractions and unsafe integers fail, not round.
@@ -222,10 +224,11 @@ direct number parameters, local numeric expressions, and authentic ingredient
 `.amount` references or bounded numeric expressions containing them. Weighted
 rows still accept ordinary count values in either order; a recipe ingredient
 `.amount` can also multiply a concrete Signal, an owning Signal parameter, or
-an owning ingredient `.signal` selection. Amount expressions are valid only in
-the final Constant filter-count role. Item quantities, whole-expression
+an owning ingredient `.signal` selection. A direct amount or amount expression
+may also be an Arithmetic numeric operand beside a readable circuit operand.
+Item quantities, whole-expression
 fluid/absent fallbacks and native originals follow the rules described in
-[recipe ingredient parameters](parameters.md#recipe-ingredient-references-in-constant-filters).
+[recipe ingredient parameters](parameters.md#recipe-ingredient-references-in-constant-filters-and-arithmetic-inputs).
 Count results must be safe integers before int32 normalization, while
 multipliers remain finite doubles; Section scaling itself still accepts only a
 finite literal multiplier. See the

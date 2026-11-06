@@ -91,12 +91,25 @@ function sourceHost(prototypes: PrototypeProvider) {
     },
     prototypeType: 'selector-combinator',
   };
+  const arithmeticProfile: EntityProfile = {
+    ...structuredClone(syntheticZeroPortEntityProfile),
+    ref: {
+      ...syntheticZeroPortEntityProfile.ref,
+      database: {
+        schemaVersion: prototypes.schemaVersion,
+        identity: prototypes.identity,
+      } as EntityProfile['ref']['database'],
+      prototypeKey: 'entity:arithmetic-combinator' as EntityProfile['ref']['prototypeKey'],
+      profileId: 'profile:recipe-ingredient-arithmetic' as EntityProfile['ref']['profileId'],
+    },
+    prototypeType: 'arithmetic-combinator',
+  };
   const trustedEntityReplayContext = createTrustedEntityReplayContext({
     database: constantProfile.ref.database,
     source: 'synthetic',
     evidenceIdentity: 'recipe-ingredient-source-evidence',
     policyIdentity: 'recipe-ingredient-source-policy',
-    profiles: [constantProfile, selectorProfile],
+    profiles: [constantProfile, selectorProfile, arithmeticProfile],
   });
   const entities: EntityPrototype[] = [
     {
@@ -110,6 +123,13 @@ function sourceHost(prototypes: PrototypeProvider) {
       key: 'entity:selector-combinator' as EntityPrototype['key'],
       name: 'selector-combinator',
       type: 'selector-combinator' as EntityPrototype['type'],
+      tileWidth: 1,
+      tileHeight: 1,
+    },
+    {
+      key: 'entity:arithmetic-combinator' as EntityPrototype['key'],
+      name: 'arithmetic-combinator',
+      type: 'arithmetic-combinator' as EntityPrototype['type'],
       tileWidth: 1,
       tileHeight: 1,
     },
@@ -128,6 +148,21 @@ function configurationOf(value: ReturnType<typeof bindSourceCompilationCircuit>)
   if (constant?.kind !== 'constant') throw new Error('Expected a Constant producer.');
   if (constant.configuration === undefined) throw new Error('Expected a Constant configuration.');
   return constant.configuration;
+}
+
+function arithmeticConfigurations(value: ReturnType<typeof bindSourceCompilationCircuit>) {
+  return value.plan.producers.flatMap((producer) =>
+    producer.kind === 'arithmetic'
+      ? [
+          {
+            left: producer.left,
+            operation: producer.operation,
+            right: producer.right,
+            output: producer.output,
+          },
+        ]
+      : [],
+  );
 }
 
 describe('source recipe ingredient references in source configuration slots', () => {
@@ -1772,7 +1807,7 @@ const invalid = leaf * forged;`,
 const input = new Network();
 const invalid = recipe.ingredient(0).amount * input[A];`,
       needle: 'recipe.ingredient(0).amount * input[A]',
-      code: 'CP1001',
+      code: 'CL2001',
     },
     {
       label: 'finished amount row chaining',
@@ -2527,7 +2562,7 @@ output += Constant({ sections: [{ filters: [
   test('executes the documented source example and local binding', async () => {
     const page = readFileSync(new URL('../../../docs/api/parameters.md', import.meta.url), 'utf8');
     const section = page.match(
-      /^## Recipe ingredient references in Constant filters\r?\n([\s\S]*?)^## Native ingredient Signal export/m,
+      /^## Recipe ingredient references in Constant filters and Arithmetic inputs\r?\n([\s\S]*?)^## Native ingredient Signal export/m,
     )?.[1];
     if (section === undefined) throw new Error('Missing recipe ingredient documentation section.');
     const examples = [...section.matchAll(/```typescript\r?\n([\s\S]*?)```/g)].map(
@@ -3567,5 +3602,581 @@ output += Constant({ sections: [{ filters: [{
         end: unknown.indexOf('part.ingredient(0)') + 'part.ingredient(0)'.length,
       },
     });
+  });
+
+  test('accepts direct and derived ingredient amounts as exact and operator Arithmetic numeric inputs', async () => {
+    const { prototypes } = await recipeProvider({ fractionalWater: true });
+    const host = sourceHost(prototypes);
+    const declarations = `const recipe = Param.signal('Recipe', Signal('item', 'modded-gear-wheel'));
+const input = new Network();
+const output = new Network();
+const A = Signal('virtual', 'signal-A');
+const B = Signal('virtual', 'signal-B');
+const scale = Param.number('Scale', 2, { variable: 'scale' });
+const gain = recipe.ingredient(0).amount * scale + 3;
+const direct = recipe.ingredient(1).amount;`;
+    const operator = compileSourceProgram(
+      {
+        path: 'recipe-ingredient-arithmetic-operator.factorio.ts',
+        text: `${declarations}
+output += input[A] + gain;
+output += direct + input[B];`,
+      },
+      host,
+    );
+    const exact = compileSourceProgram(
+      {
+        path: 'recipe-ingredient-arithmetic-exact.factorio.ts',
+        text: `${declarations}
+output += Arithmetic({ left: input[A], operation: 'add', right: gain, output: A });
+output += Arithmetic({ left: direct, operation: 'add', right: input[B], output: B });`,
+      },
+      host,
+    );
+
+    expect(operator.pipelineDiagnostics).toEqual([]);
+    expect(exact.pipelineDiagnostics).toEqual([]);
+    const operatorBound = arithmeticConfigurations(bindSourceCompilationCircuit(operator));
+    const exactBound = arithmeticConfigurations(bindSourceCompilationCircuit(exact));
+    expect(operatorBound).toEqual(exactBound);
+    expect(operatorBound).toHaveLength(2);
+    expect(operatorBound[0]!.right).toEqual({ kind: 'constant', value: 9 });
+    expect(operatorBound[1]!.left).toEqual({ kind: 'constant', value: 4 });
+    const scaleParameter = listSourceCompilationParameters(operator).find(
+      ({ label }) => label === 'Scale',
+    )!.parameter;
+    const rebound = arithmeticConfigurations(
+      bindSourceCompilationCircuit(operator, [{ parameter: scaleParameter, value: 4 }]),
+    );
+    expect(rebound[0]!.right).toEqual({ kind: 'constant', value: 15 });
+  });
+
+  test('keeps Arithmetic ingredient formulas and final originals across item, fluid, and absent binds', async () => {
+    const { prototypes } = await loadPrototypeDatabase(builtinPrototypeDatabase);
+    const host = sourceHost(prototypes);
+    const declarations = `const recipe = Param.signal('Recipe', Signal('item', 'engine-unit'));
+const scale = Param.number('Scale', 2, { variable: 'scale' });
+const input = new Network();
+const output = new Network();
+const A = Signal('virtual', 'signal-A');
+const B = Signal('virtual', 'signal-B');
+const C = Signal('virtual', 'signal-C');
+const D = Signal('virtual', 'signal-D');
+const E = Signal('virtual', 'signal-E');
+const direct = recipe.ingredient(2).amount;
+const derived = recipe.ingredient(2).amount * scale + 3;
+const absent = recipe.ingredient(3).amount * scale + 3;`;
+    const operator = compileSourceProgram(
+      {
+        path: 'arithmetic-recipe-amount-operator.factorio.ts',
+        text: `${declarations}
+output += input[A] + direct;
+output += derived + input[B];
+output += input[C] + derived;
+output += direct + input[D];
+output += input[E] + absent;`,
+      },
+      host,
+    );
+    const exact = compileSourceProgram(
+      {
+        path: 'arithmetic-recipe-amount-exact.factorio.ts',
+        text: `${declarations}
+output += Arithmetic({ left: input[A], operation: 'add', right: direct, output: A });
+output += Arithmetic({ left: derived, operation: 'add', right: input[B], output: B });
+output += Arithmetic({ left: input[C], operation: 'add', right: derived, output: C });
+output += Arithmetic({ left: direct, operation: 'add', right: input[D], output: D });
+output += Arithmetic({ left: input[E], operation: 'add', right: absent, output: E });`,
+      },
+      host,
+    );
+    expect(operator.pipelineDiagnostics).toEqual([]);
+    expect(exact.pipelineDiagnostics).toEqual([]);
+
+    const operatorArtifact = structuredClone(sourceCompilationArtifact(operator));
+    const operatorDefaultBound = bindSourceCompilationCircuit(operator);
+    const operatorDefaults = arithmeticConfigurations(operatorDefaultBound);
+    const exactDefaults = arithmeticConfigurations(bindSourceCompilationCircuit(exact));
+    expect(operatorDefaults).toEqual(exactDefaults);
+    expect(operatorDefaults).toHaveLength(5);
+    expect(operatorDefaults.map(({ output }) => output)).toEqual(
+      ['A', 'B', 'C', 'D', 'E'].map((name) => ({
+        kind: 'signal',
+        signal: signal('virtual', `signal-${name}`),
+      })),
+    );
+    expect(operatorDefaults[0]!.right).toEqual({ kind: 'constant', value: 2 });
+    expect(operatorDefaults[1]!.left).toEqual({ kind: 'constant', value: 7 });
+    expect(operatorDefaults[2]!.right).toEqual({ kind: 'constant', value: 7 });
+    expect(operatorDefaults[3]!.left).toEqual({ kind: 'constant', value: 2 });
+
+    const native = exportSourceCompilationNativeBlueprint(operator, {
+      label: 'Arithmetic ingredient amount formulas',
+      maxDeciderConditionRows: 1024,
+    });
+    const exactNative = exportSourceCompilationNativeBlueprint(exact, {
+      label: 'Exact Arithmetic ingredient amount formulas',
+      maxDeciderConditionRows: 1024,
+    });
+    expect(native.entities).toHaveLength(5);
+    expect(exactNative.parameters).toEqual(native.parameters);
+    const arithmeticFields = (blueprint: typeof native) =>
+      blueprint.entities.map(
+        (entity) =>
+          (
+            entity.native.control_behavior as {
+              readonly arithmetic_conditions?: Readonly<Record<string, unknown>>;
+            }
+          ).arithmetic_conditions,
+      );
+    expect(arithmeticFields(exactNative)).toEqual(arithmeticFields(native));
+    const numberRows = (native.parameters ?? []).filter(
+      (parameter): parameter is Extract<NativeBlueprintParameter, { type: 'number' }> =>
+        parameter.type === 'number',
+    );
+    const originalFor = (predicate: (formula: string) => boolean): number => {
+      const row = numberRows.find(
+        (parameter) => typeof parameter.formula === 'string' && predicate(parameter.formula),
+      );
+      if (row === undefined) throw new Error('Missing native Arithmetic formula original.');
+      return Number(row.number);
+    };
+    const directOriginal = originalFor((formula) => formula === 'p0_i3');
+    const derivedOriginal = originalFor(
+      (formula) => formula.includes('p0_i3') && formula.includes('scale'),
+    );
+    const absentOriginal = originalFor(
+      (formula) => formula.includes('p0_i4') && formula.includes('scale'),
+    );
+    expect(operatorDefaults[4]!.right).toEqual({ kind: 'constant', value: absentOriginal });
+    expect(new Set([directOriginal, derivedOriginal, absentOriginal]).size).toBe(3);
+    expect(arithmeticFields(native)[0]).toMatchObject({ second_constant: directOriginal });
+    expect(arithmeticFields(native)[1]).toMatchObject({ first_constant: derivedOriginal });
+    expect(arithmeticFields(native)[2]).toMatchObject({ second_constant: derivedOriginal });
+    expect(arithmeticFields(native)[3]).toMatchObject({ first_constant: directOriginal });
+    expect(arithmeticFields(native)[4]).toMatchObject({ second_constant: absentOriginal });
+
+    const recipe = listSourceCompilationParameters(operator).find(
+      ({ label }) => label === 'Recipe',
+    )!.parameter;
+    const scale = listSourceCompilationParameters(operator).find(
+      ({ label }) => label === 'Scale',
+    )!.parameter;
+    const fluidAndRebound = arithmeticConfigurations(
+      bindSourceCompilationCircuit(operator, [
+        { parameter: recipe, value: signal('item', 'concrete') },
+        { parameter: scale, value: 4 },
+      ]),
+    );
+    const exactFluidAndRebound = arithmeticConfigurations(
+      bindSourceCompilationCircuit(exact, [
+        {
+          parameter: listSourceCompilationParameters(exact).find(({ label }) => label === 'Recipe')!
+            .parameter,
+          value: signal('item', 'concrete'),
+        },
+        {
+          parameter: listSourceCompilationParameters(exact).find(({ label }) => label === 'Scale')!
+            .parameter,
+          value: 4,
+        },
+      ]),
+    );
+    expect(fluidAndRebound).toEqual(exactFluidAndRebound);
+    expect(fluidAndRebound[0]!.right).toEqual({ kind: 'constant', value: directOriginal });
+    expect(fluidAndRebound[1]!.left).toEqual({ kind: 'constant', value: derivedOriginal });
+    expect(fluidAndRebound[2]!.right).toEqual({ kind: 'constant', value: derivedOriginal });
+    expect(fluidAndRebound[3]!.left).toEqual({ kind: 'constant', value: directOriginal });
+    expect(fluidAndRebound[4]!.right).toEqual({ kind: 'constant', value: absentOriginal });
+    const topology = (bound: ReturnType<typeof bindSourceCompilationCircuit>) => ({
+      networks: bound.plan.networks,
+      producers: bound.plan.producers.map(({ kind, entityId, debugCaptureIds, instancePath }) => ({
+        kind,
+        entityId,
+        debugCaptureIds,
+        instancePath,
+      })),
+    });
+    expect(
+      topology(
+        bindSourceCompilationCircuit(operator, [
+          { parameter: recipe, value: signal('item', 'concrete') },
+          { parameter: scale, value: 4 },
+        ]),
+      ),
+    ).toEqual(topology(operatorDefaultBound));
+
+    const itemAndRebound = arithmeticConfigurations(
+      bindSourceCompilationCircuit(operator, [{ parameter: scale, value: 4 }]),
+    );
+    expect(itemAndRebound[1]!.left).toEqual({ kind: 'constant', value: 11 });
+    expect(itemAndRebound[2]!.right).toEqual({ kind: 'constant', value: 11 });
+    expect(itemAndRebound[4]!.right).toEqual({ kind: 'constant', value: absentOriginal });
+    expect(sourceCompilationArtifact(operator)).toEqual(operatorArtifact);
+  });
+
+  test('reserves automatic numbers and literal slots before Arithmetic amount originals', async () => {
+    const { prototypes } = await loadPrototypeDatabase(builtinPrototypeDatabase);
+    const compilation = compileSourceProgram(
+      {
+        path: 'arithmetic-ingredient-automatic-collisions.factorio.ts',
+        text: `const recipe = Param.signal('Recipe', Signal('item', 'concrete'));
+const automatic = Param.number('Automatic');
+const reserved = Param.number('Reserved', 3);
+const input = new Network();
+const output = new Network();
+const A = Signal('virtual', 'signal-A');
+const B = Signal('virtual', 'signal-B');
+const C = Signal('virtual', 'signal-C');
+const direct = recipe.ingredient(2).amount;
+const derived = direct * automatic + reserved;
+output += input[A] + direct;
+output += derived + input[B];
+output += input[C] + 3;`,
+      },
+      sourceHost(prototypes),
+    );
+    expect(compilation.pipelineDiagnostics).toEqual([]);
+    const declarations = listSourceCompilationParameters(compilation);
+    const automatic = declarations.find(({ label }) => label === 'Automatic');
+    if (typeof automatic?.defaultValue !== 'number') {
+      throw new Error('Missing automatic Arithmetic Number default.');
+    }
+    const artifact = structuredClone(sourceCompilationArtifact(compilation));
+    const defaults = bindSourceCompilationCircuit(compilation);
+    const defaultOperands = arithmeticConfigurations(defaults);
+    const directOriginal = defaultOperands[0]!.right;
+    const expressionOriginal = defaultOperands[1]!.left;
+    if (directOriginal.kind !== 'constant' || expressionOriginal.kind !== 'constant') {
+      throw new Error('Expected direct and derived Arithmetic numeric roots.');
+    }
+    const itemBound = bindSourceCompilationCircuit(compilation, [
+      {
+        parameter: declarations.find(({ label }) => label === 'Recipe')!.parameter,
+        value: signal('item', 'engine-unit'),
+      },
+      { parameter: automatic.parameter, value: 4 },
+    ]);
+    const itemOperands = arithmeticConfigurations(itemBound);
+    expect(itemOperands[0]!.right).toEqual({ kind: 'constant', value: 2 });
+    expect(itemOperands[1]!.left).toEqual({ kind: 'constant', value: 11 });
+    expect(itemOperands[2]!.right).toEqual({ kind: 'constant', value: 3 });
+    expect(
+      new Set([
+        automatic.defaultValue,
+        3,
+        2 * automatic.defaultValue + 3,
+        directOriginal.value,
+        expressionOriginal.value,
+      ]).size,
+    ).toBe(5);
+
+    const reset = bindSourceCompilationCircuit(compilation, []);
+    expect(reset.plan).toEqual(defaults.plan);
+    expect(sourceCompilationArtifact(compilation)).toEqual(artifact);
+    expect(
+      itemBound.plan.producers.map(({ kind, entityId, instancePath }) => ({
+        kind,
+        entityId,
+        instancePath,
+      })),
+    ).toEqual(
+      defaults.plan.producers.map(({ kind, entityId, instancePath }) => ({
+        kind,
+        entityId,
+        instancePath,
+      })),
+    );
+  });
+
+  test.each([false, true])(
+    'keeps default-free ingredient Signal placeholders separate from Arithmetic quantity resolution (direct amount: %s)',
+    async (hasDirectAmount) => {
+      const { prototypes } = await loadPrototypeDatabase(builtinPrototypeDatabase);
+      const compilation = compileSourceProgram(
+        {
+          path: 'default-free-shared-ingredient-signal-and-amount.factorio.ts',
+          text: `const recipe = Param.signal('Recipe');
+const input = new Network();
+const output = new Network();
+const A = Signal('virtual', 'signal-A');
+const part = recipe.ingredient(2);
+output += Constant({ sections: [{ filters: [{ signal: part.signal, value: 1 }] }] });
+output += input[A] + (part.amount * 2 + 3);
+${hasDirectAmount ? 'output += input[A] + part.amount;' : ''}`,
+        },
+        sourceHost(prototypes),
+      );
+      expect(compilation.pipelineDiagnostics).toEqual([]);
+      const native = exportSourceCompilationNativeBlueprint(compilation, {
+        label: 'Shared ingredient Signal and amount',
+        maxDeciderConditionRows: 1024,
+      });
+      expect(native.entities).toHaveLength(hasDirectAmount ? 3 : 2);
+      const formula = native.parameters?.find(
+        (parameter) => parameter.type === 'number' && parameter.formula?.includes(' + 3)') === true,
+      );
+      if (formula?.type !== 'number')
+        throw new Error('Missing final quantity expression original.');
+      const recipe = listSourceCompilationParameters(compilation).find(
+        ({ label }) => label === 'Recipe',
+      )!.parameter;
+      const bound = arithmeticConfigurations(
+        bindSourceCompilationCircuit(compilation, [
+          { parameter: recipe, value: signal('item', 'engine-unit') },
+        ]),
+      );
+      expect(bound[0]!.right).toEqual({ kind: 'constant', value: 7 });
+    },
+  );
+
+  test('binds and exports default-free Arithmetic ingredient roots', async () => {
+    const { prototypes } = await loadPrototypeDatabase(builtinPrototypeDatabase);
+    const compilation = compileSourceProgram(
+      {
+        path: 'arithmetic-recipe-amount-default-free.factorio.ts',
+        text: `const recipe = Param.signal('Recipe');
+const input = new Network();
+const output = new Network();
+const A = Signal('virtual', 'signal-A');
+const B = Signal('virtual', 'signal-B');
+const direct = recipe.ingredient(2).amount;
+const derived = recipe.ingredient(2).amount * 2 + 3;
+output += input[A] + direct;
+output += derived + input[B];`,
+      },
+      sourceHost(prototypes),
+    );
+    expect(compilation.pipelineDiagnostics).toEqual([]);
+    expect(compilation.requiredParameterIds).toEqual([0]);
+    const native = exportSourceCompilationNativeBlueprint(compilation, {
+      label: 'Default-free Arithmetic ingredient roots',
+      maxDeciderConditionRows: 1024,
+    });
+    expect(native.entities).toHaveLength(2);
+    expect(
+      native.parameters?.some(
+        (parameter) => parameter.type === 'number' && parameter.formula === 'p0_i3',
+      ),
+    ).toBe(true);
+    expect(
+      native.parameters?.some(
+        (parameter) =>
+          parameter.type === 'number' &&
+          parameter.dependent === true &&
+          parameter.formula?.includes('p0_i3') === true &&
+          parameter.formula !== 'p0_i3',
+      ),
+    ).toBe(true);
+
+    const recipe = listSourceCompilationParameters(compilation).find(
+      ({ label }) => label === 'Recipe',
+    )!.parameter;
+    const itemBound = arithmeticConfigurations(
+      bindSourceCompilationCircuit(compilation, [
+        { parameter: recipe, value: signal('item', 'engine-unit') },
+      ]),
+    );
+    expect(
+      itemBound.map(({ left, right }) =>
+        left.kind === 'constant' ? left.value : right.kind === 'constant' ? right.value : undefined,
+      ),
+    ).toEqual([2, 7]);
+
+    const directRow = native.parameters?.find(
+      (parameter) => parameter.type === 'number' && parameter.formula === 'p0_i3',
+    );
+    if (directRow?.type !== 'number') throw new Error('Missing default-free direct original.');
+    const directOriginal = Number(directRow.number);
+    const expressionRow = native.parameters?.find(
+      (parameter) =>
+        parameter.type === 'number' &&
+        parameter.dependent === true &&
+        parameter.formula?.includes('p0_i3') === true &&
+        parameter.formula !== 'p0_i3',
+    );
+    if (expressionRow?.type !== 'number') throw new Error('Missing default-free final original.');
+    const expressionOriginal = Number(expressionRow.number);
+    const fluidBound = arithmeticConfigurations(
+      bindSourceCompilationCircuit(compilation, [
+        { parameter: recipe, value: signal('item', 'concrete') },
+      ]),
+    );
+    expect(fluidBound[0]!.right).toEqual({ kind: 'constant', value: directOriginal });
+    expect(fluidBound[1]!.left).toEqual({ kind: 'constant', value: expressionOriginal });
+  });
+
+  test('shares amount roots with Constant and resolves them when Constant rows are omitted', async () => {
+    const { prototypes } = await loadPrototypeDatabase(builtinPrototypeDatabase);
+    const compilation = compileSourceProgram(
+      {
+        path: 'shared-constant-arithmetic-ingredient-roots.factorio.ts',
+        text: `const recipe = Param.signal('Recipe', Signal('item', 'engine-unit'));
+const scale = Param.number('Scale', 2, { variable: 'scale' });
+const input = new Network();
+const output = new Network();
+const A = Signal('virtual', 'signal-A');
+const B = Signal('virtual', 'signal-B');
+const direct = recipe.ingredient(2).amount;
+const derived = direct * scale + 3;
+output += Constant({ sections: [{ filters: [{
+  signal: recipe.ingredient(2).signal,
+  value: direct
+}] }] });
+output += Constant({ sections: [{ filters: [{
+  signal: recipe.ingredient(2).signal,
+  value: derived
+}] }] });
+output += input[A] + direct;
+output += derived + input[B];`,
+      },
+      sourceHost(prototypes),
+    );
+    expect(compilation.pipelineDiagnostics).toEqual([]);
+
+    const native = exportSourceCompilationNativeBlueprint(compilation, {
+      label: 'Shared Constant and Arithmetic ingredient roots',
+      maxDeciderConditionRows: 1024,
+    });
+    const rows = (native.parameters ?? []).filter(
+      (parameter): parameter is Extract<NativeBlueprintParameter, { type: 'number' }> =>
+        parameter.type === 'number',
+    );
+    const directRow = rows.find((parameter) => parameter.formula === 'p0_i3');
+    const expressionRow = rows.find(
+      (parameter) =>
+        parameter.formula?.includes('p0_i3') === true && parameter.formula.includes('scale'),
+    );
+    if (directRow === undefined || expressionRow === undefined) {
+      throw new Error('Missing shared direct or expression native original.');
+    }
+    expect(rows.filter((parameter) => parameter.formula === 'p0_i3')).toHaveLength(1);
+    expect(
+      rows.filter(
+        (parameter) =>
+          parameter.formula?.includes('p0_i3') === true && parameter.formula.includes('scale'),
+      ),
+    ).toHaveLength(1);
+
+    const defaults = bindSourceCompilationCircuit(compilation);
+    const defaultConstants = defaults.plan.producers.flatMap((producer) =>
+      producer.kind === 'constant' && producer.configuration !== undefined
+        ? producer.configuration.sections.flatMap((section) => section.filters)
+        : [],
+    );
+    expect(defaultConstants.map(({ value }) => value)).toEqual([2, 7]);
+    const defaultArithmetic = arithmeticConfigurations(defaults);
+    expect(
+      defaultArithmetic.map(({ left, right }) =>
+        left.kind === 'constant' ? left.value : right.kind === 'constant' ? right.value : undefined,
+      ),
+    ).toEqual([2, 7]);
+
+    const absent = bindSourceCompilationCircuit(compilation, [
+      {
+        parameter: listSourceCompilationParameters(compilation).find(
+          ({ label }) => label === 'Recipe',
+        )!.parameter,
+        value: signal('item', 'iron-gear-wheel'),
+      },
+    ]);
+    const absentConstants = absent.plan.producers.flatMap((producer) =>
+      producer.kind === 'constant' && producer.configuration !== undefined
+        ? producer.configuration.sections.flatMap((section) => section.filters)
+        : [],
+    );
+    expect(absentConstants).toEqual([]);
+    const absentArithmetic = arithmeticConfigurations(absent);
+    expect(absentArithmetic[0]!.right).toEqual({
+      kind: 'constant',
+      value: Number(directRow.number),
+    });
+    expect(absentArithmetic[1]!.left).toEqual({
+      kind: 'constant',
+      value: Number(expressionRow.number),
+    });
+  });
+
+  test('executes the documented Arithmetic ingredient examples and their fallback rules', async () => {
+    const page = readFileSync(new URL('../../../docs/api/arithmetic.md', import.meta.url), 'utf8');
+    const section = page.match(
+      /^## Recipe ingredient amounts in numeric operands\r?\n[\s\S]*?(?=^## |$(?![\s\S]))/m,
+    )?.[0];
+    if (section === undefined) throw new Error('Missing documented Arithmetic amount section.');
+    const examples = [...section.matchAll(/```typescript\r?\n([\s\S]*?)```/g)].map(
+      ([, source]) => source!,
+    );
+    if (examples.length !== 2) throw new Error('Expected operator and exact Arithmetic examples.');
+    const { prototypes } = await loadPrototypeDatabase(builtinPrototypeDatabase);
+    const operator = compileSourceProgram(
+      { path: 'documented-arithmetic-amount-operator.factorio.ts', text: examples[0]! },
+      sourceHost(prototypes),
+    );
+    const exact = compileSourceProgram(
+      { path: 'documented-arithmetic-amount-exact.factorio.ts', text: examples[1]! },
+      sourceHost(prototypes),
+    );
+    expect(operator.pipelineDiagnostics).toEqual([]);
+    expect(exact.pipelineDiagnostics).toEqual([]);
+    expect(arithmeticConfigurations(bindSourceCompilationCircuit(operator))).toEqual(
+      arithmeticConfigurations(bindSourceCompilationCircuit(exact)),
+    );
+
+    const native = exportSourceCompilationNativeBlueprint(operator, {
+      label: 'Documented Arithmetic ingredient formulas',
+      maxDeciderConditionRows: 1024,
+    });
+    expect(native.entities).toHaveLength(2);
+    const nativeDocument = parseLosslessJson(JSON.stringify(emitNativeBlueprintJson(native)));
+    const exchange = await encodeBlueprintExchange(nativeDocument);
+    const decoded = await decodeBlueprintExchange(exchange);
+    expect(stringifyLosslessJson(decoded)).toBe(stringifyLosslessJson(nativeDocument));
+    const numberRows = (native.parameters ?? []).filter(
+      (parameter): parameter is Extract<NativeBlueprintParameter, { type: 'number' }> =>
+        parameter.type === 'number',
+    );
+    const directRow = numberRows.find((parameter) => parameter.formula === 'p0_i3');
+    const expressionRow = numberRows.find(
+      (parameter) =>
+        parameter.formula?.includes('p0_i3') === true && parameter.formula.includes('scale'),
+    );
+    if (directRow === undefined || expressionRow === undefined) {
+      throw new Error('Documented Arithmetic formulas were not exported.');
+    }
+    const expectedOriginals = [Number(directRow.number), Number(expressionRow.number)];
+    const values = (
+      compilation: ReturnType<typeof compileSourceProgram>,
+      recipeValue: ReturnType<typeof signal>,
+      scaleValue?: number,
+    ) => {
+      const declarations = listSourceCompilationParameters(compilation);
+      const bindings = [
+        {
+          parameter: declarations.find(({ label }) => label === 'Recipe')!.parameter,
+          value: recipeValue,
+        },
+        ...(scaleValue === undefined
+          ? []
+          : [
+              {
+                parameter: declarations.find(({ label }) => label === 'Scale')!.parameter,
+                value: scaleValue,
+              },
+            ]),
+      ];
+      return arithmeticConfigurations(bindSourceCompilationCircuit(compilation, bindings)).map(
+        ({ left, right }) =>
+          left.kind === 'constant'
+            ? left.value
+            : right.kind === 'constant'
+              ? right.value
+              : undefined,
+      );
+    };
+    expect(values(operator, signal('item', 'engine-unit'))).toEqual([2, 7]);
+    expect(values(operator, signal('item', 'engine-unit'), 4)).toEqual([2, 11]);
+    expect(values(operator, signal('item', 'concrete'), 4)).toEqual(expectedOriginals);
+    expect(values(operator, signal('item', 'iron-gear-wheel'), 4)).toEqual(expectedOriginals);
+    expect(values(exact, signal('item', 'concrete'), 4)).toEqual(expectedOriginals);
   });
 });

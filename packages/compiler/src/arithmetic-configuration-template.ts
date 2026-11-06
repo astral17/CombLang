@@ -27,13 +27,21 @@ import {
   type BlueprintParameterSession,
   type BlueprintSignalParameterHandle,
 } from './blueprint-parameters.js';
+import {
+  inspectBlueprintRecipeIngredientReference,
+  type RegisteredBlueprintRecipeIngredientReference,
+} from './blueprint-recipe-ingredient-reference.js';
 
 const arithmeticTemplateBrand: unique symbol = Symbol('arithmetic-configuration-template');
 
 export type ArithmeticTemplateOperand =
   | {
       readonly kind: 'constant';
-      readonly value: number | BlueprintNumberParameterHandle | BlueprintNumericExpression;
+      readonly value:
+        | number
+        | BlueprintNumberParameterHandle
+        | BlueprintNumericExpression
+        | RegisteredBlueprintRecipeIngredientReference['reference'];
     }
   | ({
       readonly kind: 'signal';
@@ -63,12 +71,15 @@ interface ArithmeticConfigurationTemplateData {
 export interface ArithmeticConfigurationTemplateRegistration {
   readonly session: BlueprintParameterSession;
   readonly usedParameters: readonly BlueprintParameterHandle[];
+  readonly recipeIngredientReferences: readonly RegisteredBlueprintRecipeIngredientReference[];
 }
 
 interface ArithmeticTemplateBudget extends BlueprintParameterDataBudget {
   parameterBytes: number;
   expressionBytes: number;
   readonly expressionRoots: WeakSet<object>;
+  readonly recipeIngredientRoots: WeakSet<object>;
+  readonly recipeIngredientReferences: RegisteredBlueprintRecipeIngredientReference[];
 }
 
 const arithmeticTemplateRegistrations = new WeakMap<
@@ -172,7 +183,16 @@ function numberSlot(
   path: string,
   session: BlueprintParameterSession,
   budget: ArithmeticTemplateBudget,
-): number | BlueprintNumberParameterHandle | BlueprintNumericExpression {
+):
+  | number
+  | BlueprintNumberParameterHandle
+  | BlueprintNumericExpression
+  | RegisteredBlueprintRecipeIngredientReference['reference'] {
+  const ingredient = inspectBlueprintRecipeIngredientReference(value);
+  if (ingredient !== undefined) {
+    accountRecipeIngredientReference(ingredient, path, session, budget);
+    return ingredient.reference;
+  }
   const slot = lookupBlueprintParameterSlot(value, 'number', session, path);
   if (slot !== undefined) {
     addParameterBudget(budget, slot.registration, path);
@@ -192,10 +212,57 @@ function numberSlot(
         fail(path, `template exceeds the byte limit of ${constantConfigurationLimits.maxBytes}.`);
       }
       for (const parameter of inspection.dependencies) budget.usedParameters.add(parameter);
+      for (const dependency of inspection.ingredientDependencies) {
+        accountRecipeIngredientReference(dependency, path, session, budget);
+      }
     }
     return value;
   }
   return int32(assertBlueprintParameterNumberValue(value, path, 'safe-integer'));
+}
+
+function accountRecipeIngredientReference(
+  reference: RegisteredBlueprintRecipeIngredientReference,
+  path: string,
+  session: BlueprintParameterSession,
+  budget: ArithmeticTemplateBudget,
+): void {
+  if (reference.session !== session || reference.slot !== 'amount') {
+    throw new BlueprintParameterError(
+      'CP1001',
+      path,
+      'Arithmetic numeric operands accept only authenticated recipe ingredient amounts from their owning session.',
+      reference.source,
+    );
+  }
+  const registration = lookupBlueprintParameterSlot(
+    reference.parameter,
+    'signal',
+    session,
+    `${path}.parameter`,
+  );
+  if (registration === undefined) {
+    throw new BlueprintParameterError(
+      'CP1001',
+      `${path}.parameter`,
+      'recipe ingredient amount has no owning Signal parameter.',
+      reference.source,
+    );
+  }
+  budget.usedParameters.add(registration.handle);
+  if (budget.recipeIngredientRoots.has(reference.reference)) return;
+  budget.recipeIngredientRoots.add(reference.reference);
+  budget.recipeIngredientReferences.push(reference);
+  budget.nodes += 1;
+  if (budget.nodes > constantConfigurationLimits.maxNodes) {
+    fail(path, `template exceeds the node limit of ${constantConfigurationLimits.maxNodes}.`);
+  }
+  budget.parameterBytes += new TextEncoder().encode(
+    JSON.stringify({ index: reference.index, slot: reference.slot, source: reference.source }),
+  ).byteLength;
+  if (budget.parameterBytes > constantConfigurationLimits.maxBytes) {
+    fail(path, `template exceeds the byte limit of ${constantConfigurationLimits.maxBytes}.`);
+  }
 }
 
 function signalSlot(
@@ -310,6 +377,8 @@ export function createArithmeticConfigurationTemplate(
     parameterBytes: 0,
     expressionBytes: 0,
     expressionRoots: new WeakSet(),
+    recipeIngredientRoots: new WeakSet(),
+    recipeIngredientReferences: [],
   };
   const root = openBlueprintParameterRecord(value, '$', 0, budget);
   let skeleton: ArithmeticConfigurationTemplateData;
@@ -336,14 +405,37 @@ export function createArithmeticConfigurationTemplate(
     root.release();
   }
 
-  const templateBytes = new TextEncoder().encode(
-    JSON.stringify(skeleton, (_key, child: unknown) => {
-      if (isRegisteredBlueprintNumericExpression(child)) return { kind: 'numeric-expression' };
-      const parameter = findBlueprintParameterHandle(child);
-      if (parameter === undefined) return child;
-      return parameter.kind === 'number' ? 0 : signal('virtual', 'signal-template-placeholder');
-    }),
-  ).byteLength;
+  const serializeNumericSlot = (value: unknown): unknown => {
+    if (isRegisteredBlueprintNumericExpression(value)) return { kind: 'numeric-expression' };
+    const ingredient = inspectBlueprintRecipeIngredientReference(value);
+    if (ingredient !== undefined) {
+      return { kind: 'recipe-ingredient-amount', index: ingredient.index };
+    }
+    const parameter = findBlueprintParameterHandle(value);
+    return parameter === undefined ? value : { kind: `${parameter.kind}-parameter` };
+  };
+  const serializeOperand = (operand: ArithmeticTemplateOperand): ArithmeticTemplateOperand =>
+    operand.kind === 'constant'
+      ? { ...operand, value: serializeNumericSlot(operand.value) as typeof operand.value }
+      : operand.kind === 'signal'
+        ? {
+            ...operand,
+            signal: serializeNumericSlot(operand.signal) as typeof operand.signal,
+          }
+        : operand;
+  const serializedSkeleton: ArithmeticConfigurationTemplateData = {
+    left: serializeOperand(skeleton.left),
+    operation: skeleton.operation,
+    right: serializeOperand(skeleton.right),
+    output:
+      skeleton.output.kind === 'signal'
+        ? {
+            kind: 'signal',
+            signal: serializeNumericSlot(skeleton.output.signal) as typeof skeleton.output.signal,
+          }
+        : skeleton.output,
+  };
+  const templateBytes = new TextEncoder().encode(JSON.stringify(serializedSkeleton)).byteLength;
   if (
     templateBytes + budget.parameterBytes + budget.expressionBytes >
     constantConfigurationLimits.maxBytes
@@ -356,7 +448,11 @@ export function createArithmeticConfigurationTemplate(
   });
   arithmeticTemplateRegistrations.set(
     template,
-    Object.freeze({ session, usedParameters: Object.freeze([...budget.usedParameters]) }),
+    Object.freeze({
+      session,
+      usedParameters: Object.freeze([...budget.usedParameters]),
+      recipeIngredientReferences: Object.freeze([...budget.recipeIngredientReferences]),
+    }),
   );
   return template;
 }

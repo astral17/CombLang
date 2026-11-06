@@ -1,6 +1,12 @@
 import { describe, expect, test } from 'vitest';
+import type { SourceFileId } from '@comblang/shared';
 import type { BlueprintNumericExpression } from '../../compiler/src/blueprint-numeric-expression.js';
 import { createBlueprintNumericExpression } from '../../compiler/src/blueprint-numeric-expression.js';
+import {
+  createBlueprintRecipeIngredientReference,
+  projectBlueprintRecipeIngredientReference,
+  type BlueprintRecipeIngredientReference,
+} from '../../compiler/src/blueprint-recipe-ingredient-reference.js';
 import {
   BlueprintParameterError,
   createBlueprintParameterSession,
@@ -221,6 +227,66 @@ describe('private native numeric formula renderer', () => {
         message: expect.stringContaining('signed int32 integers'),
       }),
     );
+  });
+
+  test('keeps same-label ingredient roots distinct while sharing repeated uses of one root', () => {
+    const session = createBlueprintParameterSession();
+    const firstRoot = session.signal('Recipe');
+    const secondRoot = session.signal('Recipe');
+    const source = {
+      fileId: 'same-label-recipe-roots.factorio.ts' as SourceFileId,
+      start: 0,
+      end: 1,
+    };
+    const firstReference = createBlueprintRecipeIngredientReference(session, firstRoot, 2, source);
+    const secondReference = createBlueprintRecipeIngredientReference(
+      session,
+      secondRoot,
+      2,
+      source,
+    );
+    const firstAmount = projectBlueprintRecipeIngredientReference(
+      firstReference,
+      'amount',
+      source,
+    ) as BlueprintRecipeIngredientReference;
+    const secondAmount = projectBlueprintRecipeIngredientReference(
+      secondReference,
+      'amount',
+      source,
+    ) as BlueprintRecipeIngredientReference;
+    const firstExpression = createBlueprintNumericExpression(session, {
+      kind: 'binary',
+      operator: 'multiply',
+      left: firstAmount,
+      right: literal(2),
+    });
+    const secondExpression = createBlueprintNumericExpression(session, {
+      kind: 'binary',
+      operator: 'multiply',
+      left: secondAmount,
+      right: literal(2),
+    });
+    const parameterIndexes = new Map([
+      [firstRoot, 0],
+      [secondRoot, 1],
+    ]);
+    const renderer = createNativeNumericFormulaRenderer(
+      session,
+      () => undefined,
+      [],
+      ({ parameter, index }) => `p${parameterIndexes.get(parameter)}_i${index + 1}`,
+      () => 11,
+    );
+    const first = renderer.measure(firstExpression, '$.first');
+    const repeatedFirst = renderer.measure(firstExpression, '$.repeatedFirst');
+    const second = renderer.measure(secondExpression, '$.second');
+    expect(first.key).toBe(repeatedFirst.key);
+    expect(first.key).not.toBe(second.key);
+    expect([...renderer.renderUnique([first, repeatedFirst, second]).values()]).toEqual([
+      '(p0_i3 * 2)',
+      '(p1_i3 * 2)',
+    ]);
   });
 
   test('preflights expanded shared multi-argument calls and aggregate formula bytes', () => {

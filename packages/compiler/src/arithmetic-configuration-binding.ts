@@ -23,10 +23,16 @@ import {
   type ArithmeticTemplateOutput,
 } from './arithmetic-configuration-template.js';
 import {
-  evaluateRegisteredBlueprintNumericExpression,
   inspectRegisteredBlueprintNumericExpression,
   isRegisteredBlueprintNumericExpression,
 } from './blueprint-numeric-expression-bridge.js';
+import {
+  evaluateBlueprintNumericExpressionWithIngredients,
+  indexRecipeIngredientResolutions,
+} from './blueprint-numeric-expression-resolution.js';
+import type { ConstantRecipeIngredientResolution } from './constant-configuration-template.js';
+import type { BlueprintNumericExpression } from './blueprint-numeric-expression.js';
+import { inspectBlueprintRecipeIngredientReference } from './blueprint-recipe-ingredient-reference.js';
 import type { ArithmeticProducerConfig, LogicalNetworkRef } from './ir.js';
 
 function fail(
@@ -48,34 +54,132 @@ function cloneNetworkReference(reference: LogicalNetworkRef): LogicalNetworkRef 
 export function bindArithmeticConfigurationTemplate(
   templateValue: unknown,
   bindingsValue: readonly BlueprintParameterBinding[] = [],
+  recipeIngredientResolutions: readonly ConstantRecipeIngredientResolution[] = [],
+  numericExpressionOriginalFor?: (expression: BlueprintNumericExpression) => number | undefined,
 ): ArithmeticProducerConfig {
   const { session } = inspectArithmeticConfigurationTemplate(templateValue, '$.template');
   const template = templateValue as ArithmeticConfigurationTemplate;
   const bindings = readBlueprintParameterBindings(session, bindingsValue);
   const explicit = new Map<object, unknown>();
   for (const binding of bindings) explicit.set(binding.parameter, binding.value);
+  const ingredientResolutions = indexRecipeIngredientResolutions(
+    session,
+    recipeIngredientResolutions,
+    '$.recipeIngredientResolutions',
+  );
 
   const used = new Set<object>();
   const resolvedNumbers = new Map<object, number>();
   const resolvedSignals = new Map<object, SignalId>();
 
   const resolveNumber = (value: unknown, path: string): number => {
+    const ingredient = inspectBlueprintRecipeIngredientReference(value);
+    if (ingredient !== undefined) {
+      if (ingredient.session !== session || ingredient.slot !== 'amount') {
+        fail(
+          path,
+          'Arithmetic numeric operands accept only authenticated ingredient amounts from their owning session.',
+          ingredient.source,
+          'CP1001',
+        );
+      }
+      used.add(ingredient.parameter);
+      const resolution = ingredientResolutions.get(ingredient.parameter)?.get(ingredient.index);
+      if (resolution === undefined) {
+        fail(
+          path,
+          'recipe ingredient amount was not resolved for this Arithmetic operand.',
+          ingredient.source,
+          'CP1002',
+        );
+      }
+      if (
+        resolution.status === 'present' &&
+        resolution.amountResolved !== false &&
+        resolution.signal !== undefined
+      ) {
+        const resolvedSignal = canonicalizeBlueprintParameterSignal(
+          resolution.signal,
+          `${path}.ingredient`,
+          ingredient.source,
+        );
+        if (resolvedSignal.type === 'item') {
+          if (resolution.amount === undefined) {
+            fail(
+              path,
+              'present item ingredient resolution has no amount.',
+              ingredient.source,
+              'CP1002',
+            );
+          }
+          return int32(
+            assertBlueprintParameterNumberValue(
+              resolution.amount,
+              `${path}.ingredient.amount`,
+              'safe-integer',
+              ingredient.source,
+              'recipe ingredient amounts used in Arithmetic operands must be safe integers.',
+            ),
+          );
+        }
+      }
+      const original = resolution.amount;
+      if (
+        original === undefined ||
+        !Number.isSafeInteger(original) ||
+        original < -2147483648 ||
+        original > 2147483647
+      ) {
+        fail(
+          path,
+          'unresolved Arithmetic ingredient amount has no allocated signed-int32 original.',
+          ingredient.source,
+          'CP1002',
+        );
+      }
+      return original;
+    }
     const slot = lookupBlueprintParameterSlot(value, 'number', session, path);
     if (slot === undefined) {
       if (isRegisteredBlueprintNumericExpression(value)) {
         const inspection = inspectRegisteredBlueprintNumericExpression(session, value, path);
         const dependencies = new Set<object>(inspection.dependencies);
         for (const dependency of inspection.dependencies) used.add(dependency);
+        for (const dependency of inspection.ingredientDependencies) {
+          used.add(dependency.parameter);
+        }
         const expressionBindings = bindings
           .filter((binding) => dependencies.has(binding.parameter))
           .map(({ parameter, value: bindingValue }) => ({ parameter, value: bindingValue }));
         let evaluated: number;
         try {
-          evaluated = evaluateRegisteredBlueprintNumericExpression(
+          const result = evaluateBlueprintNumericExpressionWithIngredients(
             session,
             value,
             expressionBindings,
+            (parameter, index) => ingredientResolutions.get(parameter)?.get(index),
+            path,
+            'Arithmetic',
           );
+          if (result.status === 'resolved') {
+            evaluated = result.value;
+          } else {
+            const original = numericExpressionOriginalFor?.(value);
+            if (
+              original === undefined ||
+              !Number.isSafeInteger(original) ||
+              original < -2147483648 ||
+              original > 2147483647
+            ) {
+              fail(
+                path,
+                'unresolved Arithmetic expression has no allocated signed-int32 final original.',
+                inspection.source,
+                'CP1002',
+              );
+            }
+            evaluated = original;
+          }
         } catch (error) {
           prefixExpressionError(error, path);
         }

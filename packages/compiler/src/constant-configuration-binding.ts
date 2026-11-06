@@ -21,10 +21,13 @@ import {
   type BlueprintParameterBinding,
 } from './blueprint-parameter-validation.js';
 import {
-  evaluateRegisteredBlueprintNumericExpressionResult,
   inspectRegisteredBlueprintNumericExpression,
   isRegisteredBlueprintNumericExpression,
 } from './blueprint-numeric-expression-bridge.js';
+import {
+  evaluateBlueprintNumericExpressionWithIngredients,
+  indexRecipeIngredientResolutions,
+} from './blueprint-numeric-expression-resolution.js';
 import type { BlueprintNumericExpression } from './blueprint-numeric-expression.js';
 import {
   inspectConstantConfigurationTemplate,
@@ -65,57 +68,11 @@ export function bindConstantConfigurationTemplate(
   for (const binding of bindings) {
     explicit.set(binding.parameter, binding.value);
   }
-  const ingredientResolutions = new Map<
-    BlueprintParameterHandle,
-    Map<number, ConstantRecipeIngredientResolution>
-  >();
-  for (const [index, resolution] of recipeIngredientResolutions.entries()) {
-    const owned = assertBlueprintParameterFromSession(
-      session,
-      resolution.parameter,
-      `$.recipeIngredientResolutions[${index}].parameter`,
-    );
-    if (owned.kind !== 'signal') {
-      fail(
-        `$.recipeIngredientResolutions[${index}].parameter`,
-        'recipe ingredient resolutions require a Signal parameter.',
-        owned.source,
-        'CP1001',
-      );
-    }
-    let byIndex = ingredientResolutions.get(resolution.parameter);
-    if (byIndex === undefined) {
-      byIndex = new Map();
-      ingredientResolutions.set(resolution.parameter, byIndex);
-    }
-    if (byIndex.has(resolution.index)) {
-      fail(
-        `$.recipeIngredientResolutions[${index}]`,
-        'duplicate recipe ingredient resolution.',
-        owned.source,
-        'CP1001',
-      );
-    }
-    if (!Number.isSafeInteger(resolution.index) || resolution.index < 0) {
-      fail(
-        `$.recipeIngredientResolutions[${index}].index`,
-        'expected a non-negative safe integer ingredient index.',
-        owned.source,
-      );
-    }
-    if (
-      resolution.status !== 'absent' &&
-      resolution.status !== 'present' &&
-      resolution.status !== 'unresolved'
-    ) {
-      fail(
-        `$.recipeIngredientResolutions[${index}].status`,
-        'expected an absent, present, or unresolved recipe ingredient resolution.',
-        owned.source,
-      );
-    }
-    byIndex.set(resolution.index, resolution);
-  }
+  const ingredientResolutions = indexRecipeIngredientResolutions(
+    session,
+    recipeIngredientResolutions,
+    '$.recipeIngredientResolutions',
+  );
 
   // A missing derived signal omits its filter before resolving the count, but
   // declarations in that count still belong to the authored template.
@@ -186,52 +143,13 @@ export function bindConstantConfigurationTemplate(
       .map(({ parameter, value: bindingValue }) => ({ parameter, value: bindingValue }));
     let evaluated: number;
     try {
-      const result = evaluateRegisteredBlueprintNumericExpressionResult(
+      const result = evaluateBlueprintNumericExpressionWithIngredients(
         session,
         value,
         expressionBindings,
-        (reference) => {
-          const resolution = ingredientResolutions.get(reference.parameter)?.get(reference.index);
-          if (resolution === undefined) {
-            fail(
-              path,
-              'recipe ingredient amount was not resolved for this Constant expression.',
-              reference.source,
-              'CP1002',
-            );
-          }
-          if (resolution.status !== 'present') return undefined;
-          if (resolution.amountResolved === false) return undefined;
-          if (resolution.signal === undefined) {
-            fail(
-              path,
-              'present recipe ingredient resolution has no Signal.',
-              reference.source,
-              'CP1002',
-            );
-          }
-          const resolvedSignal = canonicalizeBlueprintParameterSignal(
-            resolution.signal,
-            `${path}.ingredient`,
-            reference.source,
-          );
-          if (resolvedSignal.type !== 'item') return undefined;
-          if (resolution.amount === undefined) {
-            fail(
-              path,
-              'present item ingredient resolution has no amount.',
-              reference.source,
-              'CP1002',
-            );
-          }
-          return assertBlueprintParameterNumberValue(
-            resolution.amount,
-            `${path}.ingredient.amount`,
-            'safe-integer',
-            reference.source,
-            'recipe ingredient amounts used in Constant expressions must be safe integers.',
-          );
-        },
+        (parameter, index) => ingredientResolutions.get(parameter)?.get(index),
+        path,
+        'Constant',
       );
       if (result.status === 'resolved') {
         evaluated = result.value;

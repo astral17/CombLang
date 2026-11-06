@@ -174,6 +174,7 @@ import {
 } from './blueprint-parameter-capture.js';
 import {
   createArithmeticConfigurationTemplate,
+  inspectArithmeticConfigurationTemplate,
   type ArithmeticConfigurationTemplate,
   type ArithmeticTemplateOperand,
 } from '../../compiler/src/arithmetic-configuration-template.js';
@@ -255,6 +256,7 @@ import {
 import {
   resolveConstantRecipeIngredientReferences,
   resolveSelectorRecipeIngredientReferences,
+  resolveSourceRecipeIngredientReferences,
 } from './recipe-ingredient-dependencies.js';
 
 interface RawSpan {
@@ -3187,7 +3189,7 @@ class ElaborationRecorder {
           leftIngredient?.slot !== 'signal' &&
           rightIngredient?.slot !== 'signal' &&
           operators.arithmetic(operator) !== undefined &&
-          !this.#isCircuitDslValue(otherValue);
+          (!this.#isCircuitDslValue(otherValue) || this.#isArithmeticCircuitInput(otherValue));
         if (!amountArithmetic) {
           throw new BlueprintParameterError(
             'CP1001',
@@ -3234,10 +3236,17 @@ class ElaborationRecorder {
         }
       }
       const parameterizedReadOperation = operators.arithmetic(operator);
+      const hasArithmeticCircuitRead =
+        this.#isArithmeticCircuitInput(left) || this.#isArithmeticCircuitInput(right);
+      const hasArithmeticParameterNumber =
+        this.#isArithmeticParameterNumber(left) || this.#isArithmeticParameterNumber(right);
       if (
         parameterizedReadOperation !== undefined &&
         (this.#hasParameterizedSignalSelection(left) ||
-          this.#hasParameterizedSignalSelection(right))
+          this.#hasParameterizedSignalSelection(right) ||
+          (this.#parameterCapture !== undefined &&
+            hasArithmeticCircuitRead &&
+            hasArithmeticParameterNumber))
       ) {
         return this.#withEntityReadOperandsTransaction(left, right, rawSpan, () =>
           this.#withTopologyTransaction(rawSpan, () => {
@@ -3404,25 +3413,35 @@ class ElaborationRecorder {
             rightExpression.expression,
             '$.right',
           ).ingredientDependencies.length > 0);
+      const arithmeticOperation = operators.arithmetic(operator);
+      const ingredientArithmeticInput =
+        arithmeticOperation !== undefined &&
+        this.#parameterCapture !== undefined &&
+        ((leftHasIngredientAmount && this.#isArithmeticCircuitInput(right)) ||
+          (rightHasIngredientAmount && this.#isArithmeticCircuitInput(left)));
       if (
         (leftHasIngredientAmount && this.#isCircuitDslValue(right)) ||
         (rightHasIngredientAmount && this.#isCircuitDslValue(left))
       ) {
-        throw new BlueprintParameterError(
-          'CP1001',
-          '$.ingredient.binaryOperand',
-          'recipe ingredient amount expressions are supported only in Constant filter counts.',
-          this.#span(rawSpan),
-        );
+        if (!ingredientArithmeticInput) {
+          throw new BlueprintParameterError(
+            'CP1001',
+            '$.ingredient.binaryOperand',
+            'recipe ingredient amount expressions are supported only in Constant filter counts or Arithmetic numeric operands.',
+            this.#span(rawSpan),
+          );
+        }
       }
       const leftParameterLike =
         leftExpression === undefined &&
+        leftIngredient === undefined &&
         (findBlueprintParameterHandle(left) !== undefined ||
           (this.#parameterCapture !== undefined &&
             this.#isCircuitDslValue(right) &&
             isBlueprintParameterShaped(left)));
       const rightParameterLike =
         rightExpression === undefined &&
+        rightIngredient === undefined &&
         (findBlueprintParameterHandle(right) !== undefined ||
           (this.#parameterCapture !== undefined &&
             this.#isCircuitDslValue(left) &&
@@ -3439,7 +3458,6 @@ class ElaborationRecorder {
           operators.dispatchBinary(operator, left, right, rawSpan, this.#operatorContext),
         );
       }
-      const arithmeticOperation = operators.arithmetic(operator);
       const leftSymbolic =
         leftExpression !== undefined || leftParameterLike || leftHasIngredientAmount;
       const rightSymbolic =
@@ -3641,13 +3659,14 @@ class ElaborationRecorder {
       this.#finalizeUnusedCombinators();
       const producerDescriptors = this.#preparePendingDeciderTemplates();
       this.#validateFinalDeciderModes();
+      const arithmeticTemplateCaptures = this.#effectiveArithmeticTemplateCaptures();
       const capturedDeclarations = this.#parameterCapture?.declarations() ?? [];
       const missingSignal = capturedDeclarations.find(
         ({ registration }) =>
           registration.kind === 'signal' && registration.defaultValue === undefined,
       );
-      const amountOriginalRequests: SourceRecipeIngredientAmountOriginalRequest[] =
-        this.#constantTemplates.flatMap(({ template }) =>
+      const amountOriginalRequests: SourceRecipeIngredientAmountOriginalRequest[] = [
+        ...this.#constantTemplates.flatMap(({ template }) =>
           template.sections.flatMap((section) =>
             section.filters.flatMap((filter) => {
               const reference = inspectBlueprintRecipeIngredientReference(filter.value);
@@ -3662,21 +3681,44 @@ class ElaborationRecorder {
                 : [];
             }),
           ),
-        );
-      const hasIngredientAmountExpression = this.#constantTemplates.some(({ template }) =>
-        template.sections.some((section) =>
-          section.filters.some((filter) => {
-            if (!isRegisteredBlueprintNumericExpression(filter.value)) return false;
-            return (
+        ),
+        ...arithmeticTemplateCaptures.flatMap(({ template }) =>
+          inspectArithmeticConfigurationTemplate(template, '$.arithmeticTemplate')
+            .recipeIngredientReferences.filter((reference) => reference.slot === 'amount')
+            .map((reference) => ({
+              parameter: reference.parameter,
+              index: reference.index,
+              source: reference.source,
+            })),
+        ),
+      ];
+      const hasIngredientAmountExpression =
+        this.#constantTemplates.some(({ template }) =>
+          template.sections.some((section) =>
+            section.filters.some((filter) => {
+              if (!isRegisteredBlueprintNumericExpression(filter.value)) return false;
+              return (
+                inspectRegisteredBlueprintNumericExpression(
+                  this.#parameterCapture!.session,
+                  filter.value,
+                  '$.constantTemplate.filter.value',
+                ).ingredientDependencies.length > 0
+              );
+            }),
+          ),
+        ) ||
+        arithmeticTemplateCaptures.some(({ template }) =>
+          [template.left, template.right].some(
+            (operand) =>
+              operand.kind === 'constant' &&
+              isRegisteredBlueprintNumericExpression(operand.value) &&
               inspectRegisteredBlueprintNumericExpression(
                 this.#parameterCapture!.session,
-                filter.value,
-                '$.constantTemplate.filter.value',
-              ).ingredientDependencies.length > 0
-            );
-          }),
-        ),
-      );
+                operand.value,
+                '$.arithmeticTemplate.operand.value',
+              ).ingredientDependencies.length > 0,
+          ),
+        );
       if (
         this.#hasAutomaticNumberDefaults() ||
         amountOriginalRequests.length > 0 ||
@@ -3691,7 +3733,6 @@ class ElaborationRecorder {
         );
       }
       if (missingSignal !== undefined && this.#parameterCapture !== undefined) {
-        const arithmeticTemplateCaptures = this.#effectiveArithmeticTemplateCaptures();
         this.#resolvedSignalTemplateContext = createSourceSignalTemplateContext(
           this.#parameterCapture.session,
           capturedDeclarations,
@@ -4825,6 +4866,18 @@ class ElaborationRecorder {
   }
 
   #installPendingCombinatorConfigurations(): void {
+    const skippedRecipeParameters = new Set(
+      this.#resolvedSignalTemplateContext?.requiredParameters ?? [],
+    );
+    const sharedRecipeIngredientResolutions = resolveSourceRecipeIngredientReferences(
+      this.#constantTemplates.map(({ template }) => template),
+      this.#selectorTemplates.map(({ template }) => template),
+      this.#prototypes,
+      [],
+      skippedRecipeParameters,
+      this.#resolvedNumberDefaultContext?.recipeIngredientAmountOriginalFor,
+      this.#effectiveArithmeticTemplateCaptures().map(({ template }) => template),
+    );
     for (const pending of this.#pendingCombinatorInstallations) {
       const current = this.#linkedProducerByIdentity.get(pending.producer.identity);
       const index = this.#linkedProducers.findIndex(
@@ -4849,22 +4902,14 @@ class ElaborationRecorder {
                   pending.template,
                 ) ?? []),
               ];
-        const skippedParameters = new Set(
-          this.#resolvedSignalTemplateContext?.requiredParameters ?? [],
-        );
         const recipeIngredientBindings =
           pending.template === undefined
             ? []
             : [
-                ...resolveConstantRecipeIngredientReferences(
-                  [pending.template],
-                  this.#prototypes,
-                  [],
-                  skippedParameters,
-                  this.#resolvedNumberDefaultContext?.recipeIngredientAmountOriginalFor,
-                ),
+                ...sharedRecipeIngredientResolutions,
                 ...(this.#resolvedSignalTemplateContext?.bindingsForRecipeIngredientReferences(
-                  pending.template,
+                  inspectConstantConfigurationTemplate(pending.template, '$.constant')
+                    .recipeIngredientReferences,
                 ) ?? []),
               ];
         const configuration =
@@ -4875,7 +4920,7 @@ class ElaborationRecorder {
                 pending.template,
                 constantBindings,
                 recipeIngredientBindings,
-                this.#resolvedNumberDefaultContext?.constantNumericExpressionOriginalFor,
+                this.#resolvedNumberDefaultContext?.numericExpressionOriginalFor,
               ));
         if (configuration === undefined) {
           throw new Error('Pending Constant installation has no resolved configuration.');
@@ -4914,13 +4959,25 @@ class ElaborationRecorder {
                   pending.producer,
                   pending.template,
                 );
-                return bindArithmeticConfigurationTemplate(template, [
-                  ...(this.#resolvedNumberDefaultContext?.bindingsForArithmeticTemplate(template) ??
-                    []),
-                  ...(this.#resolvedSignalTemplateContext?.bindingsForArithmeticTemplate(
-                    template,
-                  ) ?? []),
-                ]);
+                return bindArithmeticConfigurationTemplate(
+                  template,
+                  [
+                    ...(this.#resolvedNumberDefaultContext?.bindingsForArithmeticTemplate(
+                      template,
+                    ) ?? []),
+                    ...(this.#resolvedSignalTemplateContext?.bindingsForArithmeticTemplate(
+                      template,
+                    ) ?? []),
+                  ],
+                  [
+                    ...sharedRecipeIngredientResolutions,
+                    ...(this.#resolvedSignalTemplateContext?.bindingsForRecipeIngredientReferences(
+                      inspectArithmeticConfigurationTemplate(template, '$.arithmetic')
+                        .recipeIngredientReferences,
+                    ) ?? []),
+                  ],
+                  this.#resolvedNumberDefaultContext?.numericExpressionOriginalFor,
+                );
               })());
         if (arithmeticConfiguration === undefined) {
           throw new Error('Pending Arithmetic installation has no resolved configuration.');
@@ -5057,16 +5114,8 @@ class ElaborationRecorder {
         (pending.template === undefined
           ? undefined
           : (() => {
-              const skippedParameters = new Set(
-                this.#resolvedSignalTemplateContext?.requiredParameters ?? [],
-              );
               const recipeIngredientBindings = [
-                ...resolveSelectorRecipeIngredientReferences(
-                  [pending.template],
-                  this.#prototypes,
-                  [],
-                  skippedParameters,
-                ),
+                ...sharedRecipeIngredientResolutions,
                 ...(this.#resolvedSignalTemplateContext?.bindingsForSelectorRecipeIngredientReferences(
                   pending.template,
                 ) ?? []),
@@ -7335,8 +7384,11 @@ class ElaborationRecorder {
       hasParameterSlots: true,
     };
     const deferConfiguration =
-      (this.#hasAutomaticNumberDefaults() || this.#hasDefaultFreeSignalParameters()) &&
-      prepared.hasParameterSlots;
+      prepared.hasParameterSlots &&
+      (this.#hasAutomaticNumberDefaults() ||
+        this.#hasDefaultFreeSignalParameters() ||
+        inspectArithmeticConfigurationTemplate(template, '$.arithmeticTemplate')
+          .recipeIngredientReferences.length > 0);
     return {
       ...(deferConfiguration
         ? {}
@@ -9875,6 +9927,17 @@ class ElaborationRecorder {
 
   #arithmeticTemplateOperand(value: DslValue, rawSpan: RawSpan): ArithmeticTemplateOperand {
     if (typeof value === 'number') return { kind: 'constant', value: circuitConstant(value) };
+    const ingredient = inspectBlueprintRecipeIngredientReference(value);
+    if (ingredient !== undefined) {
+      if (ingredient.session !== this.#parameterCapture?.session || ingredient.slot !== 'amount') {
+        throw new ElaborationExecutionError(
+          'Arithmetic numeric operands accept only authenticated recipe ingredient amounts from their owning session.',
+          ingredient.source,
+          'RT2027',
+        );
+      }
+      return { kind: 'constant', value: ingredient.reference };
+    }
     const expression = findSourceNumericExpressionView(value);
     if (expression !== undefined) {
       if (expression.session !== this.#parameterCapture?.session) {
@@ -9938,6 +10001,23 @@ class ElaborationRecorder {
 
   #hasParameterizedSignalSelection(value: unknown): boolean {
     return this.#isSelected(value) && this.#selectedState(value).kind === 'parameter';
+  }
+
+  #isArithmeticCircuitInput(value: unknown): boolean {
+    return (
+      this.#isSelected(value) ||
+      this.#isNetwork(value) ||
+      this.#isPair(value) ||
+      this.#isEntity(value) ||
+      this.#isCombinator(value)
+    );
+  }
+
+  #isArithmeticParameterNumber(value: unknown): boolean {
+    if (inspectBlueprintRecipeIngredientReference(value)?.slot === 'amount') return true;
+    const expression = findSourceNumericExpressionView(value);
+    if (expression !== undefined) return true;
+    return findBlueprintParameterHandle(value)?.kind === 'number';
   }
 
   #canonicalArithmeticOperand(value: PlanArithmeticOperand): PlanArithmeticOperand {

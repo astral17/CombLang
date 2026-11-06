@@ -159,6 +159,80 @@ test('empty snapshot resets to source default', ({ network, expectSignal, tick }
     expect(compilation.plan!.producers).toHaveLength(1);
   });
 
+  test('runs Arithmetic ingredient inputs through isolated item, fluid, and reset ticks', async () => {
+    const { prototypes } = await loadPrototypeDatabase(syntheticPrototypeDatabase());
+    const host = {
+      ...canonicalEntityHost({
+        schemaVersion: prototypes.schemaVersion,
+        identity: prototypes.identity,
+      }),
+      prototypes,
+    };
+    const compilation = compile(
+      `globalThis.${runSourceCounter} = Number(globalThis.${runSourceCounter} ?? 0) + 1;
+const recipe = Param.signal('Recipe', Signal('item', 'water-cycle'));
+const scale = Param.number('Scale', 2);
+const A = Signal('virtual', 'signal-A');
+const input = new Network();
+const outputDirect = new Network();
+const outputDerived = new Network();
+const outputChained = new Network();
+input += Constant({ sections: [{ filters: [{ signal: A, value: 5 }] }] });
+const direct = recipe.ingredient(0).amount;
+const derived = direct * scale + 3;
+outputDirect += input[A] + direct;
+outputDerived += derived + input[A];
+outputChained += (input[A] + derived) * 2;`,
+      host,
+    );
+    const arithmetic = compilation.plan!.producers.filter(
+      (producer) => producer.kind === 'arithmetic',
+    );
+    if (
+      arithmetic.length !== 4 ||
+      arithmetic[0]!.kind !== 'arithmetic' ||
+      arithmetic[0]!.right.kind !== 'constant' ||
+      arithmetic[1]!.kind !== 'arithmetic' ||
+      arithmetic[1]!.left.kind !== 'constant'
+    ) {
+      throw new Error('Expected one direct and one derived Arithmetic input.');
+    }
+    const directOriginal = arithmetic[0]!.right.value;
+    const expressionOriginal = arithmetic[1]!.left.value;
+    expect(directOriginal).not.toBe(10);
+    expect(expressionOriginal).not.toBe(directOriginal * 2 + 3);
+
+    const result = runSourceCompilationTests(
+      compilation,
+      `test('item amount configures the direct Arithmetic input', ({ network, expectSignal, tick }) => {
+  tick(2);
+  expectSignal(network('outputDirect'), Signal('virtual', 'signal-A')).toBe(8);
+  expectSignal(network('outputDerived'), Signal('virtual', 'signal-A')).toBe(14);
+  tick();
+  expectSignal(network('outputChained'), Signal('virtual', 'signal-A')).toBe(28);
+}, { parameters: [{ id: 0, value: Signal('item', 'modded-gear-wheel') }] });
+test('fluid keeps both immutable originals', ({ network, expectSignal, tick }) => {
+  tick(2);
+  expectSignal(network('outputDirect'), Signal('virtual', 'signal-A')).toBe(${5 + Number(directOriginal)});
+  expectSignal(network('outputDerived'), Signal('virtual', 'signal-A')).toBe(${5 + Number(expressionOriginal)});
+  tick();
+  expectSignal(network('outputChained'), Signal('virtual', 'signal-A')).toBe(${2 * (5 + Number(expressionOriginal))});
+}, { parameters: [{ id: 0, value: Signal('item', 'water-cycle') }] });
+test('empty snapshot resets both Arithmetic inputs', ({ network, expectSignal, tick }) => {
+  tick(2);
+  expectSignal(network('outputDirect'), Signal('virtual', 'signal-A')).toBe(${5 + Number(directOriginal)});
+  expectSignal(network('outputDerived'), Signal('virtual', 'signal-A')).toBe(${5 + Number(expressionOriginal)});
+  tick();
+  expectSignal(network('outputChained'), Signal('virtual', 'signal-A')).toBe(${2 * (5 + Number(expressionOriginal))});
+}, { parameters: [] });`,
+    );
+    expect(result).toMatchObject({ passed: 3, failed: 0 });
+    expect(result.results.map(({ status }) => status)).toEqual(['passed', 'passed', 'passed']);
+    expect(compilation.plan!.producers.filter(({ kind }) => kind === 'arithmetic')).toHaveLength(4);
+    expect(compilation.plan!.producers).toHaveLength(5);
+    expect(Number((globalThis as Record<string, unknown>)[runSourceCounter])).toBe(1);
+  });
+
   test('does not run callbacks from a compilation rejected by diagnostic policy without parameters', () => {
     const compilation = compileSourceProgram(
       {

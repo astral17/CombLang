@@ -12,6 +12,7 @@ import type { BlueprintParameterBinding } from '../../compiler/src/blueprint-par
 import {
   BlueprintParameterError,
   type BlueprintNumberParameterHandle,
+  type BlueprintSignalParameterHandle,
   type BlueprintParameterSession,
 } from '../../compiler/src/blueprint-parameters.js';
 import {
@@ -83,6 +84,7 @@ export function createNativeNumericFormulaRenderer(
   expressionOriginalFor?: (expression: BlueprintNumericExpression) => number | undefined,
 ): NativeNumericFormulaRenderer {
   const canonicalNodes = new Map<string, number>();
+  const ingredientRootOrdinals = new Map<BlueprintSignalParameterHandle, number>();
   const defaultBindingsByHandle = new Map(
     defaultBindings.map(({ parameter, value }) => [parameter, { parameter, value }] as const),
   );
@@ -219,12 +221,13 @@ export function createNativeNumericFormulaRenderer(
                 inspection.source,
               );
             }
+            let rootOrdinal = ingredientRootOrdinals.get(registration.parameter);
+            if (rootOrdinal === undefined) {
+              rootOrdinal = ingredientRootOrdinals.size + 1;
+              ingredientRootOrdinals.set(registration.parameter, rootOrdinal);
+            }
             const key = intern(
-              JSON.stringify([
-                'ingredient-amount',
-                registration.parameter.label,
-                registration.index,
-              ]),
+              JSON.stringify(['ingredient-amount', rootOrdinal, registration.index]),
             );
             nodeMeasure = {
               key,

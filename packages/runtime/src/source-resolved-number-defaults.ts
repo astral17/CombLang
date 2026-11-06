@@ -85,7 +85,7 @@ export interface SourceResolvedNumberDefaultContext {
     parameter: BlueprintParameterHandle,
     index: number,
   ): number | undefined;
-  constantNumericExpressionOriginalFor(expression: BlueprintNumericExpression): number | undefined;
+  numericExpressionOriginalFor(expression: BlueprintNumericExpression): number | undefined;
   bindingsForConstantTemplate(
     template: ConstantConfigurationTemplate,
     overrides?: unknown,
@@ -649,7 +649,7 @@ export function createSourceResolvedNumberDefaultContext(
         .get(parameter as BlueprintSignalParameterHandle)
         ?.get(index);
     },
-    constantNumericExpressionOriginalFor(expression: BlueprintNumericExpression) {
+    numericExpressionOriginalFor(expression: BlueprintNumericExpression) {
       return expressionOriginals.get(expression);
     },
     bindingsForConstantTemplate(template: ConstantConfigurationTemplate, overrides?: unknown) {

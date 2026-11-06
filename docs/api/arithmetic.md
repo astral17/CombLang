@@ -40,11 +40,11 @@ Arithmetic device.
 
 Exact `Arithmetic` requires all four keys, with no defaults or extra keys:
 
-| Field           | Accepted source value                                                                                                                                                |
-| --------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `left`, `right` | Finite safe-integer number, local number expression, concrete or parameter-selected readable Network selection, readable Network/Combinator/pair, or `Each(source)`. |
-| `operation`     | One canonical operation name from the table, not the operator character.                                                                                             |
-| `output`        | A current-source Signal handle, or `Each` / `EACH`.                                                                                                                  |
+| Field           | Accepted source value                                                                                                                                                                                                                                        |
+| --------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `left`, `right` | Finite safe-integer number, owning number parameter, local numeric expression, direct recipe ingredient amount or expression containing one, concrete or parameter-selected readable Network selection, readable Network/Combinator/pair, or `Each(source)`. |
+| `operation`     | One canonical operation name from the table, not the operator character.                                                                                                                                                                                     |
+| `output`        | A current-source Signal handle, or `Each` / `EACH`.                                                                                                                                                                                                          |
 
 A bare readable Network, Combinator or pair operand means Each. `Any`/`Anything`
 and `All`/`Everything` are not Arithmetic operands. Concrete selections and Each
@@ -71,8 +71,9 @@ The existing registered numeric DAG evaluates its default and each binding; the
 result must be a safe integer before the existing int32 normalization.
 
 Source operators accept readable circuit operands, including a parameterized
-Signal read such as `input[channel]`, and one direct number parameter or
-registered numeric expression in either input position. For example,
+Signal read such as `input[channel]`, and one direct number parameter, direct
+recipe ingredient amount, or registered numeric expression in either input
+position. A bounded expression may include recipe amount leaves. For example,
 `input[channel] * gain` and `(gain + 1) * input[A]` each create one physical
 Arithmetic device; the numeric expression is resolved as its constant input
 and adds no device. Two parameter-selected reads also form one device, for
@@ -87,9 +88,59 @@ The same local numeric expressions are accepted in exact `Arithmetic.left` and
 `right`, direct Constant filter-count and multiplier slots, and the other fields
 listed in [Param](parameters.md). Captured expressions in exact or operator
 Arithmetic constant operands can also produce bounded native formula metadata
-when their numeric dependencies have valid explicit variables. This projection
-is structural export, not evidence of Factorio formula evaluation. Parameter-free
-JavaScript operators retain their normal behavior.
+when their numeric dependencies have valid explicit variables. Recipe amount
+leaves render as the existing `pN_iK` variables; direct amount operands and
+expressions preserve their allocated originals in the corresponding native
+constant field. This is structural export, not evidence of Factorio formula
+evaluation. Parameter-free JavaScript operators retain their normal behavior.
+
+## Recipe ingredient amounts in numeric operands
+
+An authenticated `recipe.ingredient(index).amount` can be a direct numeric
+operand, or a leaf in the bounded local numeric expression used as an Arithmetic
+constant input. The exact constructor and source operators share this behavior.
+The other operand must still be a readable circuit value for source operators;
+this does not make amount arithmetic produce a circuit value or an extra device.
+
+```typescript
+const recipe = Param.signal('Recipe', Signal('item', 'engine-unit'));
+const scale = Param.number('Scale', 2, { variable: 'scale' });
+const A = Signal('virtual', 'signal-A');
+const B = Signal('virtual', 'signal-B');
+const input = new Network();
+const output = new Network();
+const direct = recipe.ingredient(2).amount;
+const gain = recipe.ingredient(2).amount * scale + 3;
+output += input[A] + direct;
+output += gain + input[B];
+```
+
+For the built-in `engine-unit` recipe, the third effective ingredient has item
+amount 2, so the default Arithmetic constants are 2 and 7. The equivalent exact
+form spells out those same two operands:
+
+```typescript
+const recipe = Param.signal('Recipe', Signal('item', 'engine-unit'));
+const scale = Param.number('Scale', 2, { variable: 'scale' });
+const A = Signal('virtual', 'signal-A');
+const B = Signal('virtual', 'signal-B');
+const input = new Network();
+const output = new Network();
+const direct = recipe.ingredient(2).amount;
+const gain = recipe.ingredient(2).amount * scale + 3;
+output += Arithmetic({ left: input[A], operation: 'add', right: direct, output: A });
+output += Arithmetic({ left: gain, operation: 'add', right: input[B], output: B });
+```
+
+Local binding resolves item leaves through the full expression, then applies the
+Arithmetic signed-int32 boundary. A fluid, absent, or valid unresolved amount keeps
+the original for the entire numeric root: a direct amount uses its parent/index
+original, while an expression uses its own final-root original. Binding another
+Number or recipe value does not calculate from that fallback. Repeated aliases
+share the same captured original with Constant count uses. Native export places
+the direct `pN_iK` formula or bounded expression in `first_constant`/
+`second_constant` and retains that original. These guarantees describe local
+binding and structural export; they do not claim native formula evaluation.
 
 For an operator expression, an explicit output selection takes priority. This
 includes `.as(SIGNAL)` and a concrete destination binding such as
@@ -229,12 +280,12 @@ Missing/unknown fields, invalid operations and unsupported quantifiers fail with
 source-aware diagnostics. Output binding must remain compatible with the input
 wildcard shape; placement does not validate native wire reach or collisions.
 
-Exact constant operands also accept number parameters and the limited derived
-numeric expressions above; exact `output` accepts a Signal parameter. Derived
-expressions in this API are additionally supported only in direct Constant
-filter counts and section multipliers. These rules do not enable `input + amount`,
-derived comparisons/control flow or other configuration fields; see
-[Param's supported fields](parameters.md#supported-fields).
+Exact constant operands also accept number parameters, direct ingredient amounts
+and the limited derived numeric expressions above; exact `output` accepts a
+Signal parameter. Amounts and expressions containing them are valid only in a
+numeric Arithmetic input paired with a readable circuit operand. They do not
+become standalone circuit values or enable derived comparisons, control flow or
+other configuration fields; see [Param's supported fields](parameters.md#supported-fields).
 Concrete binding and opt-in numeric native-template export are different modes.
 These examples
 verify the implemented compiler/simulator model, not native Factorio conformance.

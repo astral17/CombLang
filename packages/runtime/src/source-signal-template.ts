@@ -17,7 +17,10 @@ import {
   type ConstantRecipeIngredientResolution,
   type ConstantConfigurationTemplate,
 } from '../../compiler/src/constant-configuration-template.js';
-import { inspectBlueprintRecipeIngredientReference } from '../../compiler/src/blueprint-recipe-ingredient-reference.js';
+import {
+  inspectBlueprintRecipeIngredientReference,
+  type RegisteredBlueprintRecipeIngredientReference,
+} from '../../compiler/src/blueprint-recipe-ingredient-reference.js';
 import {
   inspectDeciderConfigurationTemplate,
   type DeciderConfigurationTemplate,
@@ -47,7 +50,7 @@ export interface SourceSignalTemplateContext {
     template: ConstantConfigurationTemplate,
   ): readonly { readonly parameter: BlueprintParameterHandle; readonly value: SignalId }[];
   bindingsForRecipeIngredientReferences(
-    template: ConstantConfigurationTemplate,
+    references: readonly RegisteredBlueprintRecipeIngredientReference[],
   ): readonly ConstantRecipeIngredientResolution[];
   bindingsForSelectorRecipeIngredientReferences(
     template: SelectorConfigurationTemplate,
@@ -202,6 +205,14 @@ export function createSourceSignalTemplateContext(
       if (parameter?.kind === 'signal') directArithmeticSignalSlots.add(parameter);
     }
     if (outputParameter?.kind === 'signal') directArithmeticSignalSlots.add(outputParameter);
+    for (const reference of inspected.recipeIngredientReferences) {
+      directArithmeticSignalSlots.add(reference.parameter);
+    }
+    for (const operand of [capture.template.left, capture.template.right]) {
+      if (operand.kind !== 'constant') continue;
+      const reference = inspectBlueprintRecipeIngredientReference(operand.value);
+      if (reference?.slot === 'amount') directAmountReferences.add(reference.reference);
+    }
     for (const parameter of inspected.usedParameters) {
       if (parameter.kind === 'signal') {
         usedSignals.add(parameter);
@@ -443,6 +454,10 @@ export function createSourceSignalTemplateContext(
       ({ template }) =>
         inspectSelectorConfigurationTemplate(template, '$.selector').recipeIngredientReferences,
     ),
+    ...templates.arithmetics.flatMap(
+      ({ template }) =>
+        inspectArithmeticConfigurationTemplate(template, '$.arithmetic').recipeIngredientReferences,
+    ),
   ];
   const ingredientReferencesByParameter = new Map<
     BlueprintSignalParameterHandle,
@@ -488,6 +503,7 @@ export function createSourceSignalTemplateContext(
           parameter,
           index,
           status: hasSignalUse ? 'present' : 'unresolved',
+          amountResolved: false,
           ...(signalValue === undefined ? {} : { signal: signalValue }),
           ...(amountOriginal === undefined ? {} : { amount: amountOriginal }),
         }),
@@ -538,12 +554,19 @@ export function createSourceSignalTemplateContext(
         }),
       );
     },
-    bindingsForRecipeIngredientReferences(template: ConstantConfigurationTemplate) {
-      const inspected = inspectConstantConfigurationTemplate(template, '$.constant');
-      if (inspected.session !== session) {
-        fail('$.constant', 'template belongs to a different parameter session.');
+    bindingsForRecipeIngredientReferences(
+      references: readonly RegisteredBlueprintRecipeIngredientReference[],
+    ) {
+      for (const reference of references) {
+        if (reference.session !== session) {
+          fail(
+            '$.recipeIngredientReferences',
+            'ingredient reference belongs to a different parameter session.',
+            reference.source,
+          );
+        }
       }
-      return placeholderIngredientResolutions(inspected.recipeIngredientReferences);
+      return placeholderIngredientResolutions(references);
     },
     bindingsForSelectorTemplate(template: SelectorConfigurationTemplate) {
       const inspected = inspectSelectorConfigurationTemplate(template, '$.selector');

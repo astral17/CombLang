@@ -18,6 +18,7 @@ import type { ArithmeticOperation } from '../../compiler/src/ir.js';
 import type { PlanArithmeticOperand } from '../../compiler/src/direct-plan-schema.js';
 import type { BlueprintNumericExpression } from '../../compiler/src/blueprint-numeric-expression.js';
 import { findSourceNumericExpressionView as findExpressionView } from './source-numeric-expressions.js';
+import { inspectBlueprintRecipeIngredientReference } from '../../compiler/src/blueprint-recipe-ingredient-reference.js';
 import type { BlueprintParameterBinding } from '../../compiler/src/blueprint-parameter-validation.js';
 
 type RawSpan = { readonly start: number; readonly end: number };
@@ -217,6 +218,17 @@ export function prepareArithmeticConfigurationSource(
   let hasParameterSlots = false;
   const normalizeOperand = (field: 'left' | 'right'): unknown => {
     const original = record[field];
+    const ingredient = inspectBlueprintRecipeIngredientReference(original);
+    if (ingredient !== undefined) {
+      if (session === undefined || ingredient.session !== session || ingredient.slot !== 'amount') {
+        fail(
+          `$.${field}`,
+          'Arithmetic numeric operands accept only authenticated ingredient amounts from their owning session.',
+        );
+      }
+      hasParameterSlots = true;
+      return { kind: 'constant', value: ingredient.reference };
+    }
     const symbolic = normalizeNumberSource(original, field, session);
     if (symbolic !== undefined) {
       hasParameterSlots = true;
