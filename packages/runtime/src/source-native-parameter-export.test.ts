@@ -1,6 +1,11 @@
 import { readFileSync } from 'node:fs';
 import { describe, expect, test } from 'vitest';
-import { decodeBlueprintExchange, stringifyLosslessJson } from '@comblang/blueprint';
+import {
+  decodeBlueprintExchange,
+  encodeBlueprintExchange,
+  parseLosslessJson,
+  stringifyLosslessJson,
+} from '@comblang/blueprint';
 import {
   createTrustedEntityReplayContext,
   generateBlueprintJson,
@@ -149,6 +154,366 @@ output += Decider({ condition: input[A] > amount, outputs: [input[A]], elseOutpu
 output += Selector({ input, operation: 'select', index: amount });`;
 
 describe('owning source native parameter export', () => {
+  test('binds default-free fixed-quality views through one Signal parameter', () => {
+    const compilation = compile(`const material = Param.signal('Material');
+const normal = material.withQuality('normal');
+const legendary = material.withQuality('legendary');
+const output = new Network();
+output += CC(
+  2 * normal,
+  3 * legendary,
+  4 * Signal('item', 'iron-plate', 'uncommon'),
+);`);
+    expect(compilation.requiredParameterIds).toEqual([0]);
+    const material = sourceApi.listSourceCompilationParameters(compilation)[0]!;
+    const bind = (name: string, quality: string) =>
+      sourceApi.bindSourceCompilationCircuit(compilation, [
+        { parameter: material.parameter, value: signal('item', name, quality) },
+      ]);
+    const first = bind('iron-plate', 'rare');
+    const firstConstant = first.plan.producers.find((producer) => producer.kind === 'constant');
+    expect(
+      firstConstant?.kind === 'constant'
+        ? firstConstant.configuration?.sections[0]?.filters
+        : undefined,
+    ).toEqual([
+      { signal: signal('item', 'iron-plate', 'normal'), value: 2 },
+      { signal: signal('item', 'iron-plate', 'legendary'), value: 3 },
+      { signal: signal('item', 'iron-plate', 'uncommon'), value: 4 },
+    ]);
+    const rebound = bind('copper-plate', 'uncommon');
+    const reboundConstant = rebound.plan.producers.find((producer) => producer.kind === 'constant');
+    expect(
+      reboundConstant?.kind === 'constant'
+        ? reboundConstant.configuration?.sections[0]?.filters
+        : undefined,
+    ).toEqual([
+      { signal: signal('item', 'copper-plate', 'normal'), value: 2 },
+      { signal: signal('item', 'copper-plate', 'legendary'), value: 3 },
+      { signal: signal('item', 'iron-plate', 'uncommon'), value: 4 },
+    ]);
+
+    const native = sourceApi.exportSourceCompilationNativeBlueprint(compilation, options);
+    expect(native.parameters?.filter((parameter) => parameter.type === 'id')).toMatchObject([
+      { type: 'id', id: 'parameter-0', name: 'Material' },
+    ]);
+    expect(emitNativeBlueprintJson(native).blueprint.entities[0]?.control_behavior).toMatchObject({
+      sections: {
+        sections: [
+          {
+            filters: [
+              { name: 'parameter-0', quality: 'normal', count: 2 },
+              { name: 'parameter-0', quality: 'legendary', count: 3 },
+              { name: 'iron-plate', quality: 'uncommon', count: 4 },
+            ],
+          },
+        ],
+      },
+    });
+  });
+
+  test('keeps fixed qualities while a defaulted parent retains full-Signal binding and reset', () => {
+    const compilation =
+      compile(`const material = Param.signal('Material', Signal('item', 'iron-plate', 'normal'));
+const normal = material.withQuality('normal');
+const legendary = normal.withQuality('legendary');
+const output = new Network();
+output += CC(1 * material);
+output += CC(2 * normal, 3 * legendary);`);
+    const material = sourceApi.listSourceCompilationParameters(compilation)[0]!;
+    const readFilters = (result: ReturnType<typeof sourceApi.bindSourceCompilationCircuit>) =>
+      result.plan.producers.flatMap((producer) =>
+        producer.kind === 'constant'
+          ? (producer.configuration?.sections.flatMap(({ filters }) => filters) ?? [])
+          : [],
+      );
+    expect(readFilters(sourceApi.bindSourceCompilationCircuit(compilation))).toEqual([
+      { signal: signal('item', 'iron-plate', 'normal'), value: 1 },
+      { signal: signal('item', 'iron-plate', 'normal'), value: 2 },
+      { signal: signal('item', 'iron-plate', 'legendary'), value: 3 },
+    ]);
+    const rebound = sourceApi.bindSourceCompilationCircuit(compilation, [
+      { parameter: material.parameter, value: signal('item', 'copper-plate', 'uncommon') },
+    ]);
+    expect(readFilters(rebound)).toEqual([
+      { signal: signal('item', 'copper-plate', 'uncommon'), value: 1 },
+      { signal: signal('item', 'copper-plate', 'normal'), value: 2 },
+      { signal: signal('item', 'copper-plate', 'legendary'), value: 3 },
+    ]);
+    expect(readFilters(sourceApi.bindSourceCompilationCircuit(compilation))).toEqual([
+      { signal: signal('item', 'iron-plate', 'normal'), value: 1 },
+      { signal: signal('item', 'iron-plate', 'normal'), value: 2 },
+      { signal: signal('item', 'iron-plate', 'legendary'), value: 3 },
+    ]);
+
+    const native = sourceApi.exportSourceCompilationNativeBlueprint(compilation, options);
+    expect(native.parameters?.filter((parameter) => parameter.type === 'id')).toMatchObject([
+      { type: 'id', id: 'parameter-0', name: 'Material' },
+    ]);
+    const nativeEntities = emitNativeBlueprintJson(native).blueprint.entities as unknown as {
+      readonly control_behavior?: {
+        readonly sections?: {
+          readonly sections?: readonly { readonly filters?: readonly unknown[] }[];
+        };
+      };
+    }[];
+    expect(
+      nativeEntities.flatMap(
+        (entity) =>
+          entity.control_behavior?.sections?.sections?.flatMap(
+            (section) => section.filters ?? [],
+          ) ?? [],
+      ),
+    ).toMatchObject([
+      { name: 'parameter-0', quality: 'normal', count: 1 },
+      { name: 'parameter-0', quality: 'normal', count: 2 },
+      { name: 'parameter-0', quality: 'legendary', count: 3 },
+    ]);
+  });
+
+  test('keeps fixed-quality uses in every parameterized Signal slot family', async () => {
+    const compilation = compile(`const material = Param.signal('Material');
+const qualify = material.withQuality;
+const normal = qualify('normal');
+const legendary = normal.withQuality('rare').withQuality('legendary');
+const input = new Network();
+const output = new Network();
+const counted = new Network();
+input += CC(1 * Signal('virtual', 'signal-A'));
+output += Arithmetic({ left: input[legendary], operation: 'add', right: input[normal], output: legendary });
+output += (input[normal] + 1).as(legendary);
+output += Decider({ condition: input[normal] > input[legendary], outputs: [input[legendary]], elseOutputs: [2 * normal] });
+output += Selector({ input, operation: 'select', index: legendary });
+counted += Selector({ input, operation: 'count', output: normal });`);
+    const parameter = sourceApi.listSourceCompilationParameters(compilation)[0]!;
+    const selected = signal('item', 'iron-plate', 'rare');
+    const bound = sourceApi.bindSourceCompilationCircuit(compilation, [
+      { parameter: parameter.parameter, value: selected },
+    ]);
+    const arithmetic = bound.plan.producers.filter((producer) => producer.kind === 'arithmetic');
+    expect(arithmetic).toMatchObject([
+      {
+        left: { kind: 'signal', signal: signal('item', 'iron-plate', 'legendary') },
+        right: { kind: 'signal', signal: signal('item', 'iron-plate', 'normal') },
+        output: { kind: 'signal', signal: signal('item', 'iron-plate', 'legendary') },
+      },
+      {
+        left: { kind: 'signal', signal: signal('item', 'iron-plate', 'normal') },
+        output: { kind: 'signal', signal: signal('item', 'iron-plate', 'legendary') },
+      },
+    ]);
+    expect(bound.plan.producers.filter((producer) => producer.kind === 'decider')).toMatchObject([
+      {
+        condition: {
+          kind: 'compare-inputs',
+          left: { kind: 'signal', signal: signal('item', 'iron-plate', 'normal') },
+          right: { kind: 'signal', signal: signal('item', 'iron-plate', 'legendary') },
+        },
+        outputs: [{ signal: signal('item', 'iron-plate', 'legendary') }],
+        elseOutputs: [{ signal: signal('item', 'iron-plate', 'normal'), value: 2 }],
+      },
+    ]);
+    expect(bound.plan.producers.filter((producer) => producer.kind === 'selector')).toMatchObject([
+      { operation: 'select', index: signal('item', 'iron-plate', 'legendary') },
+      { operation: 'count', output: signal('item', 'iron-plate', 'normal') },
+    ]);
+
+    const native = sourceApi.exportSourceCompilationNativeBlueprint(compilation, options);
+    expect(native.parameters?.filter((candidate) => candidate.type === 'id')).toMatchObject([
+      {
+        type: 'id',
+        id: 'parameter-0',
+        name: 'Material',
+        'quality-condition': { quality: 'normal', comparator: '=' },
+      },
+    ]);
+    const serialized = JSON.stringify(emitNativeBlueprintJson(native).blueprint);
+    expect(serialized.match(/"name":"parameter-0"/g)).toHaveLength(11);
+    expect(serialized.match(/"quality":"legendary"/g)).toHaveLength(6);
+    const nativeDocument = parseLosslessJson(JSON.stringify(emitNativeBlueprintJson(native)));
+    const exchange = await encodeBlueprintExchange(nativeDocument);
+    const decodedExchange = await decodeBlueprintExchange(exchange);
+    const decodedJson = stringifyLosslessJson(decodedExchange);
+    expect(decodedJson).toBe(stringifyLosslessJson(nativeDocument));
+    expect(decodedJson.match(/"quality":"legendary"/g)).toHaveLength(6);
+    const nativeEntities = emitNativeBlueprintJson(native).blueprint.entities;
+    const arithmeticEntities = nativeEntities.filter(
+      ({ name }) => name === 'arithmetic-combinator',
+    );
+    expect(arithmeticEntities.map(({ control_behavior }) => control_behavior)).toMatchObject([
+      {
+        arithmetic_conditions: {
+          first_signal: { name: 'parameter-0', quality: 'legendary' },
+          second_signal: { name: 'parameter-0', quality: 'normal' },
+          output_signal: { name: 'parameter-0', quality: 'legendary' },
+        },
+      },
+      {
+        arithmetic_conditions: {
+          first_signal: { name: 'parameter-0', quality: 'normal' },
+          output_signal: { name: 'parameter-0', quality: 'legendary' },
+        },
+      },
+    ]);
+    expect(
+      nativeEntities.find(({ name }) => name === 'decider-combinator')?.control_behavior,
+    ).toMatchObject({
+      decider_conditions: {
+        conditions: [
+          {
+            first_signal: { name: 'parameter-0', quality: 'normal' },
+            second_signal: { name: 'parameter-0', quality: 'legendary' },
+          },
+        ],
+        outputs: [{ signal: { name: 'parameter-0', quality: 'legendary' } }],
+        else_outputs: [{ signal: { name: 'parameter-0', quality: 'normal' }, constant: 2 }],
+      },
+    });
+    expect(
+      nativeEntities
+        .filter(({ name }) => name === 'selector-combinator')
+        .map(({ control_behavior }) => control_behavior),
+    ).toMatchObject([
+      { operation: 'select', index_signal: { name: 'parameter-0', quality: 'legendary' } },
+      { operation: 'count', count_signal: { name: 'parameter-0', quality: 'normal' } },
+    ]);
+  });
+
+  test.each([
+    ['no quality argument', `material.withQuality()`],
+    ['multiple quality arguments', `material.withQuality('normal', 'legendary')`],
+    ['empty quality', `material.withQuality('')`],
+    ['non-string quality', `material.withQuality(7)`],
+    [
+      'ingredient derivation from a fixed-quality view',
+      `material.withQuality('legendary').ingredient(0)`,
+    ],
+  ])('reports a located error for %s', (_label, expression) => {
+    const compilation = sourceApi.compileSourceProgram(
+      {
+        path: 'source-native-invalid-quality-view.factorio.ts',
+        text: `const material = Param.signal('Material');\nconst invalid = ${expression};`,
+      },
+      parameterHost(),
+    );
+    expect(compilation.pipelineDiagnostics).toHaveLength(1);
+    expect(compilation.pipelineDiagnostics[0]).toMatchObject({
+      severity: 'error',
+      span: { fileId: 'file:source-native-invalid-quality-view.factorio.ts' },
+    });
+  });
+
+  test('shares native IDs across repeated qualified uses and validates quality with provider capability', async () => {
+    const { database, prototypes } = await loadBundledPrototypes();
+    const compilation = compileWithProvider(
+      `const material = Param.signal('Material');
+const channel = Param.signal('Channel');
+const input = new Network();
+const output = new Network();
+output += CC(1 * material.withQuality('rare'));
+output += Decider({ condition: input[channel.withQuality('legendary')] > 0, outputs: [input[material.withQuality('rare')]] });`,
+      prototypes,
+    );
+    const native = sourceApi.exportSourceCompilationNativeBlueprint(compilation, options);
+    expect(native.parameters?.filter((parameter) => parameter.type === 'id')).toMatchObject([
+      { type: 'id', id: 'parameter-0', name: 'Material' },
+      { type: 'id', id: 'parameter-1', name: 'Channel' },
+    ]);
+    const blueprint = emitNativeBlueprintJson(native).blueprint;
+    const serialized = JSON.stringify(blueprint);
+    expect(serialized.match(/"name":"parameter-0"/g)).toHaveLength(2);
+    expect(serialized.match(/"name":"parameter-1"/g)).toHaveLength(1);
+    expect(serialized.match(/"quality":"rare"/g)).toHaveLength(2);
+    expect(serialized.match(/"quality":"legendary"/g)).toHaveLength(1);
+
+    const invalidQuality = compileWithProvider(
+      `const material = Param.signal('Material');
+const output = new Network();
+output += CC(1 * material.withQuality('profile-missing-quality'));`,
+      prototypes,
+    );
+    expect(exportFailure(invalidQuality)).toMatchObject({
+      code: 'CP1002',
+      path: '$.blueprint.entities[0].control_behavior.sections.sections[0].filters[0].quality',
+      span: expect.objectContaining({ fileId: invalidQuality.fileId }),
+    });
+
+    const withoutQualityCapability = await loadPrototypeDatabase({
+      ...database,
+      capabilities: { ...database.capabilities, qualities: false },
+    });
+    const unchecked = compileWithProvider(
+      `const material = Param.signal('Material');
+const output = new Network();
+output += CC(1 * material.withQuality('profile-missing-quality'));`,
+      withoutQualityCapability.prototypes,
+    );
+    expect(() =>
+      sourceApi.exportSourceCompilationNativeBlueprint(unchecked, options),
+    ).not.toThrow();
+  });
+
+  test('keeps a non-normal parent default locally and reports its native export restriction', () => {
+    const compilation =
+      compile(`const material = Param.signal('Material', Signal('item', 'iron-plate', 'rare'));
+const output = new Network();
+output += CC(1 * material, 2 * material.withQuality('legendary'));`);
+    const bound = sourceApi.bindSourceCompilationCircuit(compilation);
+    expect(bound.plan.producers).toMatchObject([
+      {
+        kind: 'constant',
+        configuration: {
+          sections: [
+            {
+              filters: [
+                { signal: signal('item', 'iron-plate', 'rare'), value: 1 },
+                { signal: signal('item', 'iron-plate', 'legendary'), value: 2 },
+              ],
+            },
+          ],
+        },
+      },
+    ]);
+    expect(exportFailure(compilation)).toMatchObject({
+      code: 'CP1002',
+      path: '$.parameters[0].defaultValue',
+      message: expect.stringContaining('omitted or normal quality'),
+    });
+  });
+
+  test('keeps fixed-quality views inside the existing ten-ID placeholder budget', () => {
+    const sourceFor = (count: number) =>
+      `${Array.from({ length: count }, (_, index) => `const channel${index} = Param.signal('Channel ${index}');`).join('\n')}\nconst output = new Network();\n${Array.from({ length: count }, (_, index) => `output += CC(${index + 1} * channel${index}.withQuality('rare'));`).join('\n')}`;
+    const maximum = compile(sourceFor(10));
+    expect(
+      sourceApi
+        .exportSourceCompilationNativeBlueprint(maximum, options)
+        .parameters?.filter((parameter) => parameter.type === 'id'),
+    ).toHaveLength(10);
+    const overflowing = sourceApi.compileSourceProgram(
+      { path: 'source-native-placeholder-overflow.factorio.ts', text: sourceFor(11) },
+      parameterHost(),
+    );
+    expect(overflowing.pipelineDiagnostics).toContainEqual(
+      expect.objectContaining({
+        code: 'CP1002',
+        message: expect.stringContaining('parameter-0 through parameter-9'),
+      }),
+    );
+  });
+
+  test('does not relax same-name collision checks for unrelated literal qualities', () => {
+    const compilation =
+      compile(`const channel = Param.signal('Channel', Signal('virtual', 'signal-A'));
+const output = new Network();
+output += CC(1 * channel.withQuality('legendary'), 2 * Signal('virtual', 'signal-A', 'rare'));`);
+    expect(exportFailure(compilation)).toMatchObject({
+      code: 'CP1002',
+      path: '$.parameters[0].defaultValue',
+      message: expect.stringContaining('different namespace or quality'),
+    });
+  });
+
   test('rejects an unknown final Signal reference with the retained selected provider', async () => {
     const { prototypes } = await loadPrototypeDatabase(builtinPrototypeDatabase);
     const compilation = compileWithProvider(
@@ -4584,6 +4949,36 @@ output += Constant({ sections: [{ filters: [
         second_constant: 65,
         output_signal: { type: 'virtual', name: 'signal-A' },
         operation: '*',
+      },
+    });
+  });
+
+  test('keeps the documented fixed-quality Signal parameter example executable', () => {
+    const page = readFileSync(new URL('../../../docs/api/parameters.md', import.meta.url), 'utf8');
+    const source = page.match(
+      /#### Fixed-quality Signal parameter uses[\s\S]*?```javascript\r?\n([\s\S]*?)\r?\n```/,
+    )?.[1];
+    expect(source).toBeDefined();
+    const compilation = compile(source!);
+    const native = sourceApi.exportSourceCompilationNativeBlueprint(compilation, options);
+    expect(native.parameters).toMatchObject([
+      {
+        type: 'id',
+        id: 'parameter-0',
+        name: 'Material',
+        'quality-condition': { quality: 'normal', comparator: '=' },
+      },
+    ]);
+    expect(emitNativeBlueprintJson(native).blueprint.entities[0]?.control_behavior).toMatchObject({
+      sections: {
+        sections: [
+          {
+            filters: [
+              { name: 'parameter-0', count: 1 },
+              { name: 'parameter-0', count: 3, quality: 'legendary' },
+            ],
+          },
+        ],
       },
     });
   });

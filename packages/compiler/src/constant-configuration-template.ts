@@ -9,6 +9,7 @@ import {
 } from '@comblang/factorio';
 import type { SourceSpan } from '@comblang/shared';
 
+import { addBlueprintSignalQualityUseBudget } from './blueprint-configuration-utils.js';
 import {
   assertBlueprintParameterSession,
   BlueprintParameterError,
@@ -17,6 +18,7 @@ import {
   type BlueprintParameterSession,
   type BlueprintNumberParameterHandle,
   type BlueprintSignalParameterHandle,
+  type BlueprintSignalParameterValue,
 } from './blueprint-parameters.js';
 import {
   assertBlueprintParameterExactKeys,
@@ -49,7 +51,7 @@ export type ConstantTemplateMultiplierSlot =
   ConstantTemplateNumberSlot | BlueprintNumericExpression;
 export type ConstantTemplateSignalSlot =
   | SignalId
-  | BlueprintSignalParameterHandle
+  | BlueprintSignalParameterValue
   | RegisteredBlueprintRecipeIngredientReference['reference'];
 
 export interface ConstantConfigurationTemplateFilter {
@@ -99,7 +101,7 @@ interface TemplateBudget extends BlueprintParameterDataBudget {
 
 interface FilterSlots {
   readonly signal?:
-    BlueprintSignalParameterHandle | RegisteredBlueprintRecipeIngredientReference['reference'];
+    BlueprintSignalParameterValue | RegisteredBlueprintRecipeIngredientReference['reference'];
   readonly value?: ConstantTemplateNumberSlot | BlueprintNumericExpression;
 }
 
@@ -120,7 +122,7 @@ function accountParameter(
   session: BlueprintParameterSession,
   path: string,
   budget: TemplateBudget,
-): BlueprintNumberParameterHandle | BlueprintSignalParameterHandle | undefined {
+): BlueprintNumberParameterHandle | BlueprintSignalParameterValue | undefined {
   const slot = lookupBlueprintParameterSlot(value, kind, session, path);
   if (slot === undefined) return undefined;
   budget.usedParameters.add(slot.handle);
@@ -133,6 +135,7 @@ function accountParameter(
     }),
   ).byteLength;
   budget.parameterBytes += descriptorBytes;
+  if (kind === 'signal') addBlueprintSignalQualityUseBudget(budget, value, session, path);
   if (budget.parameterBytes > constantConfigurationLimits.maxBytes) {
     fail(
       path,
@@ -140,7 +143,7 @@ function accountParameter(
       owned.source,
     );
   }
-  return slot.handle as BlueprintNumberParameterHandle | BlueprintSignalParameterHandle;
+  return kind === 'signal' ? slot.signalValue! : (slot.handle as BlueprintNumberParameterHandle);
 }
 
 function accountRecipeIngredientReference(
@@ -262,6 +265,7 @@ function rejectParameterOutsideSlot(value: unknown, path: string): void {
 
 function isNumericExpressionShaped(value: unknown): boolean {
   if (value === null || typeof value !== 'object') return false;
+  if (findBlueprintParameterHandle(value) !== undefined) return false;
   const descriptor = Object.getOwnPropertyDescriptor(value, 'kind');
   return (
     descriptor !== undefined &&
@@ -317,6 +321,7 @@ function canonicalizePrepared(value: unknown): ConstantConfiguration {
 }
 
 function freezeTemplate<T>(value: T): T {
+  if (findBlueprintParameterHandle(value) !== undefined) return value;
   if (inspectBlueprintRecipeIngredientReference(value) !== undefined) return value;
   if (value !== null && typeof value === 'object' && !Object.isFrozen(value)) {
     for (const child of Object.values(value as Record<string, unknown>)) freezeTemplate(child);
@@ -462,7 +467,7 @@ export function createConstantConfigurationTemplate(
                 if (Object.hasOwn(filter.value, 'importFrom')) {
                   preparedFilter.importFrom = filter.value.importFrom;
                 }
-                let signalReference: BlueprintSignalParameterHandle | undefined;
+                let signalReference: BlueprintSignalParameterValue | undefined;
                 let signalIngredientReference:
                   RegisteredBlueprintRecipeIngredientReference['reference'] | undefined;
                 if (Object.hasOwn(filter.value, 'signal')) {
@@ -501,7 +506,7 @@ export function createConstantConfigurationTemplate(
                       budget,
                     );
                     if (reference !== undefined) {
-                      signalReference = reference as BlueprintSignalParameterHandle;
+                      signalReference = reference as BlueprintSignalParameterValue;
                       preparedFilter.signal = signal('virtual', 'signal-template-placeholder');
                     } else {
                       preparedFilter.signal = rawSignal;

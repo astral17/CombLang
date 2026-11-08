@@ -21,7 +21,7 @@ import type { DeciderConfigurationTemplate } from '../../compiler/src/decider-co
 import type {
   BlueprintNumberParameterHandle,
   BlueprintParameterSession,
-  BlueprintSignalParameterHandle,
+  BlueprintSignalParameterValue,
 } from '../../compiler/src/blueprint-parameters.js';
 import type { BlueprintNumericExpression } from '../../compiler/src/blueprint-numeric-expression.js';
 import type { BlueprintRecipeIngredientReference } from '../../compiler/src/blueprint-recipe-ingredient-reference.js';
@@ -84,7 +84,7 @@ export interface SignalValue {
 
 export type ParameterDeciderOutputSelection =
   | { readonly kind: 'signal'; readonly signal: SignalId }
-  | { readonly kind: 'signal-parameter'; readonly parameter: BlueprintSignalParameterHandle }
+  | { readonly kind: 'signal-parameter'; readonly parameter: BlueprintSignalParameterValue }
   | { readonly kind: 'each' }
   | { readonly kind: 'anything' }
   | { readonly kind: 'everything' };
@@ -103,8 +103,7 @@ export interface RecipeIngredientSignalCountValue {
 
 /** Authenticated data retained for one opaque weighted ingredient Constant row. */
 export interface RecipeIngredientSignalCountState {
-  readonly reference:
-    SignalId | BlueprintSignalParameterHandle | BlueprintRecipeIngredientReference;
+  readonly reference: SignalId | BlueprintSignalParameterValue | BlueprintRecipeIngredientReference;
   readonly value:
     | number
     | BlueprintNumberParameterHandle
@@ -162,7 +161,7 @@ export interface ParameterSelectedRuntimeState {
   readonly network: NetworkValue;
   readonly readonlyNetwork?: NetworkValue;
   readonly networks?: readonly [NetworkValue, NetworkValue];
-  readonly selection: BlueprintSignalParameterHandle;
+  readonly selection: BlueprintSignalParameterValue;
   readonly parameterSession: BlueprintParameterSession;
   readonly parameterSource?: SourceSpan;
   readonly selectionSource: SourceSpan;
@@ -253,7 +252,7 @@ export type PendingArithmeticOperand =
   | ({ readonly kind: 'signal'; readonly signal: SignalId } & PlanNetworkRef)
   | ({
       readonly kind: 'signal-parameter';
-      readonly parameter: BlueprintSignalParameterHandle;
+      readonly parameter: BlueprintSignalParameterValue;
     } & PlanNetworkRef)
   | ({ readonly kind: 'each' } & PlanNetworkRef);
 
@@ -282,7 +281,7 @@ type PendingSelectorDescriptor = PendingSelectSelectorDescriptor | PendingCountS
 type PendingDeciderComparisonInput =
   | ({
       readonly kind: 'signal';
-      readonly signal: SignalId | BlueprintSignalParameterHandle;
+      readonly signal: SignalId | BlueprintSignalParameterValue;
     } & PlanNetworkRef)
   | ({
       readonly kind: 'wildcard';
@@ -300,7 +299,7 @@ export type PendingDeciderCondition =
       readonly kind: 'compare-signal';
       readonly signal:
         | Extract<PlanDeciderCondition, { kind: 'compare-signal' }>['signal']
-        | BlueprintSignalParameterHandle;
+        | BlueprintSignalParameterValue;
       readonly comparator: Extract<PlanDeciderCondition, { kind: 'compare-signal' }>['comparator'];
       readonly constant: number | { readonly kind: 'constant' };
     } & PlanNetworkRef)
@@ -361,7 +360,7 @@ export type PendingDeciderOutput =
     }
   | ({
       readonly kind: 'parameter-signal-copy';
-      readonly parameter: BlueprintSignalParameterHandle;
+      readonly parameter: BlueprintSignalParameterValue;
     } & PlanNetworkRef);
 type RuntimeDeciderOutput = CompleteDeciderDescriptor['output'] | PendingDeciderOutput;
 

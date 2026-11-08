@@ -1,7 +1,11 @@
 import { constantConfigurationLimits, int32, type SignalId } from '@comblang/factorio';
 import type { NetworkId, SourceSpan } from '@comblang/shared';
 
-import { freezeConfigurationDataSkippingFrozen } from './blueprint-configuration-utils.js';
+import {
+  addBlueprintSignalQualityUseBudget,
+  freezeConfigurationDataSkippingFrozen,
+  serializeBlueprintConfigurationBudgetData,
+} from './blueprint-configuration-utils.js';
 import type { LogicalNetworkRef } from './ir.js';
 import type { BlueprintNumericExpression } from './blueprint-numeric-expression.js';
 import {
@@ -27,6 +31,7 @@ import {
   type BlueprintNumberParameterHandle,
   type BlueprintParameterSession,
   type BlueprintSignalParameterHandle,
+  type BlueprintSignalParameterValue,
 } from './blueprint-parameters.js';
 import {
   inspectBlueprintRecipeIngredientReference,
@@ -39,7 +44,7 @@ type SelectorTemplateIndex =
   | number
   | SignalId
   | BlueprintNumberParameterHandle
-  | BlueprintSignalParameterHandle
+  | BlueprintSignalParameterValue
   | BlueprintNumericExpression
   | RegisteredBlueprintRecipeIngredientReference['reference'];
 
@@ -60,7 +65,7 @@ export type SelectorConfigurationTemplate =
     })
   | (SelectorTemplateBase & {
       readonly operation: 'count';
-      readonly output: SignalId | BlueprintSignalParameterHandle;
+      readonly output: SignalId | BlueprintSignalParameterValue;
     });
 
 export interface SelectorConfigurationTemplateRegistration {
@@ -235,7 +240,7 @@ function signalSlot(
   path: string,
   session: BlueprintParameterSession,
   budget: SelectorTemplateBudget,
-): SignalId | BlueprintSignalParameterHandle {
+): SignalId | BlueprintSignalParameterValue {
   const ingredient = inspectBlueprintRecipeIngredientReference(value);
   if (ingredient !== undefined) {
     fail(
@@ -248,8 +253,9 @@ function signalSlot(
   const slot = lookupBlueprintParameterSlot(value, 'signal', session, path);
   if (slot !== undefined) {
     accountParameter(budget, slot.registration, path);
+    addBlueprintSignalQualityUseBudget(budget, value, session, path);
     budget.usedParameters.add(slot.handle);
-    return slot.handle as BlueprintSignalParameterHandle;
+    return slot.signalValue!;
   }
   return canonicalizeBlueprintParameterSignal(value, path);
 }
@@ -398,22 +404,25 @@ export function createSelectorConfigurationTemplate(
         }
       : skeleton;
   const templateBytes = new TextEncoder().encode(
-    JSON.stringify(serializableSkeleton, (_key, child: unknown) => {
-      if (isRegisteredBlueprintNumericExpression(child)) return { kind: 'numeric-expression' };
-      const ingredient = inspectBlueprintRecipeIngredientReference(child);
-      if (ingredient !== undefined) {
-        return {
-          kind: 'recipe-ingredient-reference',
-          index: ingredient.index,
-          slot: ingredient.slot,
-        };
-      }
-      const parameter = findBlueprintParameterHandle(child);
-      if (parameter === undefined) return child;
-      return parameter.kind === 'number'
-        ? 0
-        : { type: 'virtual', name: 'signal-template-placeholder' };
-    }),
+    JSON.stringify(
+      serializeBlueprintConfigurationBudgetData(serializableSkeleton, session),
+      (_key, child: unknown) => {
+        if (isRegisteredBlueprintNumericExpression(child)) return { kind: 'numeric-expression' };
+        const ingredient = inspectBlueprintRecipeIngredientReference(child);
+        if (ingredient !== undefined) {
+          return {
+            kind: 'recipe-ingredient-reference',
+            index: ingredient.index,
+            slot: ingredient.slot,
+          };
+        }
+        const parameter = findBlueprintParameterHandle(child);
+        if (parameter === undefined) return child;
+        return parameter.kind === 'number'
+          ? 0
+          : { type: 'virtual', name: 'signal-template-placeholder' };
+      },
+    ),
   ).byteLength;
   if (
     templateBytes + budget.parameterBytes + budget.expressionBytes >

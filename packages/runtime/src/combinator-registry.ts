@@ -7,12 +7,15 @@ import type {
   PlanNetworkRef,
 } from '@comblang/compiler/direct-plan-schema';
 import type { LogicalArithmeticOutput, SelectorProducerConfig } from '../../compiler/src/ir.js';
-import { canonicalBlueprintParameterHandle } from '../../compiler/src/blueprint-parameters.js';
+import {
+  canonicalBlueprintParameterHandle,
+  sameBlueprintSignalParameterUse,
+} from '../../compiler/src/blueprint-parameters.js';
 import type {
   ArithmeticTemplateOperand,
   ArithmeticTemplateOutput,
 } from '../../compiler/src/arithmetic-configuration-template.js';
-import type { BlueprintSignalParameterHandle } from '../../compiler/src/blueprint-parameters.js';
+import type { BlueprintSignalParameterValue } from '../../compiler/src/blueprint-parameters.js';
 import type { DeciderTemplateCondition } from '../../compiler/src/decider-configuration-template.js';
 import type { SourceSpan } from '@comblang/shared';
 
@@ -48,7 +51,7 @@ export interface CombinatorOutputBinding {
 
 export type CombinatorOutputSelection =
   | LogicalArithmeticOutput
-  | { readonly kind: 'signal-parameter'; readonly parameter: BlueprintSignalParameterHandle };
+  | { readonly kind: 'signal-parameter'; readonly parameter: BlueprintSignalParameterValue };
 
 function sameArithmeticOutput(
   left: LogicalArithmeticOutput,
@@ -66,7 +69,7 @@ function sameOutputSelection(
     return (
       left.kind === 'signal-parameter' &&
       right.kind === 'signal-parameter' &&
-      left.parameter === right.parameter
+      sameBlueprintSignalParameterUse(left.parameter, right.parameter)
     );
   }
   return sameArithmeticOutput(left, right);
@@ -544,7 +547,7 @@ export class CombinatorRegistry {
 
   bindOutputParameter(
     value: CombinatorValue,
-    parameter: BlueprintSignalParameterHandle,
+    parameter: BlueprintSignalParameterValue,
     source: SourceSpan,
   ): void {
     const state = this.stateFor(value);

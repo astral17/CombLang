@@ -3,7 +3,7 @@ import { circuitConstant, parseSignalRef, type SignalId } from '@comblang/factor
 import type { SignalValue } from './elaboration-values.js';
 import type {
   BlueprintNumberParameterHandle,
-  BlueprintSignalParameterHandle,
+  BlueprintSignalParameterValue,
 } from '../../compiler/src/blueprint-parameters.js';
 import type { BlueprintNumericExpression } from '../../compiler/src/blueprint-numeric-expression.js';
 import {
@@ -23,7 +23,7 @@ export interface SignalCountEntry {
 }
 
 export interface ParameterSignalCountEntry {
-  readonly signal: SignalId | BlueprintSignalParameterHandle | BlueprintRecipeIngredientReference;
+  readonly signal: SignalId | BlueprintSignalParameterValue | BlueprintRecipeIngredientReference;
   readonly value:
     | number
     | BlueprintNumberParameterHandle

@@ -8,8 +8,10 @@ import {
   canonicalBlueprintParameterHandle,
   BlueprintParameterError,
   findBlueprintParameterHandle,
+  preserveBlueprintSignalParameterUse,
   type BlueprintNumberParameterHandle,
   type BlueprintParameterSession,
+  type BlueprintSignalParameterHandle,
 } from '../../compiler/src/blueprint-parameters.js';
 import {
   createDeciderConfigurationTemplate,
@@ -132,7 +134,10 @@ function templateCondition(
           signal: (() => {
             const parameter = canonicalBlueprintParameterHandle(head.signal);
             return parameter?.kind === 'signal'
-              ? parameter
+              ? preserveBlueprintSignalParameterUse(
+                  head.signal,
+                  parameter as BlueprintSignalParameterHandle,
+                )
               : context.snapshotSignal(head.signal as SignalId);
           })(),
           ...reference,

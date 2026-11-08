@@ -5,7 +5,7 @@ import type {
   PlanNetworkRef,
 } from '@comblang/compiler/direct-plan-schema';
 import type { ArithmeticOperation } from '@comblang/compiler/ir';
-import type { BlueprintSignalParameterHandle } from '../../compiler/src/blueprint-parameters.js';
+import type { BlueprintSignalParameterValue } from '../../compiler/src/blueprint-parameters.js';
 import { circuitConstant, type SignalId } from '@comblang/factorio';
 import type { SourceSpan } from '@comblang/shared';
 
@@ -33,8 +33,8 @@ export interface ElaborationOperatorDispatchContext<Source> {
   selectedSelection(value: SelectedValue): SignalId | WildcardName;
   selectedComparisonSelection(
     value: SelectedValue,
-  ): SignalId | BlueprintSignalParameterHandle | WildcardName;
-  isSignalParameter(value: unknown): value is BlueprintSignalParameterHandle;
+  ): SignalId | BlueprintSignalParameterValue | WildcardName;
+  isSignalParameter(value: unknown): value is BlueprintSignalParameterValue;
   isNetwork(value: unknown): value is NetworkValue;
   networkFacet(value: unknown): NetworkValue | undefined;
   readableNetworkFacet(value: unknown, source: Source): NetworkValue | undefined;
@@ -91,7 +91,7 @@ export interface ElaborationOperatorPolicy {
 export type DeciderConstantComparisonHead =
   | ({
       readonly kind: 'compare-signal';
-      readonly signal: SignalId | BlueprintSignalParameterHandle;
+      readonly signal: SignalId | BlueprintSignalParameterValue;
       readonly comparator: PlanComparator;
     } & PlanNetworkRef)
   | ({

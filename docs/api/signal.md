@@ -57,6 +57,14 @@ JavaScript object is not a substitute for this handle in source DSL operations.
 | `String(A)`               | Canonical external SignalRef key.                                                  |
 | `{ [A]: 5 }`              | Signal-keyed dictionary, accepted by CC.                                           |
 
+Source Signal parameters also provide `parameter.withQuality(q)`, a fixed-quality
+view of one existing parameter use. It accepts one nonempty quality string and
+is available on a `Param.signal(...)` value or another fixed-quality view. The
+view keeps the same parameter binding root and changes only the quality of that
+use; the plain parameter continues to preserve the bound Signal's quality. It
+does not create a concrete Signal or another parameter. See the
+[fixed-quality parameter example](parameters.md#fixed-quality-signal-parameter-uses).
+
 Do not use a Signal as a numeric loop counter or current simulated count.
 To inspect counts after compilation, use
 [test assertions](../testbench.md#assertions).

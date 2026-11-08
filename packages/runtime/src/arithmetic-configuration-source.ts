@@ -11,7 +11,7 @@ import {
   canonicalBlueprintParameterHandle,
   type BlueprintNumberParameterHandle,
   type BlueprintParameterSession,
-  type BlueprintSignalParameterHandle,
+  type BlueprintSignalParameterValue,
 } from '../../compiler/src/blueprint-parameters.js';
 import { lookupBlueprintParameterSlot } from '../../compiler/src/blueprint-parameter-validation.js';
 import type { ArithmeticOperation } from '../../compiler/src/ir.js';
@@ -166,7 +166,7 @@ function normalizeCircuitOperand(
         `$.${field}.signal`,
       );
       if (slot !== undefined) {
-        return { ...operand, signal: slot.handle as BlueprintSignalParameterHandle };
+        return { ...operand, signal: slot.signalValue! };
       }
     }
     return { ...operand, signal: context.snapshotSignal(operand.signal as SignalId) };
@@ -253,7 +253,7 @@ export function prepareArithmeticConfigurationSource(
       const slot = lookupBlueprintParameterSlot(outputValue, 'signal', session, '$.output');
       if (slot !== undefined) {
         hasParameterSlots = true;
-        output = { kind: 'signal', signal: slot.handle as BlueprintSignalParameterHandle };
+        output = { kind: 'signal', signal: slot.signalValue! };
       } else if (context.isSignal(outputValue)) {
         output = { kind: 'signal', signal: context.snapshotSignal(outputValue) };
       } else if (context.isEachOutput(outputValue)) {

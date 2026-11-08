@@ -56,6 +56,7 @@ import {
 import {
   BlueprintParameterError,
   canonicalBlueprintParameterHandle,
+  inspectBlueprintSignalParameterSourceView,
   type BlueprintParameterHandle,
   type BlueprintParameterKind,
   type BlueprintSignalParameterHandle,
@@ -673,6 +674,7 @@ export function exportSourceCompilationNativeBlueprint(
       readonly key: string;
     }[]
   >();
+  const fixedQualityUseKeysByParameter = new Map<BlueprintParameterHandle, Set<string>>();
   const templatePlaceholderNames = new Set(
     signalDeclarations.flatMap((declaration) => {
       const name = state.source.resolvedSignalTemplates?.placeholderFor(declaration.parameter);
@@ -767,6 +769,103 @@ export function exportSourceCompilationNativeBlueprint(
         'native original must be a signed int32 integer.',
         declaration.source,
       );
+    }
+  }
+  const rememberFixedQualityUse = (
+    value: unknown,
+    session: ReturnType<typeof inspectConstantConfigurationTemplate>['session'],
+    path: string,
+  ): void => {
+    const signalUse = inspectBlueprintSignalParameterSourceView(value, session, path);
+    if (signalUse?.fixedQuality === undefined) return;
+    const info = signalInfoByParameter.get(signalUse.parameter);
+    if (info?.original === undefined) return;
+    const useKey = signalKey(
+      signal(info.original.type, info.original.name, signalUse.fixedQuality),
+    );
+    const keys = fixedQualityUseKeysByParameter.get(signalUse.parameter) ?? new Set<string>();
+    keys.add(useKey);
+    fixedQualityUseKeysByParameter.set(signalUse.parameter, keys);
+  };
+  for (const [captureIndex, capture] of state.source.constantTemplates.entries()) {
+    const session = inspectConstantConfigurationTemplate(
+      capture.template,
+      `$.constantTemplates[${captureIndex}]`,
+    ).session;
+    for (const [sectionIndex, section] of capture.template.sections.entries()) {
+      for (const [filterIndex, filter] of section.filters.entries()) {
+        rememberFixedQualityUse(
+          filter.signal,
+          session,
+          `$.constantTemplates[${captureIndex}].sections[${sectionIndex}].filters[${filterIndex}].signal`,
+        );
+      }
+    }
+  }
+  for (const [captureIndex, capture] of state.source.arithmeticTemplates.entries()) {
+    const session = inspectArithmeticConfigurationTemplate(
+      capture.template,
+      `$.arithmeticTemplates[${captureIndex}]`,
+    ).session;
+    if (capture.template.output.kind === 'signal') {
+      rememberFixedQualityUse(
+        capture.template.output.signal,
+        session,
+        `$.arithmeticTemplates[${captureIndex}].output.signal`,
+      );
+    }
+    for (const side of ['left', 'right'] as const) {
+      const operand = capture.template[side];
+      if (operand.kind === 'signal') {
+        rememberFixedQualityUse(
+          operand.signal,
+          session,
+          `$.arithmeticTemplates[${captureIndex}].${side}.signal`,
+        );
+      }
+    }
+  }
+  for (const [captureIndex, capture] of state.source.selectorTemplates.entries()) {
+    const session = inspectSelectorConfigurationTemplate(
+      capture.template,
+      `$.selectorTemplates[${captureIndex}]`,
+    ).session;
+    rememberFixedQualityUse(
+      capture.template.operation === 'select' ? capture.template.index : capture.template.output,
+      session,
+      `$.selectorTemplates[${captureIndex}].${capture.template.operation === 'select' ? 'index' : 'output'}`,
+    );
+  }
+  for (const [captureIndex, capture] of state.source.deciderTemplates.entries()) {
+    const session = inspectDeciderConfigurationTemplate(
+      capture.template,
+      `$.deciderTemplates[${captureIndex}]`,
+    ).session;
+    const rememberCondition = (condition: DeciderTemplateCondition, path: string): void => {
+      if (condition.kind !== 'compare') {
+        condition.conditions.forEach((child, index) =>
+          rememberCondition(child, `${path}.conditions[${index}]`),
+        );
+        return;
+      }
+      for (const side of ['left', 'right'] as const) {
+        const input = condition[side];
+        if (input.kind === 'signal') {
+          rememberFixedQualityUse(input.signal, session, `${path}.${side}.signal`);
+        }
+      }
+    };
+    rememberCondition(capture.template.condition, `$.deciderTemplates[${captureIndex}].condition`);
+    for (const key of ['outputs', 'elseOutputs'] as const) {
+      capture.template[key]?.forEach((output, outputIndex) => {
+        if (output.signal.kind === 'signal') {
+          rememberFixedQualityUse(
+            output.signal.signal,
+            session,
+            `$.deciderTemplates[${captureIndex}].${key}[${outputIndex}].signal`,
+          );
+        }
+      });
     }
   }
   if (signalDeclarations.length > 0) {
@@ -950,7 +1049,8 @@ export function exportSourceCompilationNativeBlueprint(
         if (templatePlaceholderNames.has(concreteSignal.name)) continue;
         reservedSignalPlaceholderNames.add(concreteSignal.name);
         for (const sameName of signalInfoByOriginalName.get(concreteSignal.name) ?? []) {
-          if (sameName.key !== key) {
+          const parameter = sameName.declaration.parameter;
+          if (sameName.key !== key && !fixedQualityUseKeysByParameter.get(parameter)?.has(key)) {
             reject(
               `$.parameters[${declarations.indexOf(sameName.declaration)}].defaultValue`,
               `${producer.kind === 'constant' ? 'Constant filter' : producer.kind === 'arithmetic' ? 'Arithmetic Signal field' : producer.kind === 'selector' ? 'Selector Signal field' : 'Decider Signal field'} ${JSON.stringify(concreteSignal.name)} has a different namespace or quality from the declared Signal default.`,
@@ -983,6 +1083,7 @@ export function exportSourceCompilationNativeBlueprint(
         sectionIndex: number;
         filterIndex: number;
         parameter: BlueprintParameterHandle;
+        fixedQuality?: string;
       }
     | {
         kind: 'constant-ingredient-signal';
@@ -998,11 +1099,16 @@ export function exportSourceCompilationNativeBlueprint(
         parameter: BlueprintSignalParameterHandle;
         ingredientIndex: number;
       }
-    | { kind: 'arithmetic-signal-output'; parameter: BlueprintParameterHandle }
+    | {
+        kind: 'arithmetic-signal-output';
+        parameter: BlueprintParameterHandle;
+        fixedQuality?: string;
+      }
     | {
         kind: 'arithmetic-signal-input';
         side: 'first' | 'second';
         parameter: BlueprintParameterHandle;
+        fixedQuality?: string;
       }
     | { kind: 'arithmetic-operand'; side: 'first' | 'second'; parameter: BlueprintParameterHandle }
     | {
@@ -1036,6 +1142,7 @@ export function exportSourceCompilationNativeBlueprint(
         conditionPath: readonly number[];
         side: 'left' | 'right';
         parameter: BlueprintSignalParameterHandle;
+        fixedQuality?: string;
       }
     | {
         kind: 'decider-threshold-expression';
@@ -1059,15 +1166,25 @@ export function exportSourceCompilationNativeBlueprint(
         branch: 'outputs' | 'elseOutputs';
         outputIndex: number;
         parameter: BlueprintSignalParameterHandle;
+        fixedQuality?: string;
       }
     | {
         kind: 'decider-constant-output-signal';
         branch: 'outputs' | 'elseOutputs';
         outputIndex: number;
         parameter: BlueprintSignalParameterHandle;
+        fixedQuality?: string;
       }
-    | { kind: 'selector-index-signal'; parameter: BlueprintParameterHandle }
-    | { kind: 'selector-count-output'; parameter: BlueprintParameterHandle }
+    | {
+        kind: 'selector-index-signal';
+        parameter: BlueprintParameterHandle;
+        fixedQuality?: string;
+      }
+    | {
+        kind: 'selector-count-output';
+        parameter: BlueprintParameterHandle;
+        fixedQuality?: string;
+      }
   ))[] = [];
   state.source.selectorTemplates.forEach((capture, captureIndex) => {
     const path = `$.selectorTemplates[${captureIndex}]`;
@@ -1169,12 +1286,20 @@ export function exportSourceCompilationNativeBlueprint(
             }
             accepted.add(parameter);
             used.add(parameter);
+            const signalUse = inspectBlueprintSignalParameterSourceView(
+              index,
+              registration.session,
+              indexPath,
+            );
             occurrences.push({
               kind: 'selector-index-signal',
               captureId: capture.captureId,
               parameter,
+              ...(signalUse?.fixedQuality === undefined
+                ? {}
+                : { fixedQuality: signalUse.fixedQuality }),
               path: indexPath,
-              source: capture.source,
+              source: signalUse?.source ?? capture.source,
             });
           }
         }
@@ -1192,12 +1317,20 @@ export function exportSourceCompilationNativeBlueprint(
         }
         accepted.add(parameter);
         used.add(parameter);
+        const signalUse = inspectBlueprintSignalParameterSourceView(
+          capture.template.output,
+          registration.session,
+          outputPath,
+        );
         occurrences.push({
           kind: 'selector-count-output',
           captureId: capture.captureId,
           parameter,
+          ...(signalUse?.fixedQuality === undefined
+            ? {}
+            : { fixedQuality: signalUse.fixedQuality }),
           path: outputPath,
-          source: capture.source,
+          source: signalUse?.source ?? capture.source,
         });
       }
     }
@@ -1232,6 +1365,11 @@ export function exportSourceCompilationNativeBlueprint(
             }
             accepted.add(parameter);
             used.add(parameter);
+            const signalUse = inspectBlueprintSignalParameterSourceView(
+              output.signal.signal,
+              registration.session,
+              `${outputPath}.signal`,
+            );
             occurrences.push({
               kind:
                 output.mode === 'copy'
@@ -1241,8 +1379,11 @@ export function exportSourceCompilationNativeBlueprint(
               branch: key,
               outputIndex: index,
               parameter: parameter as BlueprintSignalParameterHandle,
+              ...(signalUse?.fixedQuality === undefined
+                ? {}
+                : { fixedQuality: signalUse.fixedQuality }),
               path: `${outputPath}.signal`,
-              source: capture.source,
+              source: signalUse?.source ?? capture.source,
             });
           }
         }
@@ -1353,14 +1494,22 @@ export function exportSourceCompilationNativeBlueprint(
         }
         accepted.add(parameter);
         used.add(parameter);
+        const signalUse = inspectBlueprintSignalParameterSourceView(
+          input.signal,
+          registration.session,
+          operandPath,
+        );
         occurrences.push({
           kind: 'decider-condition-signal',
           conditionPath,
           side,
           captureId: capture.captureId,
           parameter: parameter as BlueprintSignalParameterHandle,
+          ...(signalUse?.fixedQuality === undefined
+            ? {}
+            : { fixedQuality: signalUse.fixedQuality }),
           path: operandPath,
-          source: capture.source,
+          source: signalUse?.source ?? capture.source,
         });
       }
       if (condition.right.kind !== 'constant') return;
@@ -1455,12 +1604,20 @@ export function exportSourceCompilationNativeBlueprint(
         }
         acceptedSignals.add(outputParameter);
         used.add(outputParameter);
+        const signalUse = inspectBlueprintSignalParameterSourceView(
+          capture.template.output.signal,
+          registration.session,
+          outputPath,
+        );
         occurrences.push({
           kind: 'arithmetic-signal-output',
           captureId: capture.captureId,
           parameter: outputParameter,
+          ...(signalUse?.fixedQuality === undefined
+            ? {}
+            : { fixedQuality: signalUse.fixedQuality }),
           path: outputPath,
-          source: capture.source,
+          source: signalUse?.source ?? capture.source,
         });
       }
     }
@@ -1481,13 +1638,21 @@ export function exportSourceCompilationNativeBlueprint(
           }
           acceptedSignals.add(operandParameter);
           used.add(operandParameter);
+          const signalUse = inspectBlueprintSignalParameterSourceView(
+            operand.signal,
+            registration.session,
+            `${path}.${key}.signal`,
+          );
           occurrences.push({
             kind: 'arithmetic-signal-input',
             side,
             captureId: capture.captureId,
             parameter: operandParameter,
+            ...(signalUse?.fixedQuality === undefined
+              ? {}
+              : { fixedQuality: signalUse.fixedQuality }),
             path: `${path}.${key}.signal`,
-            source: capture.source,
+            source: signalUse?.source ?? capture.source,
           });
         }
       }
@@ -1694,14 +1859,22 @@ export function exportSourceCompilationNativeBlueprint(
             }
             accepted.add(signalParameter);
             used.add(signalParameter);
+            const signalUse = inspectBlueprintSignalParameterSourceView(
+              filter.signal,
+              registration.session,
+              `${filterPath}.signal`,
+            );
             occurrences.push({
               kind: 'constant-signal',
               captureId: capture.captureId,
               sectionIndex,
               filterIndex,
               parameter: signalParameter,
+              ...(signalUse?.fixedQuality === undefined
+                ? {}
+                : { fixedQuality: signalUse.fixedQuality }),
               path: `${filterPath}.signal`,
-              source: capture.source,
+              source: signalUse?.source ?? capture.source,
             });
           } else {
             const concreteSignal = filter.signal as SignalId;
@@ -2440,6 +2613,7 @@ export function exportSourceCompilationNativeBlueprint(
     string,
     {
       readonly parameter: BlueprintSignalParameterHandle;
+      readonly fixedQuality?: string;
       readonly path: string;
       readonly source: SourceSpan;
     }
@@ -2449,6 +2623,7 @@ export function exportSourceCompilationNativeBlueprint(
     producerIndex: number,
     slot: string,
     parameter: BlueprintParameterHandle,
+    fixedQuality: string | undefined,
     path: string,
     source: SourceSpan,
   ): void => {
@@ -2464,17 +2639,24 @@ export function exportSourceCompilationNativeBlueprint(
         source,
       );
     }
-    directSignalParameterByNativeSlot.set(key, { parameter, path, source });
+    directSignalParameterByNativeSlot.set(key, {
+      parameter,
+      ...(fixedQuality === undefined ? {} : { fixedQuality }),
+      path,
+      source,
+    });
     directSignalParameterProducerIndexes.add(producerIndex);
   };
   for (const occurrence of occurrences) {
     let slot: string | undefined;
     let expectedRelation: 'constant' | 'arithmetic' | 'selector' | 'decider' | undefined;
     let parameter: BlueprintParameterHandle | undefined;
+    let fixedQuality: string | undefined;
     if (occurrence.kind === 'constant-signal') {
       slot = `constant:${occurrence.sectionIndex}:${occurrence.filterIndex}`;
       expectedRelation = 'constant';
       parameter = occurrence.parameter;
+      fixedQuality = occurrence.fixedQuality;
     } else if (occurrence.kind === 'arithmetic-signal-output') {
       slot = 'arithmetic:output_signal';
       expectedRelation = 'arithmetic';
@@ -2499,6 +2681,7 @@ export function exportSourceCompilationNativeBlueprint(
       expectedRelation = 'decider';
       parameter = occurrence.parameter;
     }
+    if ('fixedQuality' in occurrence) fixedQuality = occurrence.fixedQuality;
     if (slot === undefined || expectedRelation === undefined || parameter === undefined) continue;
     const relation = relations.get(occurrence.captureId);
     if (relation?.kind !== expectedRelation) {
@@ -2512,6 +2695,7 @@ export function exportSourceCompilationNativeBlueprint(
       relation.producerIndex,
       slot,
       parameter,
+      fixedQuality,
       occurrence.path,
       occurrence.source,
     );
@@ -2551,9 +2735,29 @@ export function exportSourceCompilationNativeBlueprint(
       return undefined;
     }
   };
+  const expectedSourceSignalKey = (
+    parameter: BlueprintParameterHandle,
+    fixedQuality?: string,
+  ): string | undefined => {
+    const info = signalInfoByParameter.get(parameter);
+    if (info === undefined) return undefined;
+    if (fixedQuality !== undefined) {
+      if (info.original !== undefined) {
+        return signalKey(signal(info.original.type, info.original.name, fixedQuality));
+      }
+      return info.placeholder === undefined
+        ? undefined
+        : signalKey(signal('item', info.placeholder, fixedQuality));
+    }
+    return (
+      info.key ??
+      (info.placeholder === undefined ? undefined : signalKey(signal('item', info.placeholder)))
+    );
+  };
   const exactSignalReplacement = (
     parameter: BlueprintSignalParameterHandle,
     value: unknown,
+    fixedQuality: string | undefined,
     slotDescription: string,
     path: string,
     source: SourceSpan,
@@ -2564,7 +2768,7 @@ export function exportSourceCompilationNativeBlueprint(
       reject(path, `marked ${slotDescription} Signal has no allocated native parameter.`, source);
     }
     const actualKey = nativeSignalKey(value);
-    const expectedKey = info.key ?? signalKey(signal('item', placeholder));
+    const expectedKey = expectedSourceSignalKey(parameter, fixedQuality);
     if (actualKey !== expectedKey) {
       reject(
         path,
@@ -2572,14 +2776,20 @@ export function exportSourceCompilationNativeBlueprint(
         source,
       );
     }
-    if (actualKey === signalKey(signal('item', placeholder))) return undefined;
+    if (actualKey === signalKey(signal('item', placeholder)) && fixedQuality === undefined) {
+      return undefined;
+    }
     const signalField = readRecord(value);
     if (signalField === undefined) {
       reject(path, `marked ${slotDescription} Signal is missing from native projection.`, source);
     }
     const preservedFields = { ...signalField };
     delete preservedFields.type;
-    return Object.freeze({ ...preservedFields, name: placeholder });
+    return Object.freeze({
+      ...preservedFields,
+      name: placeholder,
+      ...(fixedQuality === undefined ? {} : { quality: fixedQuality }),
+    });
   };
   type Comparison = Extract<LogicalDeciderCondition, { kind: 'compare' }>;
   const deciderRowIndices = new Map<number, Map<Comparison, number[]>>();
@@ -2657,9 +2867,7 @@ export function exportSourceCompilationNativeBlueprint(
           sourceKey = undefined;
         }
       }
-      const expectedKey =
-        info?.key ??
-        (info?.placeholder === undefined ? undefined : signalKey(signal('item', info.placeholder)));
+      const expectedKey = expectedSourceSignalKey(occurrence.parameter, occurrence.fixedQuality);
       if (
         info === undefined ||
         expectedKey === undefined ||
@@ -2714,9 +2922,7 @@ export function exportSourceCompilationNativeBlueprint(
           sourceKey = undefined;
         }
       }
-      const expectedKey =
-        info?.key ??
-        (info?.placeholder === undefined ? undefined : signalKey(signal('item', info.placeholder)));
+      const expectedKey = expectedSourceSignalKey(occurrence.parameter, occurrence.fixedQuality);
       if (
         info === undefined ||
         expectedKey === undefined ||
@@ -2816,11 +3022,7 @@ export function exportSourceCompilationNativeBlueprint(
           sourceKey = undefined;
         }
       }
-      const expectedKey =
-        info?.key ??
-        (info?.placeholder === undefined
-          ? undefined
-          : signalKey({ type: 'item', name: info.placeholder }));
+      const expectedKey = expectedSourceSignalKey(occurrence.parameter, occurrence.fixedQuality);
       if (
         info === undefined ||
         expectedKey === undefined ||
@@ -2851,10 +3053,7 @@ export function exportSourceCompilationNativeBlueprint(
         ? readRecord(nativeRows[occurrence.outputIndex])
         : undefined;
       const info = signalInfoByParameter.get(occurrence.parameter);
-      const placeholder = allocatedSignalNames.get(occurrence.parameter);
-      const expectedKey =
-        info?.key ??
-        (placeholder === undefined ? undefined : signalKey(signal('item', placeholder)));
+      const expectedKey = expectedSourceSignalKey(occurrence.parameter, occurrence.fixedQuality);
       const inputNetwork = sourceOutput?.input;
       if (
         sourceRows === undefined ||
@@ -2891,10 +3090,7 @@ export function exportSourceCompilationNativeBlueprint(
         ? readRecord(nativeRows[occurrence.outputIndex])
         : undefined;
       const info = signalInfoByParameter.get(occurrence.parameter);
-      const placeholder = allocatedSignalNames.get(occurrence.parameter);
-      const expectedKey =
-        info?.key ??
-        (placeholder === undefined ? undefined : signalKey(signal('item', placeholder)));
+      const expectedKey = expectedSourceSignalKey(occurrence.parameter, occurrence.fixedQuality);
       let sourceKey: string | undefined;
       if (sourceOutput?.signal.kind === 'signal') {
         try {
@@ -2969,11 +3165,8 @@ export function exportSourceCompilationNativeBlueprint(
       const rows = leaf?.kind === 'compare' ? indices.get(leaf) : undefined;
       if (occurrence.kind === 'decider-condition-signal') {
         const info = signalInfoByParameter.get(occurrence.parameter);
-        const placeholder = allocatedSignalNames.get(occurrence.parameter);
         const input = leaf?.kind === 'compare' ? leaf[occurrence.side] : undefined;
-        const expectedKey =
-          info?.key ??
-          (placeholder === undefined ? undefined : signalKey(signal('item', placeholder)));
+        const expectedKey = expectedSourceSignalKey(occurrence.parameter, occurrence.fixedQuality);
         let sourceKey: string | undefined;
         if (input?.kind === 'signal') {
           try {
@@ -3165,11 +3358,7 @@ export function exportSourceCompilationNativeBlueprint(
           projectedKey = undefined;
         }
       }
-      const expectedKey =
-        info?.key ??
-        (info?.placeholder === undefined
-          ? undefined
-          : signalKey({ type: 'item', name: info.placeholder }));
+      const expectedKey = expectedSourceSignalKey(occurrence.parameter, occurrence.fixedQuality);
       if (info === undefined || projectedKey !== expectedKey) {
         reject(
           occurrence.path,
@@ -3302,6 +3491,7 @@ export function exportSourceCompilationNativeBlueprint(
           replacement = exactSignalReplacement(
             exactParameter.parameter,
             signalField,
+            exactParameter.fixedQuality,
             `Arithmetic ${field}`,
             exactParameter.path,
             exactParameter.source,
@@ -3463,6 +3653,7 @@ export function exportSourceCompilationNativeBlueprint(
               : exactSignalReplacement(
                   exactParameter.parameter,
                   output.signal,
+                  exactParameter.fixedQuality,
                   'Decider copied output',
                   exactParameter.path,
                   exactParameter.source,
@@ -3530,6 +3721,7 @@ export function exportSourceCompilationNativeBlueprint(
         replacement = exactSignalReplacement(
           exactParameter.parameter,
           signalField,
+          exactParameter.fixedQuality,
           `Selector ${field}`,
           exactParameter.path,
           exactParameter.source,
@@ -3595,6 +3787,7 @@ export function exportSourceCompilationNativeBlueprint(
           const replacement = exactSignalReplacement(
             exactParameter.parameter,
             filter,
+            exactParameter.fixedQuality,
             'Constant filter',
             exactParameter.path,
             exactParameter.source,
@@ -3728,6 +3921,20 @@ export function exportSourceCompilationNativeBlueprint(
         type !== 'asteroid-chunk'
       )
         return;
+
+      const quality = field?.quality;
+      if (
+        typeof quality === 'string' &&
+        provider.capabilities.qualities &&
+        provider.getQuality(quality) === undefined
+      ) {
+        reject(
+          `${path}.quality`,
+          `Signal quality ${JSON.stringify(quality)} was not found in ${profile}.`,
+          source,
+        );
+      }
+
       if (type === 'item' && allocatedNativeSignalNames.has(name)) return;
       if (type === 'virtual' && nativeSignalWildcards.has(name)) return;
 
@@ -3753,19 +3960,6 @@ export function exportSourceCompilationNativeBlueprint(
                   : undefined;
       if (exists === false) {
         reject(path, `Signal ${type}:${name} was not found in ${profile}.`, source);
-      }
-
-      const quality = field?.quality;
-      if (
-        typeof quality === 'string' &&
-        provider.capabilities.qualities &&
-        provider.getQuality(quality) === undefined
-      ) {
-        reject(
-          `${path}.quality`,
-          `Signal quality ${JSON.stringify(quality)} was not found in ${profile}.`,
-          source,
-        );
       }
     };
 

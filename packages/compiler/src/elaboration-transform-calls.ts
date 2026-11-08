@@ -311,6 +311,19 @@ export function transformCallOrElementNode(
 
   if (
     ts.isPropertyAccessExpression(node) &&
+    node.name.text === 'withQuality' &&
+    !(ts.isCallExpression(node.parent) && node.parent.expression === node) &&
+    !isPropertyWriteTarget(node)
+  ) {
+    return context.dslCall('member', [
+      ts.visitNode(node.expression, visit) as ts.Expression,
+      factory.createStringLiteral(node.name.text),
+      context.spanLiteral(node),
+    ]);
+  }
+
+  if (
+    ts.isPropertyAccessExpression(node) &&
     (node.name.text === 'signal' || node.name.text === 'amount' || node.name.text === 'value') &&
     !ts.isPropertyAccessChain(node) &&
     !ts.isPrivateIdentifier(node.name) &&

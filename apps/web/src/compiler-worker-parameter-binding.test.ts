@@ -3688,6 +3688,135 @@ output += Constant({ sections: [
     }
   });
 
+  test('keeps fixed-quality views through Worker binding and independent web test sessions', async () => {
+    const globals = globalThis as Record<string, unknown>;
+    const previous = globals[localExpressionRunKey];
+    globals[localExpressionRunKey] = 0;
+    try {
+      const runtime = parameterRuntime();
+      const parsed = structuredClone(
+        await runtime.handle(
+          parseRequest(257, {
+            file: {
+              path: 'worker-fixed-quality-parameter.factorio.ts',
+              text: `globalThis.${localExpressionRunKey} = Number(globalThis.${localExpressionRunKey} ?? 0) + 1;
+const material = Param.signal('Material', Signal('item', 'iron-plate', 'normal'));
+const normal = material.withQuality('normal');
+const legendary = normal.withQuality('legendary');
+const output = new Network();
+output += CC(2 * normal, 3 * legendary);`,
+            },
+            parameterBinding: true,
+            blueprintExport: { parameters: true },
+          }),
+        ),
+      );
+      expect(globals[localExpressionRunKey]).toBe(1);
+      expect(parsed.result.pipelineDiagnostics).toEqual([]);
+      if (
+        parsed.parameterBinding?.ok !== true ||
+        parsed.parameterBinding.token === undefined ||
+        parsed.result.plan === undefined ||
+        parsed.result.resolvedCircuit === undefined ||
+        parsed.result.blueprintExport?.ok !== true
+      ) {
+        throw new Error('Expected a Worker template and retained fixed-quality binding session.');
+      }
+      const bindingToken = parsed.parameterBinding.token;
+      expect(parsed.result.blueprintExport.document.blueprint.parameters).toMatchObject([
+        {
+          type: 'id',
+          id: 'parameter-0',
+          name: 'Material',
+          'quality-condition': { quality: 'normal', comparator: '=' },
+        },
+      ]);
+      expect(
+        parsed.result.blueprintExport.document.blueprint.entities[0]?.control_behavior,
+      ).toMatchObject({
+        sections: {
+          sections: [
+            {
+              filters: [
+                { name: 'parameter-0', quality: 'normal', count: 2 },
+                { name: 'parameter-0', quality: 'legendary', count: 3 },
+              ],
+            },
+          ],
+        },
+      });
+
+      let revision = parsed.revision;
+      const bind = (overrides: readonly SourceParameterOverride[] = []) => {
+        const response = structuredClone(
+          runtime.handleBinding({
+            kind: 'bind-parameters',
+            revision: ++revision,
+            sourceRevision: parsed.revision,
+            token: bindingToken,
+            overrides,
+          }),
+        );
+        if (!response.result.ok) throw new Error('Expected a successful Worker binding.');
+        return response.result;
+      };
+      const defaults = bind();
+      const overridden = bind([
+        { id: 0, value: { type: 'item', name: 'copper-plate', quality: 'uncommon' } },
+      ]);
+      const reset = bind();
+      const rows = (result: typeof defaults) => {
+        const blueprint = generateBlueprintJson(result.resolvedCircuit.ir).blueprint;
+        const behavior = blueprint.entities[0]?.control_behavior as {
+          sections: {
+            sections: { filters: { name: string; quality?: string; count: number }[] }[];
+          };
+        };
+        return behavior.sections.sections[0]!.filters;
+      };
+      expect(rows(defaults)).toMatchObject([
+        { name: 'iron-plate', quality: 'normal', count: 2 },
+        { name: 'iron-plate', quality: 'legendary', count: 3 },
+      ]);
+      expect(rows(overridden)).toMatchObject([
+        { name: 'copper-plate', quality: 'normal', count: 2 },
+        { name: 'copper-plate', quality: 'legendary', count: 3 },
+      ]);
+      expect(rows(reset)).toEqual(rows(defaults));
+      const topology = (result: typeof defaults) => ({
+        entities: result.plan.entities.map(({ id, profile }) => ({
+          id,
+          profileId: profile.profileId,
+        })),
+        producers: result.plan.producers.map(({ entityId, kind }) => ({ entityId, kind })),
+        wires: generateBlueprintJson(result.resolvedCircuit.ir).blueprint.wires,
+      });
+      expect(topology(overridden)).toEqual(topology(defaults));
+      expect(topology(reset)).toEqual(topology(defaults));
+      expect(
+        runWebTests(
+          overridden.plan,
+          `test('fixed qualities remain separate', ({ network, tick, expectSignal }) => {
+  tick();
+  expectSignal(network('output'), Signal('item', 'copper-plate', 'normal')).toBe(2);
+  expectSignal(network('output'), Signal('item', 'copper-plate', 'legendary')).toBe(3);
+  expectSignal(network('output'), Signal('item', 'copper-plate', 'uncommon')).toBe(0);
+});
+test('a fresh testbench session sees the same binding', ({ network, tick, expectSignal }) => {
+  tick();
+  expectSignal(network('output'), Signal('item', 'copper-plate', 'normal')).toBe(2);
+  expectSignal(network('output'), Signal('item', 'copper-plate', 'legendary')).toBe(3);
+});`,
+          overridden.resolvedCircuit,
+        ),
+      ).toMatchObject({ passed: 2, failed: 0 });
+      expect(globals[localExpressionRunKey]).toBe(1);
+    } finally {
+      if (previous === undefined) delete globals[localExpressionRunKey];
+      else globals[localExpressionRunKey] = previous;
+    }
+  });
+
   test('exports and rebinds weighted Constant and Decider Signal rows in one Worker session', async () => {
     const key = '__worker_weighted_signal_runs';
     const globals = globalThis as Record<string, unknown>;

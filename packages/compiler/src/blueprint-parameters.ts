@@ -1,12 +1,16 @@
 import {
   canonicalizeConstantConfiguration,
   constantConfigurationLimits,
+  Signal,
   type SignalId,
 } from '@comblang/factorio';
 import type { SourceFileId, SourceSpan } from '@comblang/shared';
 
 const parameterBrand: unique symbol = Symbol('blueprint-parameter');
 const sessionBrand: unique symbol = Symbol('blueprint-parameter-session');
+const qualifiedSignalParameterViewBrand: unique symbol = Symbol(
+  'qualified-blueprint-signal-parameter-view',
+);
 
 export type BlueprintParameterKind = 'number' | 'signal';
 
@@ -24,6 +28,14 @@ export interface BlueprintNumberParameterHandle extends BlueprintParameterHandle
 export interface BlueprintSignalParameterHandle extends BlueprintParameterHandleBase<'signal'> {
   readonly defaultValue?: SignalId;
 }
+
+/** Opaque source-only view of one Signal parameter with a fixed per-use quality. */
+export interface QualifiedBlueprintSignalParameterView {
+  readonly [qualifiedSignalParameterViewBrand]: true;
+}
+
+export type BlueprintSignalParameterValue =
+  BlueprintSignalParameterHandle | QualifiedBlueprintSignalParameterView;
 
 export type BlueprintParameterHandle =
   BlueprintNumberParameterHandle | BlueprintSignalParameterHandle;
@@ -93,6 +105,8 @@ interface RegisteredParameter {
 interface RegisteredSourceView {
   readonly handle: BlueprintParameterHandle;
   readonly registration: RegisteredParameter;
+  readonly fixedQuality?: string;
+  readonly qualitySource?: SourceSpan;
 }
 
 const sessionAuthorities = new WeakMap<object, SessionAuthority>();
@@ -396,6 +410,173 @@ export function createBlueprintParameterSourceView(session: unknown, handle: unk
   });
   parameterSourceViews.set(view, { handle: handle as BlueprintParameterHandle, registration });
   return view;
+}
+
+/** Creates an authenticated immutable quality view without declaring another parameter. */
+export function createQualifiedBlueprintSignalParameterView(
+  session: unknown,
+  value: unknown,
+  quality: unknown,
+  source: SourceSpan,
+): QualifiedBlueprintSignalParameterView {
+  if (typeof quality !== 'string') {
+    fail('CP1000', '$.quality', 'withQuality(quality) requires one concrete string.', source);
+  }
+  try {
+    Signal('item', 'signal-quality-validation', quality);
+  } catch (error) {
+    fail(
+      'CP1000',
+      '$.quality',
+      error instanceof Error ? error.message : 'invalid Signal quality.',
+      source,
+    );
+  }
+  assertBlueprintParameterSession(session, '$.session');
+  const registered = isObject(value) ? parameterSourceViews.get(value) : undefined;
+  if (registered === undefined) {
+    fail(
+      'CP1001',
+      '$.parameter',
+      'withQuality requires an owning source Signal parameter view.',
+      source,
+    );
+  }
+  if (registered.handle.kind !== 'signal') {
+    fail(
+      'CP1001',
+      '$.parameter',
+      `withQuality requires a Signal parameter, received ${registered.handle.kind}.`,
+      source,
+    );
+  }
+  if (registered.registration.authority !== sessionAuthorities.get(session)) {
+    fail(
+      'CP1001',
+      '$.parameter',
+      'parameter belongs to a different parameter session.',
+      registered.registration.declaration.source,
+    );
+  }
+  const view = createOpaqueParameterSourceView(
+    session,
+    registered.handle,
+    registered.registration,
+    quality,
+    source,
+  );
+  return view as QualifiedBlueprintSignalParameterView;
+}
+
+function createOpaqueParameterSourceView(
+  session: object,
+  handle: BlueprintParameterHandle,
+  registration: RegisteredParameter,
+  fixedQuality?: string,
+  qualitySource?: SourceSpan,
+): object {
+  const source = qualitySource ?? registration.declaration.source;
+  const rejectAccess = (operation = 'reflection'): never =>
+    fail(
+      'CP1001',
+      '$.parameter',
+      `source parameter views do not expose declaration properties or reflection (${operation}).`,
+      source,
+    );
+  const rejectCoercion = (): never =>
+    fail(
+      'CP1001',
+      '$.parameter',
+      'Blueprint parameter handles are symbolic configuration slots and cannot be coerced to JavaScript primitives.',
+      source,
+    );
+  const target = Object.freeze(Object.create(null) as object);
+  const view = new Proxy(target, {
+    get: (_target, key) =>
+      key === Symbol.toPrimitive ? rejectCoercion() : rejectAccess(`property ${String(key)}`),
+    set: (_target, key) => rejectAccess(`write ${String(key)}`),
+    has: (_target, key) => rejectAccess(`has ${String(key)}`),
+    ownKeys: () => rejectAccess('ownKeys'),
+    getOwnPropertyDescriptor: (_target, key) => rejectAccess(`descriptor ${String(key)}`),
+    defineProperty: (_target, key) => rejectAccess(`define ${String(key)}`),
+    deleteProperty: (_target, key) => rejectAccess(`delete ${String(key)}`),
+    getPrototypeOf: () => rejectAccess('getPrototypeOf'),
+    setPrototypeOf: () => rejectAccess('setPrototypeOf'),
+    isExtensible: () => rejectAccess('isExtensible'),
+    preventExtensions: () => rejectAccess('preventExtensions'),
+  });
+  parameterSourceViews.set(view, {
+    handle,
+    registration,
+    ...(fixedQuality === undefined ? {} : { fixedQuality }),
+    ...(qualitySource === undefined ? {} : { qualitySource }),
+  });
+  return view;
+}
+
+/** Returns view metadata only for an authentic source Signal parameter view. */
+export function inspectBlueprintSignalParameterSourceView(
+  value: unknown,
+  session: unknown,
+  path: string,
+):
+  | {
+      readonly parameter: BlueprintSignalParameterHandle;
+      readonly fixedQuality?: string;
+      readonly source?: SourceSpan;
+    }
+  | undefined {
+  if (!isObject(value)) return undefined;
+  const sourceView = parameterSourceViews.get(value);
+  if (sourceView === undefined) return undefined;
+  const registration = assertBlueprintParameterFromSession(session, value, path);
+  if (registration.kind !== 'signal') {
+    fail(
+      'CP1001',
+      path,
+      `expected a signal parameter, received ${registration.kind}.`,
+      registration.source,
+    );
+  }
+  return Object.freeze({
+    parameter: sourceView.handle as BlueprintSignalParameterHandle,
+    ...(sourceView.fixedQuality === undefined ? {} : { fixedQuality: sourceView.fixedQuality }),
+    ...(sourceView.qualitySource === undefined ? {} : { source: sourceView.qualitySource }),
+  });
+}
+
+/** Keeps an explicit quality view intact while canonical identity remains its parent handle. */
+export function preserveBlueprintSignalParameterUse(
+  value: unknown,
+  parameter: BlueprintSignalParameterHandle,
+): BlueprintSignalParameterValue {
+  const sourceView = isObject(value) ? parameterSourceViews.get(value) : undefined;
+  return sourceView?.fixedQuality === undefined
+    ? parameter
+    : (value as QualifiedBlueprintSignalParameterView);
+}
+
+/** Applies only a fixed use-site quality after resolving the parent Signal binding. */
+export function resolveBlueprintSignalParameterQuality(
+  value: unknown,
+  resolved: SignalId,
+): SignalId {
+  const sourceView = isObject(value) ? parameterSourceViews.get(value) : undefined;
+  return sourceView?.fixedQuality === undefined
+    ? resolved
+    : Signal(resolved.type, resolved.name, sourceView.fixedQuality);
+}
+
+/** Compares parameter uses by their registered parent and fixed per-use quality. */
+export function sameBlueprintSignalParameterUse(left: unknown, right: unknown): boolean {
+  const leftHandle = canonicalBlueprintParameterHandle(left);
+  const rightHandle = canonicalBlueprintParameterHandle(right);
+  if (leftHandle === undefined || rightHandle === undefined || leftHandle !== rightHandle) {
+    return false;
+  }
+  const leftQuality = isObject(left) ? parameterSourceViews.get(left)?.fixedQuality : undefined;
+  const rightQuality = isObject(right) ? parameterSourceViews.get(right)?.fixedQuality : undefined;
+  return leftQuality === rightQuality;
 }
 
 /** Returns the original host handle for a registered source view or host handle. */

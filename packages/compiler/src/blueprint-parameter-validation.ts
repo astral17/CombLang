@@ -13,10 +13,13 @@ import {
   BlueprintParameterError,
   canonicalBlueprintParameterHandle,
   findBlueprintParameterHandle,
+  preserveBlueprintSignalParameterUse,
   type BlueprintParameterHandle,
   type BlueprintParameterKind,
   type BlueprintParameterRegistration,
   type BlueprintParameterSession,
+  type BlueprintSignalParameterHandle,
+  type BlueprintSignalParameterValue,
 } from './blueprint-parameters.js';
 
 export interface BlueprintParameterDataBudget {
@@ -38,6 +41,7 @@ export interface OpenBlueprintParameterArray {
 export interface BlueprintParameterSlot {
   readonly handle: BlueprintParameterHandle;
   readonly registration: BlueprintParameterRegistration;
+  readonly signalValue?: BlueprintSignalParameterValue;
 }
 
 export interface ParsedBlueprintParameterBinding {
@@ -175,6 +179,9 @@ export function assertBlueprintParameterExactKeys(
 
 export function isBlueprintParameterShaped(value: unknown): boolean {
   if (value === null || (typeof value !== 'object' && typeof value !== 'function')) return false;
+  // Registered source views deliberately reject reflection. They are authenticated by
+  // the session registry and must not be inspected as forged declaration-shaped values.
+  if (findBlueprintParameterHandle(value) !== undefined) return false;
   const descriptor = Object.getOwnPropertyDescriptor(value, 'kind');
   return (
     descriptor !== undefined &&
@@ -204,7 +211,18 @@ export function lookupBlueprintParameterSlot(
   if (handle === undefined) {
     fail('CP1001', path, 'value is not a registered parameter handle.', owned.source);
   }
-  return { handle, registration: owned };
+  return {
+    handle,
+    registration: owned,
+    ...(kind === 'signal'
+      ? {
+          signalValue: preserveBlueprintSignalParameterUse(
+            value,
+            handle as BlueprintSignalParameterHandle,
+          ),
+        }
+      : {}),
+  };
 }
 
 export function readBlueprintParameterBindings(

@@ -7,9 +7,13 @@ import {
   BlueprintParameterError,
   canonicalBlueprintParameterHandle,
   createBlueprintParameterSession,
+  createQualifiedBlueprintSignalParameterView,
   createBlueprintParameterSourceView,
   findBlueprintParameterHandle,
+  inspectBlueprintSignalParameterSourceView,
   inspectBlueprintParameterHandle,
+  resolveBlueprintSignalParameterQuality,
+  sameBlueprintSignalParameterUse,
 } from './blueprint-parameters.js';
 
 const source = {
@@ -238,6 +242,50 @@ describe('nominal blueprint parameter declarations', () => {
     expect(() => createBlueprintParameterSourceView(foreignSession, handle)).toThrowError(
       expect.objectContaining({ code: 'CP1001', path: '$.parameter', span: source }),
     );
+  });
+
+  test('keeps fixed-quality views nominal, immutable, and attached to one Signal declaration', () => {
+    const session = createBlueprintParameterSession();
+    const foreignSession = createBlueprintParameterSession();
+    const handle = session.signal('channel', { source });
+    const parent = createBlueprintParameterSourceView(session, handle);
+    const rare = createQualifiedBlueprintSignalParameterView(session, parent, 'rare', source);
+    const legendary = createQualifiedBlueprintSignalParameterView(
+      session,
+      rare,
+      'legendary',
+      source,
+    );
+    const other = createQualifiedBlueprintSignalParameterView(session, parent, 'rare', source);
+
+    expect(() => Reflect.set(rare, 'fixedQuality', 'common')).toThrowError(
+      expect.objectContaining({ code: 'CP1001' }),
+    );
+    expect(canonicalBlueprintParameterHandle(legendary)).toBe(handle);
+    expect(inspectBlueprintSignalParameterSourceView(legendary, session, '$.use')).toEqual({
+      parameter: handle,
+      fixedQuality: 'legendary',
+      source,
+    });
+    expect(
+      resolveBlueprintSignalParameterQuality(legendary, signal('item', 'iron-plate', 'uncommon')),
+    ).toEqual(signal('item', 'iron-plate', 'legendary'));
+    expect(sameBlueprintSignalParameterUse(rare, other)).toBe(true);
+    expect(sameBlueprintSignalParameterUse(rare, legendary)).toBe(false);
+    expect(() =>
+      inspectBlueprintSignalParameterSourceView(legendary, foreignSession, '$.use'),
+    ).toThrowError(expect.objectContaining({ code: 'CP1001', path: '$.use' }));
+    expect(() =>
+      createQualifiedBlueprintSignalParameterView(foreignSession, parent, 'rare', source),
+    ).toThrowError(expect.objectContaining({ code: 'CP1001', path: '$.parameter' }));
+    expect(() =>
+      createQualifiedBlueprintSignalParameterView(session, {}, 'rare', source),
+    ).toThrowError(expect.objectContaining({ code: 'CP1001', path: '$.parameter' }));
+    const number = session.number('amount');
+    const numberView = createBlueprintParameterSourceView(session, number);
+    expect(() =>
+      createQualifiedBlueprintSignalParameterView(session, numberView, 'rare', source),
+    ).toThrowError(expect.objectContaining({ code: 'CP1001', path: '$.parameter' }));
   });
 
   test('keeps default validation errors in the parameter error family', () => {

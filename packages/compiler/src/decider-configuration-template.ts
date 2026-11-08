@@ -1,7 +1,11 @@
 import { constantConfigurationLimits, int32, type SignalId } from '@comblang/factorio';
 import type { NetworkId } from '@comblang/shared';
 
-import { freezeConfigurationData } from './blueprint-configuration-utils.js';
+import {
+  addBlueprintSignalQualityUseBudget,
+  freezeConfigurationData,
+  serializeBlueprintConfigurationBudgetData,
+} from './blueprint-configuration-utils.js';
 import type { Comparator, LogicalNetworkRef, Quantifier } from './ir.js';
 import type { BlueprintNumericExpression } from './blueprint-numeric-expression.js';
 import {
@@ -27,11 +31,12 @@ import {
   type BlueprintNumberParameterHandle,
   type BlueprintParameterSession,
   type BlueprintSignalParameterHandle,
+  type BlueprintSignalParameterValue,
 } from './blueprint-parameters.js';
 
 const deciderTemplateBrand: unique symbol = Symbol('decider-configuration-template');
 
-type TemplateSignalSlot = SignalId | BlueprintSignalParameterHandle;
+type TemplateSignalSlot = SignalId | BlueprintSignalParameterValue;
 type TemplateNumberSlot = number | BlueprintNumberParameterHandle;
 type TemplateNumericSlot = TemplateNumberSlot | BlueprintNumericExpression;
 
@@ -284,8 +289,9 @@ function signalSlot(
   const slot = lookupBlueprintParameterSlot(value, 'signal', session, path);
   if (slot !== undefined) {
     accountParameter(budget, slot.registration, path);
+    addBlueprintSignalQualityUseBudget(budget, value, session, path);
     budget.usedParameters.add(slot.handle);
-    return slot.handle as BlueprintSignalParameterHandle;
+    return slot.signalValue!;
   }
   return canonicalizeBlueprintParameterSignal(value, path);
 }
@@ -598,14 +604,17 @@ export function createDeciderConfigurationTemplate(
   }
 
   const templateBytes = new TextEncoder().encode(
-    JSON.stringify(skeleton, (_key, child: unknown) => {
-      if (isRegisteredBlueprintNumericExpression(child)) return { kind: 'numeric-expression' };
-      const parameter = findBlueprintParameterHandle(child);
-      if (parameter === undefined) return child;
-      return parameter.kind === 'number'
-        ? 0
-        : { type: 'virtual', name: 'signal-template-placeholder' };
-    }),
+    JSON.stringify(
+      serializeBlueprintConfigurationBudgetData(skeleton, session),
+      (_key, child: unknown) => {
+        if (isRegisteredBlueprintNumericExpression(child)) return { kind: 'numeric-expression' };
+        const parameter = findBlueprintParameterHandle(child);
+        if (parameter === undefined) return child;
+        return parameter.kind === 'number'
+          ? 0
+          : { type: 'virtual', name: 'signal-template-placeholder' };
+      },
+    ),
   ).byteLength;
   if (
     templateBytes + budget.parameterBytes + budget.expressionBytes >

@@ -206,13 +206,18 @@ import {
 } from '../../compiler/src/blueprint-recipe-ingredient-reference.js';
 import {
   createBlueprintParameterSourceView,
+  createQualifiedBlueprintSignalParameterView,
   canonicalBlueprintParameterHandle,
   findBlueprintParameterHandle,
+  inspectBlueprintSignalParameterSourceView,
+  preserveBlueprintSignalParameterUse,
+  resolveBlueprintSignalParameterQuality,
   BlueprintParameterError,
   type BlueprintNumberParameterHandle,
   type BlueprintParameterHandle,
   type BlueprintParameterSession,
   type BlueprintSignalParameterHandle,
+  type BlueprintSignalParameterValue,
 } from '../../compiler/src/blueprint-parameters.js';
 import {
   assertBlueprintNumericFunctionArity,
@@ -713,6 +718,7 @@ export interface ElaborationExecutionOptions {
 export { ElaborationExecutionError, ElaborationOperationLimitError };
 
 function isSignalId(value: unknown): value is SignalId {
+  if (findBlueprintParameterHandle(value) !== undefined) return false;
   return (
     typeof value === 'object' &&
     value !== null &&
@@ -779,6 +785,7 @@ class ElaborationRecorder {
     }
   >();
   readonly #recipeIngredientMethods = new WeakMap<Function, BlueprintParameterHandle>();
+  readonly #signalParameterQualityMethods = new WeakMap<Function, unknown>();
   readonly #arithmeticOutputParameterMethods = new WeakMap<Function, CombinatorValue>();
   readonly #ownership = createElaborationOwnershipPolicy((network) => this.#networkState(network));
   readonly #colors = new ElaborationColorConstraints();
@@ -837,7 +844,7 @@ class ElaborationRecorder {
     isSelected: (value): value is SelectedValue => this.#isSelected(value),
     selectedSelection: (value) => this.#selectedSelection(value),
     selectedComparisonSelection: (value) => this.#selectedComparisonSelection(value),
-    isSignalParameter: (value): value is BlueprintSignalParameterHandle =>
+    isSignalParameter: (value): value is BlueprintSignalParameterValue =>
       canonicalBlueprintParameterHandle(value)?.kind === 'signal',
     isNetwork: (value): value is NetworkValue => this.#isNetwork(value),
     networkFacet: (value) => this.#networkFacet(value),
@@ -891,9 +898,25 @@ class ElaborationRecorder {
     prepareMember: (receiver: unknown, key: PropertyKey, rawSpan: RawSpan): PreparedInvocation => {
       // Resolve the member before evaluating arguments, but leave those arguments in
       // their original lexical environment (not a thunk: eval and yield depend on it).
-      if (key === 'ingredient' && findBlueprintParameterHandle(receiver) !== undefined) {
+      if (key === 'withQuality') {
+        const callable = this.#signalParameterQualityMethod(receiver);
+        if (callable !== undefined) return { callable, receiver };
+      }
+      if (key === 'ingredient') {
+        const declaration = findBlueprintParameterHandle(receiver);
         const parameter = canonicalBlueprintParameterHandle(receiver);
-        if (parameter !== undefined) {
+        const sourceView =
+          declaration?.kind === 'signal' && this.#parameterCapture !== undefined
+            ? inspectBlueprintSignalParameterSourceView(
+                receiver,
+                this.#parameterCapture.session,
+                '$.ingredient.parameter',
+              )
+            : undefined;
+        if (
+          parameter !== undefined &&
+          (declaration?.kind !== 'signal' || sourceView?.fixedQuality === undefined)
+        ) {
           const callable = (() => undefined) as Function;
           this.#recipeIngredientMethods.set(callable, parameter);
           return { callable, receiver };
@@ -2675,6 +2698,10 @@ class ElaborationRecorder {
       return this.#select(value, signal, rawSpan);
     },
     element: (value: unknown, key: unknown, rawSpan: RawSpan): unknown => {
+      if (key === 'withQuality') {
+        const callable = this.#signalParameterQualityMethod(value);
+        if (callable !== undefined) return callable;
+      }
       if (this.#isRecipeIngredientSignalCountValue(value)) {
         throw new ElaborationExecutionError(
           'Weighted recipe ingredient Signal values are opaque Constant rows and cannot be inspected.',
@@ -2727,6 +2754,10 @@ class ElaborationRecorder {
       return (value as Record<PropertyKey, unknown>)[key as PropertyKey];
     },
     property: (value: unknown, key: PropertyKey, rawSpan: RawSpan): unknown => {
+      if (key === 'withQuality') {
+        const callable = this.#signalParameterQualityMethod(value);
+        if (callable !== undefined) return callable;
+      }
       if (this.#isRecipeIngredientSignalCountValue(value)) {
         throw new ElaborationExecutionError(
           'Weighted recipe ingredient Signal values are opaque Constant rows and cannot be inspected.',
@@ -2799,7 +2830,7 @@ class ElaborationRecorder {
             );
           }
           return this.#withTopologyTransaction(rawSpan, () => {
-            const signalParameter = slot.handle as BlueprintSignalParameterHandle;
+            const signalParameter = slot.signalValue!;
             this.#combinators.bindOutputParameter(producer, signalParameter, source);
             const state = this.#combinators.stateFor(producer);
             if (
@@ -4250,6 +4281,32 @@ class ElaborationRecorder {
     rawSpan: RawSpan,
   ): unknown {
     if (typeof callable === 'function') {
+      const qualityReceiver = this.#signalParameterQualityMethods.get(callable);
+      if (qualityReceiver !== undefined) {
+        this.#recordDslCall();
+        if (args.length !== 1) {
+          throw new BlueprintParameterError(
+            'CP1000',
+            '$.quality.arguments',
+            'withQuality(quality) requires exactly one argument.',
+            this.#span(rawSpan),
+          );
+        }
+        if (this.#parameterCapture === undefined) {
+          throw new BlueprintParameterError(
+            'CP1001',
+            '$.quality.session',
+            'qualified Signal parameter views require their owning source parameter capture.',
+            this.#span(rawSpan),
+          );
+        }
+        return createQualifiedBlueprintSignalParameterView(
+          this.#parameterCapture.session,
+          qualityReceiver,
+          args[0]!.value,
+          this.#span(rawSpan),
+        );
+      }
       const arithmeticOutputProducer = this.#arithmeticOutputParameterMethods.get(callable);
       if (
         arithmeticOutputProducer !== undefined &&
@@ -4421,7 +4478,25 @@ class ElaborationRecorder {
       this.#deciderMemberAliases.set(callable, { receiver, branch: key });
       return callable;
     }
+    if (key === 'withQuality') {
+      const callable = this.#signalParameterQualityMethod(receiver);
+      if (callable !== undefined) return callable;
+    }
     return this.api.element(receiver, key, rawSpan);
+  }
+
+  #signalParameterQualityMethod(receiver: unknown): Function | undefined {
+    const declaration = findBlueprintParameterHandle(receiver);
+    if (declaration?.kind !== 'signal' || this.#parameterCapture === undefined) return undefined;
+    const view = inspectBlueprintSignalParameterSourceView(
+      receiver,
+      this.#parameterCapture.session,
+      '$.parameter',
+    );
+    if (view === undefined) return undefined;
+    const callable = (() => undefined) as Function;
+    this.#signalParameterQualityMethods.set(callable, receiver);
+    return callable;
   }
 
   #invokeEntity(entity: EntityValue, args: readonly CallArgument[], rawSpan: RawSpan): EntityValue {
@@ -6952,7 +7027,7 @@ class ElaborationRecorder {
       if (slot !== undefined) {
         return Object.freeze({
           kind: 'signal-parameter',
-          parameter: slot.handle as BlueprintSignalParameterHandle,
+          parameter: slot.signalValue!,
         });
       }
     }
@@ -6968,7 +7043,7 @@ class ElaborationRecorder {
     value: ParameterSignalValue,
     path: string,
   ): Omit<ParameterSignalCountEntry, 'sourcePath' | 'ordinal' | 'symbolic'> {
-    let signal: SignalId | BlueprintSignalParameterHandle;
+    let signal: SignalId | BlueprintSignalParameterValue;
     const session = this.#parameterCapture?.session;
     if (session === undefined) {
       throw new Error('Weighted Signal parameters require their owning parameter session.');
@@ -6985,7 +7060,7 @@ class ElaborationRecorder {
       if (slot === undefined) {
         throw new Error('Weighted Signal identity is not an owning Signal parameter.');
       }
-      signal = slot.handle as BlueprintSignalParameterHandle;
+      signal = slot.signalValue!;
     } else {
       throw new Error('Wildcard weighted values are not supported in Constant filter slots.');
     }
@@ -7034,7 +7109,7 @@ class ElaborationRecorder {
     value: unknown,
     session: BlueprintParameterSession,
     path: string,
-  ): SignalId | BlueprintSignalParameterHandle | BlueprintRecipeIngredientReference | undefined {
+  ): SignalId | BlueprintSignalParameterValue | BlueprintRecipeIngredientReference | undefined {
     if (this.#isSignal(value)) return this.#signalSnapshot(value);
     const ingredient = inspectBlueprintRecipeIngredientReference(value);
     if (ingredient !== undefined) {
@@ -7051,11 +7126,11 @@ class ElaborationRecorder {
     }
     if (canonicalBlueprintParameterHandle(value)?.kind === 'number') return undefined;
     const slot = lookupBlueprintParameterSlot(value, 'signal', session, path);
-    return slot?.handle as BlueprintSignalParameterHandle | undefined;
+    return slot?.signalValue;
   }
 
   #createRecipeIngredientSignalCountValue(
-    reference: SignalId | BlueprintSignalParameterHandle | BlueprintRecipeIngredientReference,
+    reference: SignalId | BlueprintSignalParameterValue | BlueprintRecipeIngredientReference,
     value:
       | number
       | BlueprintNumberParameterHandle
@@ -7116,7 +7191,7 @@ class ElaborationRecorder {
       throw new Error('Weighted Constant rows require their owning parameter session.');
     }
     const selectionIngredient = inspectBlueprintRecipeIngredientReference(state.reference);
-    let signal: SignalId | BlueprintSignalParameterHandle | BlueprintRecipeIngredientReference;
+    let signal: SignalId | BlueprintSignalParameterValue | BlueprintRecipeIngredientReference;
     if (selectionIngredient !== undefined) {
       if (
         selectionIngredient.reference !== state.reference ||
@@ -7133,9 +7208,7 @@ class ElaborationRecorder {
         session,
         `${path}.signal`,
       );
-      signal =
-        (signalSlot?.handle as BlueprintSignalParameterHandle | undefined) ??
-        (state.reference as SignalId);
+      signal = signalSlot?.signalValue ?? (state.reference as SignalId);
     }
     const amountIngredient = inspectBlueprintRecipeIngredientReference(state.value);
     let count: ParameterSignalCountEntry['value'];
@@ -7446,7 +7519,7 @@ class ElaborationRecorder {
     return producer;
   }
 
-  #defaultSignalForTemplate(value: SignalId | BlueprintSignalParameterHandle): SignalId {
+  #defaultSignalForTemplate(value: SignalId | BlueprintSignalParameterValue): SignalId {
     if (this.#isSignal(value) || isSignalId(value)) return this.#signalSnapshot(value);
     const session = this.#parameterCapture?.session;
     if (session === undefined) {
@@ -7464,7 +7537,10 @@ class ElaborationRecorder {
         slot.registration.source,
       );
     }
-    return this.#signalSnapshot(slot.registration.defaultValue as SignalId);
+    return resolveBlueprintSignalParameterQuality(
+      value,
+      this.#signalSnapshot(slot.registration.defaultValue as SignalId),
+    );
   }
 
   #pendingArithmeticTemplateOperand(value: ArithmeticTemplateOperand): PendingArithmeticOperand {
@@ -7476,7 +7552,14 @@ class ElaborationRecorder {
     if (value.kind !== 'signal') return { kind: 'each', ...reference };
     const parameter = canonicalBlueprintParameterHandle(value.signal);
     return parameter?.kind === 'signal'
-      ? { kind: 'signal-parameter', parameter, ...reference }
+      ? {
+          kind: 'signal-parameter',
+          parameter: preserveBlueprintSignalParameterUse(
+            value.signal,
+            parameter as BlueprintSignalParameterHandle,
+          ),
+          ...reference,
+        }
       : { kind: 'signal', signal: this.#signalSnapshot(value.signal as SignalId), ...reference };
   }
 
@@ -7772,19 +7855,19 @@ class ElaborationRecorder {
     readonly hasSignalParameter: boolean;
   } {
     const templateSignal = (
-      value: SignalId | BlueprintSignalParameterHandle,
-    ): SignalId | BlueprintSignalParameterHandle => {
+      value: SignalId | BlueprintSignalParameterValue,
+    ): SignalId | BlueprintSignalParameterValue => {
       const parameter = canonicalBlueprintParameterHandle(value);
       if (parameter === undefined) return this.#signalSnapshot(value as SignalId);
       const session = this.#parameterCapture?.session;
       if (parameter.kind !== 'signal' || session === undefined) {
         throw new Error('Decider condition Signal is not an owning Signal parameter.');
       }
-      const slot = lookupBlueprintParameterSlot(parameter, 'signal', session, '$.condition.signal');
+      const slot = lookupBlueprintParameterSlot(value, 'signal', session, '$.condition.signal');
       if (slot === undefined) {
         throw new Error('Decider condition Signal parameter is not registered in this session.');
       }
-      return slot.handle as BlueprintSignalParameterHandle;
+      return slot.signalValue!;
     };
     const networkReference = (value: PlanNetworkRef) =>
       value.refKind === 'single'
@@ -9648,7 +9731,7 @@ class ElaborationRecorder {
       ? this.#selectedValue(readable, concreteSignal ?? (selection as WildcardName))
       : this.#selectedParameterValue(
           readable,
-          parameterSlot.handle as BlueprintSignalParameterHandle,
+          parameterSlot.signalValue!,
           parameterSession!,
           parameterSlot.registration.source,
           rawSpan,
@@ -9657,7 +9740,7 @@ class ElaborationRecorder {
 
   #selectedParameterValue(
     value: NetworkValue | PairValue,
-    selection: BlueprintSignalParameterHandle,
+    selection: BlueprintSignalParameterValue,
     session: BlueprintParameterSession,
     parameterSource: SourceSpan | undefined,
     rawSpan: RawSpan,
@@ -9735,7 +9818,7 @@ class ElaborationRecorder {
 
   #selectedComparisonSelection(
     value: SelectedValue,
-  ): SignalHandle | BlueprintSignalParameterHandle | WildcardName {
+  ): SignalHandle | BlueprintSignalParameterValue | WildcardName {
     const state = this.#selectedState(value);
     if (state.kind !== 'parameter') return state.selection;
     const session = this.#parameterCapture?.session;
@@ -9766,10 +9849,10 @@ class ElaborationRecorder {
     if (!this.#signalParameterUseSources.has(handle)) {
       this.#signalParameterUseSources.set(handle, state.selectionSource);
     }
-    return handle;
+    return slot.signalValue!;
   }
 
-  #selectedDeciderCopyParameter(value: SelectedValue): BlueprintSignalParameterHandle | undefined {
+  #selectedDeciderCopyParameter(value: SelectedValue): BlueprintSignalParameterValue | undefined {
     const state = this.#selectedState(value);
     if (state.kind !== 'parameter') return undefined;
     const session = this.#parameterCapture?.session;
@@ -9800,7 +9883,7 @@ class ElaborationRecorder {
     if (!this.#signalParameterUseSources.has(handle)) {
       this.#signalParameterUseSources.set(handle, state.selectionSource);
     }
-    return handle;
+    return slot.signalValue!;
   }
 
   #selectedNetwork(value: SelectedValue): NetworkValue {
@@ -9984,7 +10067,7 @@ class ElaborationRecorder {
         }
         return {
           kind: 'signal',
-          signal: slot.handle as BlueprintSignalParameterHandle,
+          signal: slot.signalValue!,
           ...this.#planNetworkRef(value),
         };
       }

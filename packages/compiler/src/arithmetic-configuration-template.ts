@@ -1,7 +1,11 @@
 import { constantConfigurationLimits, int32, signal, type SignalId } from '@comblang/factorio';
 import type { NetworkId } from '@comblang/shared';
 
-import { freezeConfigurationDataSkippingFrozen } from './blueprint-configuration-utils.js';
+import {
+  addBlueprintSignalQualityUseBudget,
+  freezeConfigurationDataSkippingFrozen,
+  serializeBlueprintConfigurationBudgetData,
+} from './blueprint-configuration-utils.js';
 import type { ArithmeticOperation, LogicalNetworkRef } from './ir.js';
 import type { BlueprintNumericExpression } from './blueprint-numeric-expression.js';
 import {
@@ -26,6 +30,7 @@ import {
   type BlueprintNumberParameterHandle,
   type BlueprintParameterSession,
   type BlueprintSignalParameterHandle,
+  type BlueprintSignalParameterValue,
 } from './blueprint-parameters.js';
 import {
   inspectBlueprintRecipeIngredientReference,
@@ -45,12 +50,12 @@ export type ArithmeticTemplateOperand =
     }
   | ({
       readonly kind: 'signal';
-      readonly signal: SignalId | BlueprintSignalParameterHandle;
+      readonly signal: SignalId | BlueprintSignalParameterValue;
     } & LogicalNetworkRef)
   | ({ readonly kind: 'each' } & LogicalNetworkRef);
 
 export type ArithmeticTemplateOutput =
-  | { readonly kind: 'signal'; readonly signal: SignalId | BlueprintSignalParameterHandle }
+  | { readonly kind: 'signal'; readonly signal: SignalId | BlueprintSignalParameterValue }
   | { readonly kind: 'each' };
 
 export interface ArithmeticConfigurationTemplate {
@@ -270,12 +275,13 @@ function signalSlot(
   path: string,
   session: BlueprintParameterSession,
   budget: ArithmeticTemplateBudget,
-): SignalId | BlueprintSignalParameterHandle {
+): SignalId | BlueprintSignalParameterValue {
   const slot = lookupBlueprintParameterSlot(value, 'signal', session, path);
   if (slot !== undefined) {
     addParameterBudget(budget, slot.registration, path);
+    addBlueprintSignalQualityUseBudget(budget, value, session, path);
     budget.usedParameters.add(slot.handle);
-    return slot.handle as BlueprintSignalParameterHandle;
+    return slot.signalValue!;
   }
   return canonicalizeBlueprintParameterSignal(value, path);
 }
@@ -412,7 +418,9 @@ export function createArithmeticConfigurationTemplate(
       return { kind: 'recipe-ingredient-amount', index: ingredient.index };
     }
     const parameter = findBlueprintParameterHandle(value);
-    return parameter === undefined ? value : { kind: `${parameter.kind}-parameter` };
+    return parameter === undefined
+      ? value
+      : serializeBlueprintConfigurationBudgetData(value, session);
   };
   const serializeOperand = (operand: ArithmeticTemplateOperand): ArithmeticTemplateOperand =>
     operand.kind === 'constant'

@@ -13,6 +13,7 @@ import {
   BlueprintParameterError,
   findBlueprintParameterHandle,
   inspectBlueprintParameterHandle,
+  resolveBlueprintSignalParameterQuality,
   type BlueprintParameterHandle,
 } from './blueprint-parameters.js';
 import { inspectBlueprintRecipeIngredientReference } from './blueprint-recipe-ingredient-reference.js';
@@ -141,25 +142,23 @@ export function bindSelectorConfigurationTemplate(
     const slot = lookupBlueprintParameterSlot(value, 'signal', session, path);
     if (slot === undefined) return canonicalizeBlueprintParameterSignal(value, path);
     used.add(slot.handle);
-    if (resolvedSignals.has(slot.handle)) return resolvedSignals.get(slot.handle)!;
-    const supplied = explicit.has(slot.handle);
-    const resolved = supplied ? explicit.get(slot.handle) : slot.registration.defaultValue;
-    if (resolved === undefined) {
-      if (supplied) fail(path, 'a binding value cannot be undefined.', slot.registration.source);
-      fail(
-        path,
-        `parameter "${slot.registration.label}" has no binding or default.`,
-        slot.registration.source,
-        'CP1002',
-      );
+    let normalized = resolvedSignals.get(slot.handle);
+    if (normalized === undefined) {
+      const supplied = explicit.has(slot.handle);
+      const resolved = supplied ? explicit.get(slot.handle) : slot.registration.defaultValue;
+      if (resolved === undefined) {
+        if (supplied) fail(path, 'a binding value cannot be undefined.', slot.registration.source);
+        fail(
+          path,
+          `parameter "${slot.registration.label}" has no binding or default.`,
+          slot.registration.source,
+          'CP1002',
+        );
+      }
+      normalized = canonicalizeBlueprintParameterSignal(resolved, path, slot.registration.source);
+      resolvedSignals.set(slot.handle, normalized);
     }
-    const normalized = canonicalizeBlueprintParameterSignal(
-      resolved,
-      path,
-      slot.registration.source,
-    );
-    resolvedSignals.set(slot.handle, normalized);
-    return normalized;
+    return resolveBlueprintSignalParameterQuality(value, normalized);
   };
 
   const resolveIndex = (value: unknown, path: string): number | SignalId => {

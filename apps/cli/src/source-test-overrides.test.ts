@@ -474,6 +474,45 @@ describe('CLI test owning compilation and setup diagnostics', () => {
 });
 
 describe('CLI test selected pair and fresh sessions', () => {
+  test('binds one Signal root while CLI test cases preserve fixed qualities and reset defaults', async () => {
+    const { environment } = await parameterHost();
+    const fixedSource = `${counted}const material = Param.signal('Material', Signal('item', 'iron-plate', 'rare'));
+const normal = material.withQuality('normal');
+const legendary = normal.withQuality('legendary');
+const output = new Network();
+output += CC(1 * material, 2 * normal, 3 * legendary);`;
+    const tests = `${registered}
+test('source default', ({ network, tick, expectSignal }) => {
+  tick();
+  expectSignal(network('output'), Signal('item', 'iron-plate', 'rare')).toBe(1);
+  expectSignal(network('output'), Signal('item', 'iron-plate', 'normal')).toBe(2);
+  expectSignal(network('output'), Signal('item', 'iron-plate', 'legendary')).toBe(3);
+});
+test('one root override keeps each use quality', ({ network, tick, expectSignal }) => {
+  tick();
+  expectSignal(network('output'), Signal('item', 'copper-plate', 'uncommon')).toBe(1);
+  expectSignal(network('output'), Signal('item', 'copper-plate', 'normal')).toBe(2);
+  expectSignal(network('output'), Signal('item', 'copper-plate', 'legendary')).toBe(3);
+}, { parameters: [{ id: 0, value: Signal('item', 'copper-plate', 'uncommon') }] });
+test('empty case snapshot resets source defaults', ({ network, tick, expectSignal }) => {
+  tick();
+  expectSignal(network('output'), Signal('item', 'iron-plate', 'rare')).toBe(1);
+  expectSignal(network('output'), Signal('item', 'iron-plate', 'normal')).toBe(2);
+  expectSignal(network('output'), Signal('item', 'iron-plate', 'legendary')).toBe(3);
+}, { parameters: [] });`;
+    const f = await files(fixedSource, tests, []);
+    const c = capture();
+    expect(
+      await run(
+        ['test', '--json', '--overrides', f.valuesPath, f.sourcePath, f.testPath],
+        environment,
+      ),
+    ).toBe(0);
+    expect(c.report().tests).toMatchObject({ passed: 3, failed: 0 });
+    expect(globals[sourceCounter]).toBe(1);
+    expect(globals[testCounter]).toBe(1);
+  });
+
   test('routes run defaults and independent case snapshots without source or registration reruns', async () => {
     const { environment } = await parameterHost();
     const tests = `const C = Signal('virtual', 'signal-A');

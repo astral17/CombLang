@@ -4,7 +4,7 @@ import {
   findBlueprintParameterHandle,
   type BlueprintNumberParameterHandle,
   type BlueprintParameterSession,
-  type BlueprintSignalParameterHandle,
+  type BlueprintSignalParameterValue,
 } from '../../compiler/src/blueprint-parameters.js';
 import { lookupBlueprintParameterSlot } from '../../compiler/src/blueprint-parameter-validation.js';
 import type { BlueprintNumericExpression } from '../../compiler/src/blueprint-numeric-expression.js';
@@ -269,7 +269,7 @@ function normalizeFilters(
     if (!Object.hasOwn(row, 'value')) fail(`${rowPath}.value`, 'field is required.');
 
     let rawSignal: unknown = row.signal;
-    let signalSlot: BlueprintSignalParameterHandle | undefined;
+    let signalSlot: BlueprintSignalParameterValue | undefined;
     const signalIngredient = inspectBlueprintRecipeIngredientReference(rawSignal);
     const rawCount = row.value;
     let numberSlot: BlueprintNumberParameterHandle | BlueprintNumericExpression | undefined;
@@ -298,7 +298,7 @@ function normalizeFilters(
           `${rowPath}.signal`,
         );
         if (slot !== undefined) {
-          signalSlot = slot.handle as BlueprintSignalParameterHandle;
+          signalSlot = slot.signalValue!;
         }
       }
 

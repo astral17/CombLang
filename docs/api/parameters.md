@@ -56,8 +56,17 @@ expressions described below:
 | `Decider`, `when`, or `IF`            | Concrete Signal operand in either comparison input slot, selected as `network[signalParameter]`             | `Param.signal(...)`                                                                             |
 | `Decider`, `when`, or `IF`            | Copied output Signal selected from a readable Network, such as `input[channel]`                             | `Param.signal(...)`                                                                             |
 | `Decider`, `when`, or `IF`            | Constant output row written as `number * Signal`, `EACH`, `ANYTHING`, or `EVERYTHING` (`ANY`/`ALL` aliases) | Number, number parameter or local numeric expression; Signal parameters in weighted Signal rows |
-| `Selector` with `operation: 'select'` | `index`                                                                                                     | Number, Signal or local numeric expression                                                      |
-| `Selector` with `operation: 'count'`  | `output`                                                                                                    | Signal                                                                                          |
+| `Selector` with `operation: 'select'` | `index`                                                                                                     | Number, Signal, Signal parameter or local numeric expression                                    |
+| `Selector` with `operation: 'count'`  | `output`                                                                                                    | Signal or Signal parameter                                                                      |
+
+Every Signal parameter slot in this table also accepts a fixed-quality view
+created with `parameter.withQuality(quality)`. The view keeps the original
+parameter as its binding root; it does not declare another parameter. Binding
+the root to `iron-plate/rare` leaves a plain use at rare while qualified uses
+select their own qualities. Requalifying a view replaces its previous fixed
+quality. The same behavior applies to Constant/CC, exact and operator
+Arithmetic slots, Decider condition and output slots, and Selector index/count
+slots.
 
 In addition to the `Arithmetic.output` constructor field, a Signal parameter can
 occupy the same output slot on an existing physical Arithmetic from source
@@ -111,6 +120,40 @@ case can still run. Bindings accept item, fluid, or virtual Signals and preserve
 quality. `blueprint export --parameters` emits native placeholder metadata;
 concrete export requires an explicit `--overrides` value. This structural
 export is not Factorio acceptance evidence.
+
+#### Fixed-quality Signal parameter uses
+
+Use a fixed-quality view when a slot should follow a chosen item/type/name but
+keep a particular quality. The plain parameter still follows the full Signal
+binding, including its chosen quality:
+
+```javascript
+const material = Param.signal('Material');
+const legendary = material.withQuality('legendary');
+const output = new Network();
+output += CC(1 * material, 3 * legendary);
+```
+
+```javascript
+test(
+  'keeps fixed qualities under one Material binding',
+  ({ network, tick, expectSignal }) => {
+    tick();
+    expectSignal(network('output'), Signal('item', 'iron-plate', 'rare')).toBe(1);
+    expectSignal(network('output'), Signal('item', 'iron-plate', 'legendary')).toBe(3);
+  },
+  { parameters: [{ id: 0, value: Signal('item', 'iron-plate', 'rare') }] },
+);
+```
+
+Both rows depend on the same `Material` declaration and native ID. The
+fixed quality is stored on each occurrence; the ID's `quality-condition`
+remains the existing normal-quality `=` choice condition. Qualities are checked
+against selected provider data when quality capability is available. A
+non-normal quality on the parameter's own default remains unsupported by
+native ID-template export; default-free and normal-default declarations may
+use fixed-quality views. This is structural/export behavior, not in-game
+replacement or placement evidence.
 
 #### Automatic numeric defaults with a required Signal
 

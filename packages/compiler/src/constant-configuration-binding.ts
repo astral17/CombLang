@@ -9,8 +9,10 @@ import { prefixExpressionError } from './blueprint-configuration-utils.js';
 import {
   assertBlueprintParameterFromSession,
   BlueprintParameterError,
+  canonicalBlueprintParameterHandle,
   findBlueprintParameterHandle,
   inspectBlueprintParameterHandle,
+  resolveBlueprintSignalParameterQuality,
   type BlueprintParameterHandle,
   type BlueprintParameterKind,
 } from './blueprint-parameters.js';
@@ -95,7 +97,7 @@ export function bindConstantConfigurationTemplate(
     if (owned.kind !== kind) {
       fail(path, `expected a ${kind} parameter, received ${owned.kind}.`, owned.source, 'CP1001');
     }
-    const parameter = value as object;
+    const parameter = canonicalBlueprintParameterHandle(value) ?? (value as object);
     used.add(parameter);
     const supplied = explicit.has(parameter);
     const resolved = supplied ? explicit.get(parameter) : owned.defaultValue;
@@ -113,7 +115,8 @@ export function bindConstantConfigurationTemplate(
         domain === 'count' ? 'filter counts must be safe integers.' : undefined,
       );
     } else {
-      canonicalValue = canonicalizeBlueprintParameterSignal(resolved, path, owned.source);
+      const normalized = canonicalizeBlueprintParameterSignal(resolved, path, owned.source);
+      canonicalValue = resolveBlueprintSignalParameterQuality(value, normalized);
     }
     slotSources.set(path, {
       parameter: value as BlueprintParameterHandle,
