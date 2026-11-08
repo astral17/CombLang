@@ -604,17 +604,7 @@ export function createDeciderConfigurationTemplate(
   }
 
   const templateBytes = new TextEncoder().encode(
-    JSON.stringify(
-      serializeBlueprintConfigurationBudgetData(skeleton, session),
-      (_key, child: unknown) => {
-        if (isRegisteredBlueprintNumericExpression(child)) return { kind: 'numeric-expression' };
-        const parameter = findBlueprintParameterHandle(child);
-        if (parameter === undefined) return child;
-        return parameter.kind === 'number'
-          ? 0
-          : { type: 'virtual', name: 'signal-template-placeholder' };
-      },
-    ),
+    JSON.stringify(serializeBlueprintConfigurationBudgetData(skeleton, session)),
   ).byteLength;
   if (
     templateBytes + budget.parameterBytes + budget.expressionBytes >

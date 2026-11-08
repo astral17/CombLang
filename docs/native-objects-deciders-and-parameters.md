@@ -422,8 +422,9 @@ parameter used as a numeric or circuit operand remain unsupported.
 ### Bounded native Signal parameters
 
 The explicit native parameter exporter supports a Signal declaration when its
-default is a concrete item, fluid, or virtual Signal with omitted or normal
-quality and its handle occupies a Constant filter Signal slot, an exact
+default is a concrete item, fluid, or virtual Signal, including non-normal
+qualities accepted by the selected provider when it exposes quality
+capability, and its handle occupies a Constant filter Signal slot, an exact
 Arithmetic `first`, `second` or `output` Signal slot, Selector `select.index`
 Signal or Selector `count.output` slot. Default-free handles are also supported
 in these direct slots and concrete Decider condition input slots. Weighted
@@ -484,9 +485,9 @@ and does not restrict the namespace selected when placing the generic ID row.
 Existing eligible Constant, Arithmetic, Selector and linked Decider Signal
 names across types/qualities reserve placeholder names.
 Exhaustion, unused Signal declarations, distinct handles with the same
-normalized original, a same-name namespace/quality conflict, non-normal
-qualities, virtual wildcards, bare Signal parameters in output slots and Signal
-use in another native slot fail atomically with
+normalized original, a same-name namespace/quality conflict, virtual
+wildcards, bare Signal parameters in output slots and Signal use in another
+native slot fail atomically with
 located `CP1002`. Other producer families or an unlinked physical Entity also
 reject a source compilation that declares a Signal parameter.
 Numeric-only exports and ordinary concrete binding are unaffected. The reviewed
@@ -498,7 +499,7 @@ and directions were preserved; parameter metadata was absent after placement.
 This is a bounded user-reported Constant observation, not an independently run
 game gate; it does not verify Arithmetic input substitution, Selector Signal
 substitution or Decider field replacement. Item/fluid placement and selection,
-Arithmetic input/output or Selector Signal placement, Decider replacement, parameterized save/reopen, other qualities or native roles, arbitrary
+Arithmetic input/output or Selector Signal placement, Decider replacement, parameterized save/reopen, other native quality substitutions or roles, arbitrary
 wires, and browser/mobile native placement remain unverified.
 
 ### Numeric metadata

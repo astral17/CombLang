@@ -404,25 +404,7 @@ export function createSelectorConfigurationTemplate(
         }
       : skeleton;
   const templateBytes = new TextEncoder().encode(
-    JSON.stringify(
-      serializeBlueprintConfigurationBudgetData(serializableSkeleton, session),
-      (_key, child: unknown) => {
-        if (isRegisteredBlueprintNumericExpression(child)) return { kind: 'numeric-expression' };
-        const ingredient = inspectBlueprintRecipeIngredientReference(child);
-        if (ingredient !== undefined) {
-          return {
-            kind: 'recipe-ingredient-reference',
-            index: ingredient.index,
-            slot: ingredient.slot,
-          };
-        }
-        const parameter = findBlueprintParameterHandle(child);
-        if (parameter === undefined) return child;
-        return parameter.kind === 'number'
-          ? 0
-          : { type: 'virtual', name: 'signal-template-placeholder' };
-      },
-    ),
+    JSON.stringify(serializeBlueprintConfigurationBudgetData(serializableSkeleton, session)),
   ).byteLength;
   if (
     templateBytes + budget.parameterBytes + budget.expressionBytes >

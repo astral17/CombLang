@@ -708,13 +708,10 @@ export function exportSourceCompilationNativeBlueprint(
           declaration.source,
         );
       }
-      if (
-        (original.type !== 'item' && original.type !== 'fluid' && original.type !== 'virtual') ||
-        (original.quality !== undefined && original.quality !== 'normal')
-      ) {
+      if (original.type !== 'item' && original.type !== 'fluid' && original.type !== 'virtual') {
         reject(
           `$.parameters[${index}].defaultValue`,
-          'native Signal defaults support only item, fluid, or virtual signals with omitted or normal quality.',
+          'native Signal defaults must be concrete item, fluid, or virtual signals.',
           declaration.source,
         );
       }
@@ -3200,6 +3197,17 @@ export function exportSourceCompilationNativeBlueprint(
             occurrence.source,
           );
         }
+        const nativeSlot = `${nativeSide}_signal`;
+        for (const rowIndex of rows) {
+          registerDirectSignalParameter(
+            relation.producerIndex,
+            `decider:condition:${rowIndex}:${nativeSlot}`,
+            occurrence.parameter,
+            occurrence.fixedQuality,
+            occurrence.path,
+            occurrence.source,
+          );
+        }
         continue;
       }
       const expected =
@@ -3586,24 +3594,55 @@ export function exportSourceCompilationNativeBlueprint(
         let conditionChanged = false;
         const nextCondition: Record<string, unknown> = { ...condition };
         if (sourceRow.left.kind === 'signal') {
-          const replacement = replaceProjectedSignal(
-            condition.first_signal,
-            sourceRow.left.signal,
-            `conditions[${index}].first_signal`,
+          const field =
+            sourceRow.right.kind === 'wildcard' && sourceRow.right.value === 'each'
+              ? 'second_signal'
+              : 'first_signal';
+          const exactParameter = directSignalParameterByNativeSlot.get(
+            `${producerIndex}:decider:condition:${index}:${field}`,
           );
+          const replacement =
+            exactParameter === undefined
+              ? replaceProjectedSignal(
+                  condition[field],
+                  sourceRow.left.signal,
+                  `conditions[${index}].${field}`,
+                )
+              : exactSignalReplacement(
+                  exactParameter.parameter,
+                  condition[field],
+                  exactParameter.fixedQuality,
+                  'Decider condition',
+                  exactParameter.path,
+                  exactParameter.source,
+                );
           if (replacement !== undefined) {
-            nextCondition.first_signal = replacement;
+            nextCondition[field] = replacement;
             conditionChanged = true;
           }
         }
         if (sourceRow.right.kind === 'signal') {
-          const replacement = replaceProjectedSignal(
-            condition.second_signal,
-            sourceRow.right.signal,
-            `conditions[${index}].second_signal`,
+          const field = 'second_signal';
+          const exactParameter = directSignalParameterByNativeSlot.get(
+            `${producerIndex}:decider:condition:${index}:${field}`,
           );
+          const replacement =
+            exactParameter === undefined
+              ? replaceProjectedSignal(
+                  condition[field],
+                  sourceRow.right.signal,
+                  `conditions[${index}].${field}`,
+                )
+              : exactSignalReplacement(
+                  exactParameter.parameter,
+                  condition[field],
+                  exactParameter.fixedQuality,
+                  'Decider condition',
+                  exactParameter.path,
+                  exactParameter.source,
+                );
           if (replacement !== undefined) {
-            nextCondition.second_signal = replacement;
+            nextCondition[field] = replacement;
             conditionChanged = true;
           }
         }

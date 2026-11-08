@@ -2767,8 +2767,8 @@ output += Constant({ sections: [{ filters: [
         file: {
           ...parameterFile,
           text: parameterFile.text.replace(
-            "Signal('virtual', 'signal-A')",
-            "Signal('virtual', 'signal-A', 'legendary')",
+            '{ signal: channel, value: amount }',
+            "{ signal: Signal('virtual', 'signal-B'), value: amount }",
           ),
         },
         parameterBinding: true,
@@ -3700,11 +3700,11 @@ output += Constant({ sections: [
             file: {
               path: 'worker-fixed-quality-parameter.factorio.ts',
               text: `globalThis.${localExpressionRunKey} = Number(globalThis.${localExpressionRunKey} ?? 0) + 1;
-const material = Param.signal('Material', Signal('item', 'iron-plate', 'normal'));
+const material = Param.signal('Material', Signal('item', 'iron-plate', 'rare'));
 const normal = material.withQuality('normal');
-const legendary = normal.withQuality('legendary');
+const legendary = material.withQuality('legendary');
 const output = new Network();
-output += CC(2 * normal, 3 * legendary);`,
+output += CC(1 * material, 2 * normal, 3 * legendary);`,
             },
             parameterBinding: true,
             blueprintExport: { parameters: true },
@@ -3722,6 +3722,7 @@ output += CC(2 * normal, 3 * legendary);`,
       ) {
         throw new Error('Expected a Worker template and retained fixed-quality binding session.');
       }
+      const immutableExport = structuredClone(parsed.result.blueprintExport.document);
       const bindingToken = parsed.parameterBinding.token;
       expect(parsed.result.blueprintExport.document.blueprint.parameters).toMatchObject([
         {
@@ -3738,6 +3739,7 @@ output += CC(2 * normal, 3 * legendary);`,
           sections: [
             {
               filters: [
+                { name: 'parameter-0', quality: 'rare', count: 1 },
                 { name: 'parameter-0', quality: 'normal', count: 2 },
                 { name: 'parameter-0', quality: 'legendary', count: 3 },
               ],
@@ -3775,14 +3777,17 @@ output += CC(2 * normal, 3 * legendary);`,
         return behavior.sections.sections[0]!.filters;
       };
       expect(rows(defaults)).toMatchObject([
+        { name: 'iron-plate', quality: 'rare', count: 1 },
         { name: 'iron-plate', quality: 'normal', count: 2 },
         { name: 'iron-plate', quality: 'legendary', count: 3 },
       ]);
       expect(rows(overridden)).toMatchObject([
+        { name: 'copper-plate', quality: 'uncommon', count: 1 },
         { name: 'copper-plate', quality: 'normal', count: 2 },
         { name: 'copper-plate', quality: 'legendary', count: 3 },
       ]);
       expect(rows(reset)).toEqual(rows(defaults));
+      expect(parsed.result.blueprintExport.document).toEqual(immutableExport);
       const topology = (result: typeof defaults) => ({
         entities: result.plan.entities.map(({ id, profile }) => ({
           id,
@@ -3798,12 +3803,14 @@ output += CC(2 * normal, 3 * legendary);`,
           overridden.plan,
           `test('fixed qualities remain separate', ({ network, tick, expectSignal }) => {
   tick();
+  expectSignal(network('output'), Signal('item', 'copper-plate', 'uncommon')).toBe(1);
   expectSignal(network('output'), Signal('item', 'copper-plate', 'normal')).toBe(2);
   expectSignal(network('output'), Signal('item', 'copper-plate', 'legendary')).toBe(3);
-  expectSignal(network('output'), Signal('item', 'copper-plate', 'uncommon')).toBe(0);
+  expectSignal(network('output'), Signal('item', 'copper-plate', 'rare')).toBe(0);
 });
 test('a fresh testbench session sees the same binding', ({ network, tick, expectSignal }) => {
   tick();
+  expectSignal(network('output'), Signal('item', 'copper-plate', 'uncommon')).toBe(1);
   expectSignal(network('output'), Signal('item', 'copper-plate', 'normal')).toBe(2);
   expectSignal(network('output'), Signal('item', 'copper-plate', 'legendary')).toBe(3);
 });`,

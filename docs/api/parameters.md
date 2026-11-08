@@ -124,14 +124,15 @@ export is not Factorio acceptance evidence.
 #### Fixed-quality Signal parameter uses
 
 Use a fixed-quality view when a slot should follow a chosen item/type/name but
-keep a particular quality. The plain parameter still follows the full Signal
-binding, including its chosen quality:
+keep a particular quality. A plain use keeps the complete source default or
+binding, including its quality:
 
 ```javascript
-const material = Param.signal('Material');
+const material = Param.signal('Material', Signal('item', 'iron-plate', 'rare'));
+const normal = material.withQuality('normal');
 const legendary = material.withQuality('legendary');
 const output = new Network();
-output += CC(1 * material, 3 * legendary);
+output += CC(1 * material, 2 * normal, 3 * legendary);
 ```
 
 ```javascript
@@ -146,13 +147,12 @@ test(
 );
 ```
 
-Both rows depend on the same `Material` declaration and native ID. The
+All rows depend on the same `Material` declaration and native ID. The
 fixed quality is stored on each occurrence; the ID's `quality-condition`
 remains the existing normal-quality `=` choice condition. Qualities are checked
-against selected provider data when quality capability is available. A
-non-normal quality on the parameter's own default remains unsupported by
-native ID-template export; default-free and normal-default declarations may
-use fixed-quality views. This is structural/export behavior, not in-game
+against selected provider data when quality capability is available. The
+source default keeps its full quality for ordinary uses; `withQuality(...)`
+changes only the quality of that occurrence. This is structural/export behavior, not in-game
 replacement or placement evidence.
 
 #### Automatic numeric defaults with a required Signal
@@ -1017,15 +1017,18 @@ It does not establish editing, reopening, arbitrary quality substitution or
 general ingredient quantity/property rules. The formula-only `2*x+3` result
 was 11, but its requested x=4 had no independent hardware marker.
 
-The native exporter supports concrete item, fluid, or virtual Signal defaults
-with omitted or normal quality when their parameter handles occupy Constant
+The native exporter supports concrete item, fluid, or virtual Signal defaults,
+including non-normal qualities, when their parameter handles occupy Constant
 filter `signal`, exact Arithmetic `first_signal`, `second_signal` or
 `output_signal`, Selector select-index Signal or Selector count-output slots.
 For example,
 `Param.signal('Material', Signal('iron-plate'))`
 and `Param.signal('Coolant', Signal('fluid', 'water', 'normal'))` use the same
-bounded path as a virtual Signal. Source runs once and retains each complete
-concrete default for ordinary local binding. Native export allocates the first
+bounded path as a virtual Signal. When quality capability is available, the
+selected provider validates the default and each fixed-quality use. A bare
+handle keeps the complete source default; `withQuality(...)` overrides only
+that use's quality. Source runs once and retains each complete concrete default
+for ordinary local binding. Native export allocates the first
 free `parameter-0` through `parameter-9` name, reserving names already present in
 eligible Constant rows, Arithmetic `first_signal`, `second_signal`, and
 `output_signal` fields, Selector `select.index_signal`, and Selector
@@ -1045,7 +1048,7 @@ provisioning capabilities):
 
 ```ts
 const channel = Param.signal('Channel', Signal('virtual', 'signal-A'));
-const material = Param.signal('Material', Signal('iron-plate'));
+const material = Param.signal('Material', Signal('item', 'iron-plate', 'rare'));
 const coolant = Param.signal('Coolant', Signal('fluid', 'water', 'normal'));
 const output = new Network();
 output += Constant({
@@ -1055,6 +1058,7 @@ output += Constant({
         { signal: channel, value: 5 },
         { signal: Signal('virtual', 'signal-C'), value: 13 },
         { signal: material, value: 7 },
+        { signal: material.withQuality('legendary'), value: 8 },
         { signal: Signal('copper-plate'), value: 17 },
         { signal: coolant, value: 11 },
         { signal: Signal('fluid', 'crude-oil'), value: 19 },
@@ -1180,7 +1184,8 @@ such as `3 * channel` or `amount * channel`. A Signal parameter may
 select an Arithmetic read as `input[channel]`; a bare handle is not an operand
 or destination. Numeric
 Selector index parameters and formulas keep their existing numeric path.
-Non-normal qualities, virtual wildcards, source defaults named `parameter-N`,
+Quality names absent from the selected provider when it exposes quality capability,
+virtual wildcards, source defaults named `parameter-N`,
 placeholder-pool exhaustion, unused declarations, other unlinked producer
 families, and Signal handles in any other native slot
 reject atomically with located `CP1002`. No general native replacement, formula

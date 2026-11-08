@@ -380,36 +380,7 @@ export function createBlueprintParameterSourceView(session: unknown, handle: unk
     );
   }
 
-  const rejectAccess = (): never =>
-    fail(
-      'CP1001',
-      '$.parameter',
-      'source parameter views do not expose declaration properties or reflection.',
-      registration.declaration.source,
-    );
-  const rejectCoercion = (): never =>
-    fail(
-      'CP1001',
-      '$.parameter',
-      'Blueprint parameter handles are symbolic configuration slots and cannot be coerced to JavaScript primitives.',
-      registration.declaration.source,
-    );
-  const target = Object.freeze(Object.create(null) as object);
-  const view = new Proxy(target, {
-    get: (_target, key) => (key === Symbol.toPrimitive ? rejectCoercion() : rejectAccess()),
-    set: rejectAccess,
-    has: rejectAccess,
-    ownKeys: rejectAccess,
-    getOwnPropertyDescriptor: rejectAccess,
-    defineProperty: rejectAccess,
-    deleteProperty: rejectAccess,
-    getPrototypeOf: rejectAccess,
-    setPrototypeOf: rejectAccess,
-    isExtensible: rejectAccess,
-    preventExtensions: rejectAccess,
-  });
-  parameterSourceViews.set(view, { handle: handle as BlueprintParameterHandle, registration });
-  return view;
+  return createOpaqueParameterSourceView(handle as BlueprintParameterHandle, registration);
 }
 
 /** Creates an authenticated immutable quality view without declaring another parameter. */
@@ -459,7 +430,6 @@ export function createQualifiedBlueprintSignalParameterView(
     );
   }
   const view = createOpaqueParameterSourceView(
-    session,
     registered.handle,
     registered.registration,
     quality,
@@ -469,18 +439,19 @@ export function createQualifiedBlueprintSignalParameterView(
 }
 
 function createOpaqueParameterSourceView(
-  session: object,
   handle: BlueprintParameterHandle,
   registration: RegisteredParameter,
   fixedQuality?: string,
   qualitySource?: SourceSpan,
 ): object {
   const source = qualitySource ?? registration.declaration.source;
-  const rejectAccess = (operation = 'reflection'): never =>
+  const rejectAccess = (operation?: string): never =>
     fail(
       'CP1001',
       '$.parameter',
-      `source parameter views do not expose declaration properties or reflection (${operation}).`,
+      operation === undefined
+        ? 'source parameter views do not expose declaration properties or reflection.'
+        : `source parameter views do not expose declaration properties or reflection (${operation}).`,
       source,
     );
   const rejectCoercion = (): never =>
@@ -493,17 +464,25 @@ function createOpaqueParameterSourceView(
   const target = Object.freeze(Object.create(null) as object);
   const view = new Proxy(target, {
     get: (_target, key) =>
-      key === Symbol.toPrimitive ? rejectCoercion() : rejectAccess(`property ${String(key)}`),
-    set: (_target, key) => rejectAccess(`write ${String(key)}`),
-    has: (_target, key) => rejectAccess(`has ${String(key)}`),
-    ownKeys: () => rejectAccess('ownKeys'),
-    getOwnPropertyDescriptor: (_target, key) => rejectAccess(`descriptor ${String(key)}`),
-    defineProperty: (_target, key) => rejectAccess(`define ${String(key)}`),
-    deleteProperty: (_target, key) => rejectAccess(`delete ${String(key)}`),
-    getPrototypeOf: () => rejectAccess('getPrototypeOf'),
-    setPrototypeOf: () => rejectAccess('setPrototypeOf'),
-    isExtensible: () => rejectAccess('isExtensible'),
-    preventExtensions: () => rejectAccess('preventExtensions'),
+      key === Symbol.toPrimitive
+        ? rejectCoercion()
+        : rejectAccess(qualitySource === undefined ? undefined : `property ${String(key)}`),
+    set: (_target, key) =>
+      rejectAccess(qualitySource === undefined ? undefined : `write ${String(key)}`),
+    has: (_target, key) =>
+      rejectAccess(qualitySource === undefined ? undefined : `has ${String(key)}`),
+    ownKeys: () => rejectAccess(qualitySource === undefined ? undefined : 'ownKeys'),
+    getOwnPropertyDescriptor: (_target, key) =>
+      rejectAccess(qualitySource === undefined ? undefined : `descriptor ${String(key)}`),
+    defineProperty: (_target, key) =>
+      rejectAccess(qualitySource === undefined ? undefined : `define ${String(key)}`),
+    deleteProperty: (_target, key) =>
+      rejectAccess(qualitySource === undefined ? undefined : `delete ${String(key)}`),
+    getPrototypeOf: () => rejectAccess(qualitySource === undefined ? undefined : 'getPrototypeOf'),
+    setPrototypeOf: () => rejectAccess(qualitySource === undefined ? undefined : 'setPrototypeOf'),
+    isExtensible: () => rejectAccess(qualitySource === undefined ? undefined : 'isExtensible'),
+    preventExtensions: () =>
+      rejectAccess(qualitySource === undefined ? undefined : 'preventExtensions'),
   });
   parameterSourceViews.set(view, {
     handle,

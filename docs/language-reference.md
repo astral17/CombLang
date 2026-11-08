@@ -636,8 +636,10 @@ A concrete condition input may use a source Signal parameter as
 may be used as a Decider copy output in `outputs` or `elseOutputs`, including
 fluent `then`/`else` and `IF` branches. Local bindings resolve that selection
 per compilation case. Native parameter export accepts these exact condition
-and copy-output slots for item, fluid or virtual Signal defaults with normal
-quality. Weighted Constant and Decider constant-output rows may also use
+and copy-output slots for concrete item, fluid or virtual Signal defaults,
+including non-normal qualities. A bare handle retains its source quality, and
+a fixed-quality view changes only that occurrence. Weighted Constant and
+Decider constant-output rows may also use
 `channel` as the Signal half of a weighted value; a bare `channel` still cannot
 act as a Network or numeric operand. See the [weighted Signal parameter
 examples](api/parameters.md#weighted-signal-values).

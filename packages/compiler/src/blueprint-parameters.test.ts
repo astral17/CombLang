@@ -226,6 +226,13 @@ describe('nominal blueprint parameter declarations', () => {
         expect.objectContaining({ code: 'CP1001', path: '$.parameter', span: source }),
       );
     }
+    expect(blockedReads[0]).toThrowError(
+      expect.objectContaining({
+        message: expect.stringContaining(
+          'source parameter views do not expose declaration properties or reflection.',
+        ),
+      }),
+    );
 
     expect(() =>
       assertBlueprintParameterFromSession(foreignSession, view, '$.parameter'),

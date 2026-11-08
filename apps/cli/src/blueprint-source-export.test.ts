@@ -21,7 +21,7 @@ const output = new Network();
 output += CC(5 * A);`;
 
 // Synthetic authority tests the CLI wiring, not native Factorio conformance.
-async function parameterHost() {
+async function parameterHost(includeExtendedQualities = false) {
   const families = [
     'constant-combinator',
     'arithmetic-combinator',
@@ -32,8 +32,15 @@ async function parameterHost() {
     entities: Array<Record<string, unknown>>;
     fluids: Array<Record<string, unknown>>;
     items: Array<Record<string, unknown>>;
+    qualities: Array<Record<string, unknown>>;
     virtualSignals: Array<Record<string, unknown>>;
   };
+  if (includeExtendedQualities) {
+    database.qualities.push(
+      { key: 'quality:uncommon', name: 'uncommon', level: 1 },
+      { key: 'quality:legendary', name: 'legendary', level: 3 },
+    );
+  }
   database.items.push(
     ...Array.from({ length: 10 }, (_, index) => ({
       key: `item:parameter-${index}`,
@@ -1925,6 +1932,53 @@ output += Constant({ sections: [{ filters: [{ signal: channel, value: 5 }] }] })
     expect(
       concreteDocument.entities[0].control_behavior.sections.sections[0].filters,
     ).toMatchObject([{ name: 'iron-plate', quality: 'rare', count: 5 }]);
+    expect(error).not.toHaveBeenCalled();
+  });
+
+  test('exports a non-normal Signal default with plain and fixed-quality occurrences', async () => {
+    const { environment } = await parameterHost(true);
+    const path =
+      await sourceFile(`const material = Param.signal('Material', Signal('item', 'iron-plate', 'rare'));
+const normal = material.withQuality('normal');
+const legendary = material.withQuality('legendary');
+const output = new Network();
+output += CC(1 * material, 2 * normal, 3 * legendary);`);
+    const overridesPath = join(dirname(path), 'non-normal-signal-values.json');
+    await writeFile(
+      overridesPath,
+      JSON.stringify([
+        { id: 0, value: { type: 'item', name: 'copper-plate', quality: 'uncommon' } },
+      ]),
+    );
+    const { log, error } = capture();
+
+    expect(await run(['blueprint', 'export', '--parameters', '--json', path], environment)).toBe(0);
+    const native = JSON.parse(String(log.mock.calls[0]?.[0])).document.blueprint;
+    expect(native.parameters).toEqual([
+      {
+        type: 'id',
+        id: 'parameter-0',
+        name: 'Material',
+        'quality-condition': { quality: 'normal', comparator: '=' },
+      },
+    ]);
+    expect(native.entities[0].control_behavior.sections.sections[0].filters).toMatchObject([
+      { name: 'parameter-0', quality: 'rare', count: 1 },
+      { name: 'parameter-0', quality: 'normal', count: 2 },
+      { name: 'parameter-0', quality: 'legendary', count: 3 },
+    ]);
+
+    log.mockClear();
+    expect(
+      await run(['blueprint', 'export', '--json', '--overrides', overridesPath, path], environment),
+    ).toBe(0);
+    const concrete = JSON.parse(String(log.mock.calls[0]?.[0])).document.blueprint;
+    expect(concrete).not.toHaveProperty('parameters');
+    expect(concrete.entities[0].control_behavior.sections.sections[0].filters).toMatchObject([
+      { name: 'copper-plate', quality: 'uncommon', count: 1 },
+      { name: 'copper-plate', quality: 'normal', count: 2 },
+      { name: 'copper-plate', quality: 'legendary', count: 3 },
+    ]);
     expect(error).not.toHaveBeenCalled();
   });
 

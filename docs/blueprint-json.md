@@ -178,16 +178,18 @@ nodes as bounded function-formula text in its existing eligible slots, but that
 text is not Factorio parsing or placement evidence. TypeScript `^` remains
 bitwise XOR.
 Arithmetic, Decider and Selector formula placement and general formula validity
-remain unverified. Signal parameters are supported only for concrete item,
-fluid, or virtual defaults with omitted or normal quality in direct Constant
+remain unverified. Signal parameters are supported for concrete item, fluid,
+or virtual defaults, including non-normal qualities accepted by the selected
+provider when it exposes quality capability, in direct Constant
 filter `signal`, exact Arithmetic `first`, `second` and `output`, Selector select-index Signal or
 Selector count-output slots, subject to the bounded placeholder and linked
 Constant/Arithmetic/Selector/Decider producer rules in the Param reference. Matching
 concrete Signals in eligible Constant, Arithmetic, Selector and Decider fields are
-also replaced. Decider support replaces concrete matches; it does not add nominal
-Signal parameter slots. A `select.index` Signal supplies the numeric index from the input
+also replaced. Decider condition inputs and copied or weighted constant outputs
+in either branch accept Signal parameters, including fixed-quality views.
+A `select.index` Signal supplies the numeric index from the input
 network; a `count.output` Signal names the result that receives the count.
-Other Signal slots/defaults, unsupported
+Other Signal slots or unsupported default forms,
 expressions, unused parameters, ambiguous equal originals and non-int32 declared
 numeric originals fail explicitly in `--parameters` native-metadata mode. Formula
 operands may be any finite numeric literal, but each raw evaluated formula

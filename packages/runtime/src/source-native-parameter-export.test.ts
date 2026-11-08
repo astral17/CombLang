@@ -272,7 +272,8 @@ output += CC(2 * normal, 3 * legendary);`);
   });
 
   test('keeps fixed-quality uses in every parameterized Signal slot family', async () => {
-    const compilation = compile(`const material = Param.signal('Material');
+    const compilation =
+      compile(`const material = Param.signal('Material', Signal('item', 'iron-plate', 'rare'));
 const qualify = material.withQuality;
 const normal = qualify('normal');
 const legendary = normal.withQuality('rare').withQuality('legendary');
@@ -286,36 +287,36 @@ output += Decider({ condition: input[normal] > input[legendary], outputs: [input
 output += Selector({ input, operation: 'select', index: legendary });
 counted += Selector({ input, operation: 'count', output: normal });`);
     const parameter = sourceApi.listSourceCompilationParameters(compilation)[0]!;
-    const selected = signal('item', 'iron-plate', 'rare');
+    const selected = signal('item', 'copper-plate', 'uncommon');
     const bound = sourceApi.bindSourceCompilationCircuit(compilation, [
       { parameter: parameter.parameter, value: selected },
     ]);
     const arithmetic = bound.plan.producers.filter((producer) => producer.kind === 'arithmetic');
     expect(arithmetic).toMatchObject([
       {
-        left: { kind: 'signal', signal: signal('item', 'iron-plate', 'legendary') },
-        right: { kind: 'signal', signal: signal('item', 'iron-plate', 'normal') },
-        output: { kind: 'signal', signal: signal('item', 'iron-plate', 'legendary') },
+        left: { kind: 'signal', signal: signal('item', 'copper-plate', 'legendary') },
+        right: { kind: 'signal', signal: signal('item', 'copper-plate', 'normal') },
+        output: { kind: 'signal', signal: signal('item', 'copper-plate', 'legendary') },
       },
       {
-        left: { kind: 'signal', signal: signal('item', 'iron-plate', 'normal') },
-        output: { kind: 'signal', signal: signal('item', 'iron-plate', 'legendary') },
+        left: { kind: 'signal', signal: signal('item', 'copper-plate', 'normal') },
+        output: { kind: 'signal', signal: signal('item', 'copper-plate', 'legendary') },
       },
     ]);
     expect(bound.plan.producers.filter((producer) => producer.kind === 'decider')).toMatchObject([
       {
         condition: {
           kind: 'compare-inputs',
-          left: { kind: 'signal', signal: signal('item', 'iron-plate', 'normal') },
-          right: { kind: 'signal', signal: signal('item', 'iron-plate', 'legendary') },
+          left: { kind: 'signal', signal: signal('item', 'copper-plate', 'normal') },
+          right: { kind: 'signal', signal: signal('item', 'copper-plate', 'legendary') },
         },
-        outputs: [{ signal: signal('item', 'iron-plate', 'legendary') }],
-        elseOutputs: [{ signal: signal('item', 'iron-plate', 'normal'), value: 2 }],
+        outputs: [{ signal: signal('item', 'copper-plate', 'legendary') }],
+        elseOutputs: [{ signal: signal('item', 'copper-plate', 'normal'), value: 2 }],
       },
     ]);
     expect(bound.plan.producers.filter((producer) => producer.kind === 'selector')).toMatchObject([
-      { operation: 'select', index: signal('item', 'iron-plate', 'legendary') },
-      { operation: 'count', output: signal('item', 'iron-plate', 'normal') },
+      { operation: 'select', index: signal('item', 'copper-plate', 'legendary') },
+      { operation: 'count', output: signal('item', 'copper-plate', 'normal') },
     ]);
 
     const native = sourceApi.exportSourceCompilationNativeBlueprint(compilation, options);
@@ -416,7 +417,12 @@ output += Decider({ condition: input[channel.withQuality('legendary')] > 0, outp
     );
     const native = sourceApi.exportSourceCompilationNativeBlueprint(compilation, options);
     expect(native.parameters?.filter((parameter) => parameter.type === 'id')).toMatchObject([
-      { type: 'id', id: 'parameter-0', name: 'Material' },
+      {
+        type: 'id',
+        id: 'parameter-0',
+        name: 'Material',
+        'quality-condition': { quality: 'normal', comparator: '=' },
+      },
       { type: 'id', id: 'parameter-1', name: 'Channel' },
     ]);
     const blueprint = emitNativeBlueprintJson(native).blueprint;
@@ -438,6 +444,18 @@ output += CC(1 * material.withQuality('profile-missing-quality'));`,
       span: expect.objectContaining({ fileId: invalidQuality.fileId }),
     });
 
+    const invalidDefaultQuality = compileWithProvider(
+      `const material = Param.signal('Material', Signal('item', 'iron-plate', 'profile-missing-quality'));
+const output = new Network();
+output += CC(1 * material);`,
+      prototypes,
+    );
+    expect(exportFailure(invalidDefaultQuality)).toMatchObject({
+      code: 'CP1002',
+      path: '$.blueprint.entities[0].control_behavior.sections.sections[0].filters[0].quality',
+      span: expect.objectContaining({ fileId: invalidDefaultQuality.fileId }),
+    });
+
     const withoutQualityCapability = await loadPrototypeDatabase({
       ...database,
       capabilities: { ...database.capabilities, qualities: false },
@@ -453,11 +471,14 @@ output += CC(1 * material.withQuality('profile-missing-quality'));`,
     ).not.toThrow();
   });
 
-  test('keeps a non-normal parent default locally and reports its native export restriction', () => {
+  test('exports a non-normal Signal default with full-quality and fixed-quality uses on one ID', () => {
     const compilation =
       compile(`const material = Param.signal('Material', Signal('item', 'iron-plate', 'rare'));
+const normal = material.withQuality('normal');
+const legendary = material.withQuality('legendary');
 const output = new Network();
-output += CC(1 * material, 2 * material.withQuality('legendary'));`);
+output += CC(1 * material, 2 * normal, 3 * legendary);`);
+    const artifact = structuredClone(sourceApi.sourceCompilationArtifact(compilation));
     const bound = sourceApi.bindSourceCompilationCircuit(compilation);
     expect(bound.plan.producers).toMatchObject([
       {
@@ -467,18 +488,61 @@ output += CC(1 * material, 2 * material.withQuality('legendary'));`);
             {
               filters: [
                 { signal: signal('item', 'iron-plate', 'rare'), value: 1 },
-                { signal: signal('item', 'iron-plate', 'legendary'), value: 2 },
+                { signal: signal('item', 'iron-plate', 'normal'), value: 2 },
+                { signal: signal('item', 'iron-plate', 'legendary'), value: 3 },
               ],
             },
           ],
         },
       },
     ]);
-    expect(exportFailure(compilation)).toMatchObject({
-      code: 'CP1002',
-      path: '$.parameters[0].defaultValue',
-      message: expect.stringContaining('omitted or normal quality'),
+    const parameter = sourceApi.listSourceCompilationParameters(compilation)[0]!;
+    const rebound = sourceApi.bindSourceCompilationCircuit(compilation, [
+      { parameter: parameter.parameter, value: signal('item', 'copper-plate', 'uncommon') },
+    ]);
+    expect(rebound.plan.producers).toMatchObject([
+      {
+        kind: 'constant',
+        configuration: {
+          sections: [
+            {
+              filters: [
+                { signal: signal('item', 'copper-plate', 'uncommon'), value: 1 },
+                { signal: signal('item', 'copper-plate', 'normal'), value: 2 },
+                { signal: signal('item', 'copper-plate', 'legendary'), value: 3 },
+              ],
+            },
+          ],
+        },
+      },
+    ]);
+    expect(sourceApi.bindSourceCompilationCircuit(compilation).plan.producers).toEqual(
+      bound.plan.producers,
+    );
+
+    const native = sourceApi.exportSourceCompilationNativeBlueprint(compilation, options);
+    expect(native.parameters?.filter((candidate) => candidate.type === 'id')).toMatchObject([
+      {
+        type: 'id',
+        id: 'parameter-0',
+        name: 'Material',
+        'quality-condition': { quality: 'normal', comparator: '=' },
+      },
+    ]);
+    expect(emitNativeBlueprintJson(native).blueprint.entities[0]?.control_behavior).toMatchObject({
+      sections: {
+        sections: [
+          {
+            filters: [
+              { name: 'parameter-0', quality: 'rare', count: 1 },
+              { name: 'parameter-0', quality: 'normal', count: 2 },
+              { name: 'parameter-0', quality: 'legendary', count: 3 },
+            ],
+          },
+        ],
+      },
     });
+    expect(sourceApi.sourceCompilationArtifact(compilation)).toEqual(artifact);
   });
 
   test('keeps fixed-quality views inside the existing ten-ID placeholder budget', () => {
@@ -3081,10 +3145,9 @@ output += Arithmetic({ left: 1, operation: 'add', right: 2, output: channel });`
   });
 
   test.each([
-    ["Signal('virtual', 'signal-A', 'legendary')", '$.parameters[0].defaultValue'],
     ["Signal('virtual', 'parameter-0')", '$.parameters[0].defaultValue'],
     ["Signal('item', 'parameter-0')", '$.parameters[0].defaultValue'],
-  ])('rejects unsupported Signal default %s at its declaration', (defaultValue, path) => {
+  ])('rejects reserved native Signal default %s at its declaration', (defaultValue, path) => {
     const compilation = compile(`const channel = Param.signal('Channel', ${defaultValue});
 const output = new Network();
 output += Constant({ sections: [{ filters: [{ signal: channel, value: 5 }] }] });`);
@@ -3506,6 +3569,36 @@ output += Decider({ condition: input[A] > ${slot === 'right' ? 'input[conflictin
     expect(sourceApi.sourceCompilationArtifact(compilation)).toEqual(artifact);
   });
 
+  test.each([false, true])(
+    'retains a qualified parameter when right Each swaps native condition slots (default: %s)',
+    (hasDefault) => {
+      const compilation =
+        compile(`const channel = Param.signal('Channel'${hasDefault ? ", Signal('virtual', 'signal-A', 'rare')" : ''});
+const A = Signal('virtual', 'signal-B');
+const red = new Network<R>();
+const green = new Network<G>();
+const output = new Network();
+output += when(red[channel.withQuality('legendary')] < Each(green)).then(1 * A);`);
+      const native = sourceApi.exportSourceCompilationNativeBlueprint(compilation, options);
+      expect(native.parameters?.filter((parameter) => parameter.type === 'id')).toHaveLength(1);
+      expect(emitNativeBlueprintJson(native).blueprint.entities[0]?.control_behavior).toMatchObject(
+        {
+          decider_conditions: {
+            conditions: [
+              {
+                first_signal: { type: 'virtual', name: 'signal-each' },
+                first_signal_networks: { red: false, green: true },
+                comparator: '>',
+                second_signal: { name: 'parameter-0', quality: 'legendary' },
+                second_signal_networks: { red: true, green: false },
+              },
+            ],
+          },
+        },
+      );
+    },
+  );
+
   test('normalizes a concrete left Signal and right Each for native Decider export', async () => {
     const { prototypes } = await loadBundledPrototypes();
     const compilation = compileWithProvider(
@@ -3827,19 +3920,40 @@ ${extraOutput}`);
     expect(sourceApi.sourceCompilationArtifact(compilation)).toEqual(artifact);
   });
 
-  test.each(["Signal('virtual', 'signal-A', 'legendary')", "Signal('item', 'parameter-0')"])(
-    'rejects unsupported Arithmetic output Signal default %s at its declaration',
-    (defaultValue) => {
-      const compilation = compile(`const result = Param.signal('Result', ${defaultValue});
+  test('exports a non-normal Signal default in an Arithmetic output slot', () => {
+    const compilation =
+      compile(`const result = Param.signal('Result', Signal('virtual', 'signal-A', 'legendary'));
 const output = new Network();
 output += Arithmetic({ left: 1, operation: 'add', right: 2, output: result });`);
-      expect(exportFailure(compilation)).toMatchObject({
-        code: 'CP1002',
-        path: '$.parameters[0].defaultValue',
-        span: sourceApi.listSourceCompilationParameters(compilation)[0]!.source,
-      });
-    },
-  );
+    const artifact = structuredClone(sourceApi.sourceCompilationArtifact(compilation));
+    const native = sourceApi.exportSourceCompilationNativeBlueprint(compilation, options);
+    expect(native.parameters).toMatchObject([
+      {
+        type: 'id',
+        id: 'parameter-0',
+        name: 'Result',
+        'quality-condition': { quality: 'normal', comparator: '=' },
+      },
+    ]);
+    expect(emitNativeBlueprintJson(native).blueprint.entities[0]?.control_behavior).toMatchObject({
+      arithmetic_conditions: {
+        output_signal: { name: 'parameter-0', quality: 'legendary' },
+      },
+    });
+    expect(sourceApi.sourceCompilationArtifact(compilation)).toEqual(artifact);
+  });
+
+  test('rejects a reserved native placeholder Signal default in an Arithmetic output slot', () => {
+    const compilation =
+      compile(`const result = Param.signal('Result', Signal('item', 'parameter-0'));
+const output = new Network();
+output += Arithmetic({ left: 1, operation: 'add', right: 2, output: result });`);
+    expect(exportFailure(compilation)).toMatchObject({
+      code: 'CP1002',
+      path: '$.parameters[0].defaultValue',
+      span: sourceApi.listSourceCompilationParameters(compilation)[0]!.source,
+    });
+  });
 
   test('rejects an unused Signal default even when an equal concrete Arithmetic output exists', () => {
     const compilation =
@@ -4974,7 +5088,8 @@ output += Constant({ sections: [{ filters: [
         sections: [
           {
             filters: [
-              { name: 'parameter-0', count: 1 },
+              { name: 'parameter-0', count: 1, quality: 'rare' },
+              { name: 'parameter-0', count: 2, quality: 'normal' },
               { name: 'parameter-0', count: 3, quality: 'legendary' },
             ],
           },
@@ -7624,17 +7739,26 @@ output += Decider({ condition: input[channel] > 0, outputs: [input[channel]], el
     },
   );
 
-  test('keeps the normal-quality namespace check for defaulted Decider condition Signals', () => {
+  test('projects a non-normal default through a Decider condition Signal slot', () => {
     const compilation =
       compile(`const channel = Param.signal('Channel', Signal('virtual', 'signal-A', 'rare'));
 const input = new Network();
 const output = new Network();
 output += Decider({ condition: input[channel] > 0, outputs: [input[Signal('virtual', 'signal-B')]] });`);
 
-    expect(exportFailure(compilation)).toMatchObject({
-      code: 'CP1002',
-      path: '$.parameters[0].defaultValue',
-      message: expect.stringContaining('omitted or normal quality'),
+    const native = sourceApi.exportSourceCompilationNativeBlueprint(compilation, options);
+    expect(native.parameters?.filter((candidate) => candidate.type === 'id')).toMatchObject([
+      {
+        type: 'id',
+        id: 'parameter-0',
+        name: 'Channel',
+        'quality-condition': { quality: 'normal', comparator: '=' },
+      },
+    ]);
+    expect(emitNativeBlueprintJson(native).blueprint.entities[0]?.control_behavior).toMatchObject({
+      decider_conditions: {
+        conditions: [{ first_signal: { name: 'parameter-0', quality: 'rare' } }],
+      },
     });
   });
 

@@ -212,8 +212,11 @@ output += IF(input[A] < other[channel], 1 * A);
 output += when(input[channel] < Each(other)).then(input[A]);
 ```
 
-Native parameter templates accept these condition input slots in the existing
-item, fluid, and virtual Signal matrix with omitted or normal quality. The
+Native parameter templates accept these condition input slots for concrete
+item, fluid, and virtual Signal defaults, including non-normal qualities. When
+quality capability is available, the selected provider validates the source
+default and any fixed-quality view. A bare handle retains its full source
+quality; `withQuality(...)` overrides only that occurrence. The
 parameter ID and projected condition rows are structural export results; this
 does not establish in-game parameter editing or evaluation. Bare Signal
 parameters, wildcard-bound parameters, `.as(channel)` on a Decider or another
