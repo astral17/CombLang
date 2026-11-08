@@ -33,12 +33,19 @@ import {
   type BlueprintSignalParameterHandle,
   type BlueprintSignalParameterValue,
 } from './blueprint-parameters.js';
+import {
+  inspectBlueprintRecipeIngredientReference,
+  type RegisteredBlueprintRecipeIngredientReference,
+} from './blueprint-recipe-ingredient-reference.js';
 
 const deciderTemplateBrand: unique symbol = Symbol('decider-configuration-template');
 
 type TemplateSignalSlot = SignalId | BlueprintSignalParameterValue;
 type TemplateNumberSlot = number | BlueprintNumberParameterHandle;
-type TemplateNumericSlot = TemplateNumberSlot | BlueprintNumericExpression;
+type TemplateNumericSlot =
+  | TemplateNumberSlot
+  | BlueprintNumericExpression
+  | RegisteredBlueprintRecipeIngredientReference['reference'];
 
 type DeciderTemplateConditionLeft =
   | ({ readonly kind: 'signal'; readonly signal: TemplateSignalSlot } & LogicalNetworkRef)
@@ -86,12 +93,15 @@ export interface DeciderConfigurationTemplate {
 export interface DeciderConfigurationTemplateRegistration {
   readonly session: BlueprintParameterSession;
   readonly usedParameters: readonly BlueprintParameterHandle[];
+  readonly recipeIngredientReferences: readonly RegisteredBlueprintRecipeIngredientReference[];
 }
 
 interface DeciderTemplateBudget extends BlueprintParameterDataBudget {
   parameterBytes: number;
   expressionBytes: number;
   readonly expressionRoots: WeakSet<object>;
+  readonly recipeIngredientRoots: WeakSet<object>;
+  readonly recipeIngredientReferences: RegisteredBlueprintRecipeIngredientReference[];
 }
 
 interface DeciderConfigurationTemplateData {
@@ -252,6 +262,11 @@ function numericSlot(
   session: BlueprintParameterSession,
   budget: DeciderTemplateBudget,
 ): TemplateNumericSlot {
+  const ingredient = inspectBlueprintRecipeIngredientReference(value);
+  if (ingredient !== undefined) {
+    accountRecipeIngredientReference(ingredient, path, session, budget);
+    return ingredient.reference;
+  }
   const slot = lookupBlueprintParameterSlot(value, 'number', session, path);
   if (slot !== undefined) {
     accountParameter(budget, slot.registration, path);
@@ -271,6 +286,9 @@ function numericSlot(
         fail(path, `template exceeds the byte limit of ${constantConfigurationLimits.maxBytes}.`);
       }
       for (const parameter of inspection.dependencies) budget.usedParameters.add(parameter);
+      for (const dependency of inspection.ingredientDependencies) {
+        accountRecipeIngredientReference(dependency, path, session, budget);
+      }
     }
     return value;
   }
@@ -278,6 +296,50 @@ function numericSlot(
     fail(path, 'value is not a registered numeric expression.', 'CP1001');
   }
   return int32(assertBlueprintParameterNumberValue(value, path, 'safe-integer'));
+}
+
+function accountRecipeIngredientReference(
+  reference: RegisteredBlueprintRecipeIngredientReference,
+  path: string,
+  session: BlueprintParameterSession,
+  budget: DeciderTemplateBudget,
+): void {
+  if (reference.session !== session || reference.slot !== 'amount') {
+    throw new BlueprintParameterError(
+      'CP1001',
+      path,
+      'Decider numeric slots accept only authenticated recipe ingredient amounts from their owning session.',
+      reference.source,
+    );
+  }
+  const registration = lookupBlueprintParameterSlot(
+    reference.parameter,
+    'signal',
+    session,
+    `${path}.parameter`,
+  );
+  if (registration === undefined) {
+    throw new BlueprintParameterError(
+      'CP1001',
+      `${path}.parameter`,
+      'recipe ingredient amount has no owning Signal parameter.',
+      reference.source,
+    );
+  }
+  budget.usedParameters.add(registration.handle);
+  if (budget.recipeIngredientRoots.has(reference.reference)) return;
+  budget.recipeIngredientRoots.add(reference.reference);
+  budget.recipeIngredientReferences.push(reference);
+  budget.nodes += 1;
+  if (budget.nodes > constantConfigurationLimits.maxNodes) {
+    fail(path, `template exceeds the node limit of ${constantConfigurationLimits.maxNodes}.`);
+  }
+  budget.parameterBytes += new TextEncoder().encode(
+    JSON.stringify({ index: reference.index, slot: reference.slot, source: reference.source }),
+  ).byteLength;
+  if (budget.parameterBytes > constantConfigurationLimits.maxBytes) {
+    fail(path, `template exceeds the byte limit of ${constantConfigurationLimits.maxBytes}.`);
+  }
 }
 
 function signalSlot(
@@ -577,6 +639,8 @@ export function createDeciderConfigurationTemplate(
     parameterBytes: 0,
     expressionBytes: 0,
     expressionRoots: new WeakSet(),
+    recipeIngredientRoots: new WeakSet(),
+    recipeIngredientReferences: [],
   };
   rejectExpressionOutsideSlot(value, '$');
   const root = openBlueprintParameterRecord(value, '$', 0, budget);
@@ -615,7 +679,11 @@ export function createDeciderConfigurationTemplate(
   const template = freezeConfigurationData({ [deciderTemplateBrand]: true as const, ...skeleton });
   templateRegistrations.set(
     template,
-    Object.freeze({ session, usedParameters: Object.freeze([...budget.usedParameters]) }),
+    Object.freeze({
+      session,
+      usedParameters: Object.freeze([...budget.usedParameters]),
+      recipeIngredientReferences: Object.freeze([...budget.recipeIngredientReferences]),
+    }),
   );
   return template;
 }

@@ -314,6 +314,130 @@ output += CC(recipe.ingredient(0).amount * Signal('virtual', 'signal-A'));`,
     expect(runCount()).toBe(1);
   });
 
+  test('exports and rebinds recipe amount roots in Worker Decider thresholds and both branches', async () => {
+    resetRunCount();
+    const prototypeSource = JSON.stringify(syntheticPrototypeDatabase());
+    const loaded = await prototypeApi.loadPrototypeInputJson(prototypeSource);
+    const providerHost = parameterHost({
+      schemaVersion: loaded.prototypes.schemaVersion,
+      identity: loaded.prototypes.identity,
+    });
+    const runtime = new CompilerWorkerRuntime({
+      resolveEntityReplayContext: () => ({
+        trustedEntityReplayContext: providerHost.trustedEntityReplayContext,
+        entityPrototypeResolver: providerHost.entityPrototypeResolver,
+      }),
+    });
+    const parsed = structuredClone(
+      await runtime.handle(
+        parseRequest(887, {
+          entityReplayContext: providerHost.entityReplayContext,
+          prototypeProfile: { source: prototypeSource },
+          file: {
+            path: 'worker-decider-recipe-amount.factorio.ts',
+            text: `globalThis.__worker_parameter_runs = Number(globalThis.__worker_parameter_runs ?? 0) + 1;
+const recipe = Param.signal('Recipe', Signal('item', 'modded-gear-wheel'));
+const scale = Param.number('Scale', 2, { variable: 'scale' });
+const direct = recipe.ingredient(0).amount;
+const limit = direct * scale + 3;
+const A = Signal('virtual', 'signal-A');
+const input = new Network();
+const output = new Network();
+input += CC(10 * A);
+output += when(input[A] > limit).then(direct * A).else(limit * A);`,
+          },
+          parameterBinding: true,
+          blueprintExport: { parameters: true },
+        }),
+      ),
+    );
+    if (parsed.kind !== 'parsed') throw new Error('Expected a Worker Decider amount response.');
+    expect(parsed.result.pipelineDiagnostics).toEqual([]);
+    expect(runCount()).toBe(1);
+    const preservedResult = structuredClone(parsed.result);
+    const exported = parsed.result.blueprintExport;
+    if (exported?.ok !== true) throw new Error(JSON.stringify(exported));
+    const numberRows =
+      exported.document.blueprint.parameters?.filter((parameter) => parameter.type === 'number') ??
+      [];
+    const directOriginal = numberRows.find((parameter) => parameter.formula === 'p0_i1');
+    const finalOriginal = numberRows.find(
+      (parameter) => parameter.formula === '((p0_i1 * scale) + 3)',
+    );
+    if (directOriginal?.type !== 'number' || finalOriginal?.type !== 'number') {
+      throw new Error('Missing Worker Decider amount formulas.');
+    }
+    expect(
+      exported.document.blueprint.parameters?.filter(({ type }) => type === 'id'),
+    ).toHaveLength(1);
+    const nativeDecider = exported.document.blueprint.entities.find(
+      ({ name }) => name === 'decider-combinator',
+    );
+    expect(nativeDecider?.control_behavior).toMatchObject({
+      decider_conditions: {
+        conditions: [{ constant: Number(finalOriginal.number) }],
+        outputs: [{ constant: Number(directOriginal.number) }],
+        else_outputs: [{ constant: Number(finalOriginal.number) }],
+      },
+    });
+
+    const binding = parsed.parameterBinding;
+    if (binding?.ok !== true || binding.token === undefined) {
+      throw new Error('Expected the retained Worker Decider amount session.');
+    }
+    const inspect = (bound: BoundSourceCompilationCircuit) => {
+      const deciders = bound.plan.producers.filter(({ kind }) => kind === 'decider');
+      expect(deciders).toHaveLength(1);
+      const decider = deciders[0];
+      if (decider?.kind !== 'decider') throw new Error('Expected a Worker Decider producer.');
+      return {
+        condition: decider.condition,
+        outputs: decider.outputs,
+        elseOutputs: decider.elseOutputs,
+        entityIds: bound.plan.entities.map(({ id }) => id),
+      };
+    };
+    const defaults = runtime.bindParameters(binding.token, parsed.revision, []);
+    const overridden = runtime.bindParameters(binding.token, parsed.revision, [
+      { id: 1, value: 4 },
+    ]);
+    const fluid = runtime.bindParameters(binding.token, parsed.revision, [
+      { id: 0, value: signal('item', 'water-cycle') },
+      { id: 1, value: 4 },
+    ]);
+    const reset = runtime.bindParameters(binding.token, parsed.revision, []);
+    expect(inspect(defaults)).toMatchObject({
+      condition: { constant: 9 },
+      outputs: [{ kind: 'signal-constant', value: 3 }],
+      elseOutputs: [{ kind: 'signal-constant', value: 9 }],
+    });
+    expect(inspect(overridden)).toMatchObject({
+      condition: { constant: 15 },
+      outputs: [{ kind: 'signal-constant', value: 3 }],
+      elseOutputs: [{ kind: 'signal-constant', value: 15 }],
+    });
+    expect(inspect(fluid)).toMatchObject({
+      condition: { constant: Number(finalOriginal.number) },
+      outputs: [{ kind: 'signal-constant', value: Number(directOriginal.number) }],
+      elseOutputs: [{ kind: 'signal-constant', value: Number(finalOriginal.number) }],
+    });
+    expect(inspect(reset)).toEqual(inspect(defaults));
+    expect(
+      runWebTests(
+        overridden.plan,
+        `const A = Signal('virtual', 'signal-A');
+test('concrete Worker amount binding reaches the captured false branch', ({ network, tick, expectSignal }) => {
+  tick(2);
+  expectSignal(network('input'), A).toBe(10);
+  expectSignal(network('output'), A).toBe(15);
+});`,
+        overridden.resolvedCircuit,
+      ),
+    ).toMatchObject({ passed: 1, failed: 0 });
+    expect(parsed.result).toEqual(preservedResult);
+    expect(runCount()).toBe(1);
+  });
+
   test('binds amount expressions in the owning Worker session and preserves the final original', async () => {
     resetRunCount();
     const prototypeSource = JSON.stringify(syntheticPrototypeDatabase());

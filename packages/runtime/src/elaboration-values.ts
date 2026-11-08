@@ -93,15 +93,19 @@ export type ParameterDeciderOutputSelection =
 export interface ParameterSignalValue {
   readonly kind: 'parameter-signal-value';
   readonly selection: ParameterDeciderOutputSelection;
-  readonly value: number | BlueprintNumberParameterHandle | BlueprintNumericExpression;
+  readonly value:
+    | number
+    | BlueprintNumberParameterHandle
+    | BlueprintNumericExpression
+    | BlueprintRecipeIngredientReference;
 }
 
-/** Internal weighted Constant row sourced from one authenticated ingredient Signal leaf. */
+/** Internal weighted recipe row sourced from one authenticated ingredient leaf. */
 export interface RecipeIngredientSignalCountValue {
   readonly kind: 'recipe-ingredient-signal-count-value';
 }
 
-/** Authenticated data retained for one opaque weighted ingredient Constant row. */
+/** Authenticated data retained for one opaque weighted ingredient row. */
 export interface RecipeIngredientSignalCountState {
   readonly reference: SignalId | BlueprintSignalParameterValue | BlueprintRecipeIngredientReference;
   readonly value:
@@ -356,7 +360,11 @@ export type PendingDeciderOutput =
   | {
       readonly kind: 'parameter-signal-constant';
       readonly selection: ParameterDeciderOutputSelection;
-      readonly value: number | BlueprintNumberParameterHandle | BlueprintNumericExpression;
+      readonly value:
+        | number
+        | BlueprintNumberParameterHandle
+        | BlueprintNumericExpression
+        | BlueprintRecipeIngredientReference;
     }
   | ({
       readonly kind: 'parameter-signal-copy';

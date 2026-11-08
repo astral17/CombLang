@@ -103,7 +103,12 @@ function bindEntry(
       return freezeConfigurationDataSkippingFrozen({
         key: entry.key,
         kind: entry.kind,
-        config: bindDeciderConfigurationTemplate(entry.template, bindings),
+        config: bindDeciderConfigurationTemplate(
+          entry.template,
+          bindings,
+          recipeIngredientResolutions,
+          numericExpressionOriginalFor,
+        ),
       });
     case 'selector':
       return freezeConfigurationDataSkippingFrozen({

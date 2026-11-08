@@ -8,6 +8,7 @@ import {
   syntheticZeroPortEntityProfile,
 } from '@comblang/compiler';
 import { compileSourceProgram } from '../../packages/runtime/src/source-compilation.js';
+import { loadPrototypeDatabase } from '../../packages/prototypes/src/provider.js';
 import { runExecutedDirectPlanTests } from '../../packages/runtime/src/test-runner.js';
 
 const root = resolve(dirname(fileURLToPath(import.meta.url)), '../..');
@@ -40,18 +41,24 @@ function host(
     'decider-combinator',
     'selector-combinator',
   ],
+  prototypeProvider,
 ) {
+  const database =
+    prototypeProvider === undefined
+      ? syntheticZeroPortEntityProfile.ref.database
+      : { schemaVersion: prototypeProvider.schemaVersion, identity: prototypeProvider.identity };
   const profiles = families.map((family, index) => ({
     ...structuredClone(syntheticZeroPortEntityProfile),
     ref: {
       ...syntheticZeroPortEntityProfile.ref,
+      database,
       prototypeKey: `entity:${family}`,
       profileId: `profile:docs-combinator-${index}`,
     },
     prototypeType: family,
   }));
   const trustedEntityReplayContext = createTrustedEntityReplayContext({
-    database: profiles[0].ref.database,
+    database,
     source: 'synthetic',
     evidenceIdentity: 'docs-combinator-evidence',
     policyIdentity: 'docs-combinator-policy',
@@ -65,9 +72,10 @@ function host(
     tileHeight: 1,
   }));
   return {
+    ...(prototypeProvider === undefined ? {} : { prototypes: prototypeProvider }),
     trustedEntityReplayContext,
     entityPrototypeResolver: {
-      database: trustedEntityReplayContext.database,
+      database,
       getEntity: (name) =>
         prototypes.find((prototype) => prototype.name === name || prototype.key === name),
     },
@@ -80,10 +88,11 @@ function compile(
   warnings = [],
   context = 'documented source',
   deferredSignalBinding = false,
+  prototypeProvider,
 ) {
   const compilation = compileSourceProgram(
     { path: 'combinator-api.factorio.ts', text },
-    trusted ? host() : {},
+    trusted ? host(undefined, prototypeProvider) : {},
   );
   expect(
     compilation.pipelineDiagnostics.map(({ code, severity }) => ({ code, severity })),
@@ -124,16 +133,28 @@ describe('combinator API documentation', () => {
     ['arithmetic', [3, 6, 2, 2], [false, false, true, true]],
     [
       'decider',
-      [1, 2, 1, 3, 1, 1, 1, 2, 2, 2, 2],
-      [false, true, true, true, true, true, true, false, false, true, false],
+      [1, 2, 1, 1, 1, 3, 1, 1, 1, 2, 2, 2, 2],
+      [false, true, true, true, true, true, true, true, true, false, false, true, false],
     ],
     ['constant', [1, 1, 1, 1, 1, 1], [false, false, true, true, true, true]],
     ['selector', [4, 3, 3], [true, true, true]],
   ])(
     'compiles every %s ts block as a standalone program with the stated prerequisites',
-    (name, counts, trusted) => {
+    async (name, counts, trusted) => {
       const examples = blocks(`api/${name}.md`);
       expect(examples).toHaveLength(counts.length);
+      const loadedPrototypeDatabase =
+        name === 'decider'
+          ? await loadPrototypeDatabase(
+              JSON.parse(
+                readFileSync(
+                  resolve(root, 'packages/prototypes/generated/space-age-2.1.17.json'),
+                  'utf8',
+                ),
+              ),
+            )
+          : undefined;
+      const prototypeProvider = loadedPrototypeDatabase?.prototypes;
       for (const [index, count] of counts.entries()) {
         expect(examples[index]).not.toMatch(/\bimport\s/);
         const deferredSignalBinding = /Param\.signal\(\s*['"][^'"]+['"]\s*\)/.test(examples[index]);
@@ -143,6 +164,7 @@ describe('combinator API documentation', () => {
           [],
           `Decider doc block ${index}`,
           deferredSignalBinding,
+          prototypeProvider,
         );
         if (deferredSignalBinding) {
           expect(compilation.requiredParameterIds, `Decider doc block ${index}`).toEqual([0]);

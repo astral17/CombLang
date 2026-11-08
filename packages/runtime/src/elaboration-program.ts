@@ -193,6 +193,7 @@ import {
 import { bindConstantConfigurationTemplate } from '../../compiler/src/constant-configuration-binding.js';
 import {
   createDeciderConfigurationTemplate,
+  inspectDeciderConfigurationTemplate,
   type DeciderConfigurationTemplate,
   type DeciderTemplateCondition,
   type DeciderTemplateOutput,
@@ -771,7 +772,7 @@ class ElaborationRecorder {
   readonly #selectorTemplates: CapturedSelectorConfigurationTemplate[] = [];
   readonly #deciderParameterSlots = new WeakMap<
     object,
-    BlueprintNumberParameterHandle | BlueprintNumericExpression
+    BlueprintNumberParameterHandle | BlueprintNumericExpression | BlueprintRecipeIngredientReference
   >();
   readonly #unconsumedSignalParameterConditions = new Map<object, SourceSpan>();
   readonly #signalParameterUseSources = new Map<BlueprintParameterHandle, SourceSpan>();
@@ -2277,15 +2278,50 @@ class ElaborationRecorder {
         this.#rejectPhysicalEndpointUse(left, rawSpan);
         this.#rejectPhysicalEndpointUse(right, rawSpan);
       }
-      this.#rejectDerivedNumericExpression(left, rawSpan);
-      const rightExpression = findSourceNumericExpressionView(right);
-      if (rightExpression === undefined) this.#rejectDerivedNumericExpression(right, rawSpan);
-      let rightIsParameter = findBlueprintParameterHandle(right) !== undefined;
-      let leftIsParameter = findBlueprintParameterHandle(left) !== undefined;
+      const sourceReverseComparators: Readonly<Record<string, string>> = {
+        '>': '<',
+        '<': '>',
+        '>=': '<=',
+        '<=': '>=',
+        '==': '==',
+        '===': '===',
+        '!=': '!=',
+        '!==': '!==',
+      };
+      const initialLeftExpression = findSourceNumericExpressionView(left);
+      const initialLeftIngredient = inspectBlueprintRecipeIngredientReference(left);
+      const initialLeftHasIngredientAmount =
+        initialLeftIngredient?.slot === 'amount' ||
+        (initialLeftExpression !== undefined &&
+          inspectRegisteredBlueprintNumericExpression(
+            initialLeftExpression.session,
+            initialLeftExpression.expression,
+            '$.condition.left',
+          ).ingredientDependencies.length > 0);
+      let comparisonOperator = operator;
+      let comparisonLeft = left;
+      let comparisonRight = right;
+      if (initialLeftHasIngredientAmount && this.#isCircuitDslValue(right)) {
+        comparisonOperator = sourceReverseComparators[operator] ?? operator;
+        comparisonLeft = right;
+        comparisonRight = left;
+      }
+      this.#rejectDerivedNumericExpression(comparisonLeft, rawSpan);
+      const rightExpression = findSourceNumericExpressionView(comparisonRight);
+      if (rightExpression === undefined)
+        this.#rejectDerivedNumericExpression(comparisonRight, rawSpan);
+      const rightIngredient = inspectBlueprintRecipeIngredientReference(comparisonRight);
+      const rightIsIngredientAmount = rightIngredient?.slot === 'amount';
+      let rightIsParameter =
+        !rightIsIngredientAmount && findBlueprintParameterHandle(comparisonRight) !== undefined;
+      let leftIsParameter = findBlueprintParameterHandle(comparisonLeft) !== undefined;
       if (this.#parameterCapture !== undefined) {
         try {
-          rightIsParameter ||= rightExpression === undefined && isBlueprintParameterShaped(right);
-          leftIsParameter ||= isBlueprintParameterShaped(left);
+          rightIsParameter ||=
+            !rightIsIngredientAmount &&
+            rightExpression === undefined &&
+            isBlueprintParameterShaped(comparisonRight);
+          leftIsParameter ||= isBlueprintParameterShaped(comparisonLeft);
         } catch (error) {
           throw new ElaborationExecutionError(
             error instanceof Error ? error.message : 'Invalid Decider numeric source value.',
@@ -2296,29 +2332,37 @@ class ElaborationRecorder {
           );
         }
       }
-      const rightIsSymbolic = rightExpression !== undefined || rightIsParameter;
+      const rightIsSymbolic =
+        rightExpression !== undefined || rightIsParameter || rightIsIngredientAmount;
       if (rightIsSymbolic || leftIsParameter) {
-        if (!rightIsSymbolic || leftIsParameter || !this.#isCircuitDslValue(left)) {
+        if (!rightIsSymbolic || leftIsParameter || !this.#isCircuitDslValue(comparisonLeft)) {
           throw new ElaborationExecutionError(
             rightExpression !== undefined
               ? 'A source numeric expression is supported only as the right constant of a Decider condition.'
-              : 'A source number parameter is supported only as the direct right constant of a Decider condition.',
+              : rightIsIngredientAmount
+                ? 'A recipe ingredient amount is supported only as the right constant of a Decider condition.'
+                : 'A source number parameter is supported only as the direct right constant of a Decider condition.',
             this.#span(rawSpan),
             'RT2027',
           );
         }
         const head = operators.prepareConstantComparisonHead(
-          operator,
-          left,
-          right,
+          comparisonOperator,
+          comparisonLeft,
+          comparisonRight,
           rawSpan,
           this.#operatorContext,
         );
         let prepared: PreparedDeciderComparisonSource;
         try {
-          prepared = prepareDeciderComparisonSource(head, right, this.#parameterCapture?.session, {
-            snapshotSignal: (signal) => this.#signalSnapshot(signal),
-          });
+          prepared = prepareDeciderComparisonSource(
+            head,
+            comparisonRight,
+            this.#parameterCapture?.session,
+            {
+              snapshotSignal: (signal) => this.#signalSnapshot(signal),
+            },
+          );
         } catch (error) {
           const comparisonError =
             error instanceof DeciderComparisonSourceError
@@ -2337,7 +2381,19 @@ class ElaborationRecorder {
           });
         }
         let result: ConditionValue;
-        if (this.#hasAutomaticNumberDefaults() || this.#hasDefaultFreeSignalParameters()) {
+        const rightHasIngredientAmount =
+          rightIsIngredientAmount ||
+          (rightExpression !== undefined &&
+            inspectRegisteredBlueprintNumericExpression(
+              rightExpression.session,
+              rightExpression.expression,
+              '$.condition.right',
+            ).ingredientDependencies.length > 0);
+        if (
+          this.#hasAutomaticNumberDefaults() ||
+          this.#hasDefaultFreeSignalParameters() ||
+          rightHasIngredientAmount
+        ) {
           const constant = { kind: 'constant' as const };
           const condition: PendingDeciderCondition =
             head.kind === 'compare-signal'
@@ -2374,8 +2430,18 @@ class ElaborationRecorder {
         return result;
       }
       try {
-        const result = this.#withEntityReadOperandsTransaction(left, right, rawSpan, () =>
-          operators.dispatchComparison(operator, left, right, rawSpan, this.#operatorContext),
+        const result = this.#withEntityReadOperandsTransaction(
+          comparisonLeft,
+          comparisonRight,
+          rawSpan,
+          () =>
+            operators.dispatchComparison(
+              comparisonOperator,
+              comparisonLeft,
+              comparisonRight,
+              rawSpan,
+              this.#operatorContext,
+            ),
         );
         if (this.#isCondition(result))
           this.#trackSignalParameterCondition(result.condition, rawSpan);
@@ -2577,7 +2643,7 @@ class ElaborationRecorder {
       this.#rejectPhysicalEndpointUse(value, rawSpan);
       if (this.#isRecipeIngredientSignalCountValue(value)) {
         throw new ElaborationExecutionError(
-          'Weighted recipe ingredient Signal values are only supported as Constant rows.',
+          'Weighted recipe ingredient rows cannot be used in JavaScript or circuit expressions.',
           this.#span(rawSpan),
           'RT2027',
         );
@@ -2704,7 +2770,7 @@ class ElaborationRecorder {
       }
       if (this.#isRecipeIngredientSignalCountValue(value)) {
         throw new ElaborationExecutionError(
-          'Weighted recipe ingredient Signal values are opaque Constant rows and cannot be inspected.',
+          'Weighted recipe ingredient rows are opaque and cannot be inspected.',
           this.#span(rawSpan),
           'RT2027',
         );
@@ -2760,7 +2826,7 @@ class ElaborationRecorder {
       }
       if (this.#isRecipeIngredientSignalCountValue(value)) {
         throw new ElaborationExecutionError(
-          'Weighted recipe ingredient Signal values are opaque Constant rows and cannot be inspected.',
+          'Weighted recipe ingredient rows are opaque and cannot be inspected.',
           this.#span(rawSpan),
           'RT2027',
         );
@@ -3185,6 +3251,21 @@ class ElaborationRecorder {
                   rawSpan,
                 );
               }
+              const deciderSelection = this.#parameterDeciderOutputSelection(selectionValue);
+              if (
+                deciderSelection?.kind === 'each' ||
+                deciderSelection?.kind === 'anything' ||
+                deciderSelection?.kind === 'everything'
+              ) {
+                this.#recordDslCall();
+                return this.#runtimeValue<ParameterSignalValue>(
+                  Object.freeze({
+                    kind: 'parameter-signal-value',
+                    selection: deciderSelection,
+                    value: amountIngredient.reference,
+                  }),
+                );
+              }
             }
           } catch (error) {
             if (error instanceof BlueprintParameterError) {
@@ -3397,6 +3478,21 @@ class ElaborationRecorder {
                 '$.constantSignal.signal',
               );
               if (constantSelection === undefined) {
+                const deciderSelection = this.#parameterDeciderOutputSelection(selectionValue);
+                if (
+                  deciderSelection?.kind === 'each' ||
+                  deciderSelection?.kind === 'anything' ||
+                  deciderSelection?.kind === 'everything'
+                ) {
+                  this.#recordDslCall();
+                  return this.#runtimeValue<ParameterSignalValue>(
+                    Object.freeze({
+                      kind: 'parameter-signal-value',
+                      selection: deciderSelection,
+                      value: expression.expression,
+                    }),
+                  );
+                }
                 throw new Error('weighted Constant rows require one Signal selection.');
               }
               return this.#createRecipeIngredientSignalCountValue(
@@ -3722,6 +3818,15 @@ class ElaborationRecorder {
               source: reference.source,
             })),
         ),
+        ...this.#pendingDeciderTemplateCaptures.flatMap(({ template }) =>
+          inspectDeciderConfigurationTemplate(template, '$.deciderTemplate')
+            .recipeIngredientReferences.filter((reference) => reference.slot === 'amount')
+            .map((reference) => ({
+              parameter: reference.parameter,
+              index: reference.index,
+              source: reference.source,
+            })),
+        ),
       ];
       const hasIngredientAmountExpression =
         this.#constantTemplates.some(({ template }) =>
@@ -3749,6 +3854,12 @@ class ElaborationRecorder {
                 '$.arithmeticTemplate.operand.value',
               ).ingredientDependencies.length > 0,
           ),
+        ) ||
+        this.#pendingDeciderTemplateCaptures.some(({ template }) =>
+          inspectDeciderConfigurationTemplate(
+            template,
+            '$.deciderTemplate',
+          ).recipeIngredientReferences.some((reference) => reference.slot === 'amount'),
         );
       if (
         this.#hasAutomaticNumberDefaults() ||
@@ -4415,6 +4526,17 @@ class ElaborationRecorder {
         );
       }
     }
+    const ingredientArgument = args.find(({ value }) =>
+      inspectBlueprintRecipeIngredientReference(value),
+    );
+    if (ingredientArgument !== undefined) {
+      throw new BlueprintParameterError(
+        'CP1001',
+        '$.ingredient.argument',
+        'recipe ingredient references can only be consumed in supported source configuration slots.',
+        this.#span(ingredientArgument.source),
+      );
+    }
     const parameterDeclaration =
       findBlueprintParameterHandle(receiver) ??
       args
@@ -4761,7 +4883,7 @@ class ElaborationRecorder {
     if (this.#isRecipeIngredientSignalCountValue(value)) {
       const state = this.#recipeIngredientSignalCountState(value);
       throw new ElaborationExecutionError(
-        't.instantiate(...) cannot retain a pending Constant ingredient row.',
+        't.instantiate(...) cannot retain a pending weighted recipe ingredient row.',
         this.#span(state.source),
         'RT2026',
       );
@@ -4952,6 +5074,7 @@ class ElaborationRecorder {
       skippedRecipeParameters,
       this.#resolvedNumberDefaultContext?.recipeIngredientAmountOriginalFor,
       this.#effectiveArithmeticTemplateCaptures().map(({ template }) => template),
+      this.#pendingDeciderTemplateCaptures.map(({ template }) => template),
     );
     for (const pending of this.#pendingCombinatorInstallations) {
       const current = this.#linkedProducerByIdentity.get(pending.producer.identity);
@@ -5093,14 +5216,25 @@ class ElaborationRecorder {
         let boundConfiguration: ReturnType<typeof bindDeciderConfigurationTemplate> | undefined;
         if (pending.template !== undefined) {
           try {
-            boundConfiguration = bindDeciderConfigurationTemplate(pending.template, [
-              ...(this.#resolvedNumberDefaultContext?.bindingsForDeciderTemplate(
-                pending.template,
-              ) ?? []),
-              ...(this.#resolvedSignalTemplateContext?.bindingsForDeciderTemplate(
-                pending.template,
-              ) ?? []),
-            ]);
+            boundConfiguration = bindDeciderConfigurationTemplate(
+              pending.template,
+              [
+                ...(this.#resolvedNumberDefaultContext?.bindingsForDeciderTemplate(
+                  pending.template,
+                ) ?? []),
+                ...(this.#resolvedSignalTemplateContext?.bindingsForDeciderTemplate(
+                  pending.template,
+                ) ?? []),
+              ],
+              [
+                ...sharedRecipeIngredientResolutions,
+                ...(this.#resolvedSignalTemplateContext?.bindingsForRecipeIngredientReferences(
+                  inspectDeciderConfigurationTemplate(pending.template, '$.decider')
+                    .recipeIngredientReferences,
+                ) ?? []),
+              ],
+              this.#resolvedNumberDefaultContext?.numericExpressionOriginalFor,
+            );
           } catch (error) {
             const parameterError =
               error instanceof BlueprintParameterError
@@ -7142,7 +7276,7 @@ class ElaborationRecorder {
     const source = this.#span(rawSpan);
     const rejectInspection = (): never => {
       throw new ElaborationExecutionError(
-        'Weighted recipe ingredient Signal values are opaque Constant rows and cannot be coerced, inspected, or copied.',
+        'Weighted recipe ingredient rows cannot be coerced, inspected, or copied.',
         source,
         'RT2027',
       );
@@ -7188,7 +7322,7 @@ class ElaborationRecorder {
     const session = this.#parameterCapture?.session;
     const state = this.#recipeIngredientSignalCountState(value);
     if (session === undefined) {
-      throw new Error('Weighted Constant rows require their owning parameter session.');
+      throw new Error('Weighted recipe ingredient rows require their owning parameter session.');
     }
     const selectionIngredient = inspectBlueprintRecipeIngredientReference(state.reference);
     let signal: SignalId | BlueprintSignalParameterValue | BlueprintRecipeIngredientReference;
@@ -8196,6 +8330,7 @@ class ElaborationRecorder {
     if (
       this.#isSignalValue(value) ||
       this.#isParameterSignalValue(value) ||
+      this.#isRecipeIngredientSignalCountValue(value) ||
       this.#isWildcardCount(value) ||
       this.#isSelected(value) ||
       this.#isPair(value) ||
@@ -10371,6 +10506,7 @@ class ElaborationRecorder {
     if (
       this.#isSignalValue(output) ||
       this.#isParameterSignalValue(output) ||
+      this.#isRecipeIngredientSignalCountValue(output) ||
       this.#isWildcardCount(output)
     )
       return 'explicit-constant';
@@ -10393,8 +10529,27 @@ class ElaborationRecorder {
 
   #deciderOutput(output: unknown, rawSpan: RawSpan): RuntimeDeciderOutput {
     if (this.#isRecipeIngredientSignalCountValue(output)) {
+      const count = this.#normalizeRecipeIngredientSignalCountValue(output, '$.deciderOutput');
+      if (isSignalId(count.signal)) {
+        return {
+          kind: 'parameter-signal-constant',
+          selection: Object.freeze({ kind: 'signal', signal: count.signal }),
+          value: count.value,
+        };
+      }
+      const selectionParameter = canonicalBlueprintParameterHandle(count.signal);
+      if (selectionParameter?.kind === 'signal') {
+        return {
+          kind: 'parameter-signal-constant',
+          selection: Object.freeze({
+            kind: 'signal-parameter',
+            parameter: count.signal as BlueprintSignalParameterValue,
+          }),
+          value: count.value,
+        };
+      }
       throw new ElaborationExecutionError(
-        'Weighted recipe ingredient Signal values are only supported as Constant rows.',
+        'Recipe ingredient quantity counts in Decider outputs require a concrete Signal selection.',
         this.#span(rawSpan),
         'RT2027',
       );

@@ -146,6 +146,58 @@ it meets that mode's dependency and metadata requirements. This is structural
 template projection only: it does not establish Factorio formula evaluation or
 placement acceptance. Unsupported shapes remain a located `CP1002`.
 
+## Recipe ingredient amounts in thresholds and counts
+
+An authenticated `recipe.ingredient(index).amount` reference, or a bounded
+numeric expression containing one, can fill an existing right-hand threshold
+or constant output-count slot. The same slots work in exact, fluent and `IF`
+forms. Output counts accept the same concrete Signal, fixed-quality Signal
+parameter, and unqualified wildcard selections already supported for Number
+expressions; qualified wildcard copies remain outside this numeric slot.
+Binding resolves item amounts from the selected recipe and evaluates a whole
+derived root. For a fluid, absent ingredient, or otherwise unresolved root, it
+preserves that root's allocated original; it does not evaluate the expression
+using a fallback leaf.
+
+The operator form keeps the threshold, true count and false count on one
+Decider:
+
+```ts
+const recipe = Param.signal('Recipe', Signal('item', 'engine-unit'));
+const direct = recipe.ingredient(2).amount;
+const limit = direct * 2 + 3;
+const A = Signal('virtual', 'signal-A');
+const input = new Network();
+const output = new Network();
+output += when(input[A] > limit)
+  .then(direct * A)
+  .else(limit * A);
+```
+
+The exact constructor configures the same existing numeric slots:
+
+```ts
+const recipe = Param.signal('Recipe', Signal('item', 'engine-unit'));
+const direct = recipe.ingredient(2).amount;
+const limit = direct * 2 + 3;
+const A = Signal('virtual', 'signal-A');
+const input = new Network();
+const output = new Network();
+output += Decider({
+  condition: input[A] > limit,
+  outputs: [direct * A],
+  elseOutputs: [limit * A],
+});
+```
+
+For the bundled `engine-unit` recipe, the third ingredient amount is 2, so the
+local threshold and output counts are 7, 2 and 7. Reusing `direct` or `limit`
+in another supported producer family shares that root's original within the
+source build. Native-template export retains dependent `pN_iK` formula metadata
+in the Decider fields and emits no ingredient-Signal child ID for an amount-only
+root. This projection is structural evidence, not Factorio formula evaluation
+or placement evidence.
+
 ### Signal parameters in copied outputs
 
 A `Param.signal` may select the Signal in a copy row when written as a readable

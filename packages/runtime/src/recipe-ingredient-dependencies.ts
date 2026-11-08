@@ -31,6 +31,10 @@ import {
   type ArithmeticConfigurationTemplate,
 } from '../../compiler/src/arithmetic-configuration-template.js';
 import {
+  inspectDeciderConfigurationTemplate,
+  type DeciderConfigurationTemplate,
+} from '../../compiler/src/decider-configuration-template.js';
+import {
   inspectConstantConfigurationTemplate,
   type ConstantConfigurationTemplate,
   type ConstantRecipeIngredientResolution,
@@ -515,6 +519,7 @@ export function resolveConstantRecipeIngredientReferences(
     templates,
     [],
     [],
+    [],
     provider,
     bindings,
     skipParameters,
@@ -534,11 +539,13 @@ export function resolveSourceRecipeIngredientReferences(
     index: number,
   ) => number | undefined,
   arithmeticTemplates: readonly ArithmeticConfigurationTemplate[] = [],
+  deciderTemplates: readonly DeciderConfigurationTemplate[] = [],
 ): readonly ConstantRecipeIngredientResolution[] {
   return resolveRecipeIngredientReferencesSelectionFirst(
     constantTemplates,
     selectorTemplates,
     arithmeticTemplates,
+    deciderTemplates,
     provider,
     bindings,
     skipParameters,
@@ -550,6 +557,7 @@ function resolveRecipeIngredientReferencesSelectionFirst(
   constantTemplates: readonly ConstantConfigurationTemplate[],
   selectorTemplates: readonly SelectorConfigurationTemplate[],
   arithmeticTemplates: readonly ArithmeticConfigurationTemplate[],
+  deciderTemplates: readonly DeciderConfigurationTemplate[],
   provider: PrototypeProvider | undefined,
   bindings: readonly BlueprintParameterBinding[],
   skipParameters: ReadonlySet<BlueprintParameterHandle>,
@@ -585,9 +593,21 @@ function resolveRecipeIngredientReferencesSelectionFirst(
       errorSource: reference.source,
     })),
   );
-  const references = [...constantReferences, ...selectorReferences, ...arithmeticReferences].filter(
-    ({ registration }) => !skipParameters.has(registration.parameter),
+  const deciderReferences = deciderTemplates.flatMap((template) =>
+    inspectDeciderConfigurationTemplate(
+      template,
+      '$.deciderTemplate',
+    ).recipeIngredientReferences.map((reference) => ({
+      registration: reference,
+      errorSource: reference.source,
+    })),
   );
+  const references = [
+    ...constantReferences,
+    ...selectorReferences,
+    ...arithmeticReferences,
+    ...deciderReferences,
+  ].filter(({ registration }) => !skipParameters.has(registration.parameter));
   const signalReferences = references.filter(({ registration }) => registration.slot === 'signal');
   const signalResolutions = resolveRecipeIngredientReferenceRegistrations(
     signalReferences,
@@ -621,6 +641,9 @@ function resolveRecipeIngredientReferencesSelectionFirst(
   const hasRequiredAmount = (reference: RegisteredBlueprintRecipeIngredientReference) =>
     requiredAmounts.get(reference.parameter)?.has(reference.index) === true;
   for (const { registration } of arithmeticReferences) {
+    if (registration.slot === 'amount') requireAmount(registration);
+  }
+  for (const { registration } of deciderReferences) {
     if (registration.slot === 'amount') requireAmount(registration);
   }
   const pairedAmountReferences = new Set<object>();

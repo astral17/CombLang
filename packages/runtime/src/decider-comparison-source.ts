@@ -26,8 +26,13 @@ import {
 
 import type { DeciderConstantComparisonHead } from './elaboration-operators.js';
 import { findSourceNumericExpressionView } from './source-numeric-expressions.js';
+import {
+  inspectBlueprintRecipeIngredientReference,
+  type BlueprintRecipeIngredientReference,
+} from '../../compiler/src/blueprint-recipe-ingredient-reference.js';
 
-type NumericComparisonRoot = BlueprintNumberParameterHandle | BlueprintNumericExpression;
+type NumericComparisonRoot =
+  BlueprintNumberParameterHandle | BlueprintNumericExpression | BlueprintRecipeIngredientReference;
 
 export interface DeciderComparisonSourceContext {
   snapshotSignal(signal: SignalId): SignalId;
@@ -88,6 +93,14 @@ function comparisonRoot(
       );
     }
     return expressionView.expression;
+  }
+
+  const ingredient = inspectBlueprintRecipeIngredientReference(value);
+  if (ingredient !== undefined) {
+    if (session === undefined || ingredient.session !== session || ingredient.slot !== 'amount') {
+      fail('$.condition.right', 'recipe ingredient amount requires its owning parameter session.');
+    }
+    return ingredient.reference;
   }
 
   if (session === undefined) {

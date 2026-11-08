@@ -21,6 +21,7 @@ import {
   isRegisteredBlueprintNumericExpression,
 } from '../../compiler/src/blueprint-numeric-expression-bridge.js';
 import type { BlueprintNumericExpression } from '../../compiler/src/blueprint-numeric-expression.js';
+import { inspectBlueprintRecipeIngredientReference } from '../../compiler/src/blueprint-recipe-ingredient-reference.js';
 import type { CapturedBlueprintParameter } from './blueprint-parameter-capture.js';
 import type { CombinatorDescriptor } from './elaboration-values.js';
 import { collectPreinstallationNumericSlots } from './source-preinstallation-number-slots.js';
@@ -362,6 +363,9 @@ function resolveSlotValue(
         evaluatedExpressions,
       ),
     };
+  }
+  if (inspectBlueprintRecipeIngredientReference(slot.root) !== undefined) {
+    return { kind: 'automatic' };
   }
   fail(
     'CP1002',

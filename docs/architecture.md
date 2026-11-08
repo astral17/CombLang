@@ -26,8 +26,9 @@ generation consumes resolved physical IR.
 ## Host-local numeric expression foundation
 
 The compiler has an internal typed numeric-expression DAG for finite literals,
-session-owned number-parameter references, unary negation, and binary addition,
-subtraction, and multiplication. Construction validates and freezes the graph
+session-owned number-parameter references and authenticated recipe ingredient
+amount leaves, unary negation, and binary addition, subtraction, and
+multiplication. Construction validates and freezes the graph
 under the existing parameter depth/node/byte limits; a pure evaluator resolves
 defaults or host bindings using ordinary JavaScript finite-number arithmetic in
 deterministic left-to-right order, preserves negative zero, and memoizes shared
@@ -38,7 +39,9 @@ The reviewed host-local use is limited to the `value` of either constant
 operand in an Arithmetic template, the constant `condition.compare.right`
 threshold in a Decider template (including nested AND/OR conditions), constant
 values in both Decider output branches, and Constant template section multipliers
-and filter counts. Arithmetic, Decider, and filter-count results require a safe
+and filter counts. Direct and derived recipe amount roots are accepted in the
+existing Decider threshold and constant output-count slots. Arithmetic,
+Decider, and filter-count results require a safe
 integer and use their existing int32 normalization. A Constant multiplier instead
 requires only a finite double and
 passes through the existing Constant canonicalizer, preserving values such as

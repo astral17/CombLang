@@ -84,7 +84,7 @@ export function evaluateBlueprintNumericExpressionWithIngredients(
     index: number,
   ) => ConstantRecipeIngredientResolution | undefined,
   path: string,
-  owner: 'Constant' | 'Arithmetic',
+  owner: 'Constant' | 'Arithmetic' | 'Decider',
 ): BlueprintNumericExpressionEvaluation {
   return evaluateRegisteredBlueprintNumericExpressionResult(
     session,

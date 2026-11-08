@@ -694,6 +694,90 @@ output += CC(recipe.ingredient(0).amount * Signal('virtual', 'signal-A'));`;
     }
   });
 
+  test('exports and overrides recipe amount roots in Decider thresholds and both output branches', async () => {
+    const { environment } = await parameterHost();
+    const runKey = '__comblang_cli_decider_recipe_amount_runs';
+    const globals = globalThis as Record<string, unknown>;
+    const previous = globals[runKey];
+    globals[runKey] = 0;
+    const source = await sourceFile(`globalThis.${runKey} = Number(globalThis.${runKey} ?? 0) + 1;
+const recipe = Param.signal('Recipe');
+const scale = Param.number('Scale', 2, { variable: 'scale' });
+const direct = recipe.ingredient(0).amount;
+const limit = direct * scale + 3;
+const A = Signal('virtual', 'signal-A');
+const input = new Network();
+const output = new Network();
+const gate = when(input[A] > limit).then(direct * A);
+output += gate;
+gate.else(limit * A);`);
+    const overridesPath = await sourceFile('', 'decider-amount-overrides.json');
+    const nativeCapture = capture();
+    try {
+      expect(
+        await run(['blueprint', 'export', '--parameters', '--json', source], environment),
+      ).toBe(0);
+      const native = JSON.parse(String(nativeCapture.log.mock.calls[0]?.[0])).document;
+      expect(globals[runKey]).toBe(1);
+      const rows = native.blueprint.parameters.filter(
+        (parameter: { type: string }) => parameter.type === 'number',
+      );
+      const directOriginal = rows.find(
+        (parameter: { formula?: string }) => parameter.formula === 'p0_i1',
+      );
+      const derivedOriginal = rows.find(
+        (parameter: { formula?: string }) => parameter.formula === '((p0_i1 * scale) + 3)',
+      );
+      expect(directOriginal).toMatchObject({ type: 'number', dependent: true });
+      expect(derivedOriginal).toMatchObject({ type: 'number', dependent: true });
+      expect(
+        native.blueprint.parameters.filter(({ type }: { type: string }) => type === 'id'),
+      ).toHaveLength(1);
+      const decider = native.blueprint.entities.find(
+        (entity: { name: string }) => entity.name === 'decider-combinator',
+      );
+      expect(decider.control_behavior.decider_conditions).toMatchObject({
+        conditions: [{ constant: Number(derivedOriginal.number) }],
+        outputs: [{ constant: Number(directOriginal.number) }],
+        else_outputs: [{ constant: Number(derivedOriginal.number) }],
+      });
+
+      await writeFile(
+        overridesPath,
+        JSON.stringify([
+          { id: 0, value: { type: 'item', name: 'modded-gear-wheel' } },
+          { id: 1, value: 4 },
+        ]),
+      );
+      nativeCapture.log.mockClear();
+      expect(
+        await run(
+          ['blueprint', 'export', '--json', '--overrides', overridesPath, source],
+          environment,
+        ),
+      ).toBe(0);
+      const bound = JSON.parse(String(nativeCapture.log.mock.calls[0]?.[0])).document;
+      expect(globals[runKey]).toBe(2);
+      expect(bound.blueprint).not.toHaveProperty('parameters');
+      const boundDecider = bound.blueprint.entities.find(
+        (entity: { name: string }) => entity.name === 'decider-combinator',
+      );
+      expect(boundDecider.control_behavior.decider_conditions).toMatchObject({
+        conditions: [{ constant: 15 }],
+        outputs: [{ constant: 3 }],
+        else_outputs: [{ constant: 15 }],
+      });
+      expect(bound.blueprint.entities).toHaveLength(1);
+      expect(nativeCapture.error).not.toHaveBeenCalled();
+    } finally {
+      if (previous === undefined) delete globals[runKey];
+      else globals[runKey] = previous;
+      nativeCapture.log.mockRestore();
+      nativeCapture.error.mockRestore();
+      nativeCapture.warn.mockRestore();
+    }
+  });
+
   test('exports and tests an absent recipe ingredient used as a Selector index', async () => {
     const { environment } = await parameterHost();
     const runKey = '__comblang_cli_selector_ingredient_runs';

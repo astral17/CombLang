@@ -42,8 +42,10 @@ and owning ingredient Signal selections are supported too. Amounts and
 expressions containing them can also occupy an Arithmetic numeric input when
 paired with a readable circuit operand; see [Arithmetic ingredient inputs](arithmetic.md#recipe-ingredient-amounts-in-numeric-operands).
 Weighted rows remain Constant rows. Wildcard/Network selections, Section
-multipliers, Decider and Selector roles do not accept amount expressions. Item
-quantities are evaluated locally. If any required leaf is
+multipliers and Selector roles do not accept amount expressions. Decider amount
+expressions are supported only in its existing numeric threshold and constant
+output-count slots; see the [Decider amount reference](decider.md#recipe-ingredient-amounts-in-thresholds-and-counts).
+Item quantities are evaluated locally. If any required leaf is
 fluid, absent or unresolved, binding retains the original for the whole count
 expression rather than doing arithmetic on a leaf fallback. Native export uses
 the allocated `pN_iK` ingredient variables and that same final original. The

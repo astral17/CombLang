@@ -104,12 +104,25 @@ function sourceHost(prototypes: PrototypeProvider) {
     },
     prototypeType: 'arithmetic-combinator',
   };
+  const deciderProfile: EntityProfile = {
+    ...structuredClone(syntheticZeroPortEntityProfile),
+    ref: {
+      ...syntheticZeroPortEntityProfile.ref,
+      database: {
+        schemaVersion: prototypes.schemaVersion,
+        identity: prototypes.identity,
+      } as EntityProfile['ref']['database'],
+      prototypeKey: 'entity:decider-combinator' as EntityProfile['ref']['prototypeKey'],
+      profileId: 'profile:recipe-ingredient-decider' as EntityProfile['ref']['profileId'],
+    },
+    prototypeType: 'decider-combinator',
+  };
   const trustedEntityReplayContext = createTrustedEntityReplayContext({
     database: constantProfile.ref.database,
     source: 'synthetic',
     evidenceIdentity: 'recipe-ingredient-source-evidence',
     policyIdentity: 'recipe-ingredient-source-policy',
-    profiles: [constantProfile, selectorProfile, arithmeticProfile],
+    profiles: [constantProfile, selectorProfile, arithmeticProfile, deciderProfile],
   });
   const entities: EntityPrototype[] = [
     {
@@ -130,6 +143,13 @@ function sourceHost(prototypes: PrototypeProvider) {
       key: 'entity:arithmetic-combinator' as EntityPrototype['key'],
       name: 'arithmetic-combinator',
       type: 'arithmetic-combinator' as EntityPrototype['type'],
+      tileWidth: 1,
+      tileHeight: 1,
+    },
+    {
+      key: 'entity:decider-combinator' as EntityPrototype['key'],
+      name: 'decider-combinator',
+      type: 'decider-combinator' as EntityPrototype['type'],
       tileWidth: 1,
       tileHeight: 1,
     },
@@ -1796,12 +1816,6 @@ const invalid = leaf * forged;`,
       code: 'CP1001',
     },
     {
-      label: 'wildcard Signal selection',
-      body: 'const invalid = recipe.ingredient(0).amount * EVERYTHING;',
-      needle: 'recipe.ingredient(0).amount * EVERYTHING',
-      code: 'CP1001',
-    },
-    {
       label: 'Network selection',
       body: `const A = Signal('virtual', 'signal-A');
 const input = new Network();
@@ -1821,39 +1835,6 @@ const invalid = amountRow * 2;`,
       body: `const amountRow = recipe.ingredient(0).amount * Signal('virtual', 'signal-A');
 const invalid = -amountRow;`,
       needle: '-amountRow',
-      code: 'RT2027',
-    },
-    {
-      label: 'amount row IF output',
-      body: `const A = Signal('virtual', 'signal-A');
-const input = new Network();
-const output = new Network();
-input += CC(1 * A);
-const amountRow = recipe.ingredient(0).amount * A;
-output += IF(input[A] > 0, amountRow);`,
-      needle: 'amountRow',
-      code: 'RT2027',
-    },
-    {
-      label: 'amount row when then output',
-      body: `const A = Signal('virtual', 'signal-A');
-const input = new Network();
-const output = new Network();
-input += CC(1 * A);
-const amountRow = recipe.ingredient(0).amount * A;
-output += when(input[A] > 0).then(amountRow);`,
-      needle: 'amountRow',
-      code: 'RT2027',
-    },
-    {
-      label: 'amount row when else output',
-      body: `const A = Signal('virtual', 'signal-A');
-const input = new Network();
-const output = new Network();
-input += CC(1 * A);
-const amountRow = recipe.ingredient(0).amount * A;
-output += when(input[A] > 0).then(1 * A).else(amountRow);`,
-      needle: 'amountRow',
       code: 'RT2027',
     },
     {
@@ -1912,10 +1893,10 @@ const input = new Network();
 const output = new Network();
 input += CC(1 * A);
 output += IF(input[A] > 0, weighted, 1 * A);`,
-      needle: 'weighted',
-      code: 'RT2027',
+      needle: 'recipe.ingredient(0).signal',
+      code: 'CP1001',
     },
-  ])('rejects weighted ingredient values outside Constant rows: $label', async (example) => {
+  ])('rejects weighted ingredient Signal values outside Constant rows: $label', async (example) => {
     const { prototypes } = await recipeProvider();
     const provisioned = new EntityProvisioningService().provision(
       prototypes,
@@ -3649,6 +3630,521 @@ output += Arithmetic({ left: direct, operation: 'add', right: input[B], output: 
       bindSourceCompilationCircuit(operator, [{ parameter: scaleParameter, value: 4 }]),
     );
     expect(rebound[0]!.right).toEqual({ kind: 'constant', value: 15 });
+  });
+
+  test('uses direct and derived ingredient roots in one-device Decider thresholds and both count branches', async () => {
+    const { prototypes } = await loadPrototypeDatabase(builtinPrototypeDatabase);
+    const host = sourceHost(prototypes);
+    const forms = [
+      [
+        'exact',
+        (condition: string) =>
+          `output += Decider({ condition: ${condition}, outputs: [count * A], elseOutputs: [otherCount * A] });`,
+      ],
+      [
+        'fluent',
+        (condition: string) => `output += when(${condition}).then(count * A).else(otherCount * A);`,
+      ],
+      ['IF', (condition: string) => `output += IF(${condition}, count * A, otherCount * A);`],
+    ] as const;
+    const configurations: Array<{
+      readonly form: string;
+      readonly threshold: string;
+      readonly condition: unknown;
+      readonly outputs: unknown;
+      readonly elseOutputs: unknown;
+    }> = [];
+
+    for (const thresholdKind of ['direct', 'derived'] as const) {
+      for (const [form, makeOutput] of forms) {
+        const threshold = thresholdKind === 'direct' ? 'direct' : 'limit';
+        const count = thresholdKind === 'direct' ? 'direct' : 'limit';
+        const condition =
+          form === 'IF' && thresholdKind === 'direct'
+            ? `${threshold} < input[A]`
+            : `input[A] > ${threshold}`;
+        const compilation = compileSourceProgram(
+          {
+            path: `recipe-amount-decider-${thresholdKind}-${form}.factorio.ts`,
+            text: `const recipe = Param.signal('Recipe', Signal('item', 'engine-unit'));
+const direct = recipe.ingredient(2).amount;
+const limit = direct * 2 + 3;
+const count = ${count};
+const otherCount = recipe.ingredient(0).amount;
+const A = Signal('virtual', 'signal-A');
+const input = new Network();
+const output = new Network();
+${makeOutput(condition)}`,
+          },
+          host,
+        );
+        expect(compilation.pipelineDiagnostics, `${thresholdKind} ${form}`).toEqual([]);
+        const bound = bindSourceCompilationCircuit(compilation);
+        const deciders = bound.plan.producers.filter(({ kind }) => kind === 'decider');
+        expect(deciders, `${thresholdKind} ${form} device count`).toHaveLength(1);
+        expect(bound.plan.producers, `${thresholdKind} ${form} producer count`).toHaveLength(1);
+        const decider = deciders[0];
+        if (decider?.kind !== 'decider') throw new Error('Expected a Decider producer.');
+        configurations.push({
+          form,
+          threshold: thresholdKind,
+          condition: decider.condition,
+          outputs: decider.outputs,
+          elseOutputs: decider.elseOutputs,
+        });
+        expect(decider.condition).toMatchObject({ constant: thresholdKind === 'direct' ? 2 : 7 });
+        expect(decider.outputs).toMatchObject([
+          { kind: 'signal-constant', value: thresholdKind === 'direct' ? 2 : 7 },
+        ]);
+        expect(decider.elseOutputs).toMatchObject([{ kind: 'signal-constant', value: 1 }]);
+      }
+    }
+
+    for (const thresholdKind of ['direct', 'derived'] as const) {
+      const signatures = configurations
+        .filter(({ threshold }) => threshold === thresholdKind)
+        .map(({ condition, outputs, elseOutputs }) => ({ condition, outputs, elseOutputs }));
+      expect(signatures[1]).toEqual(signatures[0]);
+      expect(signatures[2]).toEqual(signatures[0]);
+    }
+  });
+
+  test.each([
+    [
+      'Section multiplier',
+      `output += Constant({ sections: [{ multiplier: recipe.ingredient(2).amount, filters: [{ signal: A, value: 1 }] }] });`,
+    ],
+    [
+      'Selector index',
+      `output += Selector({ input, operation: 'select', index: recipe.ingredient(2).amount });`,
+    ],
+  ])('keeps recipe amounts unsupported in %s slots with a source location', async (_slot, use) => {
+    const { prototypes } = await loadPrototypeDatabase(builtinPrototypeDatabase);
+    const text = `const recipe = Param.signal('Recipe', Signal('item', 'engine-unit'));
+const A = Signal('virtual', 'signal-A');
+const input = new Network();
+const output = new Network();
+${use}`;
+    const compilation = compileSourceProgram(
+      { path: 'unsupported-recipe-amount-slot.factorio.ts', text },
+      sourceHost(prototypes),
+    );
+    const diagnostic = compilation.pipelineDiagnostics[0];
+    const amountStart = text.indexOf('recipe.ingredient(2).amount');
+
+    expect(diagnostic).toMatchObject({
+      severity: 'error',
+      span: {
+        fileId: compilation.fileId,
+        start: expect.any(Number),
+        end: expect.any(Number),
+      },
+    });
+    expect(diagnostic!.span!.start).toBeLessThan(
+      amountStart + 'recipe.ingredient(2).amount'.length,
+    );
+    expect(diagnostic!.span!.end).toBeGreaterThan(amountStart);
+    expect(compilation.plan).toBeUndefined();
+    expect(compilation.resolvedCircuit).toBeUndefined();
+  });
+
+  test.each([
+    ['JavaScript branch', 'if (recipe.ingredient(2).amount) {}'],
+    ['JavaScript coercion', 'Boolean(recipe.ingredient(2).amount);'],
+  ])('keeps a recipe amount out of %s with a source location', async (_context, use) => {
+    const { prototypes } = await loadPrototypeDatabase(builtinPrototypeDatabase);
+    const text = `const recipe = Param.signal('Recipe', Signal('item', 'engine-unit'));
+${use}`;
+    const compilation = compileSourceProgram(
+      { path: 'recipe-amount-control-flow.factorio.ts', text },
+      sourceHost(prototypes),
+    );
+    const diagnostic = compilation.pipelineDiagnostics[0];
+    const amountStart = text.indexOf('recipe.ingredient(2).amount');
+
+    expect(diagnostic).toMatchObject({
+      severity: 'error',
+      span: {
+        fileId: compilation.fileId,
+        start: expect.any(Number),
+        end: expect.any(Number),
+      },
+    });
+    expect(diagnostic!.span!.start).toBeLessThan(
+      amountStart + 'recipe.ingredient(2).amount'.length,
+    );
+    expect(diagnostic!.span!.end).toBeGreaterThan(amountStart);
+    expect(compilation.plan).toBeUndefined();
+  });
+
+  test('keeps an unrelated Selector valid when a Decider amount is unresolved', async () => {
+    const { prototypes } = await loadPrototypeDatabase(builtinPrototypeDatabase);
+    const compilation = compileSourceProgram(
+      {
+        path: 'unresolved-decider-amount-with-selector.factorio.ts',
+        text: `const recipe = Param.signal('Recipe', Signal('fluid', 'steam'));
+const index = Param.number('Index', 0);
+const amount = recipe.ingredient(2).amount;
+const A = Signal('virtual', 'signal-A');
+const input = new Network();
+const output = new Network();
+output += when(input[A] > amount).then(1 * A);
+output += Selector({ input, operation: 'select', index });`,
+      },
+      sourceHost(prototypes),
+    );
+    expect(compilation.pipelineDiagnostics).toEqual([]);
+    const native = exportSourceCompilationNativeBlueprint(compilation, {
+      label: 'Unresolved amount with unrelated Selector',
+      maxDeciderConditionRows: 1024,
+    });
+    const formula = native.parameters?.find(
+      (parameter) => parameter.type === 'number' && parameter.formula === 'p0_i3',
+    );
+    if (formula?.type !== 'number') throw new Error('Missing direct quantity original.');
+    const defaults = bindSourceCompilationCircuit(compilation);
+    expect(defaults.plan.producers.find(({ kind }) => kind === 'decider')).toMatchObject({
+      condition: { constant: Number(formula.number) },
+    });
+    const recipe = listSourceCompilationParameters(compilation)[0]!.parameter;
+    const bound = bindSourceCompilationCircuit(compilation, [
+      { parameter: recipe, value: signal('item', 'engine-unit') },
+    ]);
+    expect(bound.plan.producers.find(({ kind }) => kind === 'decider')).toMatchObject({
+      condition: { constant: 2 },
+    });
+  });
+
+  test('projects Decider ingredient thresholds and both count branches to shared native formulas', async () => {
+    const { prototypes } = await loadPrototypeDatabase(builtinPrototypeDatabase);
+    const compilation = compileSourceProgram(
+      {
+        path: 'recipe-amount-decider-native-formulas.factorio.ts',
+        text: `const recipe = Param.signal('Recipe', Signal('item', 'engine-unit'));
+const scale = Param.number('Scale', 2, { variable: 'scale' });
+const direct = recipe.ingredient(2).amount;
+const derived = direct * scale + 3;
+const absent = recipe.ingredient(3).amount * scale + 3;
+const A = Signal('virtual', 'signal-A');
+const B = Signal('virtual', 'signal-B');
+const input = new Network();
+const output = new Network();
+output += Constant({ sections: [{ filters: [{ signal: A, value: direct }] }] });
+output += input[B] + derived;
+output += when(((input[B] > direct) || (input[B] < derived)) && (input[B] > absent))
+  .then(direct * A)
+  .else(derived * A);`,
+      },
+      sourceHost(prototypes),
+    );
+    expect(compilation.pipelineDiagnostics).toEqual([]);
+
+    const native = exportSourceCompilationNativeBlueprint(compilation, {
+      label: 'Decider ingredient amount formulas',
+      maxDeciderConditionRows: 1024,
+    });
+    const numberRows = (native.parameters ?? []).filter(
+      (parameter): parameter is Extract<NativeBlueprintParameter, { type: 'number' }> =>
+        parameter.type === 'number',
+    );
+    const directRows = numberRows.filter((parameter) => parameter.formula === 'p0_i3');
+    expect(directRows).toHaveLength(1);
+    const directOriginal = Number(directRows[0]!.number);
+    const derivedRow = numberRows.find(
+      (parameter) => parameter.formula === '((p0_i3 * scale) + 3)',
+    );
+    expect(derivedRow).toBeDefined();
+    const derivedOriginal = Number(derivedRow?.number);
+    expect(numberRows).toContainEqual(
+      expect.objectContaining({
+        type: 'number',
+        formula: '((p0_i3 * scale) + 3)',
+        dependent: true,
+      }),
+    );
+    const absentRow = numberRows.find((parameter) => parameter.formula === '((p0_i4 * scale) + 3)');
+    expect(absentRow).toBeDefined();
+    expect(native.parameters?.filter(({ type }) => type === 'id')).toEqual([
+      expect.objectContaining({ type: 'id', id: 'parameter-0', name: 'Recipe' }),
+    ]);
+    expect(native.entities).toHaveLength(3);
+
+    const exported = emitNativeBlueprintJson(native).blueprint.entities.find(
+      ({ name }) => name === 'decider-combinator',
+    )!;
+    const behavior = exported.control_behavior as {
+      decider_conditions: {
+        conditions: readonly { constant: number }[];
+        outputs: readonly { constant: number }[];
+        else_outputs: readonly { constant: number }[];
+      };
+    };
+    expect(behavior.decider_conditions.conditions.map(({ constant }) => constant)).toEqual([
+      directOriginal,
+      Number(absentRow?.number),
+      derivedOriginal,
+      Number(absentRow?.number),
+    ]);
+    expect(behavior.decider_conditions.outputs.map(({ constant }) => constant)).toEqual([
+      directOriginal,
+    ]);
+    expect(behavior.decider_conditions.else_outputs.map(({ constant }) => constant)).toEqual([
+      derivedOriginal,
+    ]);
+
+    const recipeParameter = listSourceCompilationParameters(compilation).find(
+      ({ label }) => label === 'Recipe',
+    )!.parameter;
+    const scaleParameter = listSourceCompilationParameters(compilation).find(
+      ({ label }) => label === 'Scale',
+    )!.parameter;
+    const collectConstants = (condition: unknown): number[] => {
+      if (condition === null || typeof condition !== 'object') return [];
+      const record = condition as Record<string, unknown>;
+      if (typeof record.constant === 'number') return [record.constant];
+      return Array.isArray(record.conditions) ? record.conditions.flatMap(collectConstants) : [];
+    };
+    const deciderConstants = (pair: ReturnType<typeof bindSourceCompilationCircuit>): number[] => {
+      const decider = pair.plan.producers.find(({ kind }) => kind === 'decider');
+      if (decider?.kind !== 'decider') throw new Error('Expected one Decider producer.');
+      return collectConstants(decider.condition);
+    };
+    expect(
+      bindSourceCompilationCircuit(compilation).plan.producers.filter(
+        ({ kind }) => kind === 'decider',
+      ),
+    ).toHaveLength(1);
+    expect(deciderConstants(bindSourceCompilationCircuit(compilation))).toEqual([
+      2,
+      7,
+      Number(absentRow?.number),
+    ]);
+    expect(
+      deciderConstants(
+        bindSourceCompilationCircuit(compilation, [{ parameter: scaleParameter, value: 4 }]),
+      ),
+    ).toEqual([2, 11, Number(absentRow?.number)]);
+    expect(
+      deciderConstants(
+        bindSourceCompilationCircuit(compilation, [
+          { parameter: recipeParameter, value: signal('fluid', 'steam') },
+          { parameter: scaleParameter, value: 4 },
+        ]),
+      ),
+    ).toEqual([directOriginal, derivedOriginal, Number(absentRow?.number)]);
+
+    const defaultFree = compileSourceProgram(
+      {
+        path: 'recipe-amount-decider-native-formulas-default-free.factorio.ts',
+        text: `const recipe = Param.signal('Recipe');
+const direct = recipe.ingredient(2).amount;
+const derived = direct * 2 + 3;
+const A = Signal('virtual', 'signal-A');
+const input = new Network();
+const output = new Network();
+output += when(input[A] > direct).then(direct * A).else(derived * A);`,
+      },
+      sourceHost(prototypes),
+    );
+    expect(defaultFree.pipelineDiagnostics).toEqual([]);
+    expect(defaultFree.requiredParameterIds).toEqual([0]);
+    const defaultFreeNative = exportSourceCompilationNativeBlueprint(defaultFree, {
+      label: 'Default-free Decider ingredient amount formula',
+      maxDeciderConditionRows: 1024,
+    });
+    const freeDirect = defaultFreeNative.parameters?.find(
+      (parameter) => parameter.type === 'number' && parameter.formula === 'p0_i3',
+    );
+    if (freeDirect?.type !== 'number') {
+      throw new Error('Missing default-free Decider direct amount original.');
+    }
+    const freeDirectOriginal = Number(freeDirect.number);
+    const defaultFreeDeciders = (
+      pair: ReturnType<typeof bindSourceCompilationCircuit>,
+    ): number[] => {
+      const decider = pair.plan.producers.find(({ kind }) => kind === 'decider');
+      if (decider?.kind !== 'decider') throw new Error('Expected a default-free Decider.');
+      return collectConstants(decider.condition);
+    };
+    const freeRecipe = listSourceCompilationParameters(defaultFree).find(
+      ({ label }) => label === 'Recipe',
+    )!.parameter;
+    expect(
+      defaultFreeDeciders(
+        bindSourceCompilationCircuit(defaultFree, [
+          { parameter: freeRecipe, value: signal('item', 'engine-unit') },
+        ]),
+      ),
+    ).toEqual([2]);
+    expect(
+      defaultFreeDeciders(
+        bindSourceCompilationCircuit(defaultFree, [
+          { parameter: freeRecipe, value: signal('fluid', 'steam') },
+        ]),
+      ),
+    ).toEqual([freeDirectOriginal]);
+    expect(() => bindSourceCompilationCircuit(defaultFree)).toThrow(/requires an explicit binding/);
+  });
+
+  test('executes the documented fluent and exact Decider ingredient examples', async () => {
+    const page = readFileSync(new URL('../../../docs/api/decider.md', import.meta.url), 'utf8');
+    const section = page.match(
+      /^## Recipe ingredient amounts in thresholds and counts\r?\n([\s\S]*?)(?=^#{2,3} |$(?![\s\S]))/m,
+    )?.[1];
+    if (section === undefined) throw new Error('Missing Decider recipe amount documentation.');
+    const examples = [...section.matchAll(/```ts\r?\n([\s\S]*?)```/g)].map((match) => match[1]!);
+    if (examples.length !== 2) {
+      throw new Error('Expected fluent and exact Decider recipe amount examples.');
+    }
+    const { prototypes } = await loadPrototypeDatabase(builtinPrototypeDatabase);
+    const compilations = examples.map((text, index) =>
+      compileSourceProgram(
+        { path: `documented-decider-recipe-amount-${index}.factorio.ts`, text },
+        sourceHost(prototypes),
+      ),
+    );
+    for (const compilation of compilations) {
+      expect(compilation.pipelineDiagnostics).toEqual([]);
+      const bound = bindSourceCompilationCircuit(compilation);
+      expect(bound.plan.producers).toHaveLength(1);
+      expect(bound.plan.producers.filter(({ kind }) => kind === 'decider')).toHaveLength(1);
+      expect(bound.plan.producers[0]).toMatchObject({
+        kind: 'decider',
+        condition: { constant: 7 },
+        outputs: [{ kind: 'signal-constant', value: 2 }],
+        elseOutputs: [{ kind: 'signal-constant', value: 7 }],
+      });
+    }
+    const parameterRows = compilations.map((compilation) => {
+      const native = exportSourceCompilationNativeBlueprint(compilation, {
+        label: 'Documented Decider recipe amounts',
+        maxDeciderConditionRows: 1024,
+      });
+      const rows = (native.parameters ?? []).filter(
+        (parameter): parameter is Extract<NativeBlueprintParameter, { type: 'number' }> =>
+          parameter.type === 'number',
+      );
+      const direct = rows.find((parameter) => parameter.formula === 'p0_i3');
+      const derived = rows.find(
+        (parameter) =>
+          parameter.formula?.includes('p0_i3') === true && parameter.formula !== 'p0_i3',
+      );
+      if (direct === undefined || derived === undefined) {
+        throw new Error('Missing documented Decider native amount formulas.');
+      }
+      return { direct: Number(direct.number), derived: Number(derived.number) };
+    });
+    expect(parameterRows[1]).toEqual(parameterRows[0]);
+    for (const [index, compilation] of compilations.entries()) {
+      const recipe = listSourceCompilationParameters(compilation).find(
+        ({ label }) => label === 'Recipe',
+      )!.parameter;
+      const fluid = bindSourceCompilationCircuit(compilation, [
+        { parameter: recipe, value: signal('fluid', 'steam') },
+      ]);
+      expect(fluid.plan.producers[0]).toMatchObject({
+        kind: 'decider',
+        condition: { constant: parameterRows[index]!.derived },
+        outputs: [{ kind: 'signal-constant', value: parameterRows[index]!.direct }],
+        elseOutputs: [{ kind: 'signal-constant', value: parameterRows[index]!.derived }],
+      });
+    }
+  });
+
+  test('keeps same-label amount parents distinct across fixed-quality and wildcard Decider rows', async () => {
+    const { prototypes } = await loadPrototypeDatabase(builtinPrototypeDatabase);
+    let sourceExecutions = 0;
+    const compilation = compileSourceProgram(
+      {
+        path: 'decider-same-label-recipe-amount-parents.factorio.ts',
+        text: `const first = Param.signal('Recipe', Signal('item', 'engine-unit'));
+const second = Param.signal('Recipe', Signal('item', 'iron-gear-wheel'));
+const channel = Param.signal('Channel', Signal('virtual', 'signal-A')).withQuality('legendary');
+const direct = first.ingredient(0).amount;
+const next = second.ingredient(0).amount + 5;
+const A = Signal('virtual', 'signal-A');
+const input = new Network();
+const output = new Network();
+output += Decider({
+  condition: input[A] > direct,
+  outputs: [direct * channel, next * ANYTHING, next * EVERYTHING],
+  elseOutputs: [ALL * next],
+});`,
+      },
+      sourceHost(prototypes),
+      [],
+      (stage) => {
+        if (stage === 'execute') sourceExecutions += 1;
+      },
+    );
+    expect(compilation.pipelineDiagnostics).toEqual([]);
+    const declarations = listSourceCompilationParameters(compilation);
+    const recipeParameters = declarations.filter(({ label }) => label === 'Recipe');
+    expect(recipeParameters).toHaveLength(2);
+    const defaults = bindSourceCompilationCircuit(compilation);
+    expect(defaults.plan.producers).toHaveLength(1);
+    expect(defaults.plan.producers[0]).toMatchObject({
+      kind: 'decider',
+      condition: { constant: 1 },
+      outputs: [
+        {
+          kind: 'signal-constant',
+          signal: signal('virtual', 'signal-A', 'legendary'),
+          value: 1,
+        },
+        { kind: 'wildcard-constant', wildcard: 'anything', value: 7 },
+        { kind: 'wildcard-constant', wildcard: 'everything', value: 7 },
+      ],
+      elseOutputs: [{ kind: 'wildcard-constant', wildcard: 'everything', value: 7 }],
+    });
+
+    const native = exportSourceCompilationNativeBlueprint(compilation, {
+      label: 'Same-label Decider amount parents',
+      maxDeciderConditionRows: 1024,
+    });
+    expect(native.entities).toHaveLength(1);
+    const nativeIds =
+      native.parameters?.filter(
+        (parameter): parameter is Extract<NativeBlueprintParameter, { type: 'id' }> =>
+          parameter.type === 'id',
+      ) ?? [];
+    expect(nativeIds.map(({ id }) => id)).toEqual(['parameter-0', 'parameter-1', 'parameter-2']);
+    expect(nativeIds.every((parameter) => !('ingredient-of' in parameter))).toBe(true);
+    const numberRows = (native.parameters ?? []).filter(
+      (parameter): parameter is Extract<NativeBlueprintParameter, { type: 'number' }> =>
+        parameter.type === 'number',
+    );
+    expect(numberRows).toContainEqual(
+      expect.objectContaining({ type: 'number', formula: 'p0_i1', dependent: true }),
+    );
+    expect(numberRows).toContainEqual(
+      expect.objectContaining({ type: 'number', formula: '(p1_i1 + 5)', dependent: true }),
+    );
+    const nativeOutput = emitNativeBlueprintJson(native).blueprint.entities[0]!
+      .control_behavior as {
+      decider_conditions: {
+        outputs: readonly { signal: { name: string; quality?: string } }[];
+      };
+    };
+    expect(nativeOutput.decider_conditions.outputs[0]).toMatchObject({
+      signal: { name: 'parameter-2', quality: 'legendary' },
+    });
+
+    const rebound = bindSourceCompilationCircuit(compilation, [
+      { parameter: recipeParameters[0]!.parameter, value: signal('item', 'iron-gear-wheel') },
+      { parameter: recipeParameters[1]!.parameter, value: signal('item', 'engine-unit') },
+    ]);
+    expect(rebound.plan.producers[0]).toMatchObject({
+      condition: { constant: 2 },
+      outputs: [
+        { kind: 'signal-constant', signal: signal('virtual', 'signal-A', 'legendary'), value: 2 },
+        { kind: 'wildcard-constant', wildcard: 'anything', value: 6 },
+        { kind: 'wildcard-constant', wildcard: 'everything', value: 6 },
+      ],
+      elseOutputs: [{ kind: 'wildcard-constant', wildcard: 'everything', value: 6 }],
+    });
+    expect(bindSourceCompilationCircuit(compilation, [])).toEqual(defaults);
+    expect(sourceExecutions).toBe(1);
   });
 
   test('keeps Arithmetic ingredient formulas and final originals across item, fluid, and absent binds', async () => {

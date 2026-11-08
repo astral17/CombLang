@@ -25,7 +25,10 @@ import {
   isRegisteredBlueprintNumericExpression,
 } from '../../compiler/src/blueprint-numeric-expression-bridge.js';
 import type { BlueprintNumericExpression } from '../../compiler/src/blueprint-numeric-expression.js';
-import { inspectBlueprintRecipeIngredientReference } from '../../compiler/src/blueprint-recipe-ingredient-reference.js';
+import {
+  inspectBlueprintRecipeIngredientReference,
+  type BlueprintRecipeIngredientReference,
+} from '../../compiler/src/blueprint-recipe-ingredient-reference.js';
 import {
   inspectArithmeticConfigurationTemplate,
   type ArithmeticConfigurationTemplate,
@@ -51,7 +54,10 @@ const INT32_MIN = -2_147_483_648;
 const INT32_MAX = 2_147_483_647;
 
 export type PreinstallationNumericRoot =
-  number | BlueprintNumberParameterHandle | BlueprintNumericExpression;
+  | number
+  | BlueprintNumberParameterHandle
+  | BlueprintNumericExpression
+  | BlueprintRecipeIngredientReference;
 
 interface PreinstallationNumericSlotBase {
   readonly producerIndex: number;
@@ -180,6 +186,26 @@ function validateRoot(
   }
   if (isRegisteredBlueprintNumericExpression(root)) {
     inspectRegisteredBlueprintNumericExpression(traversal.session, root, path);
+    return;
+  }
+  const ingredient = inspectBlueprintRecipeIngredientReference(root);
+  if (ingredient !== undefined) {
+    if (ingredient.session !== traversal.session || ingredient.slot !== 'amount') {
+      refuse(
+        path,
+        'Decider numeric slots accept only authenticated recipe ingredient amounts from their owning session.',
+        ingredient.source,
+        'CP1001',
+      );
+    }
+    const registration = assertBlueprintParameterFromSession(
+      traversal.session,
+      ingredient.parameter,
+      `${path}.parameter`,
+    );
+    if (registration.kind !== 'signal') {
+      refuse(path, 'recipe ingredient amount has no owning Signal parameter.', ingredient.source);
+    }
     return;
   }
   refuse(

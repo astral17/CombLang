@@ -1062,6 +1062,57 @@ test('fresh T0 uses the selected threshold', ({ network, tick, expectSignal }) =
     expect(globals[testCounter]).toBe(1);
   });
 
+  test('runs recipe amount Decider thresholds and both branches against each concrete CLI binding', async () => {
+    const { environment } = await parameterHost();
+    const source = `${counted}const recipe = Param.signal('Recipe', Signal('item', 'modded-gear-wheel'));
+const scale = Param.number('Scale', 2);
+const direct = recipe.ingredient(0).amount;
+const limit = direct * scale + 3;
+const A = Signal('virtual', 'signal-A');
+const B = Signal('virtual', 'signal-B');
+const input = new Network();
+const output = new Network();
+input += CC(10 * A);
+output += when(input[A] > limit).then(direct * A).else(limit * B);`;
+    const testSource = (expectedA: number, expectedB: number) => `${registered}
+const A = Signal('virtual', 'signal-A');
+const B = Signal('virtual', 'signal-B');
+test('each bound source keeps one physical Decider', ({ network, tick, expectSignal }) => {
+  tick(2);
+  expectSignal(network('input'), A).toBe(10);
+  expectSignal(network('output'), A).toBe(${expectedA});
+  expectSignal(network('output'), B).toBe(${expectedB});
+});`;
+
+    const defaults = await files(source, testSource(3, 0), []);
+    const defaultCapture = capture();
+    expect(await run(['test', '--json', defaults.sourcePath, defaults.testPath], environment)).toBe(
+      0,
+    );
+    expect(defaultCapture.report().tests).toMatchObject({ passed: 1, failed: 0 });
+    expect(globals[sourceCounter]).toBe(1);
+    expect(globals[testCounter]).toBe(1);
+
+    const overrides = await files(source, testSource(0, 15), [{ id: 1, value: 4 }]);
+    const overrideCapture = capture();
+    expect(
+      await run(
+        [
+          'test',
+          '--json',
+          '--overrides',
+          overrides.valuesPath,
+          overrides.sourcePath,
+          overrides.testPath,
+        ],
+        environment,
+      ),
+    ).toBe(0);
+    expect(overrideCapture.report().tests).toMatchObject({ passed: 1, failed: 0 });
+    expect(globals[sourceCounter]).toBe(1);
+    expect(globals[testCounter]).toBe(1);
+  });
+
   test('preserves Signal quality beside a derived Constant count through CLI tests and JSON', async () => {
     const { environment } = await parameterHost();
     const expressionSource = `${counted}const channel = Param.signal('Channel', Signal('virtual', 'signal-A'));

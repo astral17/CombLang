@@ -158,9 +158,13 @@ export uses the chosen bound values. Neither mode evaluates opaque formula
 metadata. Numeric `variable`, `formula` and `dependent` fields are preserved
 opaquely. Separately, the opt-in native-template exporter can render registered
 numeric expressions used directly in Constant filter counts, exact Arithmetic
-constant operands, constant-right Decider thresholds and Selector `select`
-indices as bounded derived formula rows. Each typed dependency must be an owned
-number declaration with an explicit valid variable and direct-leaf metadata;
+constant operands, constant-right Decider thresholds and output counts, and
+Selector `select` indices as bounded derived formula rows. Authenticated recipe
+ingredient amounts and expressions containing them are supported in those
+Decider slots. Number dependencies require an owned declaration with an
+explicit valid variable and direct-leaf metadata; amount leaves render through
+their owning Signal parameter and actual ingredient index. The final expression
+original is retained when local amount resolution is unavailable;
 its original row is retained even when the original value has no direct physical
 use. Truly unreferenced declarations still reject. A user-returned Constant-only `(x * 2)`
 placement records A=9 and B=18 at Amount=9; see the

@@ -273,11 +273,14 @@ owning number parameter or its supported local numeric expression in either
 order inside `CC(...)` or `Section(...)`; this fills the existing Constant
 count slot and creates no Arithmetic device. Local numeric
 source expressions may occupy exact Arithmetic constant operands, direct
-Constant filter-count/multiplier slots and Selector numeric select indices. The
+Constant filter-count/multiplier slots, Decider thresholds and constant output
+counts, and Selector numeric select indices. The
 narrow native formula export described in the Param reference supports
 registered expressions in exact Arithmetic constant operands, direct Constant
 filter counts, constant-right Decider thresholds, Decider constant output
-counts and Selector numeric select indices. A formula-mode circuit is limited to linked
+counts and Selector numeric select indices. Direct recipe ingredient amounts
+and registered expressions with amount leaves are supported in those Decider
+slots using the shared final-original and `pN_iK` inventory. A formula-mode circuit is limited to linked
 Constant/Arithmetic/Decider/Selector producers; derived multiplier formulas
 remain unsupported. Formula-only dependencies keep their declaration/original
 rows without allocating physical fields, subject to explicit valid variables
@@ -630,10 +633,12 @@ filter count, Arithmetic constant operand (`left` or `right`), Selector
 `Decider`, `when`, or `IF`, including leaves of nested AND/OR conditions.
 Registered expressions have a separate bounded native-formula contract for
 exact Arithmetic constant operands, direct Constant filter counts,
-constant-right Decider thresholds and numeric Selector select indices. Each
-dependency must be an owned number declaration with an explicit valid variable
-and no formula/dependent metadata; its original row is retained even when that
-original value has no direct physical use. Truly unreferenced declarations
+constant-right Decider thresholds, Decider constant output counts and numeric
+Selector select indices. Recipe ingredient amount leaves are also supported in
+the Decider numeric slots and render through the owning Signal parameter and
+actual ingredient index. Number dependencies must be owned declarations with
+an explicit valid variable and no formula/dependent metadata; their original
+row is retained even when that value has no direct physical use. Truly unreferenced declarations
 remain unsupported. Its internal numeric DAG also projects registered calls to
 `abs(...)`, `log2(...)`, `sign(...)`, `min(...)` and `max(...)` in those same
 eligible formula slots. These are structural strings only; Factorio parsing,
@@ -701,8 +706,8 @@ See [source export CLI](blueprint-json.md#source-export-cli) for prototype selec
 and file/stdout conventions. Existing parameter-free export bytes are
 unchanged. This native-export subset preserves explicit numeric formula
 strings, supports bounded typed formulas in exact Arithmetic constant operands,
-direct Constant count slots, constant-right Decider thresholds and numeric
-Selector select indices, and supports bounded Signal placeholders in Constant
+direct Constant count slots, constant-right Decider thresholds, Decider output
+counts and numeric Selector select indices, and supports bounded Signal placeholders in Constant
 filters, exact Arithmetic first/second/output and Selector select-index/count-output slots.
 It does not add a general native-parameter index syntax, recipe/property
 dependencies, other Signal slots or multiplier substitution.

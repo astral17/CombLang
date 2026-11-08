@@ -92,10 +92,14 @@ export function bindSelectorConfigurationTemplate(
         slot.registration.source,
       );
     }
-    if (resolution.status !== 'absent' && resolution.status !== 'present') {
+    if (
+      resolution.status !== 'absent' &&
+      resolution.status !== 'present' &&
+      resolution.status !== 'unresolved'
+    ) {
       fail(
         `$.recipeIngredientResolutions[${index}].status`,
-        'expected an absent or present recipe ingredient resolution.',
+        'expected an absent, present, or unresolved recipe ingredient resolution.',
         slot.registration.source,
       );
     }
@@ -191,6 +195,14 @@ export function bindSelectorConfigurationTemplate(
         );
       }
       if (resolution.status === 'absent') return 0;
+      if (resolution.status === 'unresolved') {
+        fail(
+          path,
+          'recipe ingredient Signal is unresolved for this Selector index.',
+          ingredient.source,
+          'CP1002',
+        );
+      }
       if (resolution.signal === undefined) {
         fail(
           path,

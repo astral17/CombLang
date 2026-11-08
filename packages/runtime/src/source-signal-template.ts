@@ -165,6 +165,7 @@ export function createSourceSignalTemplateContext(
   const directDeciderConditionSignalSlots = new Set<BlueprintParameterHandle>();
   const directDeciderCopyOutputSignalSlots = new Set<BlueprintParameterHandle>();
   const directDeciderConstantOutputSignalSlots = new Set<BlueprintParameterHandle>();
+  const directDeciderIngredientAmountSlots = new Set<BlueprintParameterHandle>();
   const unsupportedSignalUses = new Set<BlueprintParameterHandle>();
   const directAmountReferences = new Set<object>();
 
@@ -255,6 +256,11 @@ export function createSourceSignalTemplateContext(
     for (const parameter of inspected.usedParameters) {
       if (parameter.kind !== 'signal') continue;
       usedSignals.add(parameter);
+      for (const reference of inspected.recipeIngredientReferences) {
+        if (reference.slot !== 'amount' || reference.parameter !== parameter) continue;
+        directDeciderIngredientAmountSlots.add(parameter);
+        directAmountReferences.add(reference.reference);
+      }
       if (conditionSignals.has(parameter)) directDeciderConditionSignalSlots.add(parameter);
       if (copiedOutputSignals.has(parameter)) directDeciderCopyOutputSignalSlots.add(parameter);
       if (constantOutputSignals.has(parameter)) {
@@ -263,7 +269,9 @@ export function createSourceSignalTemplateContext(
       const hasDirectOutputSlot =
         copiedOutputSignals.has(parameter) || constantOutputSignals.has(parameter);
       if (
-        (!conditionSignals.has(parameter) && !hasDirectOutputSlot) ||
+        (!conditionSignals.has(parameter) &&
+          !hasDirectOutputSlot &&
+          !directDeciderIngredientAmountSlots.has(parameter)) ||
         (outputSignals.has(parameter) && !hasDirectOutputSlot)
       )
         unsupportedSignalUses.add(parameter);
@@ -367,7 +375,8 @@ export function createSourceSignalTemplateContext(
         !directArithmeticSignalSlots.has(handle) &&
         !directDeciderConditionSignalSlots.has(handle) &&
         !directDeciderCopyOutputSignalSlots.has(handle) &&
-        !directDeciderConstantOutputSignalSlots.has(handle)) ||
+        !directDeciderConstantOutputSignalSlots.has(handle) &&
+        !directDeciderIngredientAmountSlots.has(handle)) ||
       unsupportedSignalUses.has(handle) ||
       registration.source === undefined
     ) {
@@ -457,6 +466,10 @@ export function createSourceSignalTemplateContext(
     ...templates.arithmetics.flatMap(
       ({ template }) =>
         inspectArithmeticConfigurationTemplate(template, '$.arithmetic').recipeIngredientReferences,
+    ),
+    ...templates.deciders.flatMap(
+      ({ template }) =>
+        inspectDeciderConfigurationTemplate(template, '$.decider').recipeIngredientReferences,
     ),
   ];
   const ingredientReferencesByParameter = new Map<

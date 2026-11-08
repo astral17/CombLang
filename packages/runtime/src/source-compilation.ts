@@ -617,6 +617,7 @@ export function bindSourceCompilationParameters(
     new Set(),
     state.source.resolvedNumberDefaults?.recipeIngredientAmountOriginalFor,
     state.source.arithmeticTemplates.map(({ template }) => template),
+    state.source.deciderTemplates.map(({ template }) => template),
   );
   return bindCapturedSourceConfigurationTemplates(
     state.source,
@@ -1135,6 +1136,12 @@ export function exportSourceCompilationNativeBlueprint(
         parameter: BlueprintParameterHandle;
       }
     | {
+        kind: 'decider-threshold-ingredient-amount';
+        conditionPath: readonly number[];
+        parameter: BlueprintSignalParameterHandle;
+        ingredientIndex: number;
+      }
+    | {
         kind: 'decider-condition-signal';
         conditionPath: readonly number[];
         side: 'left' | 'right';
@@ -1151,6 +1158,13 @@ export function exportSourceCompilationNativeBlueprint(
         branch: 'outputs' | 'elseOutputs';
         outputIndex: number;
         parameter: BlueprintParameterHandle;
+      }
+    | {
+        kind: 'decider-output-ingredient-amount';
+        branch: 'outputs' | 'elseOutputs';
+        outputIndex: number;
+        parameter: BlueprintSignalParameterHandle;
+        ingredientIndex: number;
       }
     | {
         kind: 'decider-output-count-expression';
@@ -1342,6 +1356,7 @@ export function exportSourceCompilationNativeBlueprint(
   state.source.deciderTemplates.forEach((capture, captureIndex) => {
     const path = `$.deciderTemplates[${captureIndex}]`;
     const registration = inspectDeciderConfigurationTemplate(capture.template, path);
+    const collectedIngredientAmountReferences = new Set<object>();
     const accepted = new Set<BlueprintParameterHandle>();
     for (const key of ['outputs', 'elseOutputs'] as const) {
       capture.template[key]?.forEach((output, index) => {
@@ -1390,6 +1405,34 @@ export function exportSourceCompilationNativeBlueprint(
           reserveNativeNumericLiteral(output.value, valuePath, 'int32');
           return;
         }
+        const amountReference = inspectBlueprintRecipeIngredientReference(output.value);
+        if (amountReference !== undefined) {
+          if (
+            amountReference.slot !== 'amount' ||
+            amountReference.session !== registration.session ||
+            !signalInfoByParameter.has(amountReference.parameter)
+          ) {
+            reject(
+              valuePath,
+              'native source export supports only authenticated declared Signal ingredient amounts in exact Decider constant output count slots.',
+              amountReference.source,
+            );
+          }
+          collectedIngredientAmountReferences.add(amountReference.reference);
+          accepted.add(amountReference.parameter);
+          used.add(amountReference.parameter);
+          occurrences.push({
+            kind: 'decider-output-ingredient-amount',
+            captureId: capture.captureId,
+            branch: key,
+            outputIndex: index,
+            parameter: amountReference.parameter,
+            ingredientIndex: amountReference.index,
+            path: valuePath,
+            source: amountReference.source,
+          });
+          return;
+        }
         if (isRegisteredBlueprintNumericExpression(output.value)) {
           let inspection;
           try {
@@ -1408,7 +1451,10 @@ export function exportSourceCompilationNativeBlueprint(
             }
             throw error;
           }
-          if (inspection.dependencies.length === 0) {
+          if (
+            inspection.dependencies.length === 0 &&
+            inspection.ingredientDependencies.length === 0
+          ) {
             reject(
               valuePath,
               'native numeric formulas require at least one number parameter dependency.',
@@ -1426,6 +1472,24 @@ export function exportSourceCompilationNativeBlueprint(
           for (const dependency of inspection.dependencies) {
             accepted.add(dependency);
             used.add(dependency);
+          }
+          for (const dependency of inspection.ingredientDependencies) {
+            if (!signalInfoByParameter.has(dependency.parameter)) {
+              reject(
+                valuePath,
+                'native amount formulas require a declared owning Signal parameter.',
+                dependency.source,
+              );
+            }
+            accepted.add(dependency.parameter);
+            used.add(dependency.parameter);
+            collectedIngredientAmountReferences.add(dependency.reference);
+            let byIndex = nativeExpressionAmountReferences.get(dependency.parameter);
+            if (byIndex === undefined) {
+              byIndex = new Set();
+              nativeExpressionAmountReferences.set(dependency.parameter, byIndex);
+            }
+            byIndex.add(dependency.index);
           }
           pendingNativeNumericFormulas.push({
             kind: 'decider-output-count-expression',
@@ -1512,6 +1576,33 @@ export function exportSourceCompilationNativeBlueprint(
       if (condition.right.kind !== 'constant') return;
       const operandPath = `${conditionSourcePath}.right.value`;
       reserveNativeNumericLiteral(condition.right.value, operandPath, 'int32');
+      const amountReference = inspectBlueprintRecipeIngredientReference(condition.right.value);
+      if (amountReference !== undefined) {
+        if (
+          amountReference.slot !== 'amount' ||
+          amountReference.session !== registration.session ||
+          !signalInfoByParameter.has(amountReference.parameter)
+        ) {
+          reject(
+            operandPath,
+            'native source export supports only authenticated declared Signal ingredient amounts in exact Decider threshold slots.',
+            amountReference.source,
+          );
+        }
+        collectedIngredientAmountReferences.add(amountReference.reference);
+        accepted.add(amountReference.parameter);
+        used.add(amountReference.parameter);
+        occurrences.push({
+          kind: 'decider-threshold-ingredient-amount',
+          captureId: capture.captureId,
+          conditionPath,
+          parameter: amountReference.parameter,
+          ingredientIndex: amountReference.index,
+          path: operandPath,
+          source: amountReference.source,
+        });
+        return;
+      }
       if (isRegisteredBlueprintNumericExpression(condition.right.value)) {
         let inspection;
         try {
@@ -1530,7 +1621,10 @@ export function exportSourceCompilationNativeBlueprint(
           }
           throw error;
         }
-        if (inspection.dependencies.length === 0) {
+        if (
+          inspection.dependencies.length === 0 &&
+          inspection.ingredientDependencies.length === 0
+        ) {
           reject(
             operandPath,
             'native numeric formulas require at least one number parameter dependency.',
@@ -1548,6 +1642,24 @@ export function exportSourceCompilationNativeBlueprint(
         for (const dependency of inspection.dependencies) {
           accepted.add(dependency);
           used.add(dependency);
+        }
+        for (const dependency of inspection.ingredientDependencies) {
+          if (!signalInfoByParameter.has(dependency.parameter)) {
+            reject(
+              operandPath,
+              'native amount formulas require a declared owning Signal parameter.',
+              dependency.source,
+            );
+          }
+          accepted.add(dependency.parameter);
+          used.add(dependency.parameter);
+          collectedIngredientAmountReferences.add(dependency.reference);
+          let byIndex = nativeExpressionAmountReferences.get(dependency.parameter);
+          if (byIndex === undefined) {
+            byIndex = new Set();
+            nativeExpressionAmountReferences.set(dependency.parameter, byIndex);
+          }
+          byIndex.add(dependency.index);
         }
         pendingNativeNumericFormulas.push({
           kind: 'decider-threshold-expression',
@@ -1576,6 +1688,18 @@ export function exportSourceCompilationNativeBlueprint(
       }
     };
     collectThresholds(capture.template.condition, [], `${path}.condition`);
+    const unprojectedAmountReference = registration.recipeIngredientReferences.find(
+      (reference) =>
+        reference.slot === 'amount' &&
+        !collectedIngredientAmountReferences.has(reference.reference),
+    );
+    if (unprojectedAmountReference !== undefined) {
+      reject(
+        path,
+        'native source export supports ingredient amount references only in exact Decider threshold and constant output count slots.',
+        unprojectedAmountReference.source,
+      );
+    }
     if (registration.usedParameters.some((parameter) => !accepted.has(parameter))) {
       reject(
         `${path}.condition`,
@@ -2323,7 +2447,9 @@ export function exportSourceCompilationNativeBlueprint(
   for (const occurrence of occurrences) {
     if (
       occurrence.kind !== 'constant-ingredient-amount' &&
-      occurrence.kind !== 'arithmetic-operand-ingredient-amount'
+      occurrence.kind !== 'arithmetic-operand-ingredient-amount' &&
+      occurrence.kind !== 'decider-threshold-ingredient-amount' &&
+      occurrence.kind !== 'decider-output-ingredient-amount'
     ) {
       continue;
     }
@@ -3118,6 +3244,7 @@ export function exportSourceCompilationNativeBlueprint(
     }
     if (
       occurrence.kind === 'decider-threshold' ||
+      occurrence.kind === 'decider-threshold-ingredient-amount' ||
       occurrence.kind === 'decider-threshold-expression' ||
       occurrence.kind === 'decider-condition-signal'
     ) {
@@ -3210,21 +3337,41 @@ export function exportSourceCompilationNativeBlueprint(
         }
         continue;
       }
+      const amount =
+        occurrence.kind === 'decider-threshold-ingredient-amount'
+          ? amountOriginalsByParameter.get(occurrence.parameter)?.get(occurrence.ingredientIndex)
+          : undefined;
       const expected =
         occurrence.kind === 'decider-threshold-expression'
           ? occurrence.measured.defaultValue
-          : defaults.get(occurrence.parameter);
+          : occurrence.kind === 'decider-threshold-ingredient-amount'
+            ? amount?.original
+            : defaults.get(occurrence.parameter);
+      const amountFormula =
+        amount === undefined
+          ? undefined
+          : parameters.find(
+              (parameter) =>
+                parameter.type === 'number' &&
+                parameter.number === String(amount.original) &&
+                parameter.formula === amount.formula &&
+                parameter.dependent === true,
+            );
       if (
         rows === undefined ||
         rows.length === 0 ||
         typeof expected !== 'number' ||
+        (occurrence.kind === 'decider-threshold-ingredient-amount' &&
+          amountFormula === undefined) ||
         rows.some((index) => conditions?.[index]?.constant !== expected)
       ) {
         reject(
           occurrence.path,
           occurrence.kind === 'decider-threshold-expression'
             ? 'marked Decider expression did not survive native row projection at its evaluated default.'
-            : 'marked Decider threshold did not survive native row projection unchanged.',
+            : occurrence.kind === 'decider-threshold-ingredient-amount'
+              ? 'marked Decider ingredient amount did not retain its allocated original and dependent native formula row.'
+              : 'marked Decider threshold did not survive native row projection unchanged.',
           occurrence.source,
         );
       }
@@ -3232,6 +3379,7 @@ export function exportSourceCompilationNativeBlueprint(
     }
     if (
       occurrence.kind === 'decider-output-count' ||
+      occurrence.kind === 'decider-output-ingredient-amount' ||
       occurrence.kind === 'decider-output-count-expression'
     ) {
       const producer = replacement.circuit.producers[relation.producerIndex];
@@ -3241,10 +3389,26 @@ export function exportSourceCompilationNativeBlueprint(
       const sourceRows =
         occurrence.branch === 'outputs' ? producer.config.outputs : producer.config.elseOutputs;
       const sourceOutput = sourceRows?.[occurrence.outputIndex];
+      const amount =
+        occurrence.kind === 'decider-output-ingredient-amount'
+          ? amountOriginalsByParameter.get(occurrence.parameter)?.get(occurrence.ingredientIndex)
+          : undefined;
       const expected =
         occurrence.kind === 'decider-output-count-expression'
           ? occurrence.measured.defaultValue
-          : defaults.get(occurrence.parameter);
+          : occurrence.kind === 'decider-output-ingredient-amount'
+            ? amount?.original
+            : defaults.get(occurrence.parameter);
+      const amountFormula =
+        amount === undefined
+          ? undefined
+          : parameters.find(
+              (parameter) =>
+                parameter.type === 'number' &&
+                parameter.number === String(amount.original) &&
+                parameter.formula === amount.formula &&
+                parameter.dependent === true,
+            );
       const expectedSignalKey =
         sourceOutput?.signal.kind === 'signal'
           ? signalKey(sourceOutput.signal.signal as SignalId)
@@ -3270,6 +3434,7 @@ export function exportSourceCompilationNativeBlueprint(
         sourceOutput?.mode !== 'constant' ||
         sourceOutput.value !== expected ||
         typeof expected !== 'number' ||
+        (occurrence.kind === 'decider-output-ingredient-amount' && amountFormula === undefined) ||
         !Array.isArray(nativeRows) ||
         nativeRows.length !== sourceRows.length ||
         nativeOutput?.constant !== expected ||
@@ -3281,7 +3446,9 @@ export function exportSourceCompilationNativeBlueprint(
           occurrence.path,
           occurrence.kind === 'decider-output-count-expression'
             ? 'marked Decider output-count expression did not survive authenticated branch/row projection at its evaluated default.'
-            : 'marked Decider output count did not survive authenticated branch/row projection unchanged.',
+            : occurrence.kind === 'decider-output-ingredient-amount'
+              ? 'marked Decider ingredient amount did not retain its allocated original and dependent native formula row in the exact output branch.'
+              : 'marked Decider output count did not survive authenticated branch/row projection unchanged.',
           occurrence.source,
         );
       }
@@ -4107,6 +4274,7 @@ export function bindSourceCompilationCircuit(
     new Set(),
     state.source.resolvedNumberDefaults?.recipeIngredientAmountOriginalFor,
     state.source.arithmeticTemplates.map(({ template }) => template),
+    state.source.deciderTemplates.map(({ template }) => template),
   );
   const replacement = bindCapturedSourceConfigurationTemplatesWithRelations(
     state.source,

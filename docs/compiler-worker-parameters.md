@@ -54,9 +54,11 @@ Export happens before local capture is stripped, with a single source execution.
 Failure of an explicit native parameter export returns diagnostics and no fallback
 document, without adding errors to an otherwise successful compilation pipeline.
 Its concrete Plan/ResolvedCircuit remains usable for tests and simulation. In
-particular, a derived Decider threshold can be bound locally but is not a native
-numeric parameter: explicit native export reports `CP1002`, while a retained
-parameter-binding session for the successful compilation remains usable. The
+particular, a Decider threshold or output count may use a direct recipe
+ingredient amount or a registered expression containing amount leaves; typed
+native export retains bounded dependent formula metadata for those exact slots.
+Unsupported shapes still report `CP1002`, while a retained parameter-binding
+session for the successful compilation remains usable. The
 [Param API](api/parameters.md) is the source-slot and export-limit reference.
 Compile/preflight errors produce a failed requested export using the existing
 error diagnostics and do not attempt projection. Warnings remain in the compile

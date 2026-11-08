@@ -26,7 +26,7 @@ be rejected when the operation executes.
 | A derived number is rejected in JavaScript or an output | [Numeric expressions have specific source slots](#a-numeric-expression-is-not-a-javascript-value-or-output) |
 | Parameterized `when` or `IF` is rejected                | [Trusted Decider authority](#parameterized-when-or-if-needs-trusted-decider-authority)                      |
 | A parameter binding fails                               | [Retry a failed binding](#a-failed-parameter-binding-can-be-retried)                                        |
-| Native export reports `CP1002` for a derived threshold  | [Local binding and native export differ](#a-derived-threshold-is-local-only)                                |
+| Native export reports `CP1002` for a derived threshold  | [Unsupported formula shapes](#unsupported-derived-threshold-shapes-report-cp1002)                           |
 
 ## A blueprint root can still be outside the source import subset
 
@@ -68,15 +68,17 @@ errors also fail explicitly without creating output or silently using defaults.
 See [Worker binding lifetime](compiler-worker-parameters.md#parameter-binding)
 and [CLI override behavior](blueprint-json.md#source-export-cli).
 
-## A derived threshold is local only
+## Unsupported derived threshold shapes report CP1002
 
-Local binding evaluates a supported derived numeric Decider threshold into a
-concrete condition. Explicit native numeric-template export cannot encode that
-expression and reports `CP1002`; it does not fall back to concrete export. Use
-ordinary export or concrete `--overrides` when the intended result is a chosen
-concrete circuit. Formula metadata is opaque and is not evaluated as a
-replacement. See [parameter export modes](api/parameters.md#formula-metadata-and-export-modes)
-and [blueprint export](blueprint-json.md#source-export-cli).
+Typed native formula export supports owned Number expressions and authenticated
+recipe ingredient amount roots in Decider thresholds and constant output counts,
+subject to the metadata and dependency rules in the [Param API](api/parameters.md).
+Unsupported shapes or dependencies still report `CP1002`; explicit native
+export does not fall back to concrete export. Use ordinary export or concrete
+`--overrides` when the intended result is a chosen concrete circuit. Formula
+metadata is opaque and is not evaluated as a replacement. See [parameter export
+modes](api/parameters.md#formula-metadata-and-export-modes) and [blueprint
+export](blueprint-json.md#source-export-cli).
 
 ## A number is not a connection source
 
