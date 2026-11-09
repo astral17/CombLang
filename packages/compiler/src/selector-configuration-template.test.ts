@@ -17,7 +17,7 @@ const red = 'network:red' as NetworkId;
 const green = 'network:green' as NetworkId;
 
 describe('symbolic Selector configuration templates', () => {
-  test('accepts only an authenticated owning ingredient Signal in select index', () => {
+  test('accepts authenticated owning ingredient Signals and amounts in select index', () => {
     const session = createBlueprintParameterSession();
     const recipe = session.signal('Recipe');
     const source = { fileId: sourceFileId('selector-ingredient.ts'), start: 4, end: 24 };
@@ -49,6 +49,17 @@ describe('symbolic Selector configuration templates', () => {
         { parameter: recipe, index: 2, slot: 'signal', source: { start: 4, end: 39 } },
       ],
     });
+    const amountTemplate = createSelectorConfigurationTemplate(session, {
+      ...base,
+      index: amountUse,
+    });
+    expect(amountTemplate.operation === 'select' && amountTemplate.index).toBe(amountUse);
+    expect(inspectSelectorConfigurationTemplate(amountTemplate, '$.template')).toMatchObject({
+      usedParameters: [recipe],
+      recipeIngredientReferences: [
+        { parameter: recipe, index: 2, slot: 'amount', source: { start: 4, end: 39 } },
+      ],
+    });
     const foreignSession = createBlueprintParameterSession();
     const foreignRecipe = foreignSession.signal('Foreign recipe');
     const foreignRoot = createBlueprintRecipeIngredientReference(
@@ -72,9 +83,6 @@ describe('symbolic Selector configuration templates', () => {
     expect(() =>
       createSelectorConfigurationTemplate(session, { ...base, index: copiedReference }),
     ).toThrowError(expect.objectContaining({ code: 'CP1000', path: '$.index.reference' }));
-    expect(() =>
-      createSelectorConfigurationTemplate(session, { ...base, index: amountUse }),
-    ).toThrowError(expect.objectContaining({ code: 'CP1001', path: '$.index' }));
     expect(() =>
       createSelectorConfigurationTemplate(session, {
         operation: 'count',

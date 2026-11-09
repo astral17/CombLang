@@ -4113,6 +4113,97 @@ output += when(input[A] > 0).then(3 * channel).else(amount * channel);`,
     }
   });
 
+  test('exports Selector recipe amount indices and rebinds item, fluid, and reset values through the Worker', async () => {
+    resetRunCount();
+    const prototypeSource = JSON.stringify(syntheticPrototypeDatabase());
+    const loaded = await prototypeApi.loadPrototypeInputJson(prototypeSource);
+    const providerHost = parameterHost({
+      schemaVersion: loaded.prototypes.schemaVersion,
+      identity: loaded.prototypes.identity,
+    });
+    const runtime = new CompilerWorkerRuntime({
+      resolveEntityReplayContext: () => ({
+        trustedEntityReplayContext: providerHost.trustedEntityReplayContext,
+        entityPrototypeResolver: providerHost.entityPrototypeResolver,
+      }),
+    });
+    const parsed = structuredClone(
+      await runtime.handle(
+        parseRequest(889, {
+          entityReplayContext: providerHost.entityReplayContext,
+          prototypeProfile: { source: prototypeSource },
+          file: {
+            path: 'worker-selector-recipe-amount.factorio.ts',
+            text: `globalThis.__worker_parameter_runs = Number(globalThis.__worker_parameter_runs ?? 0) + 1;
+const recipe = Param.signal('Recipe', Signal('item', 'modded-gear-wheel'));
+const amount = recipe.ingredient(0).amount;
+const input = new Network();
+const output = new Network();
+output += Selector({ input, operation: 'select', index: amount });
+output += Selector({ input, operation: 'select', index: amount * 2 + 3 });`,
+          },
+          parameterBinding: true,
+          blueprintExport: { parameters: true },
+        }),
+      ),
+    );
+    if (parsed.kind !== 'parsed') throw new Error('Expected a Worker Selector amount response.');
+    expect(parsed.result.pipelineDiagnostics).toEqual([]);
+    expect(runCount()).toBe(1);
+    const preservedResult = structuredClone(parsed.result);
+    const exported = parsed.result.blueprintExport;
+    if (exported?.ok !== true) throw new Error(JSON.stringify(exported));
+    const amountRow = exported.document.blueprint.parameters?.find(
+      (parameter) => parameter.type === 'number' && parameter.formula === 'p0_i1',
+    );
+    const expressionRow = exported.document.blueprint.parameters?.find(
+      (parameter) =>
+        parameter.type === 'number' &&
+        parameter.dependent === true &&
+        parameter.formula?.includes('p0_i1') === true &&
+        parameter.formula !== 'p0_i1',
+    );
+    if (amountRow?.type !== 'number' || expressionRow?.type !== 'number') {
+      throw new Error('Missing Worker Selector amount originals.');
+    }
+    expect(exported.document.blueprint.parameters?.filter(({ type }) => type === 'id')).toEqual([
+      expect.objectContaining({ type: 'id', id: 'parameter-0', name: 'Recipe' }),
+    ]);
+
+    const binding = parsed.parameterBinding;
+    if (binding?.ok !== true || binding.token === undefined) {
+      throw new Error('Expected the retained Worker Selector amount session.');
+    }
+    const inspect = (bound: BoundSourceCompilationCircuit) => {
+      const selectors = bound.resolvedCircuit.ir.producers.filter(
+        (producer) => producer.kind === 'selector',
+      );
+      expect(selectors).toHaveLength(2);
+      return selectors.map((producer) =>
+        producer.kind === 'selector' && producer.config.operation === 'select'
+          ? producer.config.index
+          : undefined,
+      );
+    };
+    const defaults = runtime.bindParameters(binding.token, parsed.revision, []);
+    const item = runtime.bindParameters(binding.token, parsed.revision, [
+      { id: 0, value: signal('item', 'iron-gear-wheel') },
+    ]);
+    const fluid = runtime.bindParameters(binding.token, parsed.revision, [
+      { id: 0, value: signal('item', 'water-cycle') },
+    ]);
+    const reset = runtime.bindParameters(binding.token, parsed.revision, []);
+    expect(inspect(defaults)).toEqual([3, 9]);
+    expect(inspect(item)).toEqual([2, 7]);
+    expect(inspect(fluid)).toEqual([Number(amountRow.number), Number(expressionRow.number)]);
+    expect(reset.plan).toEqual(defaults.plan);
+    expect(defaults.resolvedCircuit.ir.producers.map(({ id }) => id)).toEqual(
+      item.resolvedCircuit.ir.producers.map(({ id }) => id),
+    );
+    expect(parsed.result).toEqual(preservedResult);
+    expect(runCount()).toBe(1);
+  });
+
   test('exports Selector index formulas and rebinds their concrete defaults through the Worker', async () => {
     const globals = globalThis as Record<string, unknown>;
     const previous = globals[localExpressionRunKey];

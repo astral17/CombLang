@@ -193,7 +193,7 @@ function validateRoot(
     if (ingredient.session !== traversal.session || ingredient.slot !== 'amount') {
       refuse(
         path,
-        'Decider numeric slots accept only authenticated recipe ingredient amounts from their owning session.',
+        'numeric parameter slots accept only authenticated recipe ingredient amounts from their owning session.',
         ingredient.source,
         'CP1001',
       );
@@ -628,14 +628,30 @@ function addSelectorTemplateSlots(
   const index = template.index;
   const ingredient = inspectBlueprintRecipeIngredientReference(index);
   if (ingredient !== undefined) {
-    if (ingredient.session !== traversal.session || ingredient.slot !== 'signal') {
+    if (ingredient.session !== traversal.session) {
       refuse(
         `${path}.index`,
-        'Selector ingredient index must be an owning Signal reference.',
-        traversal.source,
+        'Selector ingredient index must belong to its owning parameter session.',
+        ingredient.source,
+        'CP1001',
       );
     }
-    assertBlueprintParameterFromSession(traversal.session, ingredient.parameter, `${path}.index`);
+    const owner = assertBlueprintParameterFromSession(
+      traversal.session,
+      ingredient.parameter,
+      `${path}.index`,
+    );
+    if (ingredient.slot === 'amount') {
+      if (owner.kind !== 'signal') {
+        refuse(
+          `${path}.index`,
+          'Selector amount index has no owning Signal parameter.',
+          ingredient.source,
+          'CP1001',
+        );
+      }
+      pushSlot(traversal, 'selector', 'select-index', 'int32', `${path}.index`, index, 1);
+    }
     return;
   }
   if (typeof index === 'number') {

@@ -199,7 +199,10 @@ import {
   type DeciderTemplateOutput,
 } from '../../compiler/src/decider-configuration-template.js';
 import { bindDeciderConfigurationTemplate } from '../../compiler/src/decider-configuration-binding.js';
-import { type SelectorConfigurationTemplate } from '../../compiler/src/selector-configuration-template.js';
+import {
+  inspectSelectorConfigurationTemplate,
+  type SelectorConfigurationTemplate,
+} from '../../compiler/src/selector-configuration-template.js';
 import {
   inspectBlueprintRecipeIngredientReference,
   projectBlueprintRecipeIngredientReference,
@@ -1592,11 +1595,18 @@ class ElaborationRecorder {
           this.#parameterCapture !== undefined
             ? prepared.template
             : undefined;
+        const requiresAllocatedAmountOriginal =
+          pendingTemplate !== undefined &&
+          inspectSelectorConfigurationTemplate(
+            pendingTemplate,
+            '$.selectorTemplate',
+          ).recipeIngredientReferences.some((reference) => reference.slot === 'amount');
         let descriptorConfiguration:
           ReturnType<typeof bindPreparedSelectorConfigurationSource> | undefined;
         if (
-          !(this.#hasAutomaticNumberDefaults() || this.#hasDefaultFreeSignalParameters()) ||
-          pendingTemplate === undefined
+          pendingTemplate === undefined ||
+          (!(this.#hasAutomaticNumberDefaults() || this.#hasDefaultFreeSignalParameters()) &&
+            !requiresAllocatedAmountOriginal)
         ) {
           try {
             const ingredientResolutions =
@@ -3827,6 +3837,15 @@ class ElaborationRecorder {
               source: reference.source,
             })),
         ),
+        ...this.#selectorTemplates.flatMap(({ template }) =>
+          inspectSelectorConfigurationTemplate(template, '$.selectorTemplate')
+            .recipeIngredientReferences.filter((reference) => reference.slot === 'amount')
+            .map((reference) => ({
+              parameter: reference.parameter,
+              index: reference.index,
+              source: reference.source,
+            })),
+        ),
       ];
       const hasIngredientAmountExpression =
         this.#constantTemplates.some(({ template }) =>
@@ -3860,7 +3879,22 @@ class ElaborationRecorder {
             template,
             '$.deciderTemplate',
           ).recipeIngredientReferences.some((reference) => reference.slot === 'amount'),
-        );
+        ) ||
+        this.#selectorTemplates.some(({ template }) => {
+          if (
+            template.operation !== 'select' ||
+            !isRegisteredBlueprintNumericExpression(template.index)
+          ) {
+            return false;
+          }
+          return (
+            inspectRegisteredBlueprintNumericExpression(
+              this.#parameterCapture!.session,
+              template.index,
+              '$.selectorTemplate.index',
+            ).ingredientDependencies.length > 0
+          );
+        });
       if (
         this.#hasAutomaticNumberDefaults() ||
         amountOriginalRequests.length > 0 ||
@@ -5340,6 +5374,7 @@ class ElaborationRecorder {
                   ) ?? []),
                 ],
                 recipeIngredientBindings,
+                this.#resolvedNumberDefaultContext?.numericExpressionOriginalFor,
               );
             })());
       if (selectorConfiguration === undefined) {

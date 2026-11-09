@@ -56,7 +56,7 @@ expressions described below:
 | `Decider`, `when`, or `IF`            | Concrete Signal operand in either comparison input slot, selected as `network[signalParameter]`             | `Param.signal(...)`                                                                                                                   |
 | `Decider`, `when`, or `IF`            | Copied output Signal selected from a readable Network, such as `input[channel]`                             | `Param.signal(...)`                                                                                                                   |
 | `Decider`, `when`, or `IF`            | Constant output row written as `number * Signal`, `EACH`, `ANYTHING`, or `EVERYTHING` (`ANY`/`ALL` aliases) | Number, number parameter, local numeric expression, or recipe ingredient amount/expression; Signal parameters in weighted Signal rows |
-| `Selector` with `operation: 'select'` | `index`                                                                                                     | Number, Signal, Signal parameter or local numeric expression                                                                          |
+| `Selector` with `operation: 'select'` | `index`                                                                                                     | Number, Signal, Signal parameter, direct recipe ingredient amount or local numeric expression containing amount leaves                |
 | `Selector` with `operation: 'count'`  | `output`                                                                                                    | Signal or Signal parameter                                                                                                            |
 
 Every Signal parameter slot in this table also accepts a fixed-quality view
@@ -80,9 +80,9 @@ operator Arithmetic constant operand, Constant filter `value`, constant-right
 threshold of an exact Decider/`when`/`IF`, numeric `index` of a Selector
 `select`, or Decider constant output count can produce a formula row. Constant
 section multipliers remain local binding only. Direct recipe ingredient amounts
-can also occupy Decider thresholds and constant output counts; expressions
-containing amount leaves retain the final root original and render their leaves
-through the owning Signal parameter and ingredient index. A direct number
+can also occupy Selector indices, Decider thresholds and constant output counts;
+expressions containing amount leaves retain the final root original and render
+their leaves through the owning Signal parameter and ingredient index. A direct number
 parameter in a Decider constant output is exported as its native original count.
 Native Signal placeholders are a separate bounded feature
 for Constant filter `signal`, Arithmetic `first_signal`, `second_signal` and
@@ -316,13 +316,21 @@ original. Unavailable prototype data remains an error. Unknown recipes remain
 errors for `.signal` uses. Local source binding is supported. Native
 parameter-template export supports derived `.signal` in exact Constant filter
 Signal and Selector select-index slots, and `.amount` in Constant filter-count
-slots and exact/source Arithmetic numeric operands. Arithmetic accepts a direct
-amount or a bounded expression containing amount leaves, paired with its existing
-circuit operand. The weighted `amount * Signal` form still normalizes into a
-Constant row. In a Decider branch the finished row can fill the existing
+slots, exact/source Arithmetic numeric operands, and Selector Select indices.
+Arithmetic accepts a direct amount or a bounded expression containing amount
+leaves, paired with its existing circuit operand. Selector indices accept a
+direct amount or a bounded expression containing amount leaves. The weighted
+`amount * Signal` form still normalizes into a Constant row. In a Decider branch the finished row can fill the existing
 constant output-count slot for supported concrete Signal and unqualified
 wildcard roles; it does not become an Arithmetic operand or change wildcard
 candidate/copy semantics.
+
+The two Selector ingredient fields keep their own meanings. When a selected
+ingredient Signal is absent, `.signal` clears the native Select index Signal
+(canonical numeric index 0). An `.amount` index is numeric; an absent, fluid, or
+otherwise unresolved amount retains the immutable final int32 original. An
+expression keeps its final expression original and never evaluates on an
+unresolved leaf fallback.
 
 Bounded Factorio 2.1.23 observations show missing IDs are handled by field role:
 Constant filters disappear; a missing Decider left Signal removes that
@@ -801,9 +809,9 @@ placement.
 A registered local numeric expression in an exact or source operator Arithmetic constant operand,
 Constant filter count, constant-right Decider condition threshold, Decider
 constant output count, or Selector `select` index can produce a derived native formula row. Direct
-recipe ingredient amounts also fill Decider thresholds and constant output
-counts; amount leaves inside an expression use the same bounded renderer and
-shared root inventory. This is a narrow structural export, not general formula
+recipe ingredient amounts also fill Selector indices, Decider thresholds and
+constant output counts; amount leaves inside an expression use the same bounded
+renderer and shared root inventory. This is a narrow structural export, not general formula
 parsing or native validation. Each Number dependency must be an owned declaration
 with an explicit valid variable and no formula/dependent metadata. Each amount
 leaf must be an authenticated reference owned by a declared Signal parameter;

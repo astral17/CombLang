@@ -21,6 +21,7 @@ import {
 import {
   evaluateBlueprintNumericExpressionWithIngredients,
   indexRecipeIngredientResolutions,
+  resolveBlueprintNumericIngredientAmount,
 } from './blueprint-numeric-expression-resolution.js';
 import type { BlueprintNumericExpression } from './blueprint-numeric-expression.js';
 import type { ConstantRecipeIngredientResolution } from './constant-configuration-template.js';
@@ -119,59 +120,7 @@ export function bindDeciderConfigurationTemplate(
       }
       used.add(ingredient.parameter);
       const resolution = ingredientResolutions.get(ingredient.parameter)?.get(ingredient.index);
-      if (resolution === undefined) {
-        fail(
-          path,
-          'recipe ingredient amount was not resolved for this Decider numeric slot.',
-          ingredient.source,
-          'CP1002',
-        );
-      }
-      if (
-        resolution.status === 'present' &&
-        resolution.amountResolved !== false &&
-        resolution.signal !== undefined
-      ) {
-        const resolvedSignal = canonicalizeBlueprintParameterSignal(
-          resolution.signal,
-          `${path}.ingredient`,
-          ingredient.source,
-        );
-        if (resolvedSignal.type === 'item') {
-          if (resolution.amount === undefined) {
-            fail(
-              path,
-              'present item ingredient resolution has no amount.',
-              ingredient.source,
-              'CP1002',
-            );
-          }
-          return int32(
-            assertBlueprintParameterNumberValue(
-              resolution.amount,
-              `${path}.ingredient.amount`,
-              'safe-integer',
-              ingredient.source,
-              'recipe ingredient amounts used in Decider numeric slots must be safe integers.',
-            ),
-          );
-        }
-      }
-      const original = resolution.amount;
-      if (
-        original === undefined ||
-        !Number.isSafeInteger(original) ||
-        original < -2147483648 ||
-        original > 2147483647
-      ) {
-        fail(
-          path,
-          'unresolved Decider ingredient amount has no allocated signed-int32 original.',
-          ingredient.source,
-          'CP1002',
-        );
-      }
-      return original;
+      return resolveBlueprintNumericIngredientAmount(ingredient, resolution, path, 'Decider');
     }
     if (!isRegisteredBlueprintNumericExpression(value)) return resolveNumber(value, path);
     const inspection = inspectRegisteredBlueprintNumericExpression(session, value, path);

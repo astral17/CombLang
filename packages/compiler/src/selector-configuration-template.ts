@@ -204,6 +204,68 @@ function networkReference(
   }
 }
 
+function accountRecipeIngredientReference(
+  reference: RegisteredBlueprintRecipeIngredientReference,
+  path: string,
+  session: BlueprintParameterSession,
+  budget: SelectorTemplateBudget,
+): void {
+  if (reference.session !== session) {
+    fail(
+      path,
+      'recipe ingredient reference belongs to a different parameter session.',
+      'CP1001',
+      reference.source,
+    );
+  }
+  if (reference.slot !== 'signal' && reference.slot !== 'amount') {
+    fail(
+      path,
+      'Selector indices accept only ingredient Signals or amounts.',
+      'CP1001',
+      reference.source,
+    );
+  }
+  const owner = lookupBlueprintParameterSlot(
+    reference.parameter,
+    'signal',
+    session,
+    `${path}.parameter`,
+  );
+  if (owner === undefined) {
+    fail(
+      `${path}.parameter`,
+      'recipe ingredient reference has no owning Signal parameter.',
+      'CP1001',
+      reference.source,
+    );
+  }
+  budget.usedParameters.add(owner.handle);
+  if (budget.recipeIngredientRoots.has(reference.reference)) return;
+  budget.recipeIngredientRoots.add(reference.reference);
+  budget.recipeIngredientReferences.push(reference);
+  budget.nodes += 1;
+  if (budget.nodes > constantConfigurationLimits.maxNodes) {
+    fail(
+      path,
+      `template exceeds the node limit of ${constantConfigurationLimits.maxNodes}.`,
+      'CP1000',
+      reference.source,
+    );
+  }
+  budget.parameterBytes += new TextEncoder().encode(
+    JSON.stringify({ index: reference.index, slot: reference.slot, source: reference.source }),
+  ).byteLength;
+  if (budget.parameterBytes > constantConfigurationLimits.maxBytes) {
+    fail(
+      path,
+      `template exceeds the byte limit of ${constantConfigurationLimits.maxBytes}.`,
+      'CP1000',
+      reference.source,
+    );
+  }
+}
+
 function numberSlot(
   value: unknown,
   path: string,
@@ -229,6 +291,9 @@ function numberSlot(
         fail(path, `template exceeds the byte limit of ${constantConfigurationLimits.maxBytes}.`);
       }
       for (const parameter of inspection.dependencies) budget.usedParameters.add(parameter);
+      for (const dependency of inspection.ingredientDependencies) {
+        accountRecipeIngredientReference(dependency, path, session, budget);
+      }
     }
     return value;
   }
@@ -268,65 +333,7 @@ function selectIndex(
 ): SelectorTemplateIndex {
   const ingredient = inspectBlueprintRecipeIngredientReference(value);
   if (ingredient !== undefined) {
-    if (ingredient.session !== session) {
-      fail(
-        path,
-        'recipe ingredient reference belongs to a different parameter session.',
-        'CP1001',
-        ingredient.source,
-      );
-    }
-    if (ingredient.slot !== 'signal') {
-      fail(
-        path,
-        'expected the signal field of a recipe ingredient reference.',
-        'CP1001',
-        ingredient.source,
-      );
-    }
-    const owner = lookupBlueprintParameterSlot(
-      ingredient.parameter,
-      'signal',
-      session,
-      `${path}.parameter`,
-    );
-    if (owner === undefined) {
-      fail(
-        path,
-        'recipe ingredient reference has no owning Signal parameter.',
-        'CP1001',
-        ingredient.source,
-      );
-    }
-    budget.usedParameters.add(owner.handle);
-    if (!budget.recipeIngredientRoots.has(ingredient.reference)) {
-      budget.recipeIngredientRoots.add(ingredient.reference);
-      budget.recipeIngredientReferences.push(ingredient);
-      budget.nodes += 1;
-      if (budget.nodes > constantConfigurationLimits.maxNodes) {
-        fail(
-          path,
-          `template exceeds the node limit of ${constantConfigurationLimits.maxNodes}.`,
-          'CP1000',
-          ingredient.source,
-        );
-      }
-      budget.parameterBytes += new TextEncoder().encode(
-        JSON.stringify({
-          index: ingredient.index,
-          slot: ingredient.slot,
-          source: ingredient.source,
-        }),
-      ).byteLength;
-      if (budget.parameterBytes > constantConfigurationLimits.maxBytes) {
-        fail(
-          path,
-          `template exceeds the byte limit of ${constantConfigurationLimits.maxBytes}.`,
-          'CP1000',
-          ingredient.source,
-        );
-      }
-    }
+    accountRecipeIngredientReference(ingredient, path, session, budget);
     return ingredient.reference;
   }
   const registration = findBlueprintParameterHandle(value);

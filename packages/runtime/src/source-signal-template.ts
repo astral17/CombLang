@@ -289,6 +289,7 @@ export function createSourceSignalTemplateContext(
     }
     for (const reference of inspected.recipeIngredientReferences) {
       directSelectorSignalSlots.add(reference.parameter);
+      if (reference.slot === 'amount') directAmountReferences.add(reference.reference);
     }
     const directSlot =
       capture.template.operation === 'select'

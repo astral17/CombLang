@@ -2240,6 +2240,91 @@ countNetwork += Selector({ input, operation: 'count', output: countOutput });`);
     expect(error.mock.calls).toEqual([]);
   });
 
+  test('exports and locally binds Selector recipe amount index roots through the CLI', async () => {
+    const { environment } = await parameterHost();
+    const runKey = '__comblang_cli_selector_recipe_amount_runs';
+    const globals = globalThis as Record<string, unknown>;
+    const previous = globals[runKey];
+    globals[runKey] = 0;
+    const path = await sourceFile(`globalThis.${runKey} = Number(globalThis.${runKey} ?? 0) + 1;
+const recipe = Param.signal('Recipe', Signal('item', 'modded-gear-wheel'));
+const amount = recipe.ingredient(0).amount;
+const input = new Network();
+const output = new Network();
+output += Selector({ input, operation: 'select', index: amount });
+output += Selector({ input, operation: 'select', index: amount * 2 + 3 });`);
+    const overridesPath = join(dirname(path), 'selector-recipe-amount-overrides.json');
+    const nativeCapture = capture();
+    try {
+      expect(await run(['blueprint', 'export', '--parameters', '--json', path], environment)).toBe(
+        0,
+      );
+      expect(globals[runKey]).toBe(1);
+      const native = JSON.parse(String(nativeCapture.log.mock.calls[0]?.[0])).document.blueprint;
+      const amountRow = native.parameters.find(
+        (parameter: { type?: string; dependent?: boolean; number?: string; formula?: string }) =>
+          parameter.formula === 'p0_i1',
+      );
+      const expressionRow = native.parameters.find(
+        (parameter: { type?: string; dependent?: boolean; number?: string; formula?: string }) =>
+          parameter.type === 'number' &&
+          parameter.dependent === true &&
+          parameter.formula?.includes('p0_i1') === true &&
+          parameter.formula !== 'p0_i1',
+      );
+      expect(amountRow).toMatchObject({ type: 'number', formula: 'p0_i1', dependent: true });
+      expect(expressionRow).toBeDefined();
+      expect(native.parameters.filter(({ type }: { type: string }) => type === 'id')).toEqual([
+        expect.objectContaining({ type: 'id', id: 'parameter-0', name: 'Recipe' }),
+      ]);
+      expect(
+        native.entities.map(
+          (entity: { control_behavior: { index_constant: number } }) =>
+            entity.control_behavior.index_constant,
+        ),
+      ).toEqual([Number(amountRow.number), Number(expressionRow.number)]);
+
+      await writeFile(
+        overridesPath,
+        JSON.stringify([{ id: 0, value: { type: 'item', name: 'iron-gear-wheel' } }]),
+      );
+      nativeCapture.log.mockClear();
+      expect(
+        await run(
+          ['blueprint', 'export', '--json', '--overrides', overridesPath, path],
+          environment,
+        ),
+      ).toBe(0);
+      const rebound = JSON.parse(String(nativeCapture.log.mock.calls[0]?.[0])).document.blueprint;
+      expect(
+        rebound.entities.map(
+          (entity: { control_behavior: { index_constant: number } }) =>
+            entity.control_behavior.index_constant,
+        ),
+      ).toEqual([2, 7]);
+      expect(rebound).not.toHaveProperty('parameters');
+      expect(globals[runKey]).toBe(2);
+
+      nativeCapture.log.mockClear();
+      expect(await run(['blueprint', 'export', '--json', path], environment)).toBe(0);
+      const reset = JSON.parse(String(nativeCapture.log.mock.calls[0]?.[0])).document.blueprint;
+      expect(
+        reset.entities.map(
+          (entity: { control_behavior: { index_constant: number } }) =>
+            entity.control_behavior.index_constant,
+        ),
+      ).toEqual([3, 9]);
+      expect(globals[runKey]).toBe(3);
+      expect(nativeCapture.error).not.toHaveBeenCalled();
+    } finally {
+      nativeCapture.log.mockRestore();
+      nativeCapture.error.mockRestore();
+      nativeCapture.warn.mockRestore();
+      if (previous === undefined) delete globals[runKey];
+      else globals[runKey] = previous;
+    }
+  });
+
   test('exports and binds fractional, divided, and powered Selector formulas without publishing failures', async () => {
     const { environment } = await parameterHost();
     const path = await sourceFile(`const amount = Param.number('Amount', 10, { variable: 'x' });

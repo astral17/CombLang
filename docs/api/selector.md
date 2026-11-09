@@ -23,13 +23,13 @@ automatically gain a computation model.
 
 ## Parameters and model
 
-| Field       | Accepted value and default                                                                           |
-| ----------- | ---------------------------------------------------------------------------------------------------- |
-| `input`     | Required readable Network or `pair(red, green)`; not a scalar selection.                             |
-| `operation` | Required exact `'select'` or `'count'`; no computation default.                                      |
-| `selectMax` | Select only; boolean, defaults to true.                                                              |
-| `index`     | Select only; safe-integer number, current-source Signal, or local numeric expression, defaults to 0. |
-| `output`    | Count only; required current-source Signal, no default.                                              |
+| Field       | Accepted value and default                                                                                                                                           |
+| ----------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `input`     | Required readable Network or `pair(red, green)`; not a scalar selection.                                                                                             |
+| `operation` | Required exact `'select'` or `'count'`; no computation default.                                                                                                      |
+| `selectMax` | Select only; boolean, defaults to true.                                                                                                                              |
+| `index`     | Select only; safe-integer number, current-source Signal, local numeric expression, or a direct recipe ingredient `.amount`/expression containing one; defaults to 0. |
+| `output`    | Count only; required current-source Signal, no default.                                                                                                              |
 
 In the implemented model, input colors are summed by Signal identity first;
 zero totals disappear. Select sorts the remaining counts descending for selectMax
@@ -39,7 +39,10 @@ bus. A numeric safe-integer index normalizes to signed int32.
 
 A Signal index reads that Signal's combined input count as the index; it is not
 the selected output Signal and is not excluded from ranking candidates. Missing
-index Signal means count 0. Count emits the number of distinct non-zero combined
+index Signal means count 0. A missing recipe ingredient `.signal` selection
+clears the native index Signal, whose canonical numeric index is 0. A numeric
+`.amount` index has different semantics: an unresolved amount retains its
+immutable numeric original. Count emits the number of distinct non-zero combined
 Signals on its configured output, not the sum of their values; empty input gives
 zero (absent on the sparse bus).
 
@@ -132,6 +135,43 @@ selecting B = 3 and A = 5. Binding reuses the captured source execution. The
 native-template exporter can structurally represent the derived index formula,
 but no Factorio placement or evaluation evidence exists for Selector formulas.
 
+## Recipe ingredient amount index
+
+A direct ingredient amount or a registered numeric expression containing amount
+leaves can fill the existing Select `index` slot. This complete source uses the
+same parent and ingredient index in two separate Selectors to show that the
+Signal and numeric roles remain distinct:
+
+```ts
+const recipe = Param.signal('Recipe', Signal('item', 'engine-unit'));
+const input = new Network();
+const signalOutput = new Network();
+const amountOutput = new Network();
+const expressionOutput = new Network();
+signalOutput += Selector({ input, operation: 'select', index: recipe.ingredient(2).signal });
+amountOutput += Selector({ input, operation: 'select', index: recipe.ingredient(2).amount });
+expressionOutput += Selector({
+  input,
+  operation: 'select',
+  index: recipe.ingredient(2).amount * 2 + 3,
+});
+```
+
+The default item recipe resolves the amount to 2, so the numeric indices are 2
+and 7. Binding the Recipe to a fluid ingredient, an absent ingredient, or a valid
+unresolved recipe retains the direct amount's original and the expression's
+final original. The compiler does not use a fluid's raw quantity or calculate
+the expression from an unresolved leaf. If the selected ingredient Signal is
+absent, that Selector clears its index Signal while the numeric Selector keeps
+its original. Both configurations reuse one source execution and preserve their
+three physical Selectors.
+
+Native-template export represents direct amounts with the owning parent formula
+`pN_iK`; expressions retain their final original and render the amount leaf by
+the same parent and zero-based ingredient index. Amount-only indices do not add
+ingredient-Signal child IDs. This is structural formula export; Factorio
+placement and evaluation of Selector amount formulas remain unverified.
+
 ## Structural Entity overload
 
 Fragment for a configured provider/schema host, not a standalone circuit program:
@@ -163,8 +203,9 @@ are rejected, even when structural schema fields exist. No `Select`, `Count`,
 introduced by this page. Unsupported field mixtures, missing output/input,
 accessors, symbols and invalid indices fail with source-aware diagnostics.
 
-Select `index` accepts a direct number or Signal parameter, or a registered
-local numeric expression; count `output` accepts a direct Signal parameter.
+Select `index` accepts a direct number, Signal, Signal parameter, direct recipe
+ingredient amount, or a registered local numeric expression; count `output`
+accepts a direct Signal parameter.
 `selectMax` stays concrete. Local binding and opt-in native-template export
 have different supported subsets; see
 [Param](parameters.md#supported-fields).

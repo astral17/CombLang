@@ -14,12 +14,16 @@ import {
   findBlueprintParameterHandle,
   inspectBlueprintParameterHandle,
   resolveBlueprintSignalParameterQuality,
-  type BlueprintParameterHandle,
 } from './blueprint-parameters.js';
 import { inspectBlueprintRecipeIngredientReference } from './blueprint-recipe-ingredient-reference.js';
+import type { BlueprintNumericExpression } from './blueprint-numeric-expression.js';
+import {
+  evaluateBlueprintNumericExpressionWithIngredients,
+  indexRecipeIngredientResolutions,
+  resolveBlueprintNumericIngredientAmount,
+} from './blueprint-numeric-expression-resolution.js';
 import type { ConstantRecipeIngredientResolution } from './constant-configuration-template.js';
 import {
-  evaluateRegisteredBlueprintNumericExpression,
   inspectRegisteredBlueprintNumericExpression,
   isRegisteredBlueprintNumericExpression,
 } from './blueprint-numeric-expression-bridge.js';
@@ -49,62 +53,16 @@ export function bindSelectorConfigurationTemplate(
   templateValue: unknown,
   bindingsValue: readonly BlueprintParameterBinding[] = [],
   recipeIngredientResolutions: readonly ConstantRecipeIngredientResolution[] = [],
+  numericExpressionOriginalFor?: (expression: BlueprintNumericExpression) => number | undefined,
 ): SelectorProducerConfig {
   const { session } = inspectSelectorConfigurationTemplate(templateValue, '$.template');
   const template = templateValue as SelectorConfigurationTemplate;
   const bindings = readBlueprintParameterBindings(session, bindingsValue);
-  const ingredientResolutions = new Map<
-    BlueprintParameterHandle,
-    Map<number, ConstantRecipeIngredientResolution>
-  >();
-  for (const [index, resolution] of recipeIngredientResolutions.entries()) {
-    const slot = lookupBlueprintParameterSlot(
-      resolution.parameter,
-      'signal',
-      session,
-      `$.recipeIngredientResolutions[${index}].parameter`,
-    );
-    if (slot === undefined) {
-      fail(
-        `$.recipeIngredientResolutions[${index}].parameter`,
-        'recipe ingredient resolutions require an owning Signal parameter.',
-        undefined,
-        'CP1001',
-      );
-    }
-    let byIndex = ingredientResolutions.get(resolution.parameter);
-    if (byIndex === undefined) {
-      byIndex = new Map();
-      ingredientResolutions.set(resolution.parameter, byIndex);
-    }
-    if (byIndex.has(resolution.index)) {
-      fail(
-        `$.recipeIngredientResolutions[${index}]`,
-        'duplicate recipe ingredient resolution.',
-        slot.registration.source,
-        'CP1001',
-      );
-    }
-    if (!Number.isSafeInteger(resolution.index) || resolution.index < 0) {
-      fail(
-        `$.recipeIngredientResolutions[${index}].index`,
-        'expected a non-negative safe integer ingredient index.',
-        slot.registration.source,
-      );
-    }
-    if (
-      resolution.status !== 'absent' &&
-      resolution.status !== 'present' &&
-      resolution.status !== 'unresolved'
-    ) {
-      fail(
-        `$.recipeIngredientResolutions[${index}].status`,
-        'expected an absent, present, or unresolved recipe ingredient resolution.',
-        slot.registration.source,
-      );
-    }
-    byIndex.set(resolution.index, resolution);
-  }
+  const ingredientResolutions = indexRecipeIngredientResolutions(
+    session,
+    recipeIngredientResolutions,
+    '$.recipeIngredientResolutions',
+  );
   const explicit = new Map<object, unknown>();
   for (const binding of bindings) explicit.set(binding.parameter, binding.value);
 
@@ -176,16 +134,19 @@ export function bindSelectorConfigurationTemplate(
           'CP1001',
         );
       }
-      if (ingredient.slot !== 'signal') {
+      if (ingredient.slot !== 'signal' && ingredient.slot !== 'amount') {
         fail(
           path,
-          'expected the signal field of a recipe ingredient reference.',
+          'Selector indices accept only ingredient Signals or amounts.',
           ingredient.source,
           'CP1001',
         );
       }
       used.add(ingredient.parameter);
       const resolution = ingredientResolutions.get(ingredient.parameter)?.get(ingredient.index);
+      if (ingredient.slot === 'amount') {
+        return resolveBlueprintNumericIngredientAmount(ingredient, resolution, path, 'Selector');
+      }
       if (resolution === undefined) {
         fail(
           path,
@@ -220,16 +181,41 @@ export function bindSelectorConfigurationTemplate(
       const inspection = inspectRegisteredBlueprintNumericExpression(session, value, path);
       const dependencies = new Set<object>(inspection.dependencies);
       for (const dependency of inspection.dependencies) used.add(dependency);
+      for (const dependency of inspection.ingredientDependencies) {
+        used.add(dependency.parameter);
+      }
       const expressionBindings = bindings
         .filter((binding) => dependencies.has(binding.parameter))
         .map(({ parameter, value: bindingValue }) => ({ parameter, value: bindingValue }));
       let evaluated: number;
       try {
-        evaluated = evaluateRegisteredBlueprintNumericExpression(
+        const result = evaluateBlueprintNumericExpressionWithIngredients(
           session,
           value,
           expressionBindings,
+          (parameter, index) => ingredientResolutions.get(parameter)?.get(index),
+          path,
+          'Selector',
         );
+        if (result.status === 'resolved') {
+          evaluated = result.value;
+        } else {
+          const original = numericExpressionOriginalFor?.(value);
+          if (
+            original === undefined ||
+            !Number.isSafeInteger(original) ||
+            original < -2147483648 ||
+            original > 2147483647
+          ) {
+            fail(
+              path,
+              'unresolved Selector expression has no allocated signed-int32 final original.',
+              inspection.source,
+              'CP1002',
+            );
+          }
+          evaluated = original;
+        }
       } catch (error) {
         prefixExpressionError(error, path);
       }

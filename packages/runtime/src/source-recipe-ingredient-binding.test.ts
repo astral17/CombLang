@@ -3709,14 +3709,257 @@ ${makeOutput(condition)}`,
     }
   });
 
+  test('resolves Selector amount indices and keeps final originals for fluid and absent roots', async () => {
+    const { prototypes } = await loadPrototypeDatabase(builtinPrototypeDatabase);
+    let executions = 0;
+    const compilation = compileSourceProgram(
+      {
+        path: 'selector-recipe-amount-indices.factorio.ts',
+        text: `const recipe = Param.signal('Recipe', Signal('item', 'engine-unit'));
+const fluidRecipe = Param.signal('Fluid recipe', Signal('item', 'sulfuric-acid'));
+const absentRecipe = Param.signal('Absent recipe', Signal('item', 'iron-gear-wheel'));
+const sharedRecipe = Param.signal('Shared recipe', Signal('item', 'steel-plate'));
+const scale = Param.number('Scale', 2, { variable: 'scale' });
+const offset = Param.number('Offset', 3, { variable: 'offset' });
+const direct = recipe.ingredient(2).amount;
+const derived = direct * scale + offset;
+const input = new Network();
+const output = new Network();
+output += Selector({ input, operation: 'select', index: direct });
+output += Selector({ input, operation: 'select', index: derived });
+output += Selector({ input, operation: 'select', index: fluidRecipe.ingredient(2).amount * scale + offset });
+output += Selector({ input, operation: 'select', index: absentRecipe.ingredient(2).amount });
+output += Selector({ input, operation: 'select', index: sharedRecipe.ingredient(2).signal });
+output += Selector({ input, operation: 'select', index: sharedRecipe.ingredient(2).amount });`,
+      },
+      sourceHost(prototypes),
+      [],
+      (stage) => {
+        if (stage === 'execute') executions += 1;
+      },
+    );
+
+    expect(compilation.pipelineDiagnostics).toEqual([]);
+    expect(executions).toBe(1);
+    const defaultBound = bindSourceCompilationCircuit(compilation);
+    const indices = (bound: ReturnType<typeof bindSourceCompilationCircuit>) =>
+      bound.resolvedCircuit.ir.producers
+        .filter((producer) => producer.kind === 'selector')
+        .map((producer) =>
+          producer.kind === 'selector' && producer.config.operation === 'select'
+            ? producer.config.index
+            : undefined,
+        );
+    const defaults = indices(defaultBound);
+    expect(defaults).toHaveLength(6);
+    expect(defaults.slice(0, 2)).toEqual([2, 7]);
+    expect(defaults[2]).toEqual(expect.any(Number));
+    expect(defaults[2]).not.toBe(203);
+    expect(defaults[3]).toEqual(expect.any(Number));
+    expect(defaults[4]).toBe(0);
+    expect(defaults[5]).toEqual(expect.any(Number));
+    expect(defaults[5]).not.toBe(0);
+    const native = exportSourceCompilationNativeBlueprint(compilation, {
+      label: 'Selector ingredient amount indices',
+      maxDeciderConditionRows: 1024,
+    });
+    const nativeIds = (native.parameters ?? []).filter((parameter) => parameter.type === 'id');
+    const ingredientIds = nativeIds.filter((parameter) => 'ingredient-of' in parameter);
+    expect(ingredientIds).toHaveLength(3);
+    expect(ingredientIds.every((parameter) => parameter['ingredient-of'] === 'parameter-3')).toBe(
+      true,
+    );
+    expect(native.parameters).toContainEqual(
+      expect.objectContaining({ type: 'number', formula: 'p0_i3', dependent: true }),
+    );
+    expect(native.parameters).toContainEqual(
+      expect.objectContaining({ type: 'number', formula: 'p2_i3', dependent: true }),
+    );
+    expect(native.entities).toHaveLength(6);
+
+    const declarations = listSourceCompilationParameters(compilation);
+    const byLabel = new Map(declarations.map((declaration) => [declaration.label, declaration]));
+    const itemBound = bindSourceCompilationCircuit(compilation, [
+      { parameter: byLabel.get('Fluid recipe')!.parameter, value: signal('item', 'engine-unit') },
+      {
+        parameter: byLabel.get('Absent recipe')!.parameter,
+        value: signal('item', 'iron-gear-wheel'),
+      },
+    ]);
+    const itemIndices = indices(itemBound);
+    expect(itemIndices.slice(0, 4)).toEqual([2, 7, 7, defaults[3]]);
+    expect(itemIndices.slice(4)).toEqual([0, defaults[5]]);
+
+    const unresolvedRecipeIndices = indices(
+      bindSourceCompilationCircuit(compilation, [
+        { parameter: byLabel.get('Recipe')!.parameter, value: signal('item', 'sulfuric-acid') },
+      ]),
+    );
+    const fluidBound = bindSourceCompilationCircuit(compilation, [
+      { parameter: byLabel.get('Recipe')!.parameter, value: signal('item', 'sulfuric-acid') },
+      { parameter: byLabel.get('Fluid recipe')!.parameter, value: signal('item', 'sulfuric-acid') },
+    ]);
+    const fluidIndices = indices(fluidBound);
+    expect(fluidIndices.slice(0, 2)).toEqual(unresolvedRecipeIndices.slice(0, 2));
+    expect(fluidIndices[2]).toBe(defaults[2]);
+    expect(fluidIndices[4]).toBe(0);
+    expect(fluidIndices[5]).toBe(defaults[5]);
+    expect(
+      indices(
+        bindSourceCompilationCircuit(compilation, [
+          { parameter: byLabel.get('Recipe')!.parameter, value: signal('virtual', 'signal-A') },
+        ]),
+      ).slice(0, 2),
+    ).toEqual(unresolvedRecipeIndices.slice(0, 2));
+    expect(indices(bindSourceCompilationCircuit(compilation))).toEqual(defaults);
+    expect(bindSourceCompilationCircuit(compilation).plan.producers).toHaveLength(6);
+    expect(executions).toBe(1);
+  });
+
+  test('supports default-free Selector amount expressions without turning the placeholder into a quantity', async () => {
+    const { prototypes } = await loadPrototypeDatabase(builtinPrototypeDatabase);
+    let executions = 0;
+    const compilation = compileSourceProgram(
+      {
+        path: 'selector-default-free-recipe-amount.factorio.ts',
+        text: `const recipe = Param.signal('Recipe');
+const input = new Network();
+const output = new Network();
+output += Selector({ input, operation: 'select', index: recipe.ingredient(2).amount * 2 + 3 });`,
+      },
+      sourceHost(prototypes),
+      [],
+      (stage) => {
+        if (stage === 'execute') executions += 1;
+      },
+    );
+    expect(compilation.pipelineDiagnostics).toEqual([]);
+    expect(compilation.requiredParameterIds).toEqual([0]);
+    expect(executions).toBe(1);
+    const native = exportSourceCompilationNativeBlueprint(compilation, {
+      label: 'Default-free Selector ingredient amount expression',
+      maxDeciderConditionRows: 1024,
+    });
+    const ids = (native.parameters ?? []).filter((parameter) => parameter.type === 'id');
+    expect(ids).toHaveLength(1);
+    expect(ids.every((parameter) => !('ingredient-of' in parameter))).toBe(true);
+    const original = native.parameters?.find(
+      (parameter) =>
+        parameter.type === 'number' &&
+        typeof parameter.formula === 'string' &&
+        parameter.formula.includes('p0_i3'),
+    );
+    if (original?.type !== 'number') throw new Error('Missing Selector expression original.');
+    const selectorIndex = (bound: ReturnType<typeof bindSourceCompilationCircuit>) => {
+      const selector = bound.resolvedCircuit.ir.producers.find(
+        (producer) => producer.kind === 'selector',
+      );
+      if (selector?.kind !== 'selector' || selector.config.operation !== 'select') {
+        throw new Error('Missing Selector configuration.');
+      }
+      return selector.config.index;
+    };
+    const recipe = listSourceCompilationParameters(compilation)[0]!.parameter;
+    const unresolvedBinding = [{ parameter: recipe, value: signal('item', 'concrete') }];
+    expect(selectorIndex(bindSourceCompilationCircuit(compilation, unresolvedBinding))).toBe(
+      Number(original.number),
+    );
+    expect(
+      selectorIndex(
+        bindSourceCompilationCircuit(compilation, [
+          {
+            parameter: recipe,
+            value: signal('item', 'engine-unit'),
+          },
+        ]),
+      ),
+    ).toBe(7);
+    expect(selectorIndex(bindSourceCompilationCircuit(compilation, unresolvedBinding))).toBe(
+      Number(original.number),
+    );
+    expect(executions).toBe(1);
+  });
+
+  test('shares one amount original across Constant, Arithmetic, Decider, and Selector', async () => {
+    const { prototypes } = await loadPrototypeDatabase(builtinPrototypeDatabase);
+    const compilation = compileSourceProgram(
+      {
+        path: 'selector-shared-recipe-amount-original.factorio.ts',
+        text: `const recipe = Param.signal('Recipe', Signal('item', 'engine-unit'));
+const amount = recipe.ingredient(2).amount;
+const A = Signal('virtual', 'signal-A');
+const input = new Network();
+const output = new Network();
+output += Constant({ sections: [{ filters: [{ signal: recipe.ingredient(2).signal, value: amount }] }] });
+output += input[A] + amount;
+output += when(input[A] > amount).then(amount * A);
+output += Selector({ input, operation: 'select', index: amount });`,
+      },
+      sourceHost(prototypes),
+    );
+    expect(compilation.pipelineDiagnostics).toEqual([]);
+    const native = exportSourceCompilationNativeBlueprint(compilation, {
+      label: 'Shared recipe amount original across producer families',
+      maxDeciderConditionRows: 1024,
+    });
+    const originals = (native.parameters ?? []).filter(
+      (parameter) => parameter.type === 'number' && parameter.formula === 'p0_i3',
+    );
+    expect(originals).toHaveLength(1);
+    const original = Number(originals[0]!.type === 'number' ? originals[0]!.number : NaN);
+
+    const familyValues = (bound: ReturnType<typeof bindSourceCompilationCircuit>) => {
+      const producers = bound.resolvedCircuit.ir.producers;
+      const constant = producers.find((producer) => producer.kind === 'constant');
+      const arithmetic = producers.find((producer) => producer.kind === 'arithmetic');
+      const decider = producers.find((producer) => producer.kind === 'decider');
+      const selector = producers.find((producer) => producer.kind === 'selector');
+      if (
+        constant?.kind !== 'constant' ||
+        arithmetic?.kind !== 'arithmetic' ||
+        decider?.kind !== 'decider' ||
+        selector?.kind !== 'selector' ||
+        selector.config.operation !== 'select'
+      ) {
+        throw new Error('Expected all four amount-consuming producer families.');
+      }
+      return {
+        constant: constant.config.configuration?.sections[0]?.filters ?? [],
+        arithmetic:
+          arithmetic.config.right.kind === 'constant' ? arithmetic.config.right.value : NaN,
+        decider:
+          decider.config.condition.kind === 'compare'
+            ? decider.config.condition.right.kind === 'constant'
+              ? decider.config.condition.right.value
+              : NaN
+            : NaN,
+        selector: selector.config.index,
+      };
+    };
+    expect(familyValues(bindSourceCompilationCircuit(compilation))).toEqual({
+      constant: [{ signal: signal('item', 'pipe'), value: 2 }],
+      arithmetic: 2,
+      decider: 2,
+      selector: 2,
+    });
+    const absent = familyValues(
+      bindSourceCompilationCircuit(compilation, [
+        {
+          parameter: listSourceCompilationParameters(compilation)[0]!.parameter,
+          value: signal('item', 'iron-gear-wheel'),
+        },
+      ]),
+    );
+    expect(absent.constant).toEqual([]);
+    expect(absent.arithmetic).toBe(original);
+    expect(absent.decider).toBe(original);
+    expect(absent.selector).toBe(original);
+  });
+
   test.each([
     [
       'Section multiplier',
       `output += Constant({ sections: [{ multiplier: recipe.ingredient(2).amount, filters: [{ signal: A, value: 1 }] }] });`,
-    ],
-    [
-      'Selector index',
-      `output += Selector({ input, operation: 'select', index: recipe.ingredient(2).amount });`,
     ],
   ])('keeps recipe amounts unsupported in %s slots with a source location', async (_slot, use) => {
     const { prototypes } = await loadPrototypeDatabase(builtinPrototypeDatabase);

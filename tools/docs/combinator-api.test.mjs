@@ -137,14 +137,14 @@ describe('combinator API documentation', () => {
       [false, true, true, true, true, true, true, true, true, false, false, true, false],
     ],
     ['constant', [1, 1, 1, 1, 1, 1], [false, false, true, true, true, true]],
-    ['selector', [4, 3, 3], [true, true, true]],
+    ['selector', [4, 3, 3, 3], [true, true, true, true]],
   ])(
     'compiles every %s ts block as a standalone program with the stated prerequisites',
     async (name, counts, trusted) => {
       const examples = blocks(`api/${name}.md`);
       expect(examples).toHaveLength(counts.length);
       const loadedPrototypeDatabase =
-        name === 'decider'
+        name === 'decider' || name === 'selector'
           ? await loadPrototypeDatabase(
               JSON.parse(
                 readFileSync(
@@ -162,12 +162,12 @@ describe('combinator API documentation', () => {
           examples[index],
           trusted[index],
           [],
-          `Decider doc block ${index}`,
+          `${name} doc block ${index}`,
           deferredSignalBinding,
           prototypeProvider,
         );
         if (deferredSignalBinding) {
-          expect(compilation.requiredParameterIds, `Decider doc block ${index}`).toEqual([0]);
+          expect(compilation.requiredParameterIds, `${name} doc block ${index}`).toEqual([0]);
           continue;
         }
         expect(compilation.resolvedCircuit.ir.producers).toHaveLength(count);

@@ -118,6 +118,7 @@ function bindEntry(
           entry.template,
           bindings,
           recipeIngredientResolutions,
+          numericExpressionOriginalFor,
         ),
       });
   }

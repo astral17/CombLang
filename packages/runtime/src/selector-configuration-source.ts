@@ -1,6 +1,7 @@
 import { circuitConstant, type SignalId } from '@comblang/factorio';
 import type { BlueprintParameterBinding } from '../../compiler/src/blueprint-parameter-validation.js';
 import type { ConstantRecipeIngredientResolution } from '../../compiler/src/constant-configuration-template.js';
+import type { BlueprintNumericExpression } from '../../compiler/src/blueprint-numeric-expression.js';
 import {
   BlueprintParameterError,
   findBlueprintParameterHandle,
@@ -284,6 +285,7 @@ export function bindPreparedSelectorConfigurationSource(
   prepared: PreparedSelectorConfigurationSource,
   bindings: readonly BlueprintParameterBinding[] = [],
   recipeIngredientResolutions: readonly ConstantRecipeIngredientResolution[] = [],
+  numericExpressionOriginalFor?: (expression: BlueprintNumericExpression) => number | undefined,
 ): SelectorProducerConfig {
   if ('configuration' in prepared) return prepared.configuration;
   try {
@@ -291,6 +293,7 @@ export function bindPreparedSelectorConfigurationSource(
       prepared.template,
       bindings,
       recipeIngredientResolutions,
+      numericExpressionOriginalFor,
     );
   } catch (error) {
     adaptParameterError(error, '$');

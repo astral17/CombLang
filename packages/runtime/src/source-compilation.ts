@@ -1131,6 +1131,11 @@ export function exportSourceCompilationNativeBlueprint(
         ingredientIndex: number;
       }
     | {
+        kind: 'selector-index-ingredient-amount';
+        parameter: BlueprintSignalParameterHandle;
+        ingredientIndex: number;
+      }
+    | {
         kind: 'decider-threshold';
         conditionPath: readonly number[];
         parameter: BlueprintParameterHandle;
@@ -1208,7 +1213,6 @@ export function exportSourceCompilationNativeBlueprint(
       const ingredientReference = inspectBlueprintRecipeIngredientReference(index);
       if (ingredientReference !== undefined) {
         if (
-          ingredientReference.slot !== 'signal' ||
           ingredientReference.session !== registration.session ||
           !signalInfoByParameter.has(ingredientReference.parameter)
         ) {
@@ -1220,14 +1224,25 @@ export function exportSourceCompilationNativeBlueprint(
         }
         accepted.add(ingredientReference.parameter);
         used.add(ingredientReference.parameter);
-        occurrences.push({
-          kind: 'selector-index-ingredient-signal',
-          captureId: capture.captureId,
-          parameter: ingredientReference.parameter,
-          ingredientIndex: ingredientReference.index,
-          path: indexPath,
-          source: ingredientReference.source,
-        });
+        if (ingredientReference.slot === 'signal') {
+          occurrences.push({
+            kind: 'selector-index-ingredient-signal',
+            captureId: capture.captureId,
+            parameter: ingredientReference.parameter,
+            ingredientIndex: ingredientReference.index,
+            path: indexPath,
+            source: ingredientReference.source,
+          });
+        } else {
+          occurrences.push({
+            kind: 'selector-index-ingredient-amount',
+            captureId: capture.captureId,
+            parameter: ingredientReference.parameter,
+            ingredientIndex: ingredientReference.index,
+            path: indexPath,
+            source: ingredientReference.source,
+          });
+        }
       } else if (isRegisteredBlueprintNumericExpression(index)) {
         let inspection;
         try {
@@ -1246,10 +1261,13 @@ export function exportSourceCompilationNativeBlueprint(
           }
           throw error;
         }
-        if (inspection.dependencies.length === 0) {
+        if (
+          inspection.dependencies.length === 0 &&
+          inspection.ingredientDependencies.length === 0
+        ) {
           reject(
             indexPath,
-            'native numeric formulas require at least one number parameter dependency.',
+            'native numeric formulas require at least one Number or ingredient amount dependency.',
             inspection.source ?? capture.source,
           );
         }
@@ -1264,6 +1282,23 @@ export function exportSourceCompilationNativeBlueprint(
         for (const dependency of inspection.dependencies) {
           accepted.add(dependency);
           used.add(dependency);
+        }
+        for (const dependency of inspection.ingredientDependencies) {
+          if (!signalInfoByParameter.has(dependency.parameter)) {
+            reject(
+              indexPath,
+              'native amount formulas require a declared owning Signal parameter.',
+              dependency.source,
+            );
+          }
+          accepted.add(dependency.parameter);
+          used.add(dependency.parameter);
+          let byIndex = nativeExpressionAmountReferences.get(dependency.parameter);
+          if (byIndex === undefined) {
+            byIndex = new Set();
+            nativeExpressionAmountReferences.set(dependency.parameter, byIndex);
+          }
+          byIndex.add(dependency.index);
         }
         pendingNativeNumericFormulas.push({
           kind: 'selector-index-expression',
@@ -2449,7 +2484,8 @@ export function exportSourceCompilationNativeBlueprint(
       occurrence.kind !== 'constant-ingredient-amount' &&
       occurrence.kind !== 'arithmetic-operand-ingredient-amount' &&
       occurrence.kind !== 'decider-threshold-ingredient-amount' &&
-      occurrence.kind !== 'decider-output-ingredient-amount'
+      occurrence.kind !== 'decider-output-ingredient-amount' &&
+      occurrence.kind !== 'selector-index-ingredient-amount'
     ) {
       continue;
     }
@@ -2935,6 +2971,7 @@ export function exportSourceCompilationNativeBlueprint(
               occurrence.kind === 'selector-index-expression' ||
               occurrence.kind === 'selector-index-signal' ||
               occurrence.kind === 'selector-index-ingredient-signal' ||
+              occurrence.kind === 'selector-index-ingredient-amount' ||
               occurrence.kind === 'selector-count-output'
             ? 'selector'
             : 'decider';
@@ -3086,6 +3123,35 @@ export function exportSourceCompilationNativeBlueprint(
         reject(
           occurrence.path,
           'marked Selector index expression did not survive native projection at its evaluated default.',
+          occurrence.source,
+        );
+      }
+      continue;
+    }
+    if (occurrence.kind === 'selector-index-ingredient-amount') {
+      const behavior = readRecord(entity?.native.control_behavior);
+      const amount = amountOriginalsByParameter
+        .get(occurrence.parameter)
+        ?.get(occurrence.ingredientIndex);
+      const amountFormula =
+        amount === undefined
+          ? undefined
+          : parameters.find(
+              (parameter) =>
+                parameter.type === 'number' &&
+                parameter.number === String(amount.original) &&
+                parameter.formula === amount.formula &&
+                parameter.dependent === true,
+            );
+      if (
+        behavior?.operation !== 'select' ||
+        typeof amount?.original !== 'number' ||
+        behavior.index_constant !== amount.original ||
+        amountFormula === undefined
+      ) {
+        reject(
+          occurrence.path,
+          'marked Selector ingredient amount did not retain its allocated original and dependent native formula row.',
           occurrence.source,
         );
       }
