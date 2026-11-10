@@ -471,7 +471,67 @@ output += CC(1 * material.withQuality('profile-missing-quality'));`,
     ).not.toThrow();
   });
 
-  test('exports a non-normal Signal default with full-quality and fixed-quality uses on one ID', () => {
+  test('keeps captured Constant quality evidence separate from source full- and fixed-quality binding', () => {
+    const placed = JSON.parse(
+      readFileSync(
+        new URL(
+          '../../compiler/src/fixtures/native-parameter-matrix-placed.blueprint.json',
+          import.meta.url,
+        ),
+        'utf8',
+      ),
+    ) as {
+      blueprint: {
+        entities: readonly {
+          entity_number: number;
+          control_behavior?: {
+            sections?: {
+              sections?: readonly {
+                multiplier?: number;
+                filters?: readonly { name: string; quality?: string; count?: number }[];
+              }[];
+            };
+          };
+        }[];
+      };
+    };
+    const provenance = JSON.parse(
+      readFileSync(
+        new URL(
+          '../../compiler/src/fixtures/native-parameter-matrix-placed.provenance.json',
+          import.meta.url,
+        ),
+        'utf8',
+      ),
+    ) as {
+      roots: readonly {
+        recipe: string;
+        selectedQuality?: string;
+        qualityOccurrences?: readonly { quality: string; markerCount: number }[];
+      }[];
+    };
+    const rootMarker = placed.blueprint.entities.find(({ entity_number }) => entity_number === 13);
+    const capturedEngineQualities = rootMarker?.control_behavior?.sections?.sections?.[0]?.filters
+      ?.filter(({ name }) => name === 'engine-unit')
+      .map(({ quality, count }) => ({ quality, count }));
+    expect(provenance.roots.find(({ recipe }) => recipe === 'engine-unit')).toMatchObject({
+      selectedQuality: 'normal',
+      qualityOccurrences: [
+        { quality: 'rare', markerCount: 41001 },
+        { quality: 'normal', markerCount: 41002 },
+        { quality: 'legendary', markerCount: 41003 },
+      ],
+    });
+    expect(capturedEngineQualities).toEqual([
+      { quality: 'rare', count: 41001 },
+      { quality: 'normal', count: 41002 },
+      { quality: 'legendary', count: 41003 },
+    ]);
+    const rawSection = placed.blueprint.entities.find(({ entity_number }) => entity_number === 39);
+    expect(
+      rawSection?.control_behavior?.sections?.sections?.map(({ multiplier }) => multiplier),
+    ).toEqual([900001, 900002, 900003]);
+
     const compilation =
       compile(`const material = Param.signal('Material', Signal('item', 'iron-plate', 'rare'));
 const normal = material.withQuality('normal');

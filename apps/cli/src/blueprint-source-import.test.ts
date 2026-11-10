@@ -8,6 +8,7 @@ import {
   parseLosslessJson,
   stringifyLosslessJson,
 } from '@comblang/blueprint';
+import { signal } from '@comblang/factorio';
 import {
   createTrustedEntityReplayContext,
   syntheticZeroPortEntityProfile,
@@ -697,6 +698,238 @@ describe('blueprint source import CLI', () => {
     expect(exchangeReport.verification).toEqual(report.verification);
     expect(await readFile(exchangeOutput, 'utf8')).toBe(report.source.text);
     expect(await readFile(input, 'utf8')).toBe(fixture);
+    expect(compile).toHaveBeenCalledTimes(2);
+  });
+
+  test('reconstructs the native parameter matrix fields, topology, and snapped positions', async () => {
+    const fixture = await readFile(
+      new URL(
+        '../../../packages/compiler/src/fixtures/native-parameter-matrix-placed.blueprint.json',
+        import.meta.url,
+      ),
+      'utf8',
+    );
+    const provenanceText = await readFile(
+      new URL(
+        '../../../packages/compiler/src/fixtures/native-parameter-matrix-placed.provenance.json',
+        import.meta.url,
+      ),
+      'utf8',
+    );
+    const provenance = JSON.parse(provenanceText) as {
+      quantityObservations: readonly { observed: number }[];
+    };
+    const pinned = await pinnedCanonicalHost();
+    const input = await temporaryFile('native-parameter-matrix.json', fixture);
+    const provider = await temporaryFile('space-age-2.1.17.json', pinned.providerSource);
+    const output = join(dirname(input), 'native-parameter-matrix.factorio.ts');
+    const { log, error } = capture();
+    const compile = vi.spyOn(sourceApi, 'compileSourceProgram');
+
+    expect(
+      await run(
+        [
+          'blueprint',
+          'import',
+          '--json',
+          '--prototypes',
+          provider,
+          '--prototype-identity',
+          pinned.prototypes.identity,
+          '--output',
+          output,
+          input,
+        ],
+        { trustedEntityReplayContext: pinned.trustedEntityReplayContext },
+      ),
+    ).toBe(0);
+
+    const report = reportAt(log);
+    expect(error).not.toHaveBeenCalled();
+    expect(report).toMatchObject({
+      ok: true,
+      verification: { state: 'verified', entityCount: 39 },
+    });
+    expect(report.correspondence.entities).toHaveLength(39);
+    expect(report.correspondence.networks).toHaveLength(96);
+    expect(
+      report.source.text.match(/const import_network_\d+ = new Network<[RG]>\(\);/g),
+    ).toHaveLength(report.correspondence.networks.length);
+    expect(report.source.text.match(/\.at\(/g)).toHaveLength(39);
+    expect(report.source.text.match(/import_network_\d+ \+= import_entity_\d+;/g)).toHaveLength(18);
+    for (const x of [-16.5, -12.5, -4.5, 7.5, 17.5, -13, -1, 11]) {
+      expect(report.source.text).toMatch(new RegExp(`\\.at\\(${x},`));
+    }
+    expect(report.source.text).toContain('Signal("item","engine-unit","rare")');
+    expect(report.source.text).toContain('Signal("item","engine-unit","normal")');
+    expect(report.source.text).toContain('Signal("item","engine-unit","legendary")');
+    for (const multiplier of [900001, 900002, 900003]) {
+      expect(report.source.text).toContain(`multiplier:${multiplier}`);
+    }
+    expect(await readFile(output, 'utf8')).toBe(report.source.text);
+
+    const compilation = compile.mock.results[0]?.value as ReturnType<
+      typeof sourceApi.compileSourceProgram
+    >;
+    expect(compilation.pipelineDiagnostics.filter(({ severity }) => severity === 'error')).toEqual(
+      [],
+    );
+    const ir = compilation.resolvedCircuit?.ir;
+    expect(ir).toBeDefined();
+    if (ir === undefined) throw new Error('Expected the captured matrix to compile to an IR.');
+    const counts = ir.producers.reduce<Record<string, number>>((result, producer) => {
+      result[producer.kind] = (result[producer.kind] ?? 0) + 1;
+      return result;
+    }, {});
+    expect(counts).toEqual({ constant: 21, arithmetic: 6, decider: 6, selector: 6 });
+    expect(ir.networks).toHaveLength(117);
+    expect(ir.entities).toHaveLength(39);
+
+    const constantConfigurationAt = (x: number, y: number) => {
+      const physical = ir.entities.find(
+        ({ prototypeName, placement }) =>
+          prototypeName === 'constant-combinator' && placement?.x === x && placement.y === y,
+      );
+      if (physical === undefined) throw new Error(`Missing reconstructed Constant at ${x},${y}.`);
+      const producer = ir.producers.find(({ entityId }) => entityId === physical.id);
+      if (producer?.kind !== 'constant' || !('configuration' in producer.config)) {
+        throw new Error(`Missing reconstructed Constant producer at ${x},${y}.`);
+      }
+      return producer.config.configuration;
+    };
+    const numericMarkerValues = constantConfigurationAt(-12.5, -24.5).sections[0]!.filters.map(
+      ({ value }) => value,
+    );
+    expect(numericMarkerValues).toEqual(
+      provenance.quantityObservations.flatMap(({ observed }) => Array(6).fill(observed)),
+    );
+    const rootQualityFilters = constantConfigurationAt(-12.5, -28.5).sections[0]!.filters;
+    expect(rootQualityFilters).toContainEqual(
+      expect.objectContaining({
+        signal: signal('item', 'engine-unit', 'rare'),
+        value: 41001,
+      }),
+    );
+    expect(rootQualityFilters).toContainEqual(
+      expect.objectContaining({
+        signal: signal('item', 'engine-unit', 'normal'),
+        value: 41002,
+      }),
+    );
+    expect(rootQualityFilters).toContainEqual(
+      expect.objectContaining({
+        signal: signal('item', 'engine-unit', 'legendary'),
+        value: 41003,
+      }),
+    );
+    expect(
+      constantConfigurationAt(17.5, -28.5).sections.map(({ multiplier, filters }) => ({
+        multiplier,
+        filters: filters.map(({ signal: rowSignal, value }) => ({ signal: rowSignal, value })),
+      })),
+    ).toEqual([
+      {
+        multiplier: 900001,
+        filters: [{ signal: signal('virtual', 'signal-A', 'normal'), value: 1 }],
+      },
+      {
+        multiplier: 900002,
+        filters: [{ signal: signal('virtual', 'signal-B', 'normal'), value: 1 }],
+      },
+      {
+        multiplier: 900003,
+        filters: [{ signal: signal('virtual', 'signal-C', 'normal'), value: 1 }],
+      },
+    ]);
+
+    const numericValues = [2, 4, 5, 7, 8, 11];
+    const arithmeticValues = ir.producers.flatMap((producer) =>
+      producer.kind === 'arithmetic' && producer.config.right.kind === 'constant'
+        ? [producer.config.right.value]
+        : [],
+    );
+    expect([...arithmeticValues].sort((a, b) => a - b)).toEqual(numericValues);
+    const selectorValues = ir.producers.flatMap((producer) =>
+      producer.kind === 'selector' && producer.config.operation === 'select'
+        ? [producer.config.index]
+        : [],
+    );
+    expect([...selectorValues].sort((a, b) => Number(a) - Number(b))).toEqual(numericValues);
+    const deciderValues = ir.producers.flatMap((producer) => {
+      if (producer.kind !== 'decider' || producer.config.condition.kind !== 'compare') return [];
+      const values =
+        producer.config.condition.right.kind === 'constant'
+          ? [producer.config.condition.right.value]
+          : [];
+      return [
+        ...values,
+        ...producer.config.outputs.flatMap((row) => (row.mode === 'constant' ? [row.value] : [])),
+        ...(producer.config.elseOutputs ?? []).flatMap((row) =>
+          row.mode === 'constant' ? [row.value] : [],
+        ),
+      ];
+    });
+    expect([...deciderValues].sort((a, b) => a - b)).toEqual(
+      numericValues.flatMap((value) => [value, value, value]),
+    );
+    const longPlacements = ir.entities
+      .filter(
+        ({ configuration }) =>
+          configuration !== undefined &&
+          ['arithmetic', 'decider', 'selector'].includes(configuration.mode),
+      )
+      .map(({ placement }) => placement);
+    expect(longPlacements).toHaveLength(18);
+    expect(longPlacements.every((placement) => placement?.direction === 4)).toBe(true);
+    expect(
+      [...new Set(longPlacements.map((placement) => placement?.x))].sort((a, b) => a! - b!),
+    ).toEqual([-13, -1, 11]);
+
+    const exchange = await encodeBlueprintExchange(parseLosslessJson(fixture));
+    const exchangeInput = await temporaryFile('native-parameter-matrix.exchange', exchange);
+    const exchangeOutput = join(dirname(input), 'native-parameter-matrix-exchange.factorio.ts');
+    log.mockClear();
+    expect(
+      await run(
+        [
+          'blueprint',
+          'import',
+          '--json',
+          '--prototypes',
+          provider,
+          '--prototype-identity',
+          pinned.prototypes.identity,
+          '--output',
+          exchangeOutput,
+          exchangeInput,
+        ],
+        { trustedEntityReplayContext: pinned.trustedEntityReplayContext },
+      ),
+    ).toBe(0);
+    const exchangeReport = reportAt(log);
+    const jsonCorrespondence = report.correspondence as BlueprintSourceCorrespondence;
+    const exchangeCorrespondence = exchangeReport.correspondence as BlueprintSourceCorrespondence;
+    expect(exchangeReport.source.text).toBe(report.source.text);
+    expect(
+      exchangeCorrespondence.entities.map(({ entityNumber, path, name, family }) => [
+        entityNumber,
+        path,
+        name,
+        family,
+      ]),
+    ).toEqual(
+      jsonCorrespondence.entities.map(({ entityNumber, path, name, family }) => [
+        entityNumber,
+        path,
+        name,
+        family,
+      ]),
+    );
+    expect(exchangeCorrespondence.networks.map(({ network, name }) => [network, name])).toEqual(
+      jsonCorrespondence.networks.map(({ network, name }) => [network, name]),
+    );
+    expect(exchangeReport.verification).toEqual(report.verification);
+    expect(await readFile(exchangeOutput, 'utf8')).toBe(report.source.text);
     expect(compile).toHaveBeenCalledTimes(2);
   });
 

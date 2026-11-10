@@ -172,15 +172,18 @@ placement records A=9 and B=18 at Amount=9; see the
 Registered `/` and `**` expressions use finite JavaScript-number arithmetic
 locally; zero denominators, non-finite power results and fractional final integer
 slots fail with `CP1000`. Native projection retains the expression tree and maps
-`**` to native `^`, but remains structural and has no Factorio formula evaluation
-or placement evidence. The same local DAG recognizes calls to the original
+`**` to native `^`; general formula evaluation and placement remain unverified.
+A separate [native parameter matrix capture](api/parameters.md#native-parameter-matrix-capture)
+records direct/composed recipe-amount values in specific placed Constant,
+Arithmetic, Decider and Selector fields. It does not cover general formula
+syntax or combinator ticking. The same local DAG recognizes calls to the original
 `Math.abs`, `Math.log2`, `Math.sign`, `Math.min` and `Math.max` references when a
 call directly receives an owning number parameter or source expression. Symbolic
 calls require one argument for `abs`/`log2`/`sign` and 2–255 for `min`/`max`;
 parameter-free calls remain ordinary JavaScript. Native export can retain these
 nodes as bounded function-formula text in its existing eligible slots, but that
 text is not Factorio parsing or placement evidence. TypeScript `^` remains
-bitwise XOR.
+bitwise XOR. Outside the bounded recipe-amount fields in that capture,
 Arithmetic, Decider and Selector formula placement and general formula validity
 remain unverified. Signal parameters are supported for concrete item, fluid,
 or virtual defaults, including non-normal qualities accepted by the selected

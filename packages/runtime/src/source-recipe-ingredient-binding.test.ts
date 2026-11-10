@@ -3882,6 +3882,27 @@ output += Selector({ input, operation: 'select', index: recipe.ingredient(2).amo
 
   test('shares one amount original across Constant, Arithmetic, Decider, and Selector', async () => {
     const { prototypes } = await loadPrototypeDatabase(builtinPrototypeDatabase);
+    const nativeProvenance = JSON.parse(
+      readFileSync(
+        new URL(
+          '../../compiler/src/fixtures/native-parameter-matrix-placed.provenance.json',
+          import.meta.url,
+        ),
+        'utf8',
+      ),
+    ) as {
+      quantityObservations: readonly {
+        readonly recipe: string;
+        readonly variant: string;
+        readonly original: number;
+        readonly observed: number;
+      }[];
+    };
+    const capturedItemDirect = nativeProvenance.quantityObservations.find(
+      ({ recipe, variant }) => recipe === 'engine-unit' && variant === 'direct',
+    );
+    expect(capturedItemDirect).toMatchObject({ original: 3, observed: 2 });
+    if (capturedItemDirect === undefined) throw new Error('Missing native item-quantity evidence.');
     const compilation = compileSourceProgram(
       {
         path: 'selector-shared-recipe-amount-original.factorio.ts',
@@ -3937,10 +3958,10 @@ output += Selector({ input, operation: 'select', index: amount });`,
       };
     };
     expect(familyValues(bindSourceCompilationCircuit(compilation))).toEqual({
-      constant: [{ signal: signal('item', 'pipe'), value: 2 }],
-      arithmetic: 2,
-      decider: 2,
-      selector: 2,
+      constant: [{ signal: signal('item', 'pipe'), value: capturedItemDirect.observed }],
+      arithmetic: capturedItemDirect.observed,
+      decider: capturedItemDirect.observed,
+      selector: capturedItemDirect.observed,
     });
     const absent = familyValues(
       bindSourceCompilationCircuit(compilation, [
@@ -3954,6 +3975,117 @@ output += Selector({ input, operation: 'select', index: amount });`,
     expect(absent.arithmetic).toBe(original);
     expect(absent.decider).toBe(original);
     expect(absent.selector).toBe(original);
+  });
+
+  test('matches the captured item amount 2 and composed result 11 across shared source families', async () => {
+    const { prototypes } = await loadPrototypeDatabase(builtinPrototypeDatabase);
+    const nativeProvenance = JSON.parse(
+      readFileSync(
+        new URL(
+          '../../compiler/src/fixtures/native-parameter-matrix-placed.provenance.json',
+          import.meta.url,
+        ),
+        'utf8',
+      ),
+    ) as {
+      quantityObservations: readonly {
+        readonly recipe: string;
+        readonly variant: string;
+        readonly original: number;
+        readonly observed: number;
+      }[];
+    };
+    const observedFor = (variant: string) =>
+      nativeProvenance.quantityObservations.find(
+        ({ recipe, variant: rowVariant }) => recipe === 'engine-unit' && rowVariant === variant,
+      );
+    const capturedDirect = observedFor('direct');
+    const capturedComposed = observedFor('composed');
+    expect(capturedDirect).toMatchObject({ observed: 2 });
+    expect(capturedComposed).toMatchObject({ observed: 11 });
+    if (capturedDirect === undefined || capturedComposed === undefined) {
+      throw new Error('Missing captured direct or composed item amount observation.');
+    }
+
+    let sourceExecutions = 0;
+    const compilation = compileSourceProgram(
+      {
+        path: 'native-matrix-item-amount-conformance.factorio.ts',
+        text: `const recipe = Param.signal('Recipe', Signal('item', 'engine-unit'));
+const scale = Param.number('Scale', 4, { variable: 'x' });
+const direct = recipe.ingredient(2).amount;
+const composed = direct * scale + 3;
+const A = Signal('virtual', 'signal-A');
+const B = Signal('virtual', 'signal-B');
+const input = new Network();
+const output = new Network();
+output += Constant({ sections: [{ filters: [
+  { signal: recipe.ingredient(2).signal, value: direct },
+  { signal: A, value: composed },
+] }] });
+output += input[A] + direct;
+output += input[B] + composed;
+output += when(input[A] > direct).then(direct * A).else(direct * B);
+output += when(input[B] > composed).then(composed * A).else(composed * B);
+output += Selector({ input, operation: 'select', index: direct });
+output += Selector({ input, operation: 'select', index: composed });`,
+      },
+      sourceHost(prototypes),
+      [],
+      (stage) => {
+        if (stage === 'execute') sourceExecutions += 1;
+      },
+    );
+    expect(compilation.pipelineDiagnostics).toEqual([]);
+    const defaults = bindSourceCompilationCircuit(compilation);
+    const declarations = listSourceCompilationParameters(compilation);
+    const recipeParameter = declarations.find(({ label }) => label === 'Recipe')!.parameter;
+    const scaleParameter = declarations.find(({ label }) => label === 'Scale')!.parameter;
+    const bound = bindSourceCompilationCircuit(compilation, [
+      { parameter: recipeParameter, value: signal('item', 'engine-unit') },
+      { parameter: scaleParameter, value: 4 },
+    ]);
+    const constants = configurationOf(bound).sections.flatMap(({ filters }) =>
+      filters.map(({ signal: rowSignal, value }) => ({ signal: rowSignal, value })),
+    );
+    expect(constants).toEqual([
+      { signal: signal('item', 'pipe'), value: capturedDirect.observed },
+      { signal: signal('virtual', 'signal-A'), value: capturedComposed.observed },
+    ]);
+
+    const arithmeticValues = arithmeticConfigurations(bound).map(({ right }) =>
+      right.kind === 'constant' ? right.value : NaN,
+    );
+    expect(arithmeticValues).toEqual([capturedDirect.observed, capturedComposed.observed]);
+    const deciders = bound.plan.producers.filter((producer) => producer.kind === 'decider');
+    expect(deciders).toHaveLength(2);
+    expect(
+      deciders.map((producer) => {
+        if (producer.kind !== 'decider' || !('constant' in producer.condition)) {
+          throw new Error('Expected one compare condition per captured Decider case.');
+        }
+        const threshold = producer.condition.constant;
+        const thenOutput = producer.outputs?.[0] ?? producer.output;
+        const elseOutput = producer.elseOutputs?.[0];
+        return [
+          threshold,
+          thenOutput.kind === 'signal-constant' ? thenOutput.value : NaN,
+          elseOutput?.kind === 'signal-constant' ? elseOutput.value : NaN,
+        ];
+      }),
+    ).toEqual([
+      [capturedDirect.observed, capturedDirect.observed, capturedDirect.observed],
+      [capturedComposed.observed, capturedComposed.observed, capturedComposed.observed],
+    ]);
+    const selectorValues = bound.plan.producers.flatMap((producer) =>
+      producer.kind === 'selector' && producer.operation === 'select' ? [producer.index] : [],
+    );
+    expect(selectorValues).toEqual([capturedDirect.observed, capturedComposed.observed]);
+    expect(bound.plan.producers.map(({ kind }) => kind)).toEqual(
+      defaults.plan.producers.map(({ kind }) => kind),
+    );
+    expect(bindSourceCompilationCircuit(compilation, [])).toEqual(defaults);
+    expect(sourceExecutions).toBe(1);
   });
 
   test.each([

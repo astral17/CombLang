@@ -1,0 +1,223 @@
+{
+  "captureDate": "2026-11-09",
+  "gameVersion": "2.1.24",
+  "activeMods": {
+    "base": "2.1.24",
+    "elevated-rails": "2.1.24",
+    "recycler": "2.1.24",
+    "quality": "2.1.24",
+    "space-age": "2.1.24"
+  },
+  "hashes": {
+    "rawReportSourceSha256": "327f6f1dac0ca014bbb4c4a2a2e10a6e077a4979a459c0578a2c1f3f52897431",
+    "rawReportCopySha256": "327f6f1dac0ca014bbb4c4a2a2e10a6e077a4979a459c0578a2c1f3f52897431",
+    "inputBlueprintSha256": "d3153c9d7f535bc1b97cb1bb8cde3fe4d0838c3c3a0acc1ed4cc7c84bf37b15f",
+    "inputExchangeSha256": "c6073195000cfd8ade60b6221bf5341af7791960254584de938aaf92e5ae935c",
+    "placedFixtureSha256": "c2eb331be5568a334df2f499d7575955b526115d631a6f6b30bd70a975399572"
+  },
+  "layout": {
+    "devices": 39,
+    "wires": 18,
+    "deviceCounts": {
+      "constant-combinator": 21,
+      "arithmetic-combinator": 6,
+      "decider-combinator": 6,
+      "selector-combinator": 6
+    },
+    "longCombinatorDirection": 4,
+    "longCombinatorXCenters": [-13, -1, 11],
+    "constantXCenters": [-16.5, -12.5, -4.5, 7.5, 17.5],
+    "note": "Captured native positions are preserved, including Factorio's observed half-tile snapping of all 18 east-facing long combinators."
+  },
+  "roots": [
+    {
+      "recipe": "engine-unit",
+      "type": "item",
+      "selectedQuality": "normal",
+      "ingredients": [
+        { "index": 0, "type": "item", "name": "steel-plate", "amount": 1 },
+        { "index": 1, "type": "item", "name": "iron-gear-wheel", "amount": 1 },
+        { "index": 2, "type": "item", "name": "pipe", "amount": 2 }
+      ],
+      "qualityOccurrences": [
+        { "quality": "rare", "markerCount": 41001 },
+        { "quality": "normal", "markerCount": 41002 },
+        { "quality": "legendary", "markerCount": 41003 }
+      ]
+    },
+    {
+      "recipe": "concrete",
+      "type": "item",
+      "selectedQuality": "normal",
+      "ingredients": [
+        { "index": 0, "type": "item", "name": "iron-ore", "amount": 1 },
+        { "index": 1, "type": "item", "name": "stone-brick", "amount": 5 },
+        { "index": 2, "type": "fluid", "name": "water", "amount": 100 }
+      ]
+    },
+    {
+      "recipe": "iron-gear-wheel",
+      "type": "item",
+      "selectedQuality": "normal",
+      "ingredients": [{ "index": 0, "type": "item", "name": "iron-plate", "amount": 2 }],
+      "thirdIngredient": "absent"
+    }
+  ],
+  "rootMarkerEntity": 13,
+  "numericMarkerEntity": 14,
+  "rawSectionProbeEntity": 39,
+  "independentControls": [
+    { "signal": "signal-A", "formula": "x", "original": 17, "observed": 4 },
+    { "signal": "signal-B", "formula": "7", "original": 700007, "observed": 7 },
+    { "signal": "signal-C", "formula": "2*x+3", "original": 37, "observed": 11 }
+  ],
+  "numericFieldPaths": {
+    "constant": "control_behavior.sections.sections[0].filters[signal].count",
+    "arithmetic": "control_behavior.arithmetic_conditions.second_constant",
+    "deciderThreshold": "control_behavior.decider_conditions.conditions[0].constant",
+    "deciderThen": "control_behavior.decider_conditions.outputs[0].constant",
+    "deciderElse": "control_behavior.decider_conditions.else_outputs[0].constant",
+    "selector": "control_behavior.index_constant"
+  },
+  "quantityObservations": [
+    {
+      "recipe": "engine-unit",
+      "variant": "direct",
+      "formula": "p0_i3",
+      "original": 3,
+      "observed": 2,
+      "numericReferenceSignals": [
+        "signal-0",
+        "signal-1",
+        "signal-2",
+        "signal-3",
+        "signal-4",
+        "signal-5"
+      ],
+      "inputConstants": { "arithmetic": 1, "decider": 3, "selector": 5 },
+      "consumerEntities": { "arithmetic": 7, "decider": 9, "selector": 11 }
+    },
+    {
+      "recipe": "engine-unit",
+      "variant": "composed",
+      "formula": "((p0_i3 * x) + 3)",
+      "original": 6,
+      "observed": 11,
+      "numericReferenceSignals": [
+        "signal-6",
+        "signal-7",
+        "signal-8",
+        "signal-9",
+        "signal-A",
+        "signal-B"
+      ],
+      "inputConstants": { "arithmetic": 15, "decider": 17, "selector": 19 },
+      "consumerEntities": { "arithmetic": 21, "decider": 23, "selector": 25 }
+    },
+    {
+      "recipe": "concrete",
+      "variant": "direct",
+      "formula": "p1_i3",
+      "original": 4,
+      "observed": 4,
+      "numericReferenceSignals": [
+        "signal-C",
+        "signal-D",
+        "signal-E",
+        "signal-F",
+        "signal-G",
+        "signal-H"
+      ],
+      "inputConstants": { "arithmetic": 27, "decider": 29, "selector": 31 },
+      "consumerEntities": { "arithmetic": 33, "decider": 35, "selector": 37 }
+    },
+    {
+      "recipe": "concrete",
+      "variant": "composed",
+      "formula": "((p1_i3 * x) + 3)",
+      "original": 7,
+      "observed": 7,
+      "numericReferenceSignals": [
+        "signal-I",
+        "signal-J",
+        "signal-K",
+        "signal-L",
+        "signal-M",
+        "signal-N"
+      ],
+      "inputConstants": { "arithmetic": 2, "decider": 4, "selector": 6 },
+      "consumerEntities": { "arithmetic": 8, "decider": 10, "selector": 12 }
+    },
+    {
+      "recipe": "iron-gear-wheel",
+      "variant": "direct",
+      "formula": "p2_i3",
+      "original": 5,
+      "observed": 5,
+      "numericReferenceSignals": [
+        "signal-O",
+        "signal-P",
+        "signal-Q",
+        "signal-R",
+        "signal-S",
+        "signal-T"
+      ],
+      "inputConstants": { "arithmetic": 16, "decider": 18, "selector": 20 },
+      "consumerEntities": { "arithmetic": 22, "decider": 24, "selector": 26 }
+    },
+    {
+      "recipe": "iron-gear-wheel",
+      "variant": "composed",
+      "formula": "((p2_i3 * x) + 3)",
+      "original": 8,
+      "observed": 8,
+      "numericReferenceSignals": [
+        "signal-U",
+        "signal-V",
+        "signal-W",
+        "signal-X",
+        "signal-Y",
+        "signal-Z"
+      ],
+      "inputConstants": { "arithmetic": 28, "decider": 30, "selector": 32 },
+      "consumerEntities": { "arithmetic": 34, "decider": 36, "selector": 38 }
+    }
+  ],
+  "rawSectionMultiplierObservations": [
+    {
+      "section": 1,
+      "filterSignal": "signal-A",
+      "formula": "x/2+0.5",
+      "expectedIfEvaluated": 2.5,
+      "original": 900001,
+      "observed": 900001
+    },
+    {
+      "section": 2,
+      "filterSignal": "signal-B",
+      "formula": "(p0_i3*x+3)/2",
+      "expectedIfEvaluated": 5.5,
+      "original": 900002,
+      "observed": 900002
+    },
+    {
+      "section": 3,
+      "filterSignal": "signal-C",
+      "formula": "(p1_i3*x+3)/2",
+      "expectedIfEvaluated": null,
+      "original": 900003,
+      "observed": 900003
+    }
+  ],
+  "interpretation": {
+    "changedNumericFields": 12,
+    "retainedOriginalFields": 24,
+    "claim": "Stored placement configuration for these roots, fields, Factorio version and active mods only.",
+    "notEstablished": [
+      "combinator ticking or circuit output",
+      "all recipes, versions, mods, qualities or numeric slots",
+      "manual parameter editing or save/reopen",
+      "native Section multiplier formula support"
+    ]
+  }
+}

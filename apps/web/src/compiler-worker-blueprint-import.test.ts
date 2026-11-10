@@ -618,6 +618,89 @@ describe('compiler Worker blueprint import endpoint', () => {
     expect(exchangeResult.result.verification).toEqual(result.result.verification);
   });
 
+  test('reconstructs the native parameter matrix through JSON and exchange', async () => {
+    const documentText = await readFile(
+      new URL(
+        '../../../packages/compiler/src/fixtures/native-parameter-matrix-placed.blueprint.json',
+        import.meta.url,
+      ),
+      'utf8',
+    );
+    const original = JSON.parse(documentText) as {
+      blueprint: { entities: unknown[]; wires: unknown[] };
+    };
+    expect(original.blueprint.entities).toHaveLength(39);
+    expect(original.blueprint.wires).toHaveLength(18);
+
+    const pinned = await pinnedCanonicalHost();
+    const worker = new CompilerWorkerRuntime({
+      resolveEntityReplayContext(transport) {
+        return entityReplayContextIdentity(transport) ===
+          entityReplayContextIdentity(pinned.entityReplayContext)
+          ? { trustedEntityReplayContext: pinned.trustedEntityReplayContext }
+          : undefined;
+      },
+    });
+    const result = await worker.handleImport({
+      ...request(1230),
+      document: { text: documentText, format: 'json' },
+      prototypeProfile: {
+        source: pinned.providerSource,
+        assetManifest: pinned.assetManifest,
+        expectedIdentity: pinned.prototypes.identity,
+      },
+      entityReplayContext: pinned.entityReplayContext,
+      sourcePath: 'native-parameter-matrix.factorio.ts',
+    });
+
+    expect(result.result.state).toBe('verified');
+    if (result.result.state !== 'verified') {
+      throw new Error(
+        `Expected verified parameter matrix import: ${JSON.stringify(result.result)}`,
+      );
+    }
+    expect(result.result.verification).toMatchObject({ state: 'verified', entityCount: 39 });
+    expect(result.result.correspondence.entities).toHaveLength(39);
+    expect(result.result.correspondence.networks).toHaveLength(96);
+    expect(result.result.source.text.match(/\.at\(/g)).toHaveLength(39);
+    expect(
+      result.result.source.text.match(/import_network_\d+ \+= import_entity_\d+;/g),
+    ).toHaveLength(18);
+    expect(result.result.source.text).toContain('Signal("item","engine-unit","rare")');
+    expect(result.result.source.text).toContain('Signal("item","engine-unit","normal")');
+    expect(result.result.source.text).toContain('Signal("item","engine-unit","legendary")');
+    for (const multiplier of [900001, 900002, 900003]) {
+      expect(result.result.source.text).toContain(`multiplier:${multiplier}`);
+    }
+    for (const x of [-16.5, -12.5, -4.5, 7.5, 17.5, -13, -1, 11]) {
+      expect(result.result.source.text).toMatch(new RegExp(`\\.at\\(${x},`));
+    }
+
+    const exchange = await blueprintExchangeCodec.encodeBlueprintExchange(
+      parseLosslessJson(documentText),
+    );
+    const exchangeResult = await worker.handleImport({
+      ...request(1231),
+      document: { text: exchange, format: 'exchange' },
+      prototypeProfile: {
+        source: pinned.providerSource,
+        assetManifest: pinned.assetManifest,
+        expectedIdentity: pinned.prototypes.identity,
+      },
+      entityReplayContext: pinned.entityReplayContext,
+      sourcePath: 'native-parameter-matrix.factorio.ts',
+    });
+    expect(exchangeResult.result.state).toBe('verified');
+    if (exchangeResult.result.state !== 'verified') {
+      throw new Error(
+        `Expected verified parameter matrix exchange import: ${JSON.stringify(exchangeResult.result)}`,
+      );
+    }
+    expect(exchangeResult.result.source.text).toBe(result.result.source.text);
+    expect(exchangeResult.result.correspondence).toEqual(result.result.correspondence);
+    expect(exchangeResult.result.verification).toEqual(result.result.verification);
+  });
+
   test('imports native-derived Constant defaults from JSON and exchange', async () => {
     const compile = vi.spyOn(sourceCompilation, 'compileSourceProgram');
     const worker = runtime();

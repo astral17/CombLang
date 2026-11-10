@@ -139,8 +139,12 @@ original, while an expression uses its own final-root original. Binding another
 Number or recipe value does not calculate from that fallback. Repeated aliases
 share the same captured original with Constant count uses. Native export places
 the direct `pN_iK` formula or bounded expression in `first_constant`/
-`second_constant` and retains that original. These guarantees describe local
-binding and structural export; they do not claim native formula evaluation.
+`second_constant` and retains that original. A Factorio 2.1.24 capture records
+the direct item amount 2 and composed amount 11 in `second_constant` for the
+captured `engine-unit` root; the same field retained captured originals for
+fluid and absent roots. This is a bounded stored-placement observation, not a
+claim about combinator ticking or general formula evaluation. See the
+[native parameter matrix](parameters.md#native-parameter-matrix-capture).
 
 For an operator expression, an explicit output selection takes priority. This
 includes `.as(SIGNAL)` and a concrete destination binding such as

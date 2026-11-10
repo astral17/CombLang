@@ -195,8 +195,11 @@ local threshold and output counts are 7, 2 and 7. Reusing `direct` or `limit`
 in another supported producer family shares that root's original within the
 source build. Native-template export retains dependent `pN_iK` formula metadata
 in the Decider fields and emits no ingredient-Signal child ID for an amount-only
-root. This projection is structural evidence, not Factorio formula evaluation
-or placement evidence.
+root. A Factorio 2.1.24 capture records the direct item amount 2 and composed
+amount 11 in the threshold and both constant output branches, with fluid and
+absent roots retaining their captured originals. This is limited to those
+stored fields; it does not establish combinator ticking or general formula
+evaluation. See the [native parameter matrix](parameters.md#native-parameter-matrix-capture).
 
 ### Signal parameters in copied outputs
 
@@ -317,8 +320,10 @@ same concrete or unqualified wildcard output slots. Expressions are evaluated
 locally on bind and Reset restores the original output values. With bounded
 typed-formula export enabled, these exact rows can also produce native formula
 metadata when every dependency has an explicit valid variable and direct-leaf
-metadata. That is structural template output; Factorio evaluation and placement
-remain unverified.
+metadata. That is structural template output. A separate Factorio 2.1.24
+capture verifies placement of the specific recipe-amount forms in the
+threshold and constant then/else fields described above; other numeric
+expressions, roots, formula slots and native evaluation remain unverified.
 
 Complete source; requires trusted canonical Decider authority:
 

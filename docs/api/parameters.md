@@ -819,8 +819,9 @@ it renders through the actual allocated `pN_iK` parent/index formula. The final
 expression original is retained when an amount cannot resolve locally. No dummy
 field or device is added. The native Signal gate accepts linked Constant, Arithmetic,
 Selector and Decider producers; Signal handles use the exact fields described in the
-bounded Signal section. Selector formula
-projection has no Factorio placement evidence. In the example, `Amount` also
+bounded Signal section. General Selector formula projection remains unverified;
+a bounded recipe-amount placement observation is recorded in the
+[native parameter matrix](#native-parameter-matrix-capture). In the example, `Amount` also
 appears in Decider conditions and output counts; the operator Arithmetic formula
 occupies its separate numeric constant slot:
 
@@ -999,9 +1000,8 @@ normal virtual A=9 and B=18 at Amount=9 ([Factorio 2.1.21 fixture](../../fixture
 This is one bounded native placement observation: current mods were unspecified,
 save/reopen was not observed, and the export has no `wires` field, so it says
 nothing about wired layouts. It does not validate other generated operators,
-functions, Arithmetic, Decider or Selector formula placement, other formula
-slots, versions or mod configurations. No native Decider or Selector formula
-placement evidence is recorded.
+functions, formula slots, versions or mod configurations. A later, separately
+scoped native parameter matrix is recorded below.
 
 The generic MathExpression reference in the
 [pinned Factorio 2.1.21 API input](../../tools/factorio-api/fixtures/2.1.21/runtime-api.json)
@@ -1036,6 +1036,35 @@ and its wires. This is replacement/placement evidence for these specific cases.
 It does not establish editing, reopening, arbitrary quality substitution or
 general ingredient quantity/property rules. The formula-only `2*x+3` result
 was 11, but its requested x=4 had no independent hardware marker.
+
+#### Native parameter matrix capture
+
+The [sanitized placed blueprint](../../packages/compiler/src/fixtures/native-parameter-matrix-placed.blueprint.json)
+and its [provenance](../../packages/compiler/src/fixtures/native-parameter-matrix-placed.provenance.json)
+record a Factorio 2.1.24 capture with the listed base and Space Age mods. The
+fixture contains 39 devices and 18 wires and preserves the game's captured
+positions. For an `engine-unit` item root whose third ingredient is `pipe` × 2,
+the direct amount field changed from its captured original 3 to 2; the composed
+`(p0_i3 * x) + 3` field changed from 6 to 11 with the captured control `x = 4`.
+Each value was present in six stored fields: a Constant count, Arithmetic
+`second_constant`, Decider threshold and both constant branches, and Selector
+`index_constant`.
+
+For `concrete`, whose third ingredient is fluid `water` × 100, direct/composed
+values 4 and 7 stayed at their whole originals. For `iron-gear-wheel`, whose
+third ingredient is absent, values 5 and 8 likewise stayed at their whole
+originals. Across the six rows this is 12 changed and 24 retained numeric
+fields. The capture also stores `engine-unit` Constant occurrences at rare,
+normal and legendary qualities with normal selected in the root marker. These
+are observations of the captured configuration, not general quality
+substitution behavior.
+
+Three raw Constant Section multipliers (900001, 900002, 900003) remained stored
+as captured. Their formula annotations are provenance only: source Section
+multiplier parameters remain unsupported. The matrix establishes these stored
+field values and this import/reconstruction case; it does not establish
+combinator ticking, circuit output, editing, save/reopen, other recipes,
+versions, mods, slots or general formula syntax.
 
 The native exporter supports concrete item, fluid, or virtual Signal defaults,
 including non-normal qualities, when their parameter handles occupy Constant

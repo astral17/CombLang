@@ -9,3 +9,4 @@ tools/factorio-api/generated/*.json
 packages/prototypes/generated/space-age-2.1.17.json
 packages/prototypes/generated/blueprint-schema-catalog-*.json
 packages/compiler/src/fixtures/native-parameterization-placed.blueprint.json
+packages/compiler/src/fixtures/native-parameter-matrix-placed.blueprint.json

@@ -169,8 +169,12 @@ three physical Selectors.
 Native-template export represents direct amounts with the owning parent formula
 `pN_iK`; expressions retain their final original and render the amount leaf by
 the same parent and zero-based ingredient index. Amount-only indices do not add
-ingredient-Signal child IDs. This is structural formula export; Factorio
-placement and evaluation of Selector amount formulas remain unverified.
+ingredient-Signal child IDs. A Factorio 2.1.24 capture records the direct item
+amount 2 and composed amount 11 in `index_constant`, with captured originals
+retained for fluid and absent roots. This is placement evidence for those
+stored indices only; it does not establish combinator ticking or general
+formula evaluation. See the
+[native parameter matrix](parameters.md#native-parameter-matrix-capture).
 
 ## Structural Entity overload
 

@@ -210,6 +210,16 @@ fractions are preserved; present null or wrongly typed values are refused.
 Section and filter indices remain contiguous and 1-based, and Constant filters
 still require an explicit quality.
 
+A bounded Factorio 2.1.24 capture stores one `engine-unit` root marker with rare,
+normal and legendary Constant occurrences and the normal choice marker. The
+[placed matrix fixture](../../packages/compiler/src/fixtures/native-parameter-matrix-placed.blueprint.json)
+and [provenance](../../packages/compiler/src/fixtures/native-parameter-matrix-placed.provenance.json)
+also retain three raw Section multipliers. This records those placed fields;
+it does not add Section multiplier parameter support or establish arbitrary
+quality substitution, combinator ticking or output behavior. Source binding's
+full-Signal and fixed-quality rules remain described in the
+[Param reference](parameters.md#fixed-quality-signal-parameter-uses).
+
 Supported Constants emit their fixed counts at T1 from an initially empty model;
 they do not consume inputs. The result supports [Combinator](combinator.md)
 `.at(...)`, `.to(...)` and two output lanes. Section creation has no ticks or topology.
