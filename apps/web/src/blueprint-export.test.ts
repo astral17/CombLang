@@ -2,6 +2,8 @@ import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, describe, expect, test, vi } from 'vitest';
+import { decodeBlueprintExchange, encodeBlueprintExchange } from '@comblang/blueprint';
+import { parseLosslessJson, stringifyLosslessJson } from '@comblang/blueprint/document';
 import {
   createTrustedEntityReplayContext,
   syntheticZeroPortEntityProfile,
@@ -20,7 +22,17 @@ import { compileSource } from './compile-source.js';
 import { CompilerWorkerRuntime } from './compiler-worker-request.js';
 import { readBlueprintExportOptions } from './blueprint-export.js';
 import { createSourceCircuitArtifact } from './source-circuit-artifact.js';
+import { blueprintJsonForArtifact } from './blueprint-demo.js';
+import { selectBlueprintPanel } from './blueprint-panel.js';
 import { run } from '../../cli/src/main.js';
+import {
+  extractEngineQualityMarkers,
+  extractNativeParameterMatrixRows,
+  nativeParameterMatrixConsumerSource,
+  nativeParameterMatrixTopology,
+  pinnedNativeParameterMatrixHost,
+  readNativeParameterMatrixExpectations,
+} from './native-parameter-matrix-consumer.test-support.js';
 
 const directories: string[] = [];
 afterEach(async () => {
@@ -687,6 +699,156 @@ void extra;`,
     });
     expect(browser.blueprintExport).toEqual({ ok: true, document: cli });
     expect(error).not.toHaveBeenCalled();
+  });
+
+  test('concrete CLI overrides match retained Worker preview rows and survive exchange decoding', async () => {
+    const host = await pinnedNativeParameterMatrixHost();
+    const directory = await mkdtemp(join(tmpdir(), 'comblang-native-matrix-consumers-'));
+    directories.push(directory);
+    const runKey = '__native_parameter_matrix_cross_consumer_runs';
+    const globals = globalThis as Record<string, unknown>;
+    const previous = globals[runKey];
+    globals[runKey] = 0;
+    const path = join(directory, 'native-matrix.factorio.ts');
+    const overridePath = join(directory, 'native-matrix-overrides.json');
+    const source = nativeParameterMatrixConsumerSource(runKey);
+    await writeFile(path, source);
+    const log = vi.spyOn(console, 'log').mockImplementation(() => undefined);
+    const error = vi.spyOn(console, 'error').mockImplementation(() => undefined);
+    try {
+      const runtime = new CompilerWorkerRuntime({
+        resolveEntityReplayContext: () => ({
+          trustedEntityReplayContext: host.trustedEntityReplayContext,
+          entityPrototypeResolver: entityPrototypeResolverFromProvider(host.prototypes),
+        }),
+      });
+      const parsed = await runtime.handle({
+        kind: 'parse',
+        revision: 340,
+        file: { path, text: source },
+        prototypeProfile: { source: host.providerSource },
+        entityReplayContext: entityReplayContextTransport(host.trustedEntityReplayContext),
+        parameterBinding: true,
+        blueprintExport: { parameters: true },
+      });
+      expect(parsed.result.pipelineDiagnostics).toEqual([]);
+      expect(globals[runKey]).toBe(1);
+      const binding = parsed.parameterBinding;
+      if (
+        binding?.ok !== true ||
+        binding.token === undefined ||
+        parsed.result.plan === undefined ||
+        parsed.result.resolvedCircuit === undefined
+      ) {
+        throw new Error('Expected a retained Worker matrix binding session.');
+      }
+      const display = (plan: any, resolvedCircuit: any) => {
+        const artifact = createSourceCircuitArtifact(plan, resolvedCircuit);
+        const concrete = blueprintJsonForArtifact(artifact);
+        const panel = selectBlueprintPanel({ parameters: false, concrete });
+        expect(panel.state).toBe('valid');
+        return JSON.parse(panel.text);
+      };
+      const defaultPreview = display(parsed.result.plan, parsed.result.resolvedCircuit);
+      const workerBind = (scaleValue: number) =>
+        runtime.handleBinding({
+          kind: 'bind-parameters',
+          revision: 341 + scaleValue,
+          sourceRevision: parsed.revision,
+          token: binding.token!,
+          overrides: [
+            { id: 0, value: signal('item', 'engine-unit', 'rare') },
+            { id: 1, value: signal('item', 'concrete') },
+            { id: 2, value: signal('item', 'iron-gear-wheel') },
+            { id: 3, value: scaleValue },
+          ],
+        });
+      const workerPreviewFor = (scaleValue: number) => {
+        const response = workerBind(scaleValue);
+        if (!response.result.ok) {
+          throw new Error(response.result.diagnostics[0]?.message ?? 'Worker matrix bind failed.');
+        }
+        return display(response.result.plan, response.result.resolvedCircuit);
+      };
+      const workerX4 = workerPreviewFor(4);
+      const workerX5 = workerPreviewFor(5);
+      expect(globals[runKey]).toBe(1);
+
+      const report = () => JSON.parse(String(log.mock.calls.at(-1)?.[0]));
+      expect(await run(['blueprint', 'export', '--json', path], host.environment)).toBe(0);
+      const cliDefault = report().document;
+      expect(extractNativeParameterMatrixRows(cliDefault)).toEqual(
+        extractNativeParameterMatrixRows(defaultPreview),
+      );
+
+      const matrixOverrides = (scaleValue: number) => [
+        { id: 0, value: { type: 'item', name: 'engine-unit', quality: 'rare' } },
+        { id: 1, value: { type: 'item', name: 'concrete' } },
+        { id: 2, value: { type: 'item', name: 'iron-gear-wheel' } },
+        { id: 3, value: scaleValue },
+      ];
+      await writeFile(overridePath, JSON.stringify(matrixOverrides(4)));
+      log.mockClear();
+      expect(
+        await run(
+          ['blueprint', 'export', '--json', '--overrides', overridePath, path],
+          host.environment,
+        ),
+      ).toBe(0);
+      const cliX4 = report().document;
+      expect(extractNativeParameterMatrixRows(cliX4)).toEqual(
+        extractNativeParameterMatrixRows(workerX4),
+      );
+      expect(extractEngineQualityMarkers(cliX4)).toEqual(extractEngineQualityMarkers(workerX4));
+      expect(cliX4.blueprint).not.toHaveProperty('parameters');
+      expect(JSON.stringify(cliX4)).not.toMatch(/parameter-[0-9]|Engine recipe|Scale/);
+      const losslessCliX4 = parseLosslessJson(JSON.stringify(cliX4));
+      const decodedExchange = await decodeBlueprintExchange(
+        await encodeBlueprintExchange(losslessCliX4),
+      );
+      expect(stringifyLosslessJson(decodedExchange)).toBe(stringifyLosslessJson(losslessCliX4));
+
+      await writeFile(overridePath, JSON.stringify(matrixOverrides(5)));
+      log.mockClear();
+      expect(
+        await run(
+          ['blueprint', 'export', '--json', '--overrides', overridePath, path],
+          host.environment,
+        ),
+      ).toBe(0);
+      const cliX5 = report().document;
+      expect(extractNativeParameterMatrixRows(cliX5)).toEqual(
+        extractNativeParameterMatrixRows(workerX5),
+      );
+      expect(nativeParameterMatrixTopology(cliX5).entities).toHaveLength(
+        nativeParameterMatrixTopology(workerX5).entities.length,
+      );
+      expect(cliX5.blueprint).not.toHaveProperty('parameters');
+      expect(JSON.stringify(cliX5)).not.toMatch(/parameter-[0-9]|Engine recipe|Scale/);
+
+      const nativeExpectations = await readNativeParameterMatrixExpectations();
+      expect(extractNativeParameterMatrixRows(cliX4)[0]).toMatchObject({
+        constant: nativeExpectations.itemDirect,
+        arithmetic: nativeExpectations.itemDirect,
+        deciderThreshold: nativeExpectations.itemDirect,
+        deciderThen: nativeExpectations.itemDirect,
+        deciderElse: nativeExpectations.itemDirect,
+        selector: nativeExpectations.itemDirect,
+      });
+      expect(extractNativeParameterMatrixRows(cliX4)[1]).toMatchObject({
+        constant: nativeExpectations.itemComposed,
+        arithmetic: nativeExpectations.itemComposed,
+        deciderThreshold: nativeExpectations.itemComposed,
+        deciderThen: nativeExpectations.itemComposed,
+        deciderElse: nativeExpectations.itemComposed,
+        selector: nativeExpectations.itemComposed,
+      });
+      expect(globals[runKey]).toBe(4); // One retained Worker compile and three independent CLI invocations.
+      expect(error).not.toHaveBeenCalled();
+    } finally {
+      if (previous === undefined) delete globals[runKey];
+      else globals[runKey] = previous;
+    }
   });
 
   test('typed Constant, Arithmetic and final fluent Decider formulas match CLI; concrete Worker output stays metadata-free', async () => {

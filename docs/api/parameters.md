@@ -1060,8 +1060,9 @@ are observations of the captured configuration, not general quality
 substitution behavior.
 
 Three raw Constant Section multipliers (900001, 900002, 900003) remained stored
-as captured. Their formula annotations are provenance only: source Section
-multiplier parameters remain unsupported. The matrix establishes these stored
+as captured. Their formula annotations are provenance only: native export of
+symbolic Section multipliers remains unsupported; local Number-parameter and
+numeric-expression binding of multipliers is supported. The matrix establishes these stored
 field values and this import/reconstruction case; it does not establish
 combinator ticking, circuit output, editing, save/reopen, other recipes,
 versions, mods, slots or general formula syntax.
@@ -1437,10 +1438,11 @@ or raw fluid quantity and then performs arithmetic on it. If any required leaf
 is absent or unresolved, that whole expression also retains its own original.
 Direct amount counts keep their existing parent/index original. Aliases of one
 expression root share its final original; independently constructed roots are
-allocated separately. These expressions are accepted in Constant filter counts
-and Arithmetic numeric inputs. Section multipliers, Decider and Selector roles,
-wildcard/Network selections, and calculations on a finished weighted row remain
-unsupported. Local binding does not require a native variable name; native
+allocated separately. These expressions are accepted in Constant filter counts,
+Arithmetic numeric inputs, Decider numeric thresholds and constant then/else
+counts, and Selector Select numeric indices. Recipe-amount expressions in Section
+multipliers, other Selector roles, wildcard/Network selections, and calculations
+on a finished weighted row remain unsupported. Local binding does not require a native variable name; native
 export of a count expression with Number dependencies requires every owning
 Number parameter to declare a valid explicit `metadata.variable`. Export does
 not invent variable names.
@@ -1492,12 +1494,12 @@ where `pN` uses the parent Signal's allocated native index and `i3` spells the
 one-based formula index for source index 2. A composed count such as
 `recipe.ingredient(2).amount * 2 + 3` renders the registered expression with
 that same `pN_i3` leaf and receives a separate final-expression original. The
-existing Factorio 2.1.24 capture covers direct item formula replacement and
-fluid/absent original retention; it does not establish native execution of
-composed amount formulas. The local source bridge also accepts these bounded
-amount expressions in exact and source operator Arithmetic numeric inputs.
-Native formula projection there remains structural; this is not a general
-property API.
+Factorio 2.1.24 [native parameter matrix](#native-parameter-matrix-capture)
+covers direct and composed item formula replacement and fluid/absent original
+retention in the six documented stored fields. The local source bridge also
+accepts these bounded amount expressions in exact and source operator Arithmetic
+numeric inputs. Other numeric slots and general formula evaluation are outside
+that capture; this is not a general property API.
 
 ## Recipe ingredient Signal in Selector select-index
 

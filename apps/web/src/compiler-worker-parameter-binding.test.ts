@@ -15,6 +15,7 @@ import type { EntityPrototype } from '@comblang/prototypes';
 import type { EntityPrototypeResolver } from '@comblang/runtime/entity-registry';
 import type { BoundSourceCompilationCircuit } from '@comblang/runtime/source-compilation';
 import type { SourceParameterOverride } from '@comblang/runtime/source-parameter-binding';
+import { entityPrototypeResolverFromProvider } from '@comblang/runtime/entity-registry';
 import { signal } from '@comblang/factorio';
 import type { Diagnostic } from '@comblang/shared';
 
@@ -25,9 +26,19 @@ import {
 import { CompilerWorkerScheduler } from './compiler-worker-scheduler.js';
 import { createParameterDrafts, parameterDraftOverrides } from './parameter-panel.js';
 import { createSourceCircuitArtifact } from './source-circuit-artifact.js';
+import { blueprintJsonForArtifact } from './blueprint-demo.js';
 import { SourceSimulationController } from './source-demo.js';
 import { runWebTests, runWebTestsWithExecutionResolver } from './web-test-runner.js';
 import { selectBlueprintPanel } from './blueprint-panel.js';
+import {
+  extractEngineQualityMarkers,
+  extractNativeParameterMatrixRows,
+  nativeParameterMatrixConsumerSource,
+  nativeParameterMatrixRows,
+  nativeParameterMatrixTopology,
+  pinnedNativeParameterMatrixHost,
+  readNativeParameterMatrixExpectations,
+} from './native-parameter-matrix-consumer.test-support.js';
 import type {
   CompilerWorkerBindRequest,
   CompilerWorkerBoundResponse,
@@ -148,6 +159,166 @@ function deferred<T>() {
 }
 
 describe('Worker-local source parameter sessions', () => {
+  test('binds the placed native matrix through the concrete Worker preview and reset', async () => {
+    const host = await pinnedNativeParameterMatrixHost();
+    const runKey = '__worker_native_parameter_matrix_consumer_runs';
+    const globals = globalThis as Record<string, unknown>;
+    const previous = globals[runKey];
+    globals[runKey] = 0;
+    try {
+      const source = nativeParameterMatrixConsumerSource(runKey);
+      const runtime = new CompilerWorkerRuntime({
+        resolveEntityReplayContext: () => ({
+          trustedEntityReplayContext: host.trustedEntityReplayContext,
+          entityPrototypeResolver: entityPrototypeResolverFromProvider(host.prototypes),
+        }),
+      });
+      const parsed = structuredClone(
+        await runtime.handle({
+          kind: 'parse',
+          revision: 300,
+          file: { path: 'native-parameter-matrix-consumer.factorio.ts', text: source },
+          prototypeProfile: { source: host.providerSource },
+          entityReplayContext: host.entityReplayContext,
+          parameterBinding: true,
+          blueprintExport: { parameters: true },
+        }),
+      );
+      expect(parsed.result.pipelineDiagnostics).toEqual([]);
+      expect(globals[runKey]).toBe(1);
+      const binding = parsed.parameterBinding;
+      if (
+        binding?.ok !== true ||
+        binding.token === undefined ||
+        parsed.result.plan === undefined ||
+        parsed.result.resolvedCircuit === undefined ||
+        parsed.result.blueprintExport?.ok !== true
+      ) {
+        throw new Error('Expected the pinned-provider Worker matrix session and template.');
+      }
+      expect(binding.parameters.map(({ id, kind, label }) => ({ id, kind, label }))).toEqual([
+        { id: 0, kind: 'signal', label: 'Engine recipe' },
+        { id: 1, kind: 'signal', label: 'Concrete recipe' },
+        { id: 2, kind: 'signal', label: 'Gear recipe' },
+        { id: 3, kind: 'number', label: 'Scale' },
+      ]);
+      const sourceBefore = structuredClone({
+        plan: parsed.result.plan,
+        resolvedCircuit: parsed.result.resolvedCircuit,
+        nativeTemplate: parsed.result.blueprintExport,
+        parameters: binding.parameters,
+      });
+      const itemObservations = await readNativeParameterMatrixExpectations();
+      const uniform = (value: number) => ({
+        constant: value,
+        arithmetic: value,
+        deciderThreshold: value,
+        deciderThen: value,
+        deciderElse: value,
+        selector: value,
+      });
+      const makePreview = (pair: BoundSourceCompilationCircuit) => {
+        const artifact = createSourceCircuitArtifact(pair.plan, pair.resolvedCircuit);
+        const concrete = blueprintJsonForArtifact(artifact);
+        const panel = selectBlueprintPanel({ parameters: false, concrete });
+        expect(panel.state).toBe('valid');
+        expect(panel.copyPayload).toBeDefined();
+        const document = JSON.parse(panel.text);
+        expect(document.blueprint).not.toHaveProperty('parameters');
+        expect(JSON.stringify(document)).not.toContain('parameter-');
+        return { artifact, document };
+      };
+      const defaultPreview = makePreview({
+        plan: parsed.result.plan,
+        resolvedCircuit: parsed.result.resolvedCircuit,
+      });
+      const defaultRows = extractNativeParameterMatrixRows(defaultPreview.document);
+      expect(defaultRows).toHaveLength(nativeParameterMatrixRows.length);
+      expect(defaultRows[0]).toEqual(uniform(itemObservations.itemDirect));
+      expect(defaultRows[1]).toEqual(uniform(itemObservations.itemComposed));
+      const defaultQualityMarkers = extractEngineQualityMarkers(defaultPreview.document);
+      expect(defaultQualityMarkers).toEqual([
+        { quality: 'rare', count: 41001 },
+        { quality: 'normal', count: 41002 },
+        { quality: 'legendary', count: 41003 },
+      ]);
+
+      const overrides = (scaleValue: number): SourceParameterOverride[] => [
+        { id: 0, value: signal('item', 'engine-unit', 'rare') },
+        { id: 1, value: signal('item', 'concrete') },
+        { id: 2, value: signal('item', 'iron-gear-wheel') },
+        { id: 3, value: scaleValue },
+      ];
+      let revision = parsed.revision;
+      const bind = (values: readonly SourceParameterOverride[]) =>
+        runtime.handleBinding({
+          kind: 'bind-parameters',
+          revision: ++revision,
+          sourceRevision: parsed.revision,
+          token: binding.token!,
+          overrides: values,
+        });
+      const concretePair = (response: CompilerWorkerBoundResponse) => {
+        if (!response.result.ok) {
+          throw new Error(response.result.diagnostics[0]?.message ?? 'Worker matrix bind failed.');
+        }
+        return response.result;
+      };
+      const x4 = makePreview(concretePair(bind(overrides(4))));
+      const x4Rows = extractNativeParameterMatrixRows(x4.document);
+      expect(x4Rows).toEqual(defaultRows);
+      expect(extractEngineQualityMarkers(x4.document)).toEqual(defaultQualityMarkers);
+
+      const x5 = makePreview(concretePair(bind(overrides(5))));
+      const x5Rows = extractNativeParameterMatrixRows(x5.document);
+      expect(x5Rows[0]).toEqual(uniform(itemObservations.itemDirect));
+      expect(x5Rows[1]).toEqual(uniform(itemObservations.itemDirect * 5 + 3));
+      for (const rowIndex of [2, 3, 4, 5]) expect(x5Rows[rowIndex]).toEqual(defaultRows[rowIndex]);
+      expect(extractEngineQualityMarkers(x5.document)).toEqual(defaultQualityMarkers);
+      expect(nativeParameterMatrixTopology(x5.document)).toEqual(
+        nativeParameterMatrixTopology(defaultPreview.document),
+      );
+
+      const invalidOverrides = overrides(5).map((override) =>
+        override.id === 3 ? { ...override, value: 'five' } : override,
+      ) as unknown as SourceParameterOverride[];
+      const failed = bind(invalidOverrides);
+      expect(failed.result).toMatchObject({
+        ok: false,
+        diagnostics: [
+          {
+            code: 'CP1000',
+            severity: 'error',
+            span: binding.parameters[3]!.source,
+          },
+        ],
+      });
+      expect(extractNativeParameterMatrixRows(x5.document)).toEqual(x5Rows);
+      const retry = makePreview(concretePair(bind(overrides(5))));
+      expect(extractNativeParameterMatrixRows(retry.document)).toEqual(x5Rows);
+      expect(nativeParameterMatrixTopology(retry.document)).toEqual(
+        nativeParameterMatrixTopology(x5.document),
+      );
+
+      const reset = makePreview(concretePair(bind([])));
+      expect(extractNativeParameterMatrixRows(reset.document)).toEqual(defaultRows);
+      expect(extractEngineQualityMarkers(reset.document)).toEqual(defaultQualityMarkers);
+      expect(nativeParameterMatrixTopology(reset.document)).toEqual(
+        nativeParameterMatrixTopology(defaultPreview.document),
+      );
+      expect({
+        plan: parsed.result.plan,
+        resolvedCircuit: parsed.result.resolvedCircuit,
+        nativeTemplate: parsed.result.blueprintExport,
+        parameters: binding.parameters,
+      }).toEqual(sourceBefore);
+      expect(globals[runKey]).toBe(1);
+    } finally {
+      if (previous === undefined) delete globals[runKey];
+      else globals[runKey] = previous;
+    }
+  });
+
   test('exports derived ingredient Signal metadata through the owning Worker compilation', async () => {
     const prototypeSource = JSON.stringify(syntheticPrototypeDatabase());
     const loaded = await prototypeApi.loadPrototypeInputJson(prototypeSource);
