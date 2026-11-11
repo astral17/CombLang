@@ -93,6 +93,33 @@ describe('symbolic Decider configuration templates', () => {
     ).toThrowError(expect.objectContaining({ code: 'CP1001', path: '$.condition.right.value' }));
   });
 
+  test('rejects owning Signal property expressions in Decider thresholds', () => {
+    const session = createBlueprintParameterSession();
+    const material = session.signal('Material');
+    const expression = createBlueprintNumericExpression(session, {
+      kind: 'signal-property',
+      parameter: material,
+      property: 'stack-size',
+    });
+
+    expect(() =>
+      createDeciderConfigurationTemplate(session, {
+        condition: {
+          kind: 'compare',
+          left: {
+            kind: 'wildcard',
+            value: 'each',
+            refKind: 'single',
+            network: 'network:in',
+          },
+          comparator: '>',
+          right: { kind: 'constant', value: expression },
+        },
+        outputs: [],
+      }),
+    ).toThrowError(expect.objectContaining({ code: 'CP1001', path: '$.condition.right.value' }));
+  });
+
   test('accepts right Each and rejects right Anything or Everything', () => {
     const session = createBlueprintParameterSession();
     const left = {

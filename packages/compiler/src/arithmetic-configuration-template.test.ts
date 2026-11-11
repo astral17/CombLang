@@ -39,6 +39,25 @@ describe('symbolic Arithmetic configuration templates', () => {
     expect(template.right.value).toBe(expression);
   });
 
+  test('rejects owning Signal property expressions in Arithmetic operands', () => {
+    const session = createBlueprintParameterSession();
+    const material = session.signal('Material');
+    const expression = createBlueprintNumericExpression(session, {
+      kind: 'signal-property',
+      parameter: material,
+      property: 'stack-size',
+    });
+
+    expect(() =>
+      createArithmeticConfigurationTemplate(session, {
+        left: { kind: 'constant', value: expression },
+        operation: 'add',
+        right: { kind: 'constant', value: 1 },
+        output: { kind: 'each' },
+      }),
+    ).toThrowError(expect.objectContaining({ code: 'CP1001', path: '$.left.value' }));
+  });
+
   test('accepts only registered same-session expressions and keeps ordinary objects concrete', () => {
     const session = createBlueprintParameterSession();
     const foreign = createBlueprintParameterSession();

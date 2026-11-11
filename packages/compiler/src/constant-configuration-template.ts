@@ -210,6 +210,15 @@ function accountExpression(
       dependency.source,
     );
   }
+  if (inspection.signalPropertyDependencies.length > 0 && !allowIngredientAmounts) {
+    const dependency = inspection.signalPropertyDependencies[0]!;
+    throw new BlueprintParameterError(
+      'CP1001',
+      path,
+      'Signal properties are allowed only in Constant filter counts.',
+      dependency.source,
+    );
+  }
   if (!budget.expressionRoots.has(expression)) {
     budget.expressionRoots.add(expression);
     budget.nodes += inspection.nodeCount;
@@ -233,6 +242,9 @@ function accountExpression(
     }
     for (const dependency of inspection.ingredientDependencies) {
       accountRecipeIngredientReference(dependency, path, budget);
+    }
+    for (const dependency of inspection.signalPropertyDependencies) {
+      budget.usedParameters.add(dependency);
     }
   }
   return expression;
@@ -270,7 +282,9 @@ function isNumericExpressionShaped(value: unknown): boolean {
   return (
     descriptor !== undefined &&
     'value' in descriptor &&
-    ['literal', 'parameter', 'negate', 'binary'].includes(String(descriptor.value))
+    ['literal', 'parameter', 'signal-property', 'negate', 'binary', 'call'].includes(
+      String(descriptor.value),
+    )
   );
 }
 

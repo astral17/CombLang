@@ -15,6 +15,7 @@ import {
 } from './blueprint-parameter-validation.js';
 import type { ConstantRecipeIngredientResolution } from './constant-configuration-template.js';
 import type { BlueprintNumericExpression } from './blueprint-numeric-expression.js';
+import type { BlueprintNumericSignalPropertyResolver } from './blueprint-numeric-expression.js';
 import type { RegisteredBlueprintRecipeIngredientReference } from './blueprint-recipe-ingredient-reference.js';
 
 export type BlueprintNumericIngredientConsumer = 'Arithmetic' | 'Decider' | 'Selector';
@@ -167,6 +168,7 @@ export function evaluateBlueprintNumericExpressionWithIngredients(
   ) => ConstantRecipeIngredientResolution | undefined,
   path: string,
   owner: 'Constant' | 'Arithmetic' | 'Decider' | 'Selector',
+  signalPropertyFor?: BlueprintNumericSignalPropertyResolver,
 ): BlueprintNumericExpressionEvaluation {
   return evaluateRegisteredBlueprintNumericExpressionResult(
     session,
@@ -215,5 +217,6 @@ export function evaluateBlueprintNumericExpressionWithIngredients(
       }
       return resolution.amount;
     },
+    signalPropertyFor,
   );
 }

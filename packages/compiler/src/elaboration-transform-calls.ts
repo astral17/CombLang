@@ -324,7 +324,10 @@ export function transformCallOrElementNode(
 
   if (
     ts.isPropertyAccessExpression(node) &&
-    (node.name.text === 'signal' || node.name.text === 'amount' || node.name.text === 'value') &&
+    (node.name.text === 'signal' ||
+      node.name.text === 'amount' ||
+      node.name.text === 'value' ||
+      node.name.text === 'stackSize') &&
     !ts.isPropertyAccessChain(node) &&
     !ts.isPrivateIdentifier(node.name) &&
     node.expression.kind !== ts.SyntaxKind.SuperKeyword &&

@@ -12,6 +12,7 @@ import { parseDiagnosticPolicy } from '@comblang/shared';
 
 import type { EntityPrototypeResolver } from './entity-registry.js';
 import { compileSourceProgram, type LocalSourceCompilation } from './source-compilation.js';
+import { createSourceParameterBindingSession } from './source-parameter-binding.js';
 import { runSourceCompilationTests } from './source-compilation-test-runner.js';
 
 const runSourceCounter = '__comblang_scenario_source_runs';
@@ -111,6 +112,83 @@ function canonicalEntityHost(
 }
 
 describe('source compilation test runner parameter scenarios', () => {
+  test('resolves item stackSize overrides and preserves the original for a fluid case', async () => {
+    const { prototypes } = await loadPrototypeDatabase(syntheticPrototypeDatabase());
+    const host = {
+      ...canonicalEntityHost({
+        schemaVersion: prototypes.schemaVersion,
+        identity: prototypes.identity,
+      }),
+      prototypes,
+    };
+    const compilation = compileSourceProgram(
+      {
+        path: 'constant-stack-size-worker.factorio.ts',
+        text: `const material = Param.signal('Material');
+const output = new Network();
+output += Constant({ sections: [{ filters: [{
+  signal: Signal('virtual', 'signal-count'), value: material.stackSize
+}] }] });`,
+      },
+      host,
+    );
+    expect(compilation.pipelineDiagnostics).toEqual([]);
+    expect(compilation.requiredParameterIds).toEqual([0]);
+    const fluidBinding = createSourceParameterBindingSession(compilation).bind([
+      { id: 0, value: signal('fluid', 'water') },
+    ]);
+    const retainedOriginal = fluidBinding.plan.producers.flatMap((producer) =>
+      producer.kind === 'constant'
+        ? (producer.configuration?.sections.flatMap(({ filters }) => filters) ?? [])
+        : [],
+    )[0]?.value;
+    expect(retainedOriginal).toEqual(expect.any(Number));
+
+    const result = runSourceCompilationTests(
+      compilation,
+      `test('item property resolves from the selected item', ({ network, expectSignal, tick }) => {
+  tick();
+  expectSignal(network('output'), Signal('virtual', 'signal-count')).toBe(100);
+}, { parameters: [{ id: 0, value: Signal('item', 'iron-plate') }] });
+test('fluid property retains its direct original', ({ network, expectSignal, tick }) => {
+  tick();
+  expectSignal(network('output'), Signal('virtual', 'signal-count')).toBe(${retainedOriginal});
+}, { parameters: [{ id: 0, value: Signal('fluid', 'water') }] });`,
+    );
+    expect(result).toMatchObject({ passed: 2, failed: 0 });
+  });
+
+  test('binds the documented owning Signal stackSize CC expression', async () => {
+    const { prototypes } = await loadPrototypeDatabase(syntheticPrototypeDatabase());
+    const host = {
+      ...canonicalEntityHost({
+        schemaVersion: prototypes.schemaVersion,
+        identity: prototypes.identity,
+      }),
+      prototypes,
+    };
+    const compilation = compileSourceProgram(
+      {
+        path: 'constant-stack-size-cc.factorio.ts',
+        text: `const material = Param.signal('Material');
+const output = new Network();
+output += CC(material.stackSize * Signal('virtual', 'signal-A'));`,
+      },
+      host,
+    );
+    expect(compilation.pipelineDiagnostics).toEqual([]);
+    expect(compilation.requiredParameterIds).toEqual([0]);
+
+    const result = runSourceCompilationTests(
+      compilation,
+      `test('binds item stackSize through CC', ({ network, expectSignal, tick }) => {
+  tick();
+  expectSignal(network('output'), Signal('virtual', 'signal-A')).toBe(100);
+}, { parameters: [{ id: 0, value: Signal('item', 'iron-plate') }] });`,
+    );
+    expect(result).toMatchObject({ passed: 1, failed: 0 });
+  });
+
   test('rebinds item and fluid ingredient amounts independently and restores the captured original', async () => {
     const { prototypes } = await loadPrototypeDatabase(syntheticPrototypeDatabase());
     const host = {

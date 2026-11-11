@@ -40,6 +40,7 @@ import {
 } from '../../compiler/src/selector-configuration-template.js';
 import type { CapturedBlueprintParameter } from './blueprint-parameter-capture.js';
 import type { BlueprintNumericExpression } from '../../compiler/src/blueprint-numeric-expression.js';
+import type { BlueprintNumericSignalPropertyResolver } from '../../compiler/src/blueprint-numeric-expression.js';
 import {
   inspectRegisteredBlueprintNumericExpression,
   isRegisteredBlueprintNumericExpression,
@@ -81,6 +82,7 @@ export interface SourceNumericExpressionOriginal {
 /** Host-local binding context; snapshots are not authentic registry registrations. */
 export interface SourceResolvedNumberDefaultContext {
   readonly declarations: readonly SourceResolvedParameterSnapshot[];
+  readonly signalPropertyFor?: BlueprintNumericSignalPropertyResolver;
   recipeIngredientAmountOriginalFor(
     parameter: BlueprintParameterHandle,
     index: number,
@@ -399,6 +401,7 @@ export function createSourceResolvedNumberDefaultContext(
   choicesValue: unknown,
   amountOriginalsValue: readonly SourceRecipeIngredientAmountOriginal[] = [],
   expressionOriginalsValue: readonly SourceNumericExpressionOriginal[] = [],
+  signalPropertyFor?: BlueprintNumericSignalPropertyResolver,
 ): SourceResolvedNumberDefaultContext {
   const declarations = inspectSourceResolvedNumberDefaultDeclarations(session, declarationsValue);
   const chosenDefaults = validateChoices(session, declarations, choicesValue);
@@ -517,11 +520,14 @@ export function createSourceResolvedNumberDefaultContext(
       }
       throw error;
     }
-    if (inspection.ingredientDependencies.length === 0) {
+    if (
+      inspection.ingredientDependencies.length === 0 &&
+      inspection.signalPropertyDependencies.length === 0
+    ) {
       fail(
         'CP1001',
         `${path}.expression`,
-        'final expression originals are reserved only for expressions with ingredient amount dependencies.',
+        'final expression originals are reserved only for expressions with ingredient amount or Signal property dependencies.',
         entry.source,
       );
     }
@@ -644,6 +650,7 @@ export function createSourceResolvedNumberDefaultContext(
 
   return Object.freeze({
     declarations: declarationsSnapshot,
+    ...(signalPropertyFor === undefined ? {} : { signalPropertyFor }),
     recipeIngredientAmountOriginalFor(parameter: BlueprintParameterHandle, index: number) {
       return amountOriginalsByParameter
         .get(parameter as BlueprintSignalParameterHandle)

@@ -2,6 +2,7 @@ import { constantConfigurationLimits, type SignalId } from '@comblang/factorio';
 import {
   assertBlueprintParameterFromSession,
   BlueprintParameterError,
+  canonicalBlueprintParameterHandle,
   canonicalizeBlueprintNumberParameterMetadata,
   createBlueprintParameterSession,
   inspectBlueprintParameterHandle,
@@ -11,6 +12,10 @@ import {
   type BlueprintParameterSession,
 } from '../../compiler/src/blueprint-parameters.js';
 import type { SourceSpan } from '@comblang/shared';
+import {
+  createBlueprintNumericExpression,
+  type BlueprintNumericExpression,
+} from '../../compiler/src/blueprint-numeric-expression.js';
 import { createBlueprintRecipeIngredientReference } from '../../compiler/src/blueprint-recipe-ingredient-reference.js';
 
 export interface CapturedBlueprintParameter {
@@ -22,6 +27,7 @@ export interface CapturedBlueprintParameter {
 export class BlueprintParameterCapture {
   readonly session: BlueprintParameterSession = createBlueprintParameterSession();
   readonly #entries: CapturedBlueprintParameter[] = [];
+  readonly #signalStackSizeExpressions = new WeakMap<object, BlueprintNumericExpression>();
   #bytes = 0;
   #nodes = 0;
   #sealed = false;
@@ -114,6 +120,41 @@ export class BlueprintParameterCapture {
     this.#nodes += nodes;
     this.#bytes += bytes;
     return reference;
+  }
+
+  signalStackSize(handle: unknown, source: SourceSpan): BlueprintNumericExpression {
+    this.#assertOpen(source);
+    const registration = assertBlueprintParameterFromSession(
+      this.session,
+      handle,
+      '$.signalProperty.parameter',
+    );
+    if (registration.kind !== 'signal') {
+      throw new BlueprintParameterError(
+        'CP1001',
+        '$.signalProperty.parameter',
+        'stackSize requires an owning Signal parameter.',
+        source,
+      );
+    }
+    const parameter = canonicalBlueprintParameterHandle(handle);
+    if (parameter === undefined || parameter.kind !== 'signal') {
+      throw new BlueprintParameterError(
+        'CP1001',
+        '$.signalProperty.parameter',
+        'stackSize requires an authentic owning Signal parameter.',
+        source,
+      );
+    }
+    const previous = this.#signalStackSizeExpressions.get(parameter);
+    if (previous !== undefined) return previous;
+    const expression = createBlueprintNumericExpression(
+      this.session,
+      { kind: 'signal-property', parameter, property: 'stack-size' },
+      source,
+    );
+    this.#signalStackSizeExpressions.set(parameter, expression);
+    return expression;
   }
 
   seal(): void {

@@ -1,5 +1,6 @@
 import { constantConfigurationLimits } from '@comblang/factorio';
 import type { SourceSpan } from '@comblang/shared';
+import type { SignalId } from '@comblang/factorio';
 
 import { registerBlueprintNumericExpressionAdapter } from './blueprint-numeric-expression-bridge.js';
 import {
@@ -10,11 +11,13 @@ import {
   canonicalBlueprintParameterHandle,
   inspectBlueprintParameterHandle,
   type BlueprintNumberParameterHandle,
+  type BlueprintSignalParameterHandle,
   type BlueprintParameterRegistration,
   type BlueprintParameterSession,
 } from './blueprint-parameters.js';
 import {
   assertBlueprintParameterNumberValue,
+  canonicalizeBlueprintParameterSignal,
   readBlueprintParameterBindings,
   type BlueprintParameterBinding,
 } from './blueprint-parameter-validation.js';
@@ -44,6 +47,12 @@ export interface BlueprintNumericParameterExpression extends NumericExpressionNo
 export interface BlueprintNumericIngredientAmountExpression extends NumericExpressionNodeBase {
   readonly kind: 'ingredient-amount';
   readonly reference: BlueprintRecipeIngredientReference;
+}
+
+export interface BlueprintNumericSignalPropertyExpression extends NumericExpressionNodeBase {
+  readonly kind: 'signal-property';
+  readonly parameter: BlueprintSignalParameterHandle;
+  readonly property: 'stack-size';
 }
 
 export interface BlueprintNumericNegateExpression extends NumericExpressionNodeBase {
@@ -107,6 +116,7 @@ export type BlueprintNumericExpression =
   | BlueprintNumericLiteralExpression
   | BlueprintNumericParameterExpression
   | BlueprintNumericIngredientAmountExpression
+  | BlueprintNumericSignalPropertyExpression
   | BlueprintNumericNegateExpression
   | BlueprintNumericBinaryExpression
   | BlueprintNumericCallExpression;
@@ -115,6 +125,7 @@ export interface BlueprintNumericExpressionInspection {
   readonly session: BlueprintParameterSession;
   readonly dependencies: readonly BlueprintNumberParameterHandle[];
   readonly ingredientDependencies: readonly RegisteredBlueprintRecipeIngredientReference[];
+  readonly signalPropertyDependencies: readonly BlueprintSignalParameterHandle[];
   readonly nodeCount: number;
   readonly byteLength: number;
   readonly source?: SourceSpan;
@@ -133,6 +144,11 @@ type NumericExpressionNode =
   | {
       readonly kind: 'ingredient-amount';
       readonly reference: BlueprintRecipeIngredientReference;
+    }
+  | {
+      readonly kind: 'signal-property';
+      readonly parameter: BlueprintSignalParameterHandle;
+      readonly property: 'stack-size';
     }
   | { readonly kind: 'negate'; readonly operand: BlueprintNumericExpression }
   | {
@@ -160,6 +176,7 @@ interface BuildState {
   readonly normalized: WeakMap<object, BlueprintNumericExpression>;
   readonly heights: WeakMap<object, number>;
   readonly sources: WeakMap<object, SourceSpan>;
+  readonly source?: SourceSpan;
   readonly staged: RegisteredNumericExpression[];
   nodes: number;
   bytes: number;
@@ -174,6 +191,12 @@ export type BlueprintNumericExpressionEvaluation =
 
 export type BlueprintNumericIngredientAmountResolver = (
   reference: RegisteredBlueprintRecipeIngredientReference,
+) => number | undefined;
+
+export type BlueprintNumericSignalPropertyResolver = (
+  parameter: BlueprintSignalParameterHandle,
+  signal: SignalId,
+  property: 'stack-size',
 ) => number | undefined;
 
 const registeredExpressions = new WeakMap<object, RegisteredNumericExpression>();
@@ -216,6 +239,13 @@ function nodeByteCost(
         index: ingredient?.index ?? null,
         slot: ingredient?.slot ?? null,
         source: ingredient?.source ?? null,
+      };
+      break;
+    case 'signal-property':
+      local = {
+        kind: node.kind,
+        parameter: registration ?? null,
+        property: node.property,
       };
       break;
     case 'negate':
@@ -272,6 +302,8 @@ export function inspectBlueprintNumericExpression(
   const dependencySet = new Set<object>();
   const ingredientDependencies: RegisteredBlueprintRecipeIngredientReference[] = [];
   const ingredientDependencySet = new Set<object>();
+  const signalPropertyDependencies: BlueprintSignalParameterHandle[] = [];
+  const signalPropertyDependencySet = new Set<object>();
   const active = new WeakSet<object>();
   const visited = new WeakSet<object>();
   let nodeCount = 0;
@@ -321,6 +353,7 @@ export function inspectBlueprintNumericExpression(
 
     let parameterRegistration: BlueprintParameterRegistration | undefined;
     let ingredientRegistration: RegisteredBlueprintRecipeIngredientReference | undefined;
+    let signalPropertyRegistration: BlueprintParameterRegistration | undefined;
     if (registered.node.kind === 'parameter') {
       parameterRegistration = assertBlueprintParameterFromSession(
         session,
@@ -380,9 +413,43 @@ export function inspectBlueprintNumericExpression(
         ingredientDependencySet.add(ingredientRegistration.reference);
         ingredientDependencies.push(ingredientRegistration);
       }
+    } else if (registered.node.kind === 'signal-property') {
+      signalPropertyRegistration = assertBlueprintParameterFromSession(
+        session,
+        registered.node.parameter,
+        `${nodePath}.parameter`,
+      );
+      if (signalPropertyRegistration.kind !== 'signal') {
+        fail(
+          'CP1001',
+          `${nodePath}.parameter`,
+          'numeric Signal properties require an owning Signal parameter.',
+          signalPropertyRegistration.source,
+        );
+      }
+      if (registered.node.property !== 'stack-size') {
+        fail('CP1001', `${nodePath}.property`, 'unsupported numeric Signal property.');
+      }
+      const parameter = canonicalBlueprintParameterHandle(registered.node.parameter);
+      if (parameter === undefined || parameter.kind !== 'signal') {
+        fail(
+          'CP1001',
+          `${nodePath}.parameter`,
+          'value is not an authentic Signal parameter handle.',
+          signalPropertyRegistration.source,
+        );
+      }
+      if (!signalPropertyDependencySet.has(parameter)) {
+        signalPropertyDependencySet.add(parameter);
+        signalPropertyDependencies.push(parameter);
+      }
     }
 
-    byteLength += nodeByteCost(registered.node, parameterRegistration, ingredientRegistration);
+    byteLength += nodeByteCost(
+      registered.node,
+      parameterRegistration ?? signalPropertyRegistration,
+      ingredientRegistration,
+    );
     if (byteLength > constantConfigurationLimits.maxBytes) {
       fail(
         'CP1000',
@@ -411,6 +478,7 @@ export function inspectBlueprintNumericExpression(
     session,
     dependencies: Object.freeze(dependencies),
     ingredientDependencies: Object.freeze(ingredientDependencies),
+    signalPropertyDependencies: Object.freeze(signalPropertyDependencies),
     nodeCount,
     byteLength,
     ...(source ? { source } : {}),
@@ -589,7 +657,9 @@ function visitRegisteredExpression(
     path,
     registered.node.kind === 'parameter'
       ? inspectBlueprintParameterHandle(registered.node.parameter, `${path}.parameter`)
-      : undefined,
+      : registered.node.kind === 'signal-property'
+        ? inspectBlueprintParameterHandle(registered.node.parameter, `${path}.parameter`)
+        : undefined,
     ingredientRegistration,
   );
   if (registered.node.kind === 'negate') {
@@ -715,6 +785,40 @@ function visit(
     const node = { kind: 'parameter' as const, parameter };
     chargeNode(state, node, path, registration);
     expression = brandAndStage(state, node, registration.source);
+  } else if (record.kind === 'signal-property') {
+    assertExactKeys(record, ['kind', 'parameter', 'property'], path);
+    if (record.property !== 'stack-size') {
+      fail('CP1000', `${path}.property`, 'expected the stack-size Signal property.');
+    }
+    const registration = assertBlueprintParameterFromSession(
+      state.session,
+      record.parameter,
+      `${path}.parameter`,
+    );
+    if (registration.kind !== 'signal') {
+      fail(
+        'CP1001',
+        `${path}.parameter`,
+        'numeric Signal properties require an owning Signal parameter.',
+        registration.source,
+      );
+    }
+    const parameter = canonicalBlueprintParameterHandle(record.parameter);
+    if (parameter === undefined || parameter.kind !== 'signal') {
+      fail(
+        'CP1001',
+        `${path}.parameter`,
+        'value is not an authentic Signal parameter handle.',
+        registration.source,
+      );
+    }
+    const node = {
+      kind: 'signal-property' as const,
+      parameter,
+      property: 'stack-size' as const,
+    };
+    chargeNode(state, node, path, registration);
+    expression = brandAndStage(state, node, state.source ?? registration.source);
   } else if (record.kind === 'negate') {
     assertExactKeys(record, ['kind', 'operand'], path);
     const operand = visit(record.operand, `${path}.operand`, depth + 1, state);
@@ -781,6 +885,7 @@ function visit(
 export function createBlueprintNumericExpression(
   session: BlueprintParameterSession,
   value: unknown,
+  source?: SourceSpan,
 ): BlueprintNumericExpression {
   assertBlueprintParameterSessionOpen(session, '$.session');
   const state: BuildState = {
@@ -789,6 +894,7 @@ export function createBlueprintNumericExpression(
     normalized: new WeakMap(),
     heights: new WeakMap(),
     sources: new WeakMap(),
+    ...(source === undefined ? {} : { source: Object.freeze({ ...source }) }),
     staged: [],
     nodes: 0,
     bytes: 0,
@@ -806,6 +912,7 @@ export function evaluateBlueprintNumericExpressionResult(
   expression: BlueprintNumericExpression,
   bindingsValue: readonly BlueprintParameterBinding[] = [],
   ingredientAmountFor?: BlueprintNumericIngredientAmountResolver,
+  signalPropertyFor?: BlueprintNumericSignalPropertyResolver,
 ): BlueprintNumericExpressionEvaluation {
   assertBlueprintParameterSession(session, '$.session');
   if (!isObject(expression)) {
@@ -825,13 +932,18 @@ export function evaluateBlueprintNumericExpressionResult(
   }
 
   const parsedBindings = readBlueprintParameterBindings(session, bindingsValue);
+  const inspection = inspectBlueprintNumericExpression(session, expression, '$.expression');
+  const signalPropertyDependencySet = new Set<object>(inspection.signalPropertyDependencies);
   const bindingByHandle = new Map<object, (typeof parsedBindings)[number]>();
   for (const binding of parsedBindings) {
-    if (binding.registration.kind !== 'number') {
+    if (
+      binding.registration.kind !== 'number' &&
+      !signalPropertyDependencySet.has(binding.parameter)
+    ) {
       fail(
         'CP1001',
         '$.bindings',
-        'numeric expressions accept bindings only for number parameters.',
+        'numeric expressions accept bindings only for number parameters and owning Signal property dependencies.',
         binding.registration.source,
       );
     }
@@ -932,6 +1044,72 @@ export function evaluateBlueprintNumericExpressionResult(
           ingredient.source,
         );
         result = { status: 'resolved', value: resolved, source: ingredient.source };
+        break;
+      }
+      case 'signal-property': {
+        const parameter = registered.node.parameter;
+        const declaration = assertBlueprintParameterFromSession(
+          session,
+          parameter,
+          `${path}.parameter`,
+        );
+        if (declaration.kind !== 'signal') {
+          fail(
+            'CP1001',
+            `${path}.parameter`,
+            'numeric Signal properties require an owning Signal parameter.',
+            declaration.source,
+          );
+        }
+        const binding = bindingByHandle.get(parameter);
+        const selected = binding?.value ?? declaration.defaultValue;
+        if (binding !== undefined) usedBindings.add(parameter);
+        if (selected === undefined) {
+          result = {
+            status: 'unresolved',
+            ...(registered.source ? { source: registered.source } : {}),
+          };
+          break;
+        }
+        const signal = canonicalizeBlueprintParameterSignal(
+          selected,
+          `${path}.signal`,
+          declaration.source,
+        );
+        if (signal.type !== 'item') {
+          result = {
+            status: 'unresolved',
+            ...(registered.source ? { source: registered.source } : {}),
+          };
+          break;
+        }
+        if (signalPropertyFor === undefined) {
+          fail(
+            'CP1002',
+            path,
+            'resolving an item stack-size property requires item-stack prototype data.',
+            registered.source ?? declaration.source,
+          );
+        }
+        const propertyValue = signalPropertyFor(parameter, signal, 'stack-size');
+        if (propertyValue === undefined) {
+          result = {
+            status: 'unresolved',
+            ...(registered.source ? { source: registered.source } : {}),
+          };
+          break;
+        }
+        const resolved = assertBlueprintParameterNumberValue(
+          propertyValue,
+          `${path}.value`,
+          'finite',
+          registered.source ?? declaration.source,
+        );
+        result = {
+          status: 'resolved',
+          value: resolved,
+          ...(registered.source ? { source: registered.source } : {}),
+        };
         break;
       }
       case 'negate': {
@@ -1039,8 +1217,15 @@ export function evaluateBlueprintNumericExpression(
   session: BlueprintParameterSession,
   expression: BlueprintNumericExpression,
   bindingsValue: readonly BlueprintParameterBinding[] = [],
+  signalPropertyFor?: BlueprintNumericSignalPropertyResolver,
 ): number {
-  const result = evaluateBlueprintNumericExpressionResult(session, expression, bindingsValue);
+  const result = evaluateBlueprintNumericExpressionResult(
+    session,
+    expression,
+    bindingsValue,
+    undefined,
+    signalPropertyFor,
+  );
   if (result.status === 'unresolved') {
     fail(
       'CP1002',
@@ -1056,6 +1241,12 @@ registerBlueprintNumericExpressionAdapter({
   inspect: inspectBlueprintNumericExpression,
   evaluate: (session, expression, bindings) =>
     evaluateBlueprintNumericExpression(session, expression, bindings),
-  evaluateResult: (session, expression, bindings, ingredientAmountFor) =>
-    evaluateBlueprintNumericExpressionResult(session, expression, bindings, ingredientAmountFor),
+  evaluateResult: (session, expression, bindings, ingredientAmountFor, signalPropertyFor) =>
+    evaluateBlueprintNumericExpressionResult(
+      session,
+      expression,
+      bindings,
+      ingredientAmountFor,
+      signalPropertyFor,
+    ),
 });

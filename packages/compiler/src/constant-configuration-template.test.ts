@@ -12,6 +12,39 @@ import {
   inspectConstantConfigurationTemplate,
 } from './constant-configuration-template.js';
 describe('symbolic Constant configuration templates', () => {
+  test('allows authenticated Signal properties only in filter count expressions', () => {
+    const session = createBlueprintParameterSession();
+    const material = session.signal('Material', {
+      defaultValue: signal('item', 'iron-plate'),
+    });
+    const count = createBlueprintNumericExpression(session, {
+      kind: 'binary',
+      operator: 'multiply',
+      left: { kind: 'signal-property', parameter: material, property: 'stack-size' },
+      right: { kind: 'literal', value: 2 },
+    });
+    const template = createConstantConfigurationTemplate(session, {
+      sections: [{ filters: [{ signal: signal('virtual', 'signal-A'), value: count }] }],
+    });
+
+    expect(template.sections[0]?.filters[0]?.value).toBe(count);
+    expect(inspectConstantConfigurationTemplate(template, '$.template').usedParameters).toEqual([
+      material,
+    ]);
+    expect(() =>
+      createConstantConfigurationTemplate(session, {
+        sections: [{ multiplier: count, filters: [] }],
+      }),
+    ).toThrowError(
+      expect.objectContaining({
+        code: 'CP1001',
+        message: expect.stringContaining(
+          'Signal properties are allowed only in Constant filter counts',
+        ),
+      }),
+    );
+  });
+
   test('preserves one registered expression reused by section multipliers only', () => {
     const session = createBlueprintParameterSession();
     const multiplier = session.number('multiplier', {

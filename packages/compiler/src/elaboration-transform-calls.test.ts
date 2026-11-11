@@ -44,12 +44,13 @@ function transformCalls(text: string): string {
 describe('elaboration call/member transform', () => {
   test('captures provenance for exact Signal, amount, and value member reads', () => {
     const code = transformCalls(
-      'const signal = ingredient.signal; const amount = ingredient.amount; const value = row.value;',
+      'const signal = ingredient.signal; const amount = ingredient.amount; const value = row.value; const size = material.stackSize;',
     );
 
     expect(code).toContain('__dsl.property(ingredient, "signal"');
     expect(code).toContain('__dsl.property(ingredient, "amount"');
     expect(code).toContain('__dsl.property(row, "value"');
+    expect(code).toContain('__dsl.property(material, "stackSize"');
   });
 
   test('keeps optional, private, super, and write-target value access native', () => {

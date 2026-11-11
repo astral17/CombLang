@@ -280,6 +280,14 @@ function numberSlot(
   }
   if (isRegisteredBlueprintNumericExpression(value)) {
     const inspection = inspectRegisteredBlueprintNumericExpression(session, value, path);
+    if (inspection.signalPropertyDependencies.length > 0) {
+      throw new BlueprintParameterError(
+        'CP1001',
+        path,
+        'Signal properties are supported only in Constant filter counts.',
+        inspection.source,
+      );
+    }
     if (!budget.expressionRoots.has(value)) {
       budget.expressionRoots.add(value);
       budget.nodes += inspection.nodeCount;

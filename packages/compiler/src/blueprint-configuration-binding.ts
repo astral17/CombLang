@@ -18,6 +18,7 @@ import { bindArithmeticConfigurationTemplate } from './arithmetic-configuration-
 import { inspectArithmeticConfigurationTemplate } from './arithmetic-configuration-template.js';
 import { isRegisteredBlueprintNumericExpression } from './blueprint-numeric-expression-bridge.js';
 import type { BlueprintNumericExpression } from './blueprint-numeric-expression.js';
+import type { BlueprintNumericSignalPropertyResolver } from './blueprint-numeric-expression.js';
 import { bindConstantConfigurationTemplate } from './constant-configuration-binding.js';
 import { inspectConstantConfigurationTemplate } from './constant-configuration-template.js';
 import type { ConstantRecipeIngredientResolution } from './constant-configuration-template.js';
@@ -75,6 +76,7 @@ function bindEntry(
   bindings: readonly BlueprintParameterBinding[],
   recipeIngredientResolutions: readonly ConstantRecipeIngredientResolution[],
   numericExpressionOriginalFor?: (expression: BlueprintNumericExpression) => number | undefined,
+  signalPropertyFor?: BlueprintNumericSignalPropertyResolver,
 ): BoundBlueprintConfiguration {
   switch (entry.kind) {
     case 'constant':
@@ -86,6 +88,7 @@ function bindEntry(
           bindings,
           recipeIngredientResolutions,
           numericExpressionOriginalFor,
+          signalPropertyFor,
         ),
       });
     case 'arithmetic':
@@ -709,6 +712,7 @@ export function bindAndReplaceBlueprintConfigurationSetInNativeCircuitIr(
   bindingsValue: readonly BlueprintParameterBinding[] = [],
   recipeIngredientResolutions: readonly ConstantRecipeIngredientResolution[] = [],
   numericExpressionOriginalFor?: (expression: BlueprintNumericExpression) => number | undefined,
+  signalPropertyFor?: BlueprintNumericSignalPropertyResolver,
 ): BoundBlueprintConfigurationReplacement {
   const validatedCircuit = parseReplacementCircuit(circuit);
   const setRegistration = inspectBlueprintConfigurationSet(setValue, '$.set');
@@ -722,6 +726,7 @@ export function bindAndReplaceBlueprintConfigurationSetInNativeCircuitIr(
     bindingsValue,
     recipeIngredientResolutions,
     numericExpressionOriginalFor,
+    signalPropertyFor,
   );
   const boundByKey = new Map(configurations.map((entry) => [entry.key, entry]));
   const replacementsByProducerId = new Map<string, BoundBlueprintConfiguration>();
@@ -798,6 +803,7 @@ export function bindBlueprintConfigurationSet(
   bindingsValue: readonly BlueprintParameterBinding[] = [],
   recipeIngredientResolutions: readonly ConstantRecipeIngredientResolution[] = [],
   numericExpressionOriginalFor?: (expression: BlueprintNumericExpression) => number | undefined,
+  signalPropertyFor?: BlueprintNumericSignalPropertyResolver,
 ): readonly BoundBlueprintConfiguration[] {
   const registration = inspectBlueprintConfigurationSet(setValue, '$.set');
   const parsedBindings = readBlueprintParameterBindings(registration.session, bindingsValue);
@@ -826,7 +832,13 @@ export function bindBlueprintConfigurationSet(
       .map(({ parameter, value }) => ({ parameter, value }));
     try {
       bound.push(
-        bindEntry(entry, entryBindings, recipeIngredientResolutions, numericExpressionOriginalFor),
+        bindEntry(
+          entry,
+          entryBindings,
+          recipeIngredientResolutions,
+          numericExpressionOriginalFor,
+          signalPropertyFor,
+        ),
       );
     } catch (error) {
       prefixEntryError(error, entryIndex);

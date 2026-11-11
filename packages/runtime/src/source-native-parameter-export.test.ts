@@ -154,6 +154,346 @@ output += Decider({ condition: input[A] > amount, outputs: [input[A]], elseOutpu
 output += Selector({ input, operation: 'select', index: amount });`;
 
 describe('owning source native parameter export', () => {
+  test('retains a final original when a default item stack size is rebound to fluid', async () => {
+    const { prototypes } = await loadBundledPrototypes();
+    const runKey = '__comblang_stack_original_source_runs';
+    const globals = globalThis as Record<string, unknown>;
+    const existed = Object.hasOwn(globals, runKey);
+    const previous = globals[runKey];
+    globals[runKey] = 0;
+    try {
+      const compilation = compileWithProvider(
+        `globalThis.${runKey} = Number(globalThis.${runKey} ?? 0) + 1;
+const material = Param.signal('Material', Signal('item', 'engine-unit'));
+const scale = Param.number('Scale', 2, { variable: 'x' });
+const direct = material.stackSize;
+const composed = direct * scale + 3;
+const output = new Network();
+output += Constant({ sections: [{ filters: [
+  { signal: Signal('virtual', 'signal-A'), value: direct },
+  { signal: Signal('virtual', 'signal-B'), value: direct },
+  { signal: Signal('virtual', 'signal-C'), value: 50 }
+] }] });
+output += CC(composed * Signal('virtual', 'signal-A'), composed * Signal('virtual', 'signal-B'));`,
+        prototypes,
+      );
+      expect(globals[runKey]).toBe(1);
+      const declarations = sourceApi.listSourceCompilationParameters(compilation);
+      const material = declarations.find(({ label }) => label === 'Material')!;
+      const scale = declarations.find(({ label }) => label === 'Scale')!;
+      const parameterHandles = declarations.map(({ parameter }) => parameter);
+      const native = sourceApi.exportSourceCompilationNativeBlueprint(compilation, options);
+      const nativeIds = (native.parameters ?? [])
+        .filter((parameter) => parameter.type === 'id')
+        .map((parameter) => parameter.id);
+      const formulaRows = (native.parameters ?? []).filter(
+        (parameter) => parameter.type === 'number' && parameter.formula?.includes('p0_s'),
+      );
+      const directRow = formulaRows.find(
+        (parameter) => parameter.type === 'number' && parameter.formula === 'p0_s',
+      );
+      const composedRow = formulaRows.find(
+        (parameter) => parameter.type === 'number' && parameter.formula !== 'p0_s',
+      );
+      if (directRow?.type !== 'number' || composedRow?.type !== 'number') {
+        throw new Error('Expected native rows for direct and composed stackSize roots.');
+      }
+      const directOriginal = Number(directRow.number);
+      const composedOriginal = Number(composedRow.number);
+      expect(directRow).toMatchObject({ formula: 'p0_s', dependent: true });
+      expect(composedRow).toMatchObject({ dependent: true });
+      expect(directOriginal).not.toBe(50);
+      expect(composedOriginal).not.toBe(103);
+      expect(directOriginal).not.toBe(composedOriginal);
+      expect(formulaRows).toHaveLength(2);
+
+      const counts = (bindings?: Parameters<typeof sourceApi.bindSourceCompilationCircuit>[1]) => {
+        const bound = sourceApi.bindSourceCompilationCircuit(compilation, bindings);
+        return bound.plan.producers.flatMap((producer) =>
+          producer.kind === 'constant'
+            ? (producer.configuration?.sections.flatMap(({ filters }) =>
+                filters.map(({ value }) => value),
+              ) ?? [])
+            : [],
+        );
+      };
+      expect(counts()).toEqual([50, 50, 50, 103, 103]);
+      const fluid = counts([
+        { parameter: material.parameter, value: signal('fluid', 'water') },
+        { parameter: scale.parameter, value: 4 },
+      ]);
+      expect(fluid).toEqual([
+        directOriginal,
+        directOriginal,
+        50,
+        composedOriginal,
+        composedOriginal,
+      ]);
+      const virtual = counts([
+        { parameter: material.parameter, value: signal('virtual', 'signal-A') },
+        { parameter: scale.parameter, value: 7 },
+      ]);
+      expect(virtual).toEqual(fluid);
+      expect(
+        counts([
+          { parameter: material.parameter, value: signal('item', 'iron-plate') },
+          { parameter: scale.parameter, value: 4 },
+        ]),
+      ).toEqual([100, 100, 50, 403, 403]);
+      expect(counts()).toEqual([50, 50, 50, 103, 103]);
+      expect(
+        sourceApi.listSourceCompilationParameters(compilation).map(({ parameter }) => parameter),
+      ).toEqual(parameterHandles);
+      expect(
+        sourceApi
+          .exportSourceCompilationNativeBlueprint(compilation, options)
+          .parameters?.filter((parameter) => parameter.type === 'id')
+          .map((parameter) => parameter.id),
+      ).toEqual(nativeIds);
+      expect(globals[runKey]).toBe(1);
+    } finally {
+      if (existed) globals[runKey] = previous;
+      else delete globals[runKey];
+    }
+  });
+
+  test('resolves Constant stackSize counts and exports the owning pN_s formula', async () => {
+    const { prototypes } = await loadBundledPrototypes();
+    const compilation = compileWithProvider(
+      `const material = Param.signal('Material', Signal('item', 'engine-unit', 'rare'));
+const output = new Network();
+output += Constant({ sections: [{ filters: [{
+  signal: Signal('virtual', 'signal-A'), value: material.stackSize
+}] }] });`,
+      prototypes,
+    );
+    const material = sourceApi.listSourceCompilationParameters(compilation)[0]!;
+    const native = sourceApi.exportSourceCompilationNativeBlueprint(compilation, options);
+    expect(native.parameters?.slice(0, 1)).toEqual([
+      {
+        type: 'id',
+        id: 'parameter-0',
+        name: 'Material',
+        'quality-condition': { quality: 'normal', comparator: '=' },
+      },
+    ]);
+    const nativeOriginal = native.parameters?.find(
+      (parameter) => parameter.type === 'number' && parameter.formula === 'p0_s',
+    );
+    expect(nativeOriginal).toMatchObject({ type: 'number', formula: 'p0_s', dependent: true });
+    if (nativeOriginal?.type !== 'number') throw new Error('Missing direct stackSize original.');
+    expect(Number(nativeOriginal.number)).not.toBe(50);
+
+    const bound = sourceApi.bindSourceCompilationCircuit(compilation, [
+      { parameter: material.parameter, value: signal('item', 'iron-plate') },
+    ]);
+    expect(
+      bound.plan.producers.flatMap((producer) =>
+        producer.kind === 'constant'
+          ? (producer.configuration?.sections.flatMap(({ filters }) => filters) ?? [])
+          : [],
+      ),
+    ).toEqual([{ signal: signal('virtual', 'signal-A'), value: 100 }]);
+  });
+
+  test('renders stack-size formulas against allocated owning Signal indices', async () => {
+    const { prototypes } = await loadBundledPrototypes();
+    const compilation = compileWithProvider(
+      `const unrelated = Param.signal('Unrelated', Signal('virtual', 'signal-A'));
+const material = Param.signal('Material', Signal('item', 'engine-unit'));
+const reserve = Param.signal('Reserve', Signal('item', 'iron-plate'));
+const output = new Network();
+output += Constant({ sections: [{ filters: [
+  { signal: unrelated, value: 1 },
+  { signal: Signal('virtual', 'signal-B'), value: material.stackSize + reserve['stackSize'] }
+] }] });`,
+      prototypes,
+    );
+    const native = sourceApi.exportSourceCompilationNativeBlueprint(compilation, options);
+    expect(native.parameters?.filter((parameter) => parameter.type === 'id')).toEqual([
+      {
+        type: 'id',
+        id: 'parameter-0',
+        name: 'Unrelated',
+        'quality-condition': { quality: 'normal', comparator: '=' },
+      },
+      {
+        type: 'id',
+        id: 'parameter-1',
+        name: 'Material',
+        'quality-condition': { quality: 'normal', comparator: '=' },
+      },
+      {
+        type: 'id',
+        id: 'parameter-2',
+        name: 'Reserve',
+        'quality-condition': { quality: 'normal', comparator: '=' },
+      },
+    ]);
+    const formula = native.parameters?.find(
+      (parameter) => parameter.type === 'number' && parameter.formula === '(p1_s + p2_s)',
+    );
+    expect(formula).toMatchObject({ type: 'number', formula: '(p1_s + p2_s)', dependent: true });
+    if (formula?.type !== 'number') throw new Error('Missing composed stackSize formula.');
+    expect(Number(formula.number)).not.toBe(150);
+  });
+
+  test('renders stack-size formulas after an ingredient child ID row', async () => {
+    const { prototypes } = await loadBundledPrototypes();
+    const compilation = compileWithProvider(
+      `const recipe = Param.signal('Recipe');
+const material = Param.signal('Material', Signal('item', 'engine-unit'));
+const reserve = Param.signal('Reserve', Signal('item', 'iron-plate'));
+const output = new Network();
+output += Constant({ sections: [{ filters: [
+  { signal: recipe.ingredient(0).signal, value: 1 },
+  { signal: Signal('virtual', 'signal-B'), value: material.stackSize + reserve.stackSize }
+] }] });`,
+      prototypes,
+    );
+    const native = sourceApi.exportSourceCompilationNativeBlueprint(compilation, options);
+    const idRows = (native.parameters ?? []).filter((parameter) => parameter.type === 'id');
+    expect(idRows[0]).toMatchObject({ id: 'parameter-0', name: 'Recipe' });
+    const childRow = idRows.find(
+      (parameter) => parameter.type === 'id' && parameter['ingredient-of'] === 'parameter-0',
+    );
+    expect(childRow).toMatchObject({ type: 'id', id: 'parameter-3' });
+    const materialRow = idRows.find(
+      (parameter) => parameter.type === 'id' && parameter.name === 'Material',
+    );
+    const reserveRow = idRows.find(
+      (parameter) => parameter.type === 'id' && parameter.name === 'Reserve',
+    );
+    if (materialRow?.type !== 'id' || reserveRow?.type !== 'id') {
+      throw new Error('Missing stack-size parent ID rows.');
+    }
+    const indexOf = (id: string) => {
+      const match = /^parameter-(\d+)$/.exec(id);
+      if (match === null) throw new Error(`Invalid native ID ${id}.`);
+      return Number(match[1]);
+    };
+    const formula = `(p${indexOf(materialRow.id)}_s + p${indexOf(reserveRow.id)}_s)`;
+    const formulaRow = native.parameters?.find(
+      (parameter) => parameter.type === 'number' && parameter.formula === formula,
+    );
+    expect(formulaRow).toMatchObject({ type: 'number', formula, dependent: true });
+    expect(native.parameters!.indexOf(formulaRow!)).toBeGreaterThan(
+      native.parameters!.indexOf(childRow!),
+    );
+  });
+
+  test('shares one native original for a mixed ingredient and stackSize root', async () => {
+    const { prototypes } = await loadBundledPrototypes();
+    const compilation = compileWithProvider(
+      `const recipe = Param.signal('Recipe', Signal('item', 'iron-gear-wheel'));
+const material = Param.signal('Material', Signal('item', 'engine-unit'));
+const mixed = material.stackSize + recipe.ingredient(0).amount;
+const output = new Network();
+output += Constant({ sections: [{ filters: [
+  { signal: Signal('virtual', 'signal-A'), value: mixed },
+  { signal: Signal('virtual', 'signal-B'), value: mixed }
+] }] });`,
+      prototypes,
+    );
+    const native = sourceApi.exportSourceCompilationNativeBlueprint(compilation, options);
+    const formulaRows = (native.parameters ?? []).filter(
+      (parameter) =>
+        parameter.type === 'number' &&
+        parameter.formula?.includes('p0_i1') === true &&
+        parameter.formula.includes('p1_s'),
+    );
+    expect(formulaRows).toHaveLength(1);
+    const formulaRow = formulaRows[0]!;
+    if (formulaRow.type !== 'number') throw new Error('Missing mixed amount/stack formula row.');
+    const original = Number(formulaRow.number);
+    const nativeBehavior = native.entities[0]!.native.control_behavior as {
+      readonly sections: {
+        readonly sections: readonly { readonly filters: readonly { readonly count: number }[] }[];
+      };
+    };
+    expect(nativeBehavior.sections.sections[0]!.filters.map(({ count }) => count)).toEqual([
+      original,
+      original,
+    ]);
+
+    const bound = sourceApi.bindSourceCompilationCircuit(compilation);
+    const localCounts = bound.plan.producers.flatMap((producer) =>
+      producer.kind === 'constant'
+        ? (producer.configuration?.sections.flatMap(({ filters }) =>
+            filters.map(({ value }) => value),
+          ) ?? [])
+        : [],
+    );
+    expect(localCounts).toHaveLength(2);
+    expect(localCounts[0]).toBe(localCounts[1]);
+    expect(localCounts[0]).not.toBe(original);
+  });
+
+  test('retains a whole-expression original for fluid and resolves default-free item bindings', async () => {
+    const { prototypes } = await loadBundledPrototypes();
+    const fluidCompilation = compileWithProvider(
+      `const material = Param.signal('Material', Signal('fluid', 'water'));
+const output = new Network();
+output += Constant({ sections: [{ filters: [{
+  signal: Signal('virtual', 'signal-A'), value: material.stackSize * 2
+}] }] });`,
+      prototypes,
+    );
+    const fluidNative = sourceApi.exportSourceCompilationNativeBlueprint(fluidCompilation, options);
+    expect(fluidNative.parameters?.find((parameter) => parameter.type === 'number')).toMatchObject({
+      formula: '(p0_s * 2)',
+      dependent: true,
+    });
+
+    const requiredCompilation = compileWithProvider(
+      `const material = Param.signal('Material');
+const output = new Network();
+output += Constant({ sections: [{ filters: [{
+  signal: Signal('virtual', 'signal-A'), value: material['stackSize']
+}] }] });`,
+      prototypes,
+    );
+    const required = sourceApi.listSourceCompilationParameters(requiredCompilation)[0]!;
+    const requiredNative = sourceApi.exportSourceCompilationNativeBlueprint(
+      requiredCompilation,
+      options,
+    );
+    expect(
+      requiredNative.parameters?.find((parameter) => parameter.type === 'number'),
+    ).toMatchObject({
+      formula: 'p0_s',
+      dependent: true,
+    });
+    const bound = sourceApi.bindSourceCompilationCircuit(requiredCompilation, [
+      { parameter: required.parameter, value: signal('item', 'engine-unit') },
+    ]);
+    expect(
+      bound.plan.producers.flatMap((producer) =>
+        producer.kind === 'constant'
+          ? (producer.configuration?.sections.flatMap(({ filters }) => filters) ?? [])
+          : [],
+      ),
+    ).toEqual([{ signal: signal('virtual', 'signal-A'), value: 50 }]);
+  });
+
+  test('rejects stackSize access through a fixed-quality Signal view', () => {
+    const compilation = sourceApi.compileSourceProgram(
+      {
+        path: 'fixed-quality-stack-size.factorio.ts',
+        text: `const material = Param.signal('Material');
+const fixed = material.withQuality('rare');
+const size = fixed.stackSize;`,
+      },
+      parameterHost(),
+    );
+    expect(compilation.pipelineDiagnostics).toMatchObject([
+      {
+        code: 'CP1001',
+        message: expect.stringContaining('owning Signal parameter'),
+      },
+    ]);
+  });
+
   test('binds default-free fixed-quality views through one Signal parameter', () => {
     const compilation = compile(`const material = Param.signal('Material');
 const normal = material.withQuality('normal');
@@ -5997,6 +6337,27 @@ output += Constant({ sections: [{ filters: [
       path: '$.constantTemplates[0].sections[0].filters[1].value',
     });
     expect(error.message).toContain('unlinked physical Entities');
+  });
+
+  test('rejects an unaccounted physical Entity in a stackSize-only Constant context', () => {
+    const compilation = sourceApi.compileSourceProgram(
+      {
+        path: 'stack-size-entity-coverage.factorio.ts',
+        text: `const material = Param.signal('Material', Signal('item', 'engine-unit'));
+const output = new Network();
+const orphan = Entity('entity:constant-combinator');
+void orphan;
+output += CC(material.stackSize * Signal('virtual', 'signal-A'));`,
+      },
+      parameterHost(),
+    );
+    expect(compilation.pipelineDiagnostics).toMatchObject([
+      {
+        code: 'CP1002',
+        message: expect.stringContaining('exactly one supported linked producer'),
+        span: expect.objectContaining({ fileId: 'file:stack-size-entity-coverage.factorio.ts' }),
+      },
+    ]);
   });
 
   test.each([

@@ -3,14 +3,16 @@ import type { SourceSpan } from '@comblang/shared';
 import type {
   BlueprintNumericExpression,
   BlueprintNumericParameterExpression,
+  BlueprintNumericSignalPropertyResolver,
 } from '../../compiler/src/blueprint-numeric-expression.js';
 import {
-  evaluateRegisteredBlueprintNumericExpression,
+  evaluateRegisteredBlueprintNumericExpressionResult,
   inspectRegisteredBlueprintNumericExpression,
 } from '../../compiler/src/blueprint-numeric-expression-bridge.js';
 import type { BlueprintParameterBinding } from '../../compiler/src/blueprint-parameter-validation.js';
 import {
   BlueprintParameterError,
+  inspectBlueprintParameterHandle,
   type BlueprintNumberParameterHandle,
   type BlueprintSignalParameterHandle,
   type BlueprintParameterSession,
@@ -82,9 +84,12 @@ export function createNativeNumericFormulaRenderer(
     reference: RegisteredBlueprintRecipeIngredientReference,
   ) => string | undefined,
   expressionOriginalFor?: (expression: BlueprintNumericExpression) => number | undefined,
+  signalPropertyVariableFor?: (parameter: BlueprintSignalParameterHandle) => string | undefined,
+  signalPropertyFor?: BlueprintNumericSignalPropertyResolver,
 ): NativeNumericFormulaRenderer {
   const canonicalNodes = new Map<string, number>();
   const ingredientRootOrdinals = new Map<BlueprintSignalParameterHandle, number>();
+  const signalPropertyRootOrdinals = new Map<BlueprintSignalParameterHandle, number>();
   const defaultBindingsByHandle = new Map(
     defaultBindings.map(({ parameter, value }) => [parameter, { parameter, value }] as const),
   );
@@ -135,6 +140,20 @@ export function createNativeNumericFormulaRenderer(
             'native formula ingredient amount has no allocated pN_iK variable.',
             registration.source,
           );
+        }
+        return variable;
+      }
+      case 'signal-property': {
+        const parameter = inspectBlueprintParameterHandle(
+          expression.parameter,
+          `${path}.parameter`,
+        );
+        if (parameter.kind !== 'signal') {
+          fail(path, 'native formula stack-size leaf has no owning Signal parameter.', source);
+        }
+        const variable = signalPropertyVariableFor?.(expression.parameter);
+        if (variable === undefined || !/^p[0-9]+_s$/.test(variable)) {
+          fail(path, 'native formula stack-size leaf has no allocated pN_s variable.', source);
         }
         return variable;
       }
@@ -235,6 +254,26 @@ export function createNativeNumericFormulaRenderer(
             };
             break;
           }
+          case 'signal-property': {
+            const parameter = inspectBlueprintParameterHandle(node.parameter, `${path}.parameter`);
+            if (parameter.kind !== 'signal') {
+              fail(
+                path,
+                'native formula stack-size leaf has no owning Signal parameter.',
+                inspection.source,
+              );
+            }
+            let rootOrdinal = signalPropertyRootOrdinals.get(node.parameter);
+            if (rootOrdinal === undefined) {
+              rootOrdinal = signalPropertyRootOrdinals.size + 1;
+              signalPropertyRootOrdinals.set(node.parameter, rootOrdinal);
+            }
+            nodeMeasure = {
+              key: intern(JSON.stringify(['signal-property', rootOrdinal, node.property])),
+              renderedBytes: 4,
+            };
+            break;
+          }
           case 'negate': {
             const operand = measureNode(node.operand);
             nodeMeasure = {
@@ -282,12 +321,15 @@ export function createNativeNumericFormulaRenderer(
         fail(path, 'rendered native numeric formula exceeds the byte limit.', inspection.source);
       }
       let defaultValue: number;
-      if (inspection.ingredientDependencies.length > 0) {
+      if (
+        inspection.ingredientDependencies.length > 0 ||
+        inspection.signalPropertyDependencies.length > 0
+      ) {
         const original = expressionOriginalFor?.(expression);
         if (original === undefined) {
           fail(
             path,
-            'native formula with ingredient amounts has no allocated final original.',
+            'native formula with ingredient amounts or Signal properties has no allocated final original.',
             inspection.source,
           );
         }
@@ -298,11 +340,26 @@ export function createNativeNumericFormulaRenderer(
             const binding = defaultBindingsByHandle.get(parameter);
             return binding === undefined ? [] : [binding];
           });
-          defaultValue = evaluateRegisteredBlueprintNumericExpression(
+          const evaluated = evaluateRegisteredBlueprintNumericExpressionResult(
             session,
             expression,
             expressionBindings,
+            undefined,
+            signalPropertyFor,
           );
+          if (evaluated.status === 'resolved') {
+            defaultValue = evaluated.value;
+          } else {
+            const original = expressionOriginalFor?.(expression);
+            if (original === undefined) {
+              fail(
+                path,
+                'unresolved native numeric formula has no allocated final original.',
+                inspection.source,
+              );
+            }
+            defaultValue = original;
+          }
         } catch (error) {
           if (error instanceof BlueprintParameterError) {
             fail(

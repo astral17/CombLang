@@ -31,6 +31,7 @@ import {
   indexRecipeIngredientResolutions,
 } from './blueprint-numeric-expression-resolution.js';
 import type { BlueprintNumericExpression } from './blueprint-numeric-expression.js';
+import type { BlueprintNumericSignalPropertyResolver } from './blueprint-numeric-expression.js';
 import {
   inspectConstantConfigurationTemplate,
   type ConstantRecipeIngredientResolution,
@@ -58,6 +59,7 @@ export function bindConstantConfigurationTemplate(
   bindingsValue: readonly BlueprintParameterBinding[] = [],
   recipeIngredientResolutions: readonly ConstantRecipeIngredientResolution[] = [],
   numericExpressionOriginalFor?: (expression: BlueprintNumericExpression) => number | undefined,
+  signalPropertyFor?: BlueprintNumericSignalPropertyResolver,
 ): ConstantConfiguration {
   const { session, usedParameters } = inspectConstantConfigurationTemplate(
     templateValue,
@@ -139,8 +141,20 @@ export function bindConstantConfigurationTemplate(
         'CP1001',
       );
     }
+    if (inspection.signalPropertyDependencies.length > 0 && domain !== 'count') {
+      fail(
+        path,
+        'Signal property expressions are supported only as Constant filter counts.',
+        inspection.source,
+        'CP1001',
+      );
+    }
     const dependencies = new Set<object>(inspection.dependencies);
     for (const dependency of inspection.dependencies) used.add(dependency);
+    for (const dependency of inspection.signalPropertyDependencies) {
+      dependencies.add(dependency);
+      used.add(dependency);
+    }
     const expressionBindings = bindings
       .filter((binding) => dependencies.has(binding.parameter))
       .map(({ parameter, value: bindingValue }) => ({ parameter, value: bindingValue }));
@@ -153,6 +167,7 @@ export function bindConstantConfigurationTemplate(
         (parameter, index) => ingredientResolutions.get(parameter)?.get(index),
         path,
         'Constant',
+        signalPropertyFor,
       );
       if (result.status === 'resolved') {
         evaluated = result.value;

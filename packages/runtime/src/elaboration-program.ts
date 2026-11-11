@@ -228,6 +228,7 @@ import {
   createBlueprintNumericExpression,
   resolveBlueprintNumericFunctionName,
   type BlueprintNumericExpression,
+  type BlueprintNumericSignalPropertyResolver,
 } from '../../compiler/src/blueprint-numeric-expression.js';
 import {
   inspectRegisteredBlueprintNumericExpression,
@@ -729,6 +730,23 @@ function isSignalId(value: unknown): value is SignalId {
     'type' in value &&
     'name' in value &&
     !('kind' in value)
+  );
+}
+
+function constantTemplateUsesSignalProperty(
+  template: ConstantConfigurationTemplate,
+  session: BlueprintParameterSession,
+): boolean {
+  return template.sections.some((section) =>
+    section.filters.some(
+      (filter) =>
+        isRegisteredBlueprintNumericExpression(filter.value) &&
+        inspectRegisteredBlueprintNumericExpression(
+          session,
+          filter.value,
+          '$.constantTemplate.filter.value',
+        ).signalPropertyDependencies.length > 0,
+    ),
   );
 }
 
@@ -1349,7 +1367,11 @@ class ElaborationRecorder {
               const hasIngredientAmount = inspected.recipeIngredientReferences.some(
                 (reference) => reference.slot === 'amount',
               );
-              if (!hasRequiredSignal && !hasIngredientAmount) {
+              const hasSignalProperty = constantTemplateUsesSignalProperty(
+                prepared.template,
+                this.#parameterCapture!.session,
+              );
+              if (!hasRequiredSignal && !hasIngredientAmount && !hasSignalProperty) {
                 const recipeIngredientBindings = resolveConstantRecipeIngredientReferences(
                   [prepared.template],
                   this.#prototypes,
@@ -1385,7 +1407,11 @@ class ElaborationRecorder {
               const hasIngredientAmount = inspected.recipeIngredientReferences.some(
                 (reference) => reference.slot === 'amount',
               );
-              if (hasIngredientAmount) {
+              const hasSignalProperty = constantTemplateUsesSignalProperty(
+                prepared.template,
+                this.#parameterCapture.session,
+              );
+              if (hasIngredientAmount || hasSignalProperty) {
                 if (prepared.hasParameterSlots) template = prepared.template;
               } else {
                 const normalized = normalizeConstantConfigurationSourceWithParameters(
@@ -2778,6 +2804,10 @@ class ElaborationRecorder {
         const callable = this.#signalParameterQualityMethod(value);
         if (callable !== undefined) return callable;
       }
+      if (key === 'stackSize') {
+        const stackSize = this.#signalParameterStackSize(value, rawSpan);
+        if (stackSize !== undefined) return stackSize;
+      }
       if (this.#isRecipeIngredientSignalCountValue(value)) {
         throw new ElaborationExecutionError(
           'Weighted recipe ingredient rows are opaque and cannot be inspected.',
@@ -2833,6 +2863,10 @@ class ElaborationRecorder {
       if (key === 'withQuality') {
         const callable = this.#signalParameterQualityMethod(value);
         if (callable !== undefined) return callable;
+      }
+      if (key === 'stackSize') {
+        const stackSize = this.#signalParameterStackSize(value, rawSpan);
+        if (stackSize !== undefined) return stackSize;
       }
       if (this.#isRecipeIngredientSignalCountValue(value)) {
         throw new ElaborationExecutionError(
@@ -3895,10 +3929,14 @@ class ElaborationRecorder {
             ).ingredientDependencies.length > 0
           );
         });
+      const hasSignalPropertyExpression = this.#constantTemplates.some(({ template }) =>
+        constantTemplateUsesSignalProperty(template, this.#parameterCapture!.session),
+      );
       if (
         this.#hasAutomaticNumberDefaults() ||
         amountOriginalRequests.length > 0 ||
-        hasIngredientAmountExpression
+        hasIngredientAmountExpression ||
+        hasSignalPropertyExpression
       ) {
         this.#validateAutomaticNumberEntityCoverage();
         this.#resolvedNumberDefaultContext = createProducerNumberDefaultContext(
@@ -3906,6 +3944,7 @@ class ElaborationRecorder {
           capturedDeclarations,
           producerDescriptors,
           amountOriginalRequests,
+          this.#numericSignalPropertyFor(),
         );
       }
       if (missingSignal !== undefined && this.#parameterCapture !== undefined) {
@@ -4655,6 +4694,81 @@ class ElaborationRecorder {
     return callable;
   }
 
+  #signalParameterStackSize(receiver: unknown, rawSpan: RawSpan): object | undefined {
+    const declaration = findBlueprintParameterHandle(receiver);
+    const parameter = canonicalBlueprintParameterHandle(receiver);
+    if (
+      declaration?.kind !== 'signal' ||
+      parameter?.kind !== 'signal' ||
+      this.#parameterCapture === undefined
+    ) {
+      return undefined;
+    }
+    const sourceView = inspectBlueprintSignalParameterSourceView(
+      receiver,
+      this.#parameterCapture.session,
+      '$.signalProperty.parameter',
+    );
+    if (sourceView === undefined) return undefined;
+    const source = this.#span(rawSpan);
+    if (sourceView.fixedQuality !== undefined) {
+      throw new BlueprintParameterError(
+        'CP1001',
+        '$.signalProperty.parameter',
+        'stackSize is available only on an owning Signal parameter without a fixed-quality view.',
+        source,
+      );
+    }
+    this.#recordDslCall();
+    const expression = this.#parameterCapture.signalStackSize(parameter, source);
+    return createSourceNumericExpressionView(this.#parameterCapture.session, expression, source);
+  }
+
+  #numericSignalPropertyFor(): BlueprintNumericSignalPropertyResolver {
+    return (_parameter, selectedSignal, property) => {
+      if (property !== 'stack-size') {
+        throw new BlueprintParameterError(
+          'CP1001',
+          '$.signalProperty.property',
+          'unsupported numeric Signal property.',
+        );
+      }
+      if (
+        this.#prototypes === undefined &&
+        (selectedSignal.type === 'item' || selectedSignal.quality !== undefined)
+      ) {
+        throw new Error('resolving item stackSize requires item-stack prototype data.');
+      }
+      if (this.#prototypes === undefined) return undefined;
+      if (
+        selectedSignal.quality !== undefined &&
+        this.#prototypes.getQuality(selectedSignal.quality) === undefined
+      ) {
+        throw new Error(`Unknown quality prototype: ${selectedSignal.quality}.`);
+      }
+      if (selectedSignal.type !== 'item') return undefined;
+      return this.#prototypes.stackSize(selectedSignal.name);
+    };
+  }
+
+  #bindingSignalPropertyFor(): BlueprintNumericSignalPropertyResolver {
+    return (parameter, selectedSignal, property) => {
+      const placeholder = this.#resolvedSignalTemplateContext?.placeholderFor(parameter);
+      if (
+        placeholder !== undefined &&
+        selectedSignal.type === 'item' &&
+        selectedSignal.name === placeholder
+      ) {
+        return undefined;
+      }
+      return this.#resolvedNumberDefaultContext?.signalPropertyFor?.(
+        parameter,
+        selectedSignal,
+        property,
+      );
+    };
+  }
+
   #invokeEntity(entity: EntityValue, args: readonly CallArgument[], rawSpan: RawSpan): EntityValue {
     const source = this.#span(rawSpan);
     const profile = this.#entityProfile(entity, source);
@@ -5153,6 +5267,7 @@ class ElaborationRecorder {
                 constantBindings,
                 recipeIngredientBindings,
                 this.#resolvedNumberDefaultContext?.numericExpressionOriginalFor,
+                this.#bindingSignalPropertyFor(),
               ));
         if (configuration === undefined) {
           throw new Error('Pending Constant installation has no resolved configuration.');

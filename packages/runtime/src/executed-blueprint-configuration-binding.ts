@@ -21,6 +21,7 @@ import {
   type ConstantConfigurationTemplate,
 } from '../../compiler/src/constant-configuration-template.js';
 import type { BlueprintNumericExpression } from '../../compiler/src/blueprint-numeric-expression.js';
+import type { BlueprintNumericSignalPropertyResolver } from '../../compiler/src/blueprint-numeric-expression.js';
 import {
   createDeciderConfigurationTemplate,
   inspectDeciderConfigurationTemplate,
@@ -370,6 +371,7 @@ function bindExecutedPlanConfigurationSetWithConfigurations(
   captureIndex?: CaptureRelationIndex,
   recipeIngredientResolutions: readonly ConstantRecipeIngredientResolution[] = [],
   numericExpressionOriginalFor?: (expression: BlueprintNumericExpression) => number | undefined,
+  signalPropertyFor?: BlueprintNumericSignalPropertyResolver,
 ) {
   const registration = inspectBlueprintConfigurationSet(setValue, '$.set');
   const index = captureIndex ?? buildCaptureRelationIndex(execution);
@@ -389,6 +391,7 @@ function bindExecutedPlanConfigurationSetWithConfigurations(
     bindingsValue,
     recipeIngredientResolutions,
     numericExpressionOriginalFor,
+    signalPropertyFor,
   );
 }
 
@@ -646,6 +649,7 @@ function bindCapturedSourceConfigurationTemplatesInternal(
   bindingsValue: readonly BlueprintParameterBinding[] = [],
   recipeIngredientResolutions: readonly ConstantRecipeIngredientResolution[] = [],
   numericExpressionOriginalFor?: (expression: BlueprintNumericExpression) => number | undefined,
+  signalPropertyFor?: BlueprintNumericSignalPropertyResolver,
 ) {
   if (
     !isDataRecord(source) ||
@@ -1112,6 +1116,7 @@ function bindCapturedSourceConfigurationTemplatesInternal(
     captureIndex,
     recipeIngredientResolutions,
     numericExpressionOriginalFor,
+    signalPropertyFor,
   );
   const capturesById = new Map(captures.map((capture) => [capture.capture.key, capture] as const));
   const captureRelations = bound.configurations.map((configuration) => {
@@ -1142,6 +1147,7 @@ export function bindCapturedSourceConfigurationTemplatesWithRelations(
   bindingsValue: readonly BlueprintParameterBinding[] = [],
   recipeIngredientResolutions: readonly ConstantRecipeIngredientResolution[] = [],
   numericExpressionOriginalFor?: (expression: BlueprintNumericExpression) => number | undefined,
+  signalPropertyFor?: BlueprintNumericSignalPropertyResolver,
 ) {
   const { bound, captureRelations } = bindCapturedSourceConfigurationTemplatesInternal(
     source,
@@ -1149,6 +1155,7 @@ export function bindCapturedSourceConfigurationTemplatesWithRelations(
     bindingsValue,
     recipeIngredientResolutions,
     numericExpressionOriginalFor,
+    signalPropertyFor,
   );
   return Object.freeze({ ...bound, captureRelations });
 }
@@ -1160,6 +1167,7 @@ export function bindCapturedSourceConfigurationTemplatesWithConfigurations(
   bindingsValue: readonly BlueprintParameterBinding[] = [],
   recipeIngredientResolutions: readonly ConstantRecipeIngredientResolution[] = [],
   numericExpressionOriginalFor?: (expression: BlueprintNumericExpression) => number | undefined,
+  signalPropertyFor?: BlueprintNumericSignalPropertyResolver,
 ) {
   return bindCapturedSourceConfigurationTemplatesInternal(
     source,
@@ -1167,6 +1175,7 @@ export function bindCapturedSourceConfigurationTemplatesWithConfigurations(
     bindingsValue,
     recipeIngredientResolutions,
     numericExpressionOriginalFor,
+    signalPropertyFor,
   ).bound;
 }
 
@@ -1177,6 +1186,7 @@ export function bindCapturedSourceConfigurationTemplates(
   bindingsValue: readonly BlueprintParameterBinding[] = [],
   recipeIngredientResolutions: readonly ConstantRecipeIngredientResolution[] = [],
   numericExpressionOriginalFor?: (expression: BlueprintNumericExpression) => number | undefined,
+  signalPropertyFor?: BlueprintNumericSignalPropertyResolver,
 ) {
   return bindCapturedSourceConfigurationTemplatesWithConfigurations(
     source,
@@ -1184,5 +1194,6 @@ export function bindCapturedSourceConfigurationTemplates(
     bindingsValue,
     recipeIngredientResolutions,
     numericExpressionOriginalFor,
+    signalPropertyFor,
   ).circuit;
 }

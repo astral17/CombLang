@@ -16,11 +16,12 @@ import {
   type BlueprintSignalParameterHandle,
 } from '../../compiler/src/blueprint-parameters.js';
 import {
-  evaluateRegisteredBlueprintNumericExpression,
+  evaluateRegisteredBlueprintNumericExpressionResult,
   inspectRegisteredBlueprintNumericExpression,
   isRegisteredBlueprintNumericExpression,
 } from '../../compiler/src/blueprint-numeric-expression-bridge.js';
 import type { BlueprintNumericExpression } from '../../compiler/src/blueprint-numeric-expression.js';
+import type { BlueprintNumericSignalPropertyResolver } from '../../compiler/src/blueprint-numeric-expression.js';
 import { inspectBlueprintRecipeIngredientReference } from '../../compiler/src/blueprint-recipe-ingredient-reference.js';
 import type { CapturedBlueprintParameter } from './blueprint-parameter-capture.js';
 import type { CombinatorDescriptor } from './elaboration-values.js';
@@ -122,6 +123,7 @@ function finalSlotValue(slot: PreinstallationNumericSlot, value: number): number
 interface InspectedProducerExpression {
   readonly automaticDependencies: readonly BlueprintParameterHandle[];
   readonly hasIngredientDependencies: boolean;
+  readonly hasSignalPropertyDependencies: boolean;
 }
 
 export interface SourceRecipeIngredientAmountOriginalRequest {
@@ -250,10 +252,28 @@ function inspectExpressionDependencies(
       automaticDependencies.push(declaration.handle);
     }
   }
+  for (const dependency of inspection.signalPropertyDependencies) {
+    let registration: BlueprintParameterRegistration | undefined;
+    try {
+      registration = findBlueprintParameterHandle(dependency);
+    } catch (error) {
+      locateSlotFailure(slot, error);
+    }
+    if (registration?.kind !== 'signal') {
+      fail(
+        'CP1001',
+        slot.fieldPath,
+        'numeric Signal property dependency is not an authentic Signal declaration.',
+        slot.source,
+      );
+    }
+    declarationForRoot(dependency, slot, declarationsByHandle, registration);
+  }
 
   return {
     automaticDependencies: Object.freeze(automaticDependencies),
     hasIngredientDependencies: inspection.ingredientDependencies.length > 0,
+    hasSignalPropertyDependencies: inspection.signalPropertyDependencies.length > 0,
   };
 }
 
@@ -264,7 +284,8 @@ function resolveExpression(
   session: BlueprintParameterSession,
   choicesByHandle: ReadonlyMap<BlueprintParameterHandle, number>,
   evaluatedExpressions: Map<BlueprintNumericExpression, number>,
-): number {
+  signalPropertyFor?: BlueprintNumericSignalPropertyResolver,
+): number | undefined {
   const bindings: BlueprintParameterBinding[] = automaticDependencies.map((parameter) => {
     const value = choicesByHandle.get(parameter);
     if (value === undefined) {
@@ -281,7 +302,15 @@ function resolveExpression(
   let evaluated = evaluatedExpressions.get(expression);
   if (evaluated === undefined) {
     try {
-      evaluated = evaluateRegisteredBlueprintNumericExpression(session, expression, bindings);
+      const result = evaluateRegisteredBlueprintNumericExpressionResult(
+        session,
+        expression,
+        bindings,
+        undefined,
+        signalPropertyFor,
+      );
+      if (result.status === 'unresolved') return undefined;
+      evaluated = result.value;
     } catch (error) {
       locateSlotFailure(slot, error);
     }
@@ -300,11 +329,13 @@ type SlotResolution =
   | {
       readonly kind: 'final-original';
       readonly expression: BlueprintNumericExpression;
+      readonly resolvedValue?: number;
     }
   | {
       readonly kind: 'deferred';
       readonly expression: BlueprintNumericExpression;
       readonly automaticDependencies: readonly BlueprintParameterHandle[];
+      readonly requiresFinalOriginal: boolean;
     };
 
 function resolveSlotValue(
@@ -312,6 +343,7 @@ function resolveSlotValue(
   session: BlueprintParameterSession,
   declarationsByHandle: ReadonlyMap<BlueprintParameterHandle, CapturedBlueprintParameter>,
   evaluatedExpressions: Map<BlueprintNumericExpression, number>,
+  signalPropertyFor?: BlueprintNumericSignalPropertyResolver,
 ): SlotResolution {
   if (typeof slot.root === 'number') {
     return { kind: 'resolved', value: finalSlotValue(slot, slot.root) };
@@ -336,12 +368,8 @@ function resolveSlotValue(
   }
 
   if (isRegisteredBlueprintNumericExpression(slot.root)) {
-    const { automaticDependencies, hasIngredientDependencies } = inspectExpressionDependencies(
-      slot,
-      slot.root,
-      session,
-      declarationsByHandle,
-    );
+    const { automaticDependencies, hasIngredientDependencies, hasSignalPropertyDependencies } =
+      inspectExpressionDependencies(slot, slot.root, session, declarationsByHandle);
     if (hasIngredientDependencies) {
       return { kind: 'final-original', expression: slot.root };
     }
@@ -350,18 +378,31 @@ function resolveSlotValue(
         kind: 'deferred',
         expression: slot.root,
         automaticDependencies,
+        requiresFinalOriginal: hasSignalPropertyDependencies,
       };
+    }
+    const value = resolveExpression(
+      slot,
+      slot.root,
+      automaticDependencies,
+      session,
+      new Map(),
+      evaluatedExpressions,
+      signalPropertyFor,
+    );
+    if (hasSignalPropertyDependencies) {
+      return {
+        kind: 'final-original',
+        expression: slot.root,
+        ...(value === undefined ? {} : { resolvedValue: value }),
+      };
+    }
+    if (value === undefined) {
+      fail('CP1002', slot.fieldPath, 'numeric expression could not be resolved.', slot.source);
     }
     return {
       kind: 'resolved',
-      value: resolveExpression(
-        slot,
-        slot.root,
-        automaticDependencies,
-        session,
-        new Map(),
-        evaluatedExpressions,
-      ),
+      value,
     };
   }
   if (inspectBlueprintRecipeIngredientReference(slot.root) !== undefined) {
@@ -401,6 +442,7 @@ export function createProducerNumberDefaultContext(
   declarationsValue: readonly CapturedBlueprintParameter[],
   producers: readonly CombinatorDescriptor[],
   amountOriginalRequestsValue: readonly SourceRecipeIngredientAmountOriginalRequest[] = [],
+  signalPropertyFor?: BlueprintNumericSignalPropertyResolver,
 ): SourceResolvedNumberDefaultContext {
   const declarations = inspectSourceResolvedNumberDefaultDeclarations(session, declarationsValue);
   const declarationsByHandle = new Map(
@@ -425,6 +467,7 @@ export function createProducerNumberDefaultContext(
     readonly slot: PreinstallationNumericSlot;
     readonly expression: BlueprintNumericExpression;
     readonly automaticDependencies: readonly BlueprintParameterHandle[];
+    readonly requiresFinalOriginal: boolean;
   }> = [];
   const expressionOriginalRequests: Array<{
     readonly expression: BlueprintNumericExpression;
@@ -432,12 +475,21 @@ export function createProducerNumberDefaultContext(
   }> = [];
   const expressionOriginalRoots = new Set<BlueprintNumericExpression>();
   for (const slot of slots) {
-    const resolution = resolveSlotValue(slot, session, declarationsByHandle, evaluatedExpressions);
+    const resolution = resolveSlotValue(
+      slot,
+      session,
+      declarationsByHandle,
+      evaluatedExpressions,
+      signalPropertyFor,
+    );
     if (resolution.kind === 'resolved' && isInt32(resolution.value)) {
       reservations.add(resolution.value);
     } else if (resolution.kind === 'deferred') {
       deferredExpressions.push({ slot, ...resolution });
     } else if (resolution.kind === 'final-original') {
+      if (resolution.resolvedValue !== undefined && isInt32(resolution.resolvedValue)) {
+        reservations.add(resolution.resolvedValue);
+      }
       if (!expressionOriginalRoots.has(resolution.expression)) {
         expressionOriginalRoots.add(resolution.expression);
         expressionOriginalRequests.push(
@@ -461,7 +513,12 @@ export function createProducerNumberDefaultContext(
   const choicesByHandle = new Map<BlueprintParameterHandle, number>(
     missingNumbers.map(({ handle }, index) => [handle, chosen[index]!] as const),
   );
-  for (const { slot, expression, automaticDependencies } of deferredExpressions) {
+  for (const {
+    slot,
+    expression,
+    automaticDependencies,
+    requiresFinalOriginal,
+  } of deferredExpressions) {
     const value = resolveExpression(
       slot,
       expression,
@@ -469,8 +526,20 @@ export function createProducerNumberDefaultContext(
       session,
       choicesByHandle,
       evaluatedExpressions,
+      signalPropertyFor,
     );
-    if (isInt32(value)) reservations.add(value);
+    if (value !== undefined && isInt32(value)) {
+      reservations.add(value);
+    }
+    if (
+      (value === undefined || requiresFinalOriginal) &&
+      !expressionOriginalRoots.has(expression)
+    ) {
+      expressionOriginalRoots.add(expression);
+      expressionOriginalRequests.push(
+        Object.freeze({ expression, source: Object.freeze({ ...slot.source }) }),
+      );
+    }
   }
   const derivedOriginalValues = selectAutomaticNumberDefaults(
     [...reservations],
@@ -492,5 +561,6 @@ export function createProducerNumberDefaultContext(
     choices,
     amountOriginals,
     expressionOriginals,
+    signalPropertyFor,
   );
 }

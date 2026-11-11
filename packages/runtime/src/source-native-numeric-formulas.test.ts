@@ -1,4 +1,5 @@
 import { describe, expect, test } from 'vitest';
+import { signal } from '@comblang/factorio';
 import type { SourceFileId } from '@comblang/shared';
 import type { BlueprintNumericExpression } from '../../compiler/src/blueprint-numeric-expression.js';
 import { createBlueprintNumericExpression } from '../../compiler/src/blueprint-numeric-expression.js';
@@ -55,6 +56,53 @@ function render(renderer: ReturnType<typeof createNativeNumericFormulaRenderer>,
 }
 
 describe('private native numeric formula renderer', () => {
+  test('renders Signal stack-size leaves through allocated pN_s variables', () => {
+    const session = createBlueprintParameterSession();
+    const material = session.signal('Material', {
+      defaultValue: signal('item', 'iron-plate', 'rare'),
+    });
+    const fluid = session.signal('Fluid', { defaultValue: signal('fluid', 'water') });
+    const required = session.signal('Required');
+    const roots = [material, fluid, required].map((parameter) =>
+      createBlueprintNumericExpression(session, {
+        kind: 'signal-property',
+        parameter,
+        property: 'stack-size',
+      }),
+    );
+    const nativeIndexes = new Map([
+      [material, 'p0_s'],
+      [fluid, 'p1_s'],
+      [required, 'p2_s'],
+    ]);
+    const renderer = createNativeNumericFormulaRenderer(
+      session,
+      () => undefined,
+      [],
+      undefined,
+      (expression) =>
+        expression === roots[0]
+          ? 9
+          : expression === roots[1] || expression === roots[2]
+            ? 7
+            : undefined,
+      (parameter) => nativeIndexes.get(parameter),
+      (_parameter, selected) => (selected.name === 'iron-plate' ? 100 : undefined),
+    );
+    const measured = roots.map((root, index) => renderer.measure(root, `$.count[${index}]`));
+    expect(measured.map(({ defaultValue }) => defaultValue)).toEqual([9, 7, 7]);
+    expect(measured.map(({ renderedBytes }) => renderedBytes)).toEqual([4, 4, 4]);
+    expect([...renderer.renderUnique(measured).values()]).toEqual(['p0_s', 'p1_s', 'p2_s']);
+
+    const missingProvider = createNativeNumericFormulaRenderer(session, () => undefined);
+    expect(() => missingProvider.measure(roots[0], '$.missingProvider')).toThrowError(
+      expect.objectContaining({
+        code: 'CP1002',
+        message: expect.stringContaining('no allocated final original'),
+      }),
+    );
+  });
+
   test('preserves operator tree and deterministically renders every supported operator', () => {
     const { session, handles, renderer } = setup([
       { name: 'x', value: 5 },

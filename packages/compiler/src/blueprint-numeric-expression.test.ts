@@ -14,6 +14,7 @@ import {
 import {
   createBlueprintNumericExpression,
   evaluateBlueprintNumericExpression,
+  evaluateBlueprintNumericExpressionResult,
   inspectBlueprintNumericExpression,
 } from './blueprint-numeric-expression.js';
 import { assertBlueprintParameterNumberValue } from './blueprint-parameter-validation.js';
@@ -155,6 +156,66 @@ describe('host-local blueprint numeric expressions', () => {
     expect(evaluateBlueprintNumericExpression(session, fractionalIntermediate)).toBe(20);
     expect(evaluateBlueprintNumericExpression(session, negative)).toBe(-5);
     expect(evaluateBlueprintNumericExpression(session, negativeDenominator)).toBe(5);
+  });
+
+  test('authenticates stack-size leaves and resolves only selected item Signals', () => {
+    const session = createBlueprintParameterSession();
+    const material = session.signal('Material', {
+      defaultValue: signal('item', 'iron-plate', 'rare'),
+      source,
+    });
+    const expression = createBlueprintNumericExpression(
+      session,
+      { kind: 'signal-property', parameter: material, property: 'stack-size' },
+      source,
+    );
+    const inspection = inspectBlueprintNumericExpression(session, expression, '$.expression');
+    expect(inspection.signalPropertyDependencies).toEqual([material]);
+    expect(inspection.source).toEqual(source);
+    expect(
+      evaluateBlueprintNumericExpressionResult(
+        session,
+        expression,
+        [],
+        undefined,
+        (parameter, selected, property) => {
+          expect(parameter).toBe(material);
+          expect(selected).toEqual(signal('item', 'iron-plate', 'rare'));
+          expect(property).toBe('stack-size');
+          return 100;
+        },
+      ),
+    ).toEqual({ status: 'resolved', value: 100 });
+    expect(
+      evaluateBlueprintNumericExpressionResult(
+        session,
+        expression,
+        [{ parameter: material, value: signal('fluid', 'water') }],
+        undefined,
+        () => {
+          throw new Error('fluid stackSize must remain unresolved');
+        },
+      ),
+    ).toEqual({ status: 'unresolved' });
+
+    const required = session.signal('Required');
+    const requiredExpression = createBlueprintNumericExpression(session, {
+      kind: 'signal-property',
+      parameter: required,
+      property: 'stack-size',
+    });
+    expect(evaluateBlueprintNumericExpressionResult(session, requiredExpression)).toEqual({
+      status: 'unresolved',
+    });
+    expect(
+      evaluateBlueprintNumericExpressionResult(
+        session,
+        requiredExpression,
+        [{ parameter: required, value: signal('item', 'copper-plate') }],
+        undefined,
+        () => 100,
+      ),
+    ).toEqual({ status: 'resolved', value: 100 });
   });
 
   test('rejects zero denominators and non-finite division with the expression source', () => {

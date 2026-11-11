@@ -59,6 +59,40 @@ expressions described below:
 | `Selector` with `operation: 'select'` | `index`                                                                                                     | Number, Signal, Signal parameter, direct recipe ingredient amount or local numeric expression containing amount leaves                |
 | `Selector` with `operation: 'count'`  | `output`                                                                                                    | Signal or Signal parameter                                                                                                            |
 
+An owning Signal parameter also exposes the read-only symbolic numeric
+property `.stackSize` (or `['stackSize']`). It is supported only as a direct or
+composed expression in `Constant` filter counts. For example:
+
+```typescript
+const material = Param.signal('Material');
+const output = new Network();
+output += CC(material.stackSize * Signal('virtual', 'signal-A'));
+```
+
+When bound to an item, the property reads that selected item's stored stack
+size; it does not inspect recipes or adjust for quality. A valid fluid or
+virtual Signal has no stack size, so its direct count or the whole composed
+count keeps its final original. Each stack-dependent root receives a chosen,
+unused signed-int32 original even when its current item default resolves. The
+native Number row uses that original with the `pN_s` formula; local item binding
+still computes the selected item's actual stack size. Known int32 defaults,
+numeric slot literals, resolved slot values, and other derived originals are
+reserved during allocation. Repeated uses of one root share its original, and
+distinct roots retain distinct originals. A default-free parameter can be
+declared and exported before it has a value, but a concrete binding that
+evaluates the count must supply one. The formula uses the owning Signal ID and
+creates no extra Signal ID row. Fixed-quality views do not expose this property.
+This bounded support does not enable `.stackSize` in Arithmetic, Decider,
+Selector, Section multipliers, or other fields, and does not imply Factorio
+in-game formula evaluation.
+
+A Factorio 2.1.24 placed capture recorded direct Constant `pN_s` stored counts
+of 50 for engine-unit and 100 for the item `concrete`, while sulfuric-acid
+retained its original. Those are observations from that captured placement;
+they do not require the current exporter to use a resolved stack size as the
+native original. Composed `pN_s` formulas have host and structural coverage
+only; their in-game evaluation has not been verified.
+
 Every Signal parameter slot in this table also accepts a fixed-quality view
 created with `parameter.withQuality(quality)`. The view keeps the original
 parameter as its binding root; it does not declare another parameter. Binding
@@ -200,8 +234,9 @@ Each case using a default-free channel still needs an explicit Signal binding.
 Weighted Constant and Decider Signal rows also accept that channel as the
 Signal half of a weighted value. `.as(channel)` on non-Arithmetic values and a
 bare `channel` as a numeric or circuit operand remain unsupported. Browser case
-controls, broader producer slots and public ingredient/property dependencies
-remain pending.
+controls and broader producer slots remain pending. The bounded `.stackSize`
+dependency described above is available only in Constant filter counts; other
+public property dependencies remain unsupported.
 
 #### Weighted Signal values
 
@@ -1316,9 +1351,10 @@ consumed in exact Arithmetic numeric constant slots, as the numeric operand of a
 source Arithmetic operator with one readable circuit operand, direct Constant
 filter count/multiplier slots, as the right numeric threshold in an exact
 Decider, fluent `when`, or `IF` condition, or a Selector `select` numeric index
-described above. Do not use derived expressions for pure numeric modulo, shifts
-or bitwise operations, ordinary JavaScript comparisons, truthiness, coercion,
-property access, parameter keys, other Constant fields, qualified wildcard
+described above, plus `.stackSize` from an owning Signal parameter in a
+Constant filter count. Do not use derived expressions for pure numeric modulo,
+shifts or bitwise operations, ordinary JavaScript comparisons, truthiness,
+coercion, other property access, parameter keys, other Constant fields, qualified wildcard
 output products, other
 Selector fields, negated conditions, or Section scaling. Direct number-parameter
 circuit comparisons remain supported where listed above. A Signal parameter is
@@ -1603,7 +1639,9 @@ Signal keeps its normal child ID. The native checkpoint observed unused
 preceding ingredient Signal rows on initial import and placement in Factorio
 2.1.23; it did not verify preservation after arbitrary edits, save, and reopen.
 Generated amount rows and codec round trips are structural evidence, not a new
-in-game acceptance claim.
+in-game acceptance claim. Separately, the owning Signal `.stackSize` property
+is supported only in Constant filter counts as documented above; it does not
+extend ingredient dependencies or other property/field combinations.
 
 ## Local numeric expressions and recipe amounts in Arithmetic, Constant and Decider slots
 

@@ -146,6 +146,25 @@ describe('symbolic Selector configuration templates', () => {
     );
   });
 
+  test('rejects owning Signal property expressions in Selector indices', () => {
+    const session = createBlueprintParameterSession();
+    const material = session.signal('Material');
+    const expression = createBlueprintNumericExpression(session, {
+      kind: 'signal-property',
+      parameter: material,
+      property: 'stack-size',
+    });
+
+    expect(() =>
+      createSelectorConfigurationTemplate(session, {
+        operation: 'select',
+        input: { refKind: 'single', network: red },
+        selectMax: false,
+        index: expression,
+      }),
+    ).toThrowError(expect.objectContaining({ code: 'CP1001', path: '$.index' }));
+  });
+
   test('budgets shared expression DAGs without expanding repeated subgraphs', () => {
     const session = createBlueprintParameterSession();
     let shared: unknown = createBlueprintNumericExpression(session, {

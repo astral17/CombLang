@@ -3,6 +3,7 @@ import type {
   BlueprintNumericExpression,
   BlueprintNumericExpressionInspection,
   BlueprintNumericIngredientAmountResolver,
+  BlueprintNumericSignalPropertyResolver,
 } from './blueprint-numeric-expression.js';
 import type { BlueprintParameterBinding } from './blueprint-parameter-validation.js';
 import type { BlueprintParameterSession } from './blueprint-parameters.js';
@@ -24,6 +25,7 @@ export interface BlueprintNumericExpressionAdapter {
     expression: BlueprintNumericExpression,
     bindings: readonly BlueprintParameterBinding[],
     ingredientAmountFor?: BlueprintNumericIngredientAmountResolver,
+    signalPropertyFor?: BlueprintNumericSignalPropertyResolver,
   ) => BlueprintNumericExpressionEvaluation;
 }
 
@@ -80,6 +82,13 @@ export function evaluateRegisteredBlueprintNumericExpressionResult(
   expression: BlueprintNumericExpression,
   bindings: readonly BlueprintParameterBinding[],
   ingredientAmountFor?: BlueprintNumericIngredientAmountResolver,
+  signalPropertyFor?: BlueprintNumericSignalPropertyResolver,
 ): BlueprintNumericExpressionEvaluation {
-  return requireAdapter().evaluateResult(session, expression, bindings, ingredientAmountFor);
+  return requireAdapter().evaluateResult(
+    session,
+    expression,
+    bindings,
+    ingredientAmountFor,
+    signalPropertyFor,
+  );
 }

@@ -851,6 +851,168 @@ void extra;`,
     }
   });
 
+  test('stackSize originals and item-to-fluid bindings match through CLI and retained Worker', async () => {
+    const host = await pinnedNativeParameterMatrixHost();
+    const directory = await mkdtemp(join(tmpdir(), 'comblang-stack-size-consumers-'));
+    directories.push(directory);
+    const runKey = '__comblang_stack_size_consumer_runs';
+    const globals = globalThis as Record<string, unknown>;
+    const existed = Object.hasOwn(globals, runKey);
+    const previous = globals[runKey];
+    globals[runKey] = 0;
+    const path = join(directory, 'stack-size.factorio.ts');
+    const overridePath = join(directory, 'stack-size-overrides.json');
+    const source = `globalThis.${runKey} = Number(globalThis.${runKey} ?? 0) + 1;
+const material = Param.signal('Material', Signal('item', 'engine-unit'));
+const scale = Param.number('Scale', 2, { variable: 'x' });
+const direct = material.stackSize;
+const composed = direct * scale + 3;
+const output = new Network();
+output += Constant({ sections: [{ filters: [
+  { signal: Signal('virtual', 'signal-A'), value: direct },
+  { signal: Signal('virtual', 'signal-B'), value: direct },
+  { signal: Signal('virtual', 'signal-C'), value: 50 }
+] }] });
+output += CC(composed * Signal('virtual', 'signal-A'), composed * Signal('virtual', 'signal-B'));`;
+    await writeFile(path, source);
+    const log = vi.spyOn(console, 'log').mockImplementation(() => undefined);
+    const error = vi.spyOn(console, 'error').mockImplementation(() => undefined);
+    try {
+      const runtime = new CompilerWorkerRuntime({
+        resolveEntityReplayContext: () => ({
+          trustedEntityReplayContext: host.trustedEntityReplayContext,
+          entityPrototypeResolver: entityPrototypeResolverFromProvider(host.prototypes),
+        }),
+      });
+      const parsed = await runtime.handle({
+        kind: 'parse',
+        revision: 420,
+        file: { path, text: source },
+        prototypeProfile: { source: host.providerSource },
+        entityReplayContext: entityReplayContextTransport(host.trustedEntityReplayContext),
+        parameterBinding: true,
+        blueprintExport: { parameters: true },
+      });
+      expect(parsed.result.pipelineDiagnostics).toEqual([]);
+      expect(globals[runKey]).toBe(1);
+      const token = parsed.parameterBinding?.ok ? parsed.parameterBinding.token : undefined;
+      if (
+        token === undefined ||
+        parsed.result.plan === undefined ||
+        parsed.result.resolvedCircuit === undefined ||
+        parsed.result.blueprintExport?.ok !== true
+      ) {
+        throw new Error('Worker did not retain the stackSize compilation and template export.');
+      }
+      const workerTemplate = parsed.result.blueprintExport.document;
+      const workerParameters = workerTemplate.blueprint.parameters ?? [];
+      const workerDirect = workerParameters.find(
+        (parameter) => parameter.type === 'number' && parameter.formula === 'p0_s',
+      );
+      const workerComposed = workerParameters.find(
+        (parameter) =>
+          parameter.type === 'number' &&
+          parameter.formula?.includes('p0_s') === true &&
+          parameter.formula !== 'p0_s',
+      );
+      if (workerDirect?.type !== 'number' || workerComposed?.type !== 'number') {
+        throw new Error('Worker template omitted a direct or composed stackSize original.');
+      }
+      const originals = [Number(workerDirect.number), Number(workerComposed.number)];
+      expect(originals[0]).not.toBe(50);
+      expect(originals[1]).not.toBe(103);
+
+      const display = (plan: any, resolvedCircuit: any) => {
+        const artifact = createSourceCircuitArtifact(plan, resolvedCircuit);
+        const concrete = blueprintJsonForArtifact(artifact);
+        const panel = selectBlueprintPanel({ parameters: false, concrete });
+        expect(panel.state).toBe('valid');
+        return JSON.parse(panel.text);
+      };
+      const counts = (document: any) =>
+        document.blueprint.entities.flatMap(
+          (entity: any) =>
+            entity.control_behavior?.sections?.sections?.flatMap(
+              (section: any) => section.filters?.map((filter: any) => filter.count) ?? [],
+            ) ?? [],
+        );
+      const workerBind = (revision: number, material: ReturnType<typeof signal>, scale: number) => {
+        const response = runtime.handleBinding({
+          kind: 'bind-parameters',
+          revision,
+          sourceRevision: parsed.revision,
+          token,
+          overrides: [
+            { id: 0, value: material },
+            { id: 1, value: scale },
+          ],
+        });
+        if (response.kind !== 'bound') {
+          throw new Error('Worker returned a stale stackSize binding response.');
+        }
+        if (!response.result.ok) {
+          throw new Error(
+            response.result.diagnostics[0]?.message ?? 'Worker stackSize bind failed.',
+          );
+        }
+        return display(response.result.plan, response.result.resolvedCircuit);
+      };
+      const workerFluid = workerBind(421, signal('fluid', 'water'), 4);
+      const workerItem = workerBind(422, signal('item', 'iron-plate'), 4);
+      const workerReset = workerBind(423, signal('item', 'engine-unit'), 2);
+      expect(counts(workerFluid)).toEqual([
+        originals[0],
+        originals[0],
+        50,
+        originals[1],
+        originals[1],
+      ]);
+      expect(counts(workerItem)).toEqual([100, 100, 50, 403, 403]);
+      expect(counts(workerReset)).toEqual([50, 50, 50, 103, 103]);
+      expect(globals[runKey]).toBe(1);
+
+      const report = () => JSON.parse(String(log.mock.calls.at(-1)?.[0])).document;
+      expect(
+        await run(['blueprint', 'export', '--json', '--parameters', path], host.environment),
+      ).toBe(0);
+      const cliTemplate = report();
+      expect(cliTemplate.blueprint.parameters).toEqual(workerTemplate.blueprint.parameters);
+      expect(cliTemplate.blueprint.entities).toEqual(workerTemplate.blueprint.entities);
+
+      const cliFor = async (material: { type: string; name: string }, scale: number) => {
+        await writeFile(
+          overridePath,
+          JSON.stringify([
+            { id: 0, value: material },
+            { id: 1, value: scale },
+          ]),
+        );
+        log.mockClear();
+        expect(
+          await run(
+            ['blueprint', 'export', '--json', '--overrides', overridePath, path],
+            host.environment,
+          ),
+        ).toBe(0);
+        return report();
+      };
+      const cliFluid = await cliFor({ type: 'fluid', name: 'water' }, 4);
+      const cliItem = await cliFor({ type: 'item', name: 'iron-plate' }, 4);
+      expect(cliFluid.blueprint.entities).toEqual(workerFluid.blueprint.entities);
+      expect(cliItem.blueprint.entities).toEqual(workerItem.blueprint.entities);
+      expect(cliFluid.blueprint).not.toHaveProperty('parameters');
+      expect(cliItem.blueprint).not.toHaveProperty('parameters');
+      expect(JSON.stringify(cliFluid)).not.toMatch(/parameter-[0-9]|Material|Scale/);
+      expect(JSON.stringify(cliItem)).not.toMatch(/parameter-[0-9]|Material|Scale/);
+      expect(JSON.stringify(workerTemplate)).toBe(JSON.stringify(cliTemplate));
+      expect(globals[runKey]).toBe(4); // One retained Worker parse and three independent CLI compilations.
+      expect(error).not.toHaveBeenCalled();
+    } finally {
+      if (existed) globals[runKey] = previous;
+      else delete globals[runKey];
+    }
+  });
+
   test('typed Constant, Arithmetic and final fluent Decider formulas match CLI; concrete Worker output stays metadata-free', async () => {
     const { environment } = await parameterHost();
     const directory = await mkdtemp(join(tmpdir(), 'comblang-worker-formula-parity-'));

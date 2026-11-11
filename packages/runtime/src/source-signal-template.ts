@@ -30,6 +30,10 @@ import {
   inspectSelectorConfigurationTemplate,
   type SelectorConfigurationTemplate,
 } from '../../compiler/src/selector-configuration-template.js';
+import {
+  inspectRegisteredBlueprintNumericExpression,
+  isRegisteredBlueprintNumericExpression,
+} from '../../compiler/src/blueprint-numeric-expression-bridge.js';
 import type { CapturedBlueprintParameter } from './blueprint-parameter-capture.js';
 import type { CombinatorDescriptor } from './elaboration-values.js';
 
@@ -184,6 +188,16 @@ export function createSourceSignalTemplateContext(
       for (const filter of section.filters) {
         const parameter = canonicalBlueprintParameterHandle(filter.signal);
         if (parameter?.kind === 'signal') directConstantSignalSlots.add(parameter);
+        if (isRegisteredBlueprintNumericExpression(filter.value)) {
+          const expression = inspectRegisteredBlueprintNumericExpression(
+            session,
+            filter.value,
+            '$.constant.filter.value',
+          );
+          for (const dependency of expression.signalPropertyDependencies) {
+            directConstantSignalSlots.add(dependency);
+          }
+        }
         const amountReference = inspectBlueprintRecipeIngredientReference(filter.value);
         if (amountReference?.slot === 'amount') {
           directAmountReferences.add(amountReference.reference);

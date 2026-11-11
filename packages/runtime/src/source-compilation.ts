@@ -625,6 +625,7 @@ export function bindSourceCompilationParameters(
     sourceConfigurationBindings(state.source, effectiveBindings),
     recipeIngredientResolutions,
     state.source.resolvedNumberDefaults?.numericExpressionOriginalFor,
+    state.source.resolvedNumberDefaults?.signalPropertyFor,
   );
 }
 
@@ -2067,7 +2068,8 @@ export function exportSourceCompilationNativeBlueprint(
           }
           if (
             inspection.dependencies.length === 0 &&
-            inspection.ingredientDependencies.length === 0
+            inspection.ingredientDependencies.length === 0 &&
+            inspection.signalPropertyDependencies.length === 0
           ) {
             reject(
               `${filterPath}.value`,
@@ -2104,6 +2106,17 @@ export function exportSourceCompilationNativeBlueprint(
               nativeExpressionAmountReferences.set(dependency.parameter, byIndex);
             }
             byIndex.add(dependency.index);
+          }
+          for (const dependency of inspection.signalPropertyDependencies) {
+            if (!signalInfoByParameter.has(dependency)) {
+              reject(
+                `${filterPath}.value`,
+                'native stack-size formulas require a declared owning Signal parameter.',
+                dependency.source,
+              );
+            }
+            accepted.add(dependency);
+            used.add(dependency);
           }
           pendingNativeNumericFormulas.push({
             kind: 'constant-count-expression',
@@ -2287,6 +2300,11 @@ export function exportSourceCompilationNativeBlueprint(
         return nativeIndex === undefined ? undefined : `p${nativeIndex}_i${reference.index + 1}`;
       },
       state.source.resolvedNumberDefaults?.numericExpressionOriginalFor,
+      (parameter) => {
+        const nativeIndex = allocatedSignalIndices.get(parameter);
+        return nativeIndex === undefined ? undefined : `p${nativeIndex}_s`;
+      },
+      state.source.resolvedNumberDefaults?.signalPropertyFor,
     );
     for (const formula of pendingNativeNumericFormulas) {
       const measured = formulaRenderer.measure(formula.expression, formula.path);
@@ -2763,6 +2781,9 @@ export function exportSourceCompilationNativeBlueprint(
     sourceConfigurationBindings(state.source, nativeBindings),
     nativeIngredientResolutions,
     state.source.resolvedNumberDefaults?.numericExpressionOriginalFor,
+    // Native Constant rows carry the allocated formula original. Local source
+    // binding resolves item stack sizes separately in its retained context.
+    () => undefined,
   );
   const projected = buildNativeBlueprintFcir(replacement.circuit, options);
   const relations = new Map(
@@ -3653,7 +3674,7 @@ export function exportSourceCompilationNativeBlueprint(
       if (filter.count !== occurrence.measured.defaultValue) {
         reject(
           occurrence.path,
-          'marked Constant expression count did not survive native projection at its evaluated default.',
+          'marked Constant expression count did not survive native projection at its native original or default.',
           occurrence.source,
         );
       }
@@ -4348,6 +4369,7 @@ export function bindSourceCompilationCircuit(
     sourceConfigurationBindings(state.source, effectiveBindings),
     recipeIngredientResolutions,
     state.source.resolvedNumberDefaults?.numericExpressionOriginalFor,
+    state.source.resolvedNumberDefaults?.signalPropertyFor,
   );
   const plan = materializeCapturedPlan(
     state.plan,
