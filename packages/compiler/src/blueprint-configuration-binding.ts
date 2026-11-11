@@ -100,6 +100,7 @@ function bindEntry(
           bindings,
           recipeIngredientResolutions,
           numericExpressionOriginalFor,
+          signalPropertyFor,
         ),
       });
     case 'decider':
@@ -111,6 +112,7 @@ function bindEntry(
           bindings,
           recipeIngredientResolutions,
           numericExpressionOriginalFor,
+          signalPropertyFor,
         ),
       });
     case 'selector':
@@ -122,6 +124,7 @@ function bindEntry(
           bindings,
           recipeIngredientResolutions,
           numericExpressionOriginalFor,
+          signalPropertyFor,
         ),
       });
   }

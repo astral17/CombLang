@@ -245,6 +245,14 @@ This is structural export evidence, not Factorio evaluation or placement
 acceptance. Bare Signal parameters, wildcard-bound Signal parameters and
 `.as(channel)` on Deciders remain unsupported.
 
+An owning Signal's `.stackSize` can also be used in the existing numeric roles:
+the right side of a comparison and the count in a weighted constant output in
+either branch. Exact `Decider`, `IF`, and fluent `when(...).then(...).else(...)`
+captures share the same rule. Item bindings evaluate the selected item locally;
+fluid and virtual bindings retain the whole slot's allocated original. Native
+formula rows refer to the owning Signal's `pN_s` value. These are host and
+structural checks; no additional in-game Decider formula evaluation is claimed.
+
 ### Signal parameters in condition inputs
 
 An owning `Param.signal` may select a concrete condition operand as

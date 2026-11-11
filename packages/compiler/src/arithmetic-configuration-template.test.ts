@@ -4,7 +4,10 @@ import { describe, expect, test } from 'vitest';
 
 import { createBlueprintParameterSession } from './blueprint-parameters.js';
 import { createBlueprintNumericExpression } from './blueprint-numeric-expression.js';
-import { createArithmeticConfigurationTemplate } from './arithmetic-configuration-template.js';
+import {
+  createArithmeticConfigurationTemplate,
+  inspectArithmeticConfigurationTemplate,
+} from './arithmetic-configuration-template.js';
 
 const source: SourceSpan = {
   fileId: 'arithmetic-template.test.ts' as SourceFileId,
@@ -39,7 +42,7 @@ describe('symbolic Arithmetic configuration templates', () => {
     expect(template.right.value).toBe(expression);
   });
 
-  test('rejects owning Signal property expressions in Arithmetic operands', () => {
+  test('tracks owning Signal property dependencies in Arithmetic operands', () => {
     const session = createBlueprintParameterSession();
     const material = session.signal('Material');
     const expression = createBlueprintNumericExpression(session, {
@@ -48,14 +51,17 @@ describe('symbolic Arithmetic configuration templates', () => {
       property: 'stack-size',
     });
 
-    expect(() =>
-      createArithmeticConfigurationTemplate(session, {
-        left: { kind: 'constant', value: expression },
-        operation: 'add',
-        right: { kind: 'constant', value: 1 },
-        output: { kind: 'each' },
-      }),
-    ).toThrowError(expect.objectContaining({ code: 'CP1001', path: '$.left.value' }));
+    const template = createArithmeticConfigurationTemplate(session, {
+      left: { kind: 'constant', value: expression },
+      operation: 'add',
+      right: { kind: 'constant', value: 1 },
+      output: { kind: 'each' },
+    });
+
+    expect(template.left).toEqual({ kind: 'constant', value: expression });
+    expect(inspectArithmeticConfigurationTemplate(template, '$.template').usedParameters).toEqual([
+      material,
+    ]);
   });
 
   test('accepts only registered same-session expressions and keeps ordinary objects concrete', () => {

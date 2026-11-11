@@ -23,7 +23,10 @@ import {
   indexRecipeIngredientResolutions,
   resolveBlueprintNumericIngredientAmount,
 } from './blueprint-numeric-expression-resolution.js';
-import type { BlueprintNumericExpression } from './blueprint-numeric-expression.js';
+import type {
+  BlueprintNumericExpression,
+  BlueprintNumericSignalPropertyResolver,
+} from './blueprint-numeric-expression.js';
 import type { ConstantRecipeIngredientResolution } from './constant-configuration-template.js';
 import { inspectBlueprintRecipeIngredientReference } from './blueprint-recipe-ingredient-reference.js';
 import {
@@ -61,6 +64,7 @@ export function bindDeciderConfigurationTemplate(
   bindingsValue: readonly BlueprintParameterBinding[] = [],
   recipeIngredientResolutions: readonly ConstantRecipeIngredientResolution[] = [],
   numericExpressionOriginalFor?: (expression: BlueprintNumericExpression) => number | undefined,
+  signalPropertyFor?: BlueprintNumericSignalPropertyResolver,
 ): DeciderProducerConfig {
   const { session } = inspectDeciderConfigurationTemplate(templateValue, '$.template');
   const template = templateValue as DeciderConfigurationTemplate;
@@ -126,6 +130,10 @@ export function bindDeciderConfigurationTemplate(
     const inspection = inspectRegisteredBlueprintNumericExpression(session, value, path);
     const dependencies = new Set<object>(inspection.dependencies);
     for (const dependency of inspection.dependencies) used.add(dependency);
+    for (const dependency of inspection.signalPropertyDependencies) {
+      dependencies.add(dependency);
+      used.add(dependency);
+    }
     for (const dependency of inspection.ingredientDependencies) used.add(dependency.parameter);
     const expressionBindings = bindings
       .filter((binding) => dependencies.has(binding.parameter))
@@ -139,6 +147,7 @@ export function bindDeciderConfigurationTemplate(
         (parameter, index) => ingredientResolutions.get(parameter)?.get(index),
         path,
         'Decider',
+        signalPropertyFor,
       );
       if (result.status === 'resolved') {
         evaluated = result.value;

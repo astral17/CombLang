@@ -146,9 +146,9 @@ function collectSignalParameters(
 
 /**
  * Allocates the one native ID placeholder pool for this source owner. Missing-default
- * Signal declarations are accepted only in direct Constant filter, Arithmetic
- * Signal, Selector Signal, and concrete Decider condition input slots; their
- * placeholders materialize the private template base and are never defaults.
+ * Signal declarations are accepted only in existing direct Signal slots or as
+ * owning property dependencies in supported numeric slots; their placeholders
+ * materialize the private template base and are never defaults.
  */
 export function createSourceSignalTemplateContext(
   session: BlueprintParameterSession,
@@ -170,8 +170,16 @@ export function createSourceSignalTemplateContext(
   const directDeciderCopyOutputSignalSlots = new Set<BlueprintParameterHandle>();
   const directDeciderConstantOutputSignalSlots = new Set<BlueprintParameterHandle>();
   const directDeciderIngredientAmountSlots = new Set<BlueprintParameterHandle>();
+  const directNumericSignalPropertySlots = new Set<BlueprintParameterHandle>();
   const unsupportedSignalUses = new Set<BlueprintParameterHandle>();
   const directAmountReferences = new Set<object>();
+  const recordNumericSignalPropertyDependencies = (value: unknown, path: string): void => {
+    if (!isRegisteredBlueprintNumericExpression(value)) return;
+    const expression = inspectRegisteredBlueprintNumericExpression(session, value, path);
+    for (const dependency of expression.signalPropertyDependencies) {
+      directNumericSignalPropertySlots.add(dependency);
+    }
+  };
 
   for (const capture of templates.constants) {
     const inspected = inspectConstantConfigurationTemplate(capture.template, '$.constant');
@@ -227,11 +235,17 @@ export function createSourceSignalTemplateContext(
       if (operand.kind !== 'constant') continue;
       const reference = inspectBlueprintRecipeIngredientReference(operand.value);
       if (reference?.slot === 'amount') directAmountReferences.add(reference.reference);
+      recordNumericSignalPropertyDependencies(operand.value, '$.arithmetic.operand.value');
     }
     for (const parameter of inspected.usedParameters) {
       if (parameter.kind === 'signal') {
         usedSignals.add(parameter);
-        if (!directArithmeticSignalSlots.has(parameter)) unsupportedSignalUses.add(parameter);
+        if (
+          !directArithmeticSignalSlots.has(parameter) &&
+          !directNumericSignalPropertySlots.has(parameter)
+        ) {
+          unsupportedSignalUses.add(parameter);
+        }
       }
     }
   }
@@ -253,13 +267,34 @@ export function createSourceSignalTemplateContext(
       }
     };
     collectConditionSignals(capture.template.condition);
+    const collectConditionProperties = (condition: DeciderTemplateCondition): void => {
+      if (condition.kind === 'and' || condition.kind === 'or') {
+        condition.conditions.forEach(collectConditionProperties);
+        return;
+      }
+      if (condition.right.kind === 'constant') {
+        recordNumericSignalPropertyDependencies(
+          condition.right.value,
+          '$.decider.condition.right.value',
+        );
+      }
+    };
+    collectConditionProperties(capture.template.condition);
     const outputSignals = new Set<BlueprintParameterHandle>();
-    collectSignalParameters(capture.template.outputs, outputSignals, new WeakSet());
-    collectSignalParameters(capture.template.elseOutputs, outputSignals, new WeakSet());
+    for (const outputs of [capture.template.outputs, capture.template.elseOutputs ?? []]) {
+      for (const output of outputs) {
+        if (output.signal.kind !== 'signal') continue;
+        const parameter = canonicalBlueprintParameterHandle(output.signal.signal);
+        if (parameter?.kind === 'signal') outputSignals.add(parameter);
+      }
+    }
     const copiedOutputSignals = new Set<BlueprintParameterHandle>();
     const constantOutputSignals = new Set<BlueprintParameterHandle>();
     for (const outputs of [capture.template.outputs, capture.template.elseOutputs ?? []]) {
       for (const output of outputs) {
+        if (output.mode === 'constant') {
+          recordNumericSignalPropertyDependencies(output.value, '$.decider.output.value');
+        }
         if (output.signal.kind !== 'signal') continue;
         const parameter = canonicalBlueprintParameterHandle(output.signal.signal);
         if (parameter?.kind !== 'signal') continue;
@@ -285,7 +320,8 @@ export function createSourceSignalTemplateContext(
       if (
         (!conditionSignals.has(parameter) &&
           !hasDirectOutputSlot &&
-          !directDeciderIngredientAmountSlots.has(parameter)) ||
+          !directDeciderIngredientAmountSlots.has(parameter) &&
+          !directNumericSignalPropertySlots.has(parameter)) ||
         (outputSignals.has(parameter) && !hasDirectOutputSlot)
       )
         unsupportedSignalUses.add(parameter);
@@ -304,6 +340,9 @@ export function createSourceSignalTemplateContext(
     for (const reference of inspected.recipeIngredientReferences) {
       directSelectorSignalSlots.add(reference.parameter);
       if (reference.slot === 'amount') directAmountReferences.add(reference.reference);
+    }
+    if (capture.template.operation === 'select') {
+      recordNumericSignalPropertyDependencies(capture.template.index, '$.selector.index');
     }
     const directSlot =
       capture.template.operation === 'select'
@@ -384,20 +423,22 @@ export function createSourceSignalTemplateContext(
       usedSignals.has(handle),
   );
   for (const { handle, registration } of missingUsed) {
+    const hasSupportedDirectSlot =
+      directConstantSignalSlots.has(handle) ||
+      directSelectorSignalSlots.has(handle) ||
+      directArithmeticSignalSlots.has(handle) ||
+      directDeciderConditionSignalSlots.has(handle) ||
+      directDeciderCopyOutputSignalSlots.has(handle) ||
+      directDeciderConstantOutputSignalSlots.has(handle) ||
+      directDeciderIngredientAmountSlots.has(handle);
     if (
-      (!directConstantSignalSlots.has(handle) &&
-        !directSelectorSignalSlots.has(handle) &&
-        !directArithmeticSignalSlots.has(handle) &&
-        !directDeciderConditionSignalSlots.has(handle) &&
-        !directDeciderCopyOutputSignalSlots.has(handle) &&
-        !directDeciderConstantOutputSignalSlots.has(handle) &&
-        !directDeciderIngredientAmountSlots.has(handle)) ||
+      (!hasSupportedDirectSlot && !directNumericSignalPropertySlots.has(handle)) ||
       unsupportedSignalUses.has(handle) ||
       registration.source === undefined
     ) {
       fail(
         '$.parameters',
-        `Signal declaration "${registration.label}" without a default is supported only in a direct Constant filter signal/ingredient slot, Selector select-index, Selector count-output, Arithmetic first/second/output Signal slot, Decider condition Signal slot, or Decider constant/copy output Signal slot.`,
+        `Signal declaration "${registration.label}" without a default is supported only in an existing supported Signal slot or as an owning Signal property dependency in a Constant count, Arithmetic operand, Decider numeric value, or Selector Select index.`,
         registration.source,
       );
     }

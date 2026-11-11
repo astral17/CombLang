@@ -750,6 +750,72 @@ function constantTemplateUsesSignalProperty(
   );
 }
 
+function numericExpressionUsesSignalProperty(
+  value: unknown,
+  session: BlueprintParameterSession,
+  path: string,
+): boolean {
+  return (
+    isRegisteredBlueprintNumericExpression(value) &&
+    inspectRegisteredBlueprintNumericExpression(session, value, path).signalPropertyDependencies
+      .length > 0
+  );
+}
+
+function arithmeticTemplateUsesSignalProperty(
+  template: ArithmeticConfigurationTemplate,
+  session: BlueprintParameterSession,
+): boolean {
+  return [template.left, template.right].some(
+    (operand) =>
+      operand.kind === 'constant' &&
+      numericExpressionUsesSignalProperty(operand.value, session, '$.arithmetic.operand.value'),
+  );
+}
+
+function deciderConditionUsesSignalProperty(
+  condition: DeciderTemplateCondition,
+  session: BlueprintParameterSession,
+): boolean {
+  if (condition.kind === 'and' || condition.kind === 'or') {
+    return condition.conditions.some((child) => deciderConditionUsesSignalProperty(child, session));
+  }
+  return (
+    condition.right.kind === 'constant' &&
+    numericExpressionUsesSignalProperty(
+      condition.right.value,
+      session,
+      '$.decider.condition.right.value',
+    )
+  );
+}
+
+function deciderTemplateUsesSignalProperty(
+  template: DeciderConfigurationTemplate,
+  session: BlueprintParameterSession,
+): boolean {
+  return (
+    deciderConditionUsesSignalProperty(template.condition, session) ||
+    [template.outputs, template.elseOutputs ?? []].some((outputs) =>
+      outputs.some(
+        (output) =>
+          output.mode === 'constant' &&
+          numericExpressionUsesSignalProperty(output.value, session, '$.decider.output.value'),
+      ),
+    )
+  );
+}
+
+function selectorTemplateUsesSignalProperty(
+  template: SelectorConfigurationTemplate,
+  session: BlueprintParameterSession,
+): boolean {
+  return (
+    template.operation === 'select' &&
+    numericExpressionUsesSignalProperty(template.index, session, '$.selector.index')
+  );
+}
+
 function isRawSpan(value: unknown): value is RawSpan {
   return (
     typeof value === 'object' &&
@@ -1627,12 +1693,17 @@ class ElaborationRecorder {
             pendingTemplate,
             '$.selectorTemplate',
           ).recipeIngredientReferences.some((reference) => reference.slot === 'amount');
+        const requiresSignalProperty =
+          pendingTemplate !== undefined &&
+          this.#parameterCapture !== undefined &&
+          selectorTemplateUsesSignalProperty(pendingTemplate, this.#parameterCapture.session);
         let descriptorConfiguration:
           ReturnType<typeof bindPreparedSelectorConfigurationSource> | undefined;
         if (
           pendingTemplate === undefined ||
           (!(this.#hasAutomaticNumberDefaults() || this.#hasDefaultFreeSignalParameters()) &&
-            !requiresAllocatedAmountOriginal)
+            !requiresAllocatedAmountOriginal &&
+            !requiresSignalProperty)
         ) {
           try {
             const ingredientResolutions =
@@ -2326,18 +2397,23 @@ class ElaborationRecorder {
       };
       const initialLeftExpression = findSourceNumericExpressionView(left);
       const initialLeftIngredient = inspectBlueprintRecipeIngredientReference(left);
-      const initialLeftHasIngredientAmount =
+      const initialLeftExpressionInspection =
+        initialLeftExpression === undefined
+          ? undefined
+          : inspectRegisteredBlueprintNumericExpression(
+              initialLeftExpression.session,
+              initialLeftExpression.expression,
+              '$.condition.left',
+            );
+      const initialLeftHasNumericConstant =
         initialLeftIngredient?.slot === 'amount' ||
-        (initialLeftExpression !== undefined &&
-          inspectRegisteredBlueprintNumericExpression(
-            initialLeftExpression.session,
-            initialLeftExpression.expression,
-            '$.condition.left',
-          ).ingredientDependencies.length > 0);
+        (initialLeftExpressionInspection !== undefined &&
+          (initialLeftExpressionInspection.ingredientDependencies.length > 0 ||
+            initialLeftExpressionInspection.signalPropertyDependencies.length > 0));
       let comparisonOperator = operator;
       let comparisonLeft = left;
       let comparisonRight = right;
-      if (initialLeftHasIngredientAmount && this.#isCircuitDslValue(right)) {
+      if (initialLeftHasNumericConstant && this.#isCircuitDslValue(right)) {
         comparisonOperator = sourceReverseComparators[operator] ?? operator;
         comparisonLeft = right;
         comparisonRight = left;
@@ -2425,10 +2501,18 @@ class ElaborationRecorder {
               rightExpression.expression,
               '$.condition.right',
             ).ingredientDependencies.length > 0);
+        const rightHasSignalProperty =
+          rightExpression !== undefined &&
+          inspectRegisteredBlueprintNumericExpression(
+            rightExpression.session,
+            rightExpression.expression,
+            '$.condition.right',
+          ).signalPropertyDependencies.length > 0;
         if (
           this.#hasAutomaticNumberDefaults() ||
           this.#hasDefaultFreeSignalParameters() ||
-          rightHasIngredientAmount
+          rightHasIngredientAmount ||
+          rightHasSignalProperty
         ) {
           const constant = { kind: 'constant' as const };
           const condition: PendingDeciderCondition =
@@ -3929,9 +4013,19 @@ class ElaborationRecorder {
             ).ingredientDependencies.length > 0
           );
         });
-      const hasSignalPropertyExpression = this.#constantTemplates.some(({ template }) =>
-        constantTemplateUsesSignalProperty(template, this.#parameterCapture!.session),
-      );
+      const hasSignalPropertyExpression =
+        this.#constantTemplates.some(({ template }) =>
+          constantTemplateUsesSignalProperty(template, this.#parameterCapture!.session),
+        ) ||
+        arithmeticTemplateCaptures.some(({ template }) =>
+          arithmeticTemplateUsesSignalProperty(template, this.#parameterCapture!.session),
+        ) ||
+        this.#pendingDeciderTemplateCaptures.some(({ template }) =>
+          deciderTemplateUsesSignalProperty(template, this.#parameterCapture!.session),
+        ) ||
+        this.#selectorTemplates.some(({ template }) =>
+          selectorTemplateUsesSignalProperty(template, this.#parameterCapture!.session),
+        );
       if (
         this.#hasAutomaticNumberDefaults() ||
         amountOriginalRequests.length > 0 ||
@@ -5324,6 +5418,7 @@ class ElaborationRecorder {
                     ) ?? []),
                   ],
                   this.#resolvedNumberDefaultContext?.numericExpressionOriginalFor,
+                  this.#bindingSignalPropertyFor(),
                 );
               })());
         if (arithmeticConfiguration === undefined) {
@@ -5383,6 +5478,7 @@ class ElaborationRecorder {
                 ) ?? []),
               ],
               this.#resolvedNumberDefaultContext?.numericExpressionOriginalFor,
+              this.#bindingSignalPropertyFor(),
             );
           } catch (error) {
             const parameterError =
@@ -5490,6 +5586,7 @@ class ElaborationRecorder {
                 ],
                 recipeIngredientBindings,
                 this.#resolvedNumberDefaultContext?.numericExpressionOriginalFor,
+                this.#bindingSignalPropertyFor(),
               );
             })());
       if (selectorConfiguration === undefined) {
@@ -7744,6 +7841,8 @@ class ElaborationRecorder {
       prepared.hasParameterSlots &&
       (this.#hasAutomaticNumberDefaults() ||
         this.#hasDefaultFreeSignalParameters() ||
+        (this.#parameterCapture !== undefined &&
+          arithmeticTemplateUsesSignalProperty(template, this.#parameterCapture.session)) ||
         inspectArithmeticConfigurationTemplate(template, '$.arithmeticTemplate')
           .recipeIngredientReferences.length > 0);
     return {

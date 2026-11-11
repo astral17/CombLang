@@ -33,7 +33,10 @@ import {
   resolveBlueprintNumericIngredientAmount,
 } from './blueprint-numeric-expression-resolution.js';
 import type { ConstantRecipeIngredientResolution } from './constant-configuration-template.js';
-import type { BlueprintNumericExpression } from './blueprint-numeric-expression.js';
+import type {
+  BlueprintNumericExpression,
+  BlueprintNumericSignalPropertyResolver,
+} from './blueprint-numeric-expression.js';
 import { inspectBlueprintRecipeIngredientReference } from './blueprint-recipe-ingredient-reference.js';
 import type { ArithmeticProducerConfig, LogicalNetworkRef } from './ir.js';
 
@@ -58,6 +61,7 @@ export function bindArithmeticConfigurationTemplate(
   bindingsValue: readonly BlueprintParameterBinding[] = [],
   recipeIngredientResolutions: readonly ConstantRecipeIngredientResolution[] = [],
   numericExpressionOriginalFor?: (expression: BlueprintNumericExpression) => number | undefined,
+  signalPropertyFor?: BlueprintNumericSignalPropertyResolver,
 ): ArithmeticProducerConfig {
   const { session } = inspectArithmeticConfigurationTemplate(templateValue, '$.template');
   const template = templateValue as ArithmeticConfigurationTemplate;
@@ -95,6 +99,10 @@ export function bindArithmeticConfigurationTemplate(
         const inspection = inspectRegisteredBlueprintNumericExpression(session, value, path);
         const dependencies = new Set<object>(inspection.dependencies);
         for (const dependency of inspection.dependencies) used.add(dependency);
+        for (const dependency of inspection.signalPropertyDependencies) {
+          dependencies.add(dependency);
+          used.add(dependency);
+        }
         for (const dependency of inspection.ingredientDependencies) {
           used.add(dependency.parameter);
         }
@@ -110,6 +118,7 @@ export function bindArithmeticConfigurationTemplate(
             (parameter, index) => ingredientResolutions.get(parameter)?.get(index),
             path,
             'Arithmetic',
+            signalPropertyFor,
           );
           if (result.status === 'resolved') {
             evaluated = result.value;

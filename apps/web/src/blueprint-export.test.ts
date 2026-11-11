@@ -865,15 +865,26 @@ void extra;`,
     const source = `globalThis.${runKey} = Number(globalThis.${runKey} ?? 0) + 1;
 const material = Param.signal('Material', Signal('item', 'engine-unit'));
 const scale = Param.number('Scale', 2, { variable: 'x' });
+const recipe = Param.signal('Recipe', Signal('item', 'advanced-circuit'));
 const direct = material.stackSize;
 const composed = direct * scale + 3;
+const mixed = direct + recipe.ingredient(2).amount;
+const input = new Network();
+const selected = new Network();
 const output = new Network();
 output += Constant({ sections: [{ filters: [
   { signal: Signal('virtual', 'signal-A'), value: direct },
   { signal: Signal('virtual', 'signal-B'), value: direct },
   { signal: Signal('virtual', 'signal-C'), value: 50 }
 ] }] });
-output += CC(composed * Signal('virtual', 'signal-A'), composed * Signal('virtual', 'signal-B'));`;
+output += Arithmetic({ left: direct, operation: 'add', right: 1, output: Signal('virtual', 'signal-A') });
+output += input[Signal('virtual', 'signal-A')] + composed;
+output += Decider({ condition: input[Signal('virtual', 'signal-A')] > direct,
+  outputs: [composed * Signal('virtual', 'signal-D')],
+  elseOutputs: [direct * Signal('virtual', 'signal-E')] });
+selected += Selector({ input, operation: 'select', index: direct });
+selected += Selector({ input, operation: 'select', index: composed });
+selected += Selector({ input, operation: 'select', index: mixed });`;
     await writeFile(path, source);
     const log = vi.spyOn(console, 'log').mockImplementation(() => undefined);
     const error = vi.spyOn(console, 'error').mockImplementation(() => undefined);
@@ -913,12 +924,26 @@ output += CC(composed * Signal('virtual', 'signal-A'), composed * Signal('virtua
         (parameter) =>
           parameter.type === 'number' &&
           parameter.formula?.includes('p0_s') === true &&
-          parameter.formula !== 'p0_s',
+          parameter.formula.includes('x'),
       );
-      if (workerDirect?.type !== 'number' || workerComposed?.type !== 'number') {
-        throw new Error('Worker template omitted a direct or composed stackSize original.');
+      const workerMixed = workerParameters.find(
+        (parameter) =>
+          parameter.type === 'number' &&
+          parameter.formula?.includes('p0_s') === true &&
+          parameter.formula.includes('_i3'),
+      );
+      if (
+        workerDirect?.type !== 'number' ||
+        workerComposed?.type !== 'number' ||
+        workerMixed?.type !== 'number'
+      ) {
+        throw new Error('Worker template omitted a direct, composed or mixed stackSize original.');
       }
-      const originals = [Number(workerDirect.number), Number(workerComposed.number)];
+      const originals = [
+        Number(workerDirect.number),
+        Number(workerComposed.number),
+        Number(workerMixed.number),
+      ];
       expect(originals[0]).not.toBe(50);
       expect(originals[1]).not.toBe(103);
 
@@ -936,6 +961,23 @@ output += CC(composed * Signal('virtual', 'signal-A'), composed * Signal('virtua
               (section: any) => section.filters?.map((filter: any) => filter.count) ?? [],
             ) ?? [],
         );
+      const numericRoles = (document: any) => {
+        const entities = document.blueprint.entities as Array<Record<string, any>>;
+        const arithmetic = entities.filter((entity) => entity.name === 'arithmetic-combinator');
+        const decider = entities.find((entity) => entity.name === 'decider-combinator')
+          ?.control_behavior?.decider_conditions;
+        const selectors = entities.filter((entity) => entity.name === 'selector-combinator');
+        return {
+          arithmetic: [
+            arithmetic[0]?.control_behavior?.arithmetic_conditions?.first_constant,
+            arithmetic[1]?.control_behavior?.arithmetic_conditions?.second_constant,
+          ],
+          deciderThreshold: decider?.conditions?.[0]?.constant,
+          deciderThen: decider?.outputs?.[0]?.constant,
+          deciderElse: decider?.else_outputs?.[0]?.constant,
+          selector: selectors.map((entity) => entity.control_behavior?.index_constant),
+        };
+      };
       const workerBind = (revision: number, material: ReturnType<typeof signal>, scale: number) => {
         const response = runtime.handleBinding({
           kind: 'bind-parameters',
@@ -960,15 +1002,32 @@ output += CC(composed * Signal('virtual', 'signal-A'), composed * Signal('virtua
       const workerFluid = workerBind(421, signal('fluid', 'water'), 4);
       const workerItem = workerBind(422, signal('item', 'iron-plate'), 4);
       const workerReset = workerBind(423, signal('item', 'engine-unit'), 2);
-      expect(counts(workerFluid)).toEqual([
-        originals[0],
-        originals[0],
-        50,
-        originals[1],
-        originals[1],
-      ]);
-      expect(counts(workerItem)).toEqual([100, 100, 50, 403, 403]);
-      expect(counts(workerReset)).toEqual([50, 50, 50, 103, 103]);
+      const workerItemRoles = numericRoles(workerItem);
+      const workerResetRoles = numericRoles(workerReset);
+      expect(counts(workerFluid)).toEqual([originals[0], originals[0], 50]);
+      expect(counts(workerItem)).toEqual([100, 100, 50]);
+      expect(counts(workerReset)).toEqual([50, 50, 50]);
+      expect(numericRoles(workerFluid)).toEqual({
+        arithmetic: [originals[0], originals[1]],
+        deciderThreshold: originals[0],
+        deciderThen: originals[1],
+        deciderElse: originals[0],
+        selector: [originals[0], originals[1], originals[2]],
+      });
+      expect(workerItemRoles).toEqual({
+        arithmetic: [100, 403],
+        deciderThreshold: 100,
+        deciderThen: 403,
+        deciderElse: 100,
+        selector: [100, 403, workerResetRoles.selector[2] + 50],
+      });
+      expect(workerResetRoles).toEqual({
+        arithmetic: [50, 103],
+        deciderThreshold: 50,
+        deciderThen: 103,
+        deciderElse: 50,
+        selector: [50, 103, expect.any(Number)],
+      });
       expect(globals[runKey]).toBe(1);
 
       const report = () => JSON.parse(String(log.mock.calls.at(-1)?.[0])).document;

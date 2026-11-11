@@ -16,7 +16,10 @@ import {
   resolveBlueprintSignalParameterQuality,
 } from './blueprint-parameters.js';
 import { inspectBlueprintRecipeIngredientReference } from './blueprint-recipe-ingredient-reference.js';
-import type { BlueprintNumericExpression } from './blueprint-numeric-expression.js';
+import type {
+  BlueprintNumericExpression,
+  BlueprintNumericSignalPropertyResolver,
+} from './blueprint-numeric-expression.js';
 import {
   evaluateBlueprintNumericExpressionWithIngredients,
   indexRecipeIngredientResolutions,
@@ -54,6 +57,7 @@ export function bindSelectorConfigurationTemplate(
   bindingsValue: readonly BlueprintParameterBinding[] = [],
   recipeIngredientResolutions: readonly ConstantRecipeIngredientResolution[] = [],
   numericExpressionOriginalFor?: (expression: BlueprintNumericExpression) => number | undefined,
+  signalPropertyFor?: BlueprintNumericSignalPropertyResolver,
 ): SelectorProducerConfig {
   const { session } = inspectSelectorConfigurationTemplate(templateValue, '$.template');
   const template = templateValue as SelectorConfigurationTemplate;
@@ -181,6 +185,10 @@ export function bindSelectorConfigurationTemplate(
       const inspection = inspectRegisteredBlueprintNumericExpression(session, value, path);
       const dependencies = new Set<object>(inspection.dependencies);
       for (const dependency of inspection.dependencies) used.add(dependency);
+      for (const dependency of inspection.signalPropertyDependencies) {
+        dependencies.add(dependency);
+        used.add(dependency);
+      }
       for (const dependency of inspection.ingredientDependencies) {
         used.add(dependency.parameter);
       }
@@ -196,6 +204,7 @@ export function bindSelectorConfigurationTemplate(
           (parameter, index) => ingredientResolutions.get(parameter)?.get(index),
           path,
           'Selector',
+          signalPropertyFor,
         );
         if (result.status === 'resolved') {
           evaluated = result.value;

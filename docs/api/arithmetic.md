@@ -86,13 +86,26 @@ set.
 
 The same local numeric expressions are accepted in exact `Arithmetic.left` and
 `right`, direct Constant filter-count and multiplier slots, and the other fields
-listed in [Param](parameters.md). Captured expressions in exact or operator
-Arithmetic constant operands can also produce bounded native formula metadata
+listed in [Param](parameters.md). An owning Signal's `.stackSize` can also be an
+Arithmetic numeric input, including the numeric side of a source operator:
+
+```typescript
+const material = Param.signal('Material', Signal('item', 'engine-unit'));
+const input = new Network();
+const output = new Network();
+output += input[Signal('virtual', 'signal-A')] + material.stackSize;
+```
+
+Captured expressions in exact or operator Arithmetic constant operands can also produce bounded native formula metadata
 when their numeric dependencies have valid explicit variables. Recipe amount
 leaves render as the existing `pN_iK` variables; direct amount operands and
 expressions preserve their allocated originals in the corresponding native
 constant field. This is structural export, not evidence of Factorio formula
 evaluation. Parameter-free JavaScript operators retain their normal behavior.
+For `.stackSize`, local item binding evaluates the selected item's stack size;
+fluid and virtual bindings retain the whole numeric slot's allocated original.
+Native formulas use the owning Signal's `pN_s` field. This is host and structural
+coverage, not evidence of in-game formula evaluation for Arithmetic.
 
 ## Recipe ingredient amounts in numeric operands
 

@@ -146,7 +146,7 @@ describe('symbolic Selector configuration templates', () => {
     );
   });
 
-  test('rejects owning Signal property expressions in Selector indices', () => {
+  test('tracks owning Signal property dependencies in Selector indices', () => {
     const session = createBlueprintParameterSession();
     const material = session.signal('Material');
     const expression = createBlueprintNumericExpression(session, {
@@ -155,14 +155,16 @@ describe('symbolic Selector configuration templates', () => {
       property: 'stack-size',
     });
 
-    expect(() =>
-      createSelectorConfigurationTemplate(session, {
-        operation: 'select',
-        input: { refKind: 'single', network: red },
-        selectMax: false,
-        index: expression,
-      }),
-    ).toThrowError(expect.objectContaining({ code: 'CP1001', path: '$.index' }));
+    const template = createSelectorConfigurationTemplate(session, {
+      operation: 'select',
+      input: { refKind: 'single', network: red },
+      selectMax: false,
+      index: expression,
+    });
+
+    expect(inspectSelectorConfigurationTemplate(template, '$.template').usedParameters).toEqual([
+      material,
+    ]);
   });
 
   test('budgets shared expression DAGs without expanding repeated subgraphs', () => {

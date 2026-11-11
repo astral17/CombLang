@@ -1264,7 +1264,8 @@ export function exportSourceCompilationNativeBlueprint(
         }
         if (
           inspection.dependencies.length === 0 &&
-          inspection.ingredientDependencies.length === 0
+          inspection.ingredientDependencies.length === 0 &&
+          inspection.signalPropertyDependencies.length === 0
         ) {
           reject(
             indexPath,
@@ -1300,6 +1301,17 @@ export function exportSourceCompilationNativeBlueprint(
             nativeExpressionAmountReferences.set(dependency.parameter, byIndex);
           }
           byIndex.add(dependency.index);
+        }
+        for (const dependency of inspection.signalPropertyDependencies) {
+          if (!signalInfoByParameter.has(dependency)) {
+            reject(
+              indexPath,
+              'native stack-size formulas require a declared owning Signal parameter.',
+              dependency.source,
+            );
+          }
+          accepted.add(dependency);
+          used.add(dependency);
         }
         pendingNativeNumericFormulas.push({
           kind: 'selector-index-expression',
@@ -1489,11 +1501,12 @@ export function exportSourceCompilationNativeBlueprint(
           }
           if (
             inspection.dependencies.length === 0 &&
-            inspection.ingredientDependencies.length === 0
+            inspection.ingredientDependencies.length === 0 &&
+            inspection.signalPropertyDependencies.length === 0
           ) {
             reject(
               valuePath,
-              'native numeric formulas require at least one number parameter dependency.',
+              'native numeric formulas require at least one numeric parameter, ingredient amount, or Signal property dependency.',
               inspection.source ?? capture.source,
             );
           }
@@ -1526,6 +1539,17 @@ export function exportSourceCompilationNativeBlueprint(
               nativeExpressionAmountReferences.set(dependency.parameter, byIndex);
             }
             byIndex.add(dependency.index);
+          }
+          for (const dependency of inspection.signalPropertyDependencies) {
+            if (!signalInfoByParameter.has(dependency)) {
+              reject(
+                valuePath,
+                'native stack-size formulas require a declared owning Signal parameter.',
+                dependency.source,
+              );
+            }
+            accepted.add(dependency);
+            used.add(dependency);
           }
           pendingNativeNumericFormulas.push({
             kind: 'decider-output-count-expression',
@@ -1659,11 +1683,12 @@ export function exportSourceCompilationNativeBlueprint(
         }
         if (
           inspection.dependencies.length === 0 &&
-          inspection.ingredientDependencies.length === 0
+          inspection.ingredientDependencies.length === 0 &&
+          inspection.signalPropertyDependencies.length === 0
         ) {
           reject(
             operandPath,
-            'native numeric formulas require at least one number parameter dependency.',
+            'native numeric formulas require at least one numeric parameter, ingredient amount, or Signal property dependency.',
             inspection.source ?? capture.source,
           );
         }
@@ -1696,6 +1721,17 @@ export function exportSourceCompilationNativeBlueprint(
             nativeExpressionAmountReferences.set(dependency.parameter, byIndex);
           }
           byIndex.add(dependency.index);
+        }
+        for (const dependency of inspection.signalPropertyDependencies) {
+          if (!signalInfoByParameter.has(dependency)) {
+            reject(
+              operandPath,
+              'native stack-size formulas require a declared owning Signal parameter.',
+              dependency.source,
+            );
+          }
+          accepted.add(dependency);
+          used.add(dependency);
         }
         pendingNativeNumericFormulas.push({
           kind: 'decider-threshold-expression',
@@ -1862,11 +1898,12 @@ export function exportSourceCompilationNativeBlueprint(
         }
         if (
           inspection.dependencies.length === 0 &&
-          inspection.ingredientDependencies.length === 0
+          inspection.ingredientDependencies.length === 0 &&
+          inspection.signalPropertyDependencies.length === 0
         ) {
           reject(
             operandPath,
-            'native numeric formulas require at least one number parameter dependency.',
+            'native numeric formulas require at least one numeric parameter, ingredient amount, or Signal property dependency.',
             inspection.source ?? capture.source,
           );
         }
@@ -1895,6 +1932,17 @@ export function exportSourceCompilationNativeBlueprint(
             nativeExpressionAmountReferences.set(dependency.parameter, byIndex);
           }
           byIndex.add(dependency.index);
+        }
+        for (const dependency of inspection.signalPropertyDependencies) {
+          if (!signalInfoByParameter.has(dependency)) {
+            reject(
+              operandPath,
+              'native stack-size formulas require a declared owning Signal parameter.',
+              dependency.source,
+            );
+          }
+          acceptedSignals.add(dependency);
+          used.add(dependency);
         }
         pendingNativeNumericFormulas.push({
           kind: 'arithmetic-operand-expression',
@@ -2073,7 +2121,7 @@ export function exportSourceCompilationNativeBlueprint(
           ) {
             reject(
               `${filterPath}.value`,
-              'native numeric formulas require at least one number parameter dependency.',
+              'native numeric formulas require at least one numeric parameter, ingredient amount, or Signal property dependency.',
               inspection.source ?? capture.source,
             );
           }

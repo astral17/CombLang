@@ -32,6 +32,7 @@ import {
   inspectBlueprintParameterHandle,
 } from '../../compiler/src/blueprint-parameters.js';
 import { validateNativeBlueprintFcir } from '../../compiler/src/native-blueprint-ir.js';
+import { collectResolvedNativeNumericSlots } from './source-preinstallation-number-slots.js';
 import * as sourceApi from './source-compilation.js';
 import type { EntityPrototypeResolver } from './entity-registry.js';
 import { executeResolvedDirectPlan } from './direct-plan.js';
@@ -427,6 +428,248 @@ output += Constant({ sections: [{ filters: [
     expect(localCounts).toHaveLength(2);
     expect(localCounts[0]).toBe(localCounts[1]);
     expect(localCounts[0]).not.toBe(original);
+  });
+
+  test('shares stackSize roots across the existing Arithmetic, Decider and Selector slots', async () => {
+    const { prototypes } = await loadBundledPrototypes();
+    const compilation = compileWithProvider(
+      `const material = Param.signal('Material', Signal('item', 'engine-unit'));
+const recipe = Param.signal('Recipe', Signal('item', 'advanced-circuit'));
+const scale = Param.number('Scale', 2, { variable: 'x' });
+const direct = material.stackSize;
+const directAlias = material['stackSize'];
+const composed = direct * scale + 3;
+const mixed = direct + recipe.ingredient(2).amount;
+const A = Signal('virtual', 'signal-A');
+const B = Signal('virtual', 'signal-B');
+const C = Signal('virtual', 'signal-C');
+const D = Signal('virtual', 'signal-D');
+const E = Signal('virtual', 'signal-E');
+const F = Signal('virtual', 'signal-F');
+const G = Signal('virtual', 'signal-G');
+const input = new Network();
+const output = new Network();
+const selected = new Network();
+output += Constant({ sections: [{ filters: [
+  { signal: Signal('virtual', 'signal-H'), value: directAlias },
+  { signal: Signal('virtual', 'signal-I'), value: composed },
+  { signal: Signal('virtual', 'signal-J'), value: mixed }
+] }] });
+output += Arithmetic({ left: directAlias, operation: 'add', right: composed, output: A });
+output += input[A] + mixed;
+output += Decider({ condition: input[A] > mixed,
+  outputs: [directAlias * B], elseOutputs: [composed * C] });
+output += IF(input[A] > composed, directAlias * D, mixed * E);
+output += when(directAlias < input[A]).then(composed * F).else(directAlias * G);
+selected += Selector({ input, operation: 'select', index: directAlias });
+selected += Selector({ input, operation: 'select', index: composed });
+selected += Selector({ input, operation: 'select', index: mixed });`,
+      prototypes,
+    );
+    const native = sourceApi.exportSourceCompilationNativeBlueprint(compilation, options);
+    const formulaRows = (native.parameters ?? []).flatMap((parameter) =>
+      parameter.type === 'number' && parameter.formula !== undefined ? [parameter] : [],
+    );
+    const directRow = formulaRows.find(
+      (parameter) => parameter.type === 'number' && /^p\d+_s$/.test(parameter.formula ?? ''),
+    );
+    const composedRow = formulaRows.find(
+      (parameter) =>
+        parameter.type === 'number' &&
+        parameter.formula?.includes('_s') === true &&
+        parameter.formula.includes('x') &&
+        parameter.formula !== directRow?.formula,
+    );
+    const mixedRow = formulaRows.find(
+      (parameter) =>
+        parameter.type === 'number' &&
+        parameter.formula?.includes('_s') === true &&
+        parameter.formula.includes('_i3'),
+    );
+    if (
+      directRow?.type !== 'number' ||
+      composedRow?.type !== 'number' ||
+      mixedRow?.type !== 'number'
+    ) {
+      throw new Error('Expected native rows for direct, composed, and mixed stackSize roots.');
+    }
+    const originals = {
+      direct: Number(directRow.number),
+      composed: Number(composedRow.number),
+      mixed: Number(mixedRow.number),
+    };
+    expect(new Set(Object.values(originals)).size).toBe(3);
+    const materialId = (native.parameters ?? []).find(
+      (parameter) => parameter.type === 'id' && parameter.name === 'Material',
+    );
+    if (materialId?.type !== 'id') throw new Error('Missing owning Material ID row.');
+    const materialIndex = Number(/^parameter-(\d+)$/.exec(materialId.id)?.[1]);
+    for (const row of [directRow, composedRow, mixedRow]) {
+      expect(row.formula).toContain(`p${materialIndex}_s`);
+    }
+    expect(mixedRow.formula).toContain('_i3');
+    expect((native.parameters ?? []).filter((parameter) => parameter.type === 'id')).toHaveLength(
+      2,
+    );
+
+    const numericSlots = (
+      bindings?: Parameters<typeof sourceApi.bindSourceCompilationCircuit>[1],
+    ) =>
+      collectResolvedNativeNumericSlots(
+        sourceApi.bindSourceCompilationCircuit(compilation, bindings).resolvedCircuit.ir.producers,
+      );
+    const values = (
+      slots: ReturnType<typeof collectResolvedNativeNumericSlots>,
+      family: string,
+      role: string,
+    ) =>
+      slots
+        .filter((slot) => slot.family === family && slot.role === role)
+        .map(({ value }) => value);
+    const defaultSlots = numericSlots();
+    expect(values(defaultSlots, 'constant', 'filter-value')).toEqual([50, 103, expect.any(Number)]);
+    expect(values(defaultSlots, 'arithmetic', 'operand')).toEqual([50, 103, expect.any(Number)]);
+    expect(values(defaultSlots, 'decider', 'condition-threshold')).toEqual([
+      expect.any(Number),
+      103,
+      50,
+    ]);
+    expect(values(defaultSlots, 'decider', 'output-value')).toEqual([
+      50,
+      103,
+      50,
+      expect.any(Number),
+      103,
+      50,
+    ]);
+    expect(values(defaultSlots, 'selector', 'select-index')).toEqual([50, 103, expect.any(Number)]);
+
+    const fluidSlots = numericSlots([
+      {
+        parameter: sourceApi.listSourceCompilationParameters(compilation)[0]!.parameter,
+        value: signal('fluid', 'water'),
+      },
+    ]);
+    for (const [family, role] of [
+      ['constant', 'filter-value'],
+      ['arithmetic', 'operand'],
+      ['decider', 'condition-threshold'],
+      ['decider', 'output-value'],
+      ['selector', 'select-index'],
+    ] as const) {
+      expect(values(fluidSlots, family, role), `${family}/${role}`).toContain(originals.direct);
+      expect(values(fluidSlots, family, role), `${family}/${role}`).toContain(originals.composed);
+      expect(values(fluidSlots, family, role), `${family}/${role}`).toContain(originals.mixed);
+    }
+    const itemSlots = numericSlots([
+      {
+        parameter: sourceApi.listSourceCompilationParameters(compilation)[0]!.parameter,
+        value: signal('item', 'iron-plate'),
+      },
+    ]);
+    const mixedItemValue = values(defaultSlots, 'selector', 'select-index')[2]! + 50;
+    expect(values(itemSlots, 'constant', 'filter-value')).toEqual([100, 203, mixedItemValue]);
+    expect(values(itemSlots, 'arithmetic', 'operand')).toEqual([100, 203, mixedItemValue]);
+    expect(values(itemSlots, 'decider', 'condition-threshold')).toEqual([mixedItemValue, 203, 100]);
+    expect(values(itemSlots, 'decider', 'output-value')).toEqual([
+      100,
+      203,
+      100,
+      mixedItemValue,
+      203,
+      100,
+    ]);
+    expect(values(itemSlots, 'selector', 'select-index')).toEqual([100, 203, mixedItemValue]);
+    expect(values(numericSlots(), 'selector', 'select-index')).toEqual(
+      values(defaultSlots, 'selector', 'select-index'),
+    );
+    const material = sourceApi.listSourceCompilationParameters(compilation)[0]!.parameter;
+    const virtualSlots = numericSlots([
+      { parameter: material, value: signal('virtual', 'signal-A') },
+    ]);
+    for (const [family, role] of [
+      ['constant', 'filter-value'],
+      ['arithmetic', 'operand'],
+      ['decider', 'condition-threshold'],
+      ['decider', 'output-value'],
+      ['selector', 'select-index'],
+    ] as const) {
+      expect(values(virtualSlots, family, role)).toEqual(values(fluidSlots, family, role));
+    }
+  });
+
+  test('captures a default-free property-only parent in Arithmetic, Decider and Selector slots', async () => {
+    const { prototypes } = await loadBundledPrototypes();
+    const compilation = compileWithProvider(
+      `const material = Param.signal('Material');
+const direct = material['stackSize'];
+const A = Signal('virtual', 'signal-A');
+const input = new Network();
+const output = new Network();
+const selected = new Network();
+output += Arithmetic({ left: direct, operation: 'add', right: 1, output: A });
+output += Decider({ condition: input[A] > direct, outputs: [direct * A] });
+selected += Selector({ input, operation: 'select', index: direct });`,
+      prototypes,
+    );
+    const [material] = sourceApi.listSourceCompilationParameters(compilation);
+    if (material === undefined) throw new Error('Missing default-free Material declaration.');
+    const native = sourceApi.exportSourceCompilationNativeBlueprint(compilation, options);
+    expect(native.parameters?.filter((parameter) => parameter.type === 'id')).toMatchObject([
+      { type: 'id', id: 'parameter-0', name: 'Material' },
+    ]);
+    expect(native.parameters?.find((parameter) => parameter.type === 'number')).toMatchObject({
+      formula: 'p0_s',
+      dependent: true,
+    });
+    const originalSlots = collectResolvedNativeNumericSlots(
+      sourceApi.bindSourceCompilationCircuit(compilation, [
+        { parameter: material.parameter, value: signal('fluid', 'water') },
+      ]).resolvedCircuit.ir.producers,
+    );
+    const originalValues = [
+      ...originalSlots
+        .filter((slot) => slot.family === 'arithmetic' && slot.role === 'operand')
+        .slice(0, 1),
+      ...originalSlots.filter(
+        (slot) => slot.family === 'decider' && slot.role === 'condition-threshold',
+      ),
+      ...originalSlots.filter((slot) => slot.family === 'decider' && slot.role === 'output-value'),
+      ...originalSlots.filter((slot) => slot.family === 'selector' && slot.role === 'select-index'),
+    ].map(({ value }) => value);
+    expect(originalValues).toHaveLength(4);
+    expect(new Set(originalValues).size).toBe(1);
+    const boundItem = collectResolvedNativeNumericSlots(
+      sourceApi.bindSourceCompilationCircuit(compilation, [
+        { parameter: material.parameter, value: signal('item', 'iron-plate') },
+      ]).resolvedCircuit.ir.producers,
+    );
+    expect(
+      boundItem.filter((slot) => slot.family === 'arithmetic').map(({ value }) => value),
+    ).toEqual([100, 1]);
+    expect(boundItem.filter((slot) => slot.family === 'decider').map(({ value }) => value)).toEqual(
+      [100, 100],
+    );
+    expect(
+      boundItem.filter((slot) => slot.family === 'selector').map(({ value }) => value),
+    ).toEqual([100]);
+    const boundFluid = collectResolvedNativeNumericSlots(
+      sourceApi.bindSourceCompilationCircuit(compilation, [
+        { parameter: material.parameter, value: signal('fluid', 'water') },
+      ]).resolvedCircuit.ir.producers,
+    );
+    expect(
+      boundFluid.filter((slot) => slot.family !== 'arithmetic').map(({ value }) => value),
+    ).toEqual(originalValues.slice(1));
+    expect(boundFluid.filter((slot) => slot.family === 'arithmetic')[0]?.value).toBe(
+      originalValues[0],
+    );
+    const boundVirtual = collectResolvedNativeNumericSlots(
+      sourceApi.bindSourceCompilationCircuit(compilation, [
+        { parameter: material.parameter, value: signal('virtual', 'signal-A') },
+      ]).resolvedCircuit.ir.producers,
+    );
+    expect(boundVirtual.map(({ value }) => value)).toEqual(originalSlots.map(({ value }) => value));
   });
 
   test('retains a whole-expression original for fluid and resolves default-free item bindings', async () => {

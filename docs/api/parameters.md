@@ -41,50 +41,59 @@ listed below. Exact Arithmetic operands, Constant numeric slots, Decider
 thresholds, and Selector select indices also accept the limited derived source
 expressions described below:
 
-| Constructor                           | Field                                                                                                       | Accepted source value                                                                                                                 |
-| ------------------------------------- | ----------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------- |
-| `Arithmetic`                          | `left`, `right` as constant operands                                                                        | Number or local numeric expression                                                                                                    |
-| `Arithmetic`                          | `left`, `right` as Signal operands                                                                          | Readable `Network[SignalParameter]`                                                                                                   |
-| Source Arithmetic operator            | Numeric operand opposite a readable circuit operand                                                         | Number or local numeric expression                                                                                                    |
-| Source Arithmetic operator            | Signal read operand                                                                                         | Readable `Network[SignalParameter]`                                                                                                   |
-| `Arithmetic`                          | `output`                                                                                                    | Signal or Signal parameter                                                                                                            |
-| Source Arithmetic operator            | Existing output slot through `.as(...)`                                                                     | `Param.signal(...)`                                                                                                                   |
-| `Constant`                            | `sections[].filters[].value`                                                                                | Number, number parameter or local numeric expression                                                                                  |
-| `Constant`                            | `sections[].filters[].signal`                                                                               | Signal or `Param.signal(...)`                                                                                                         |
-| `Constant`                            | `sections[].multiplier`                                                                                     | Number or local numeric expression                                                                                                    |
-| `Decider`, `when`, or `IF`            | Right-hand numeric comparison threshold in `condition`, including nested conditions                         | Number, local numeric expression, or recipe ingredient amount/expression                                                              |
-| `Decider`, `when`, or `IF`            | Concrete Signal operand in either comparison input slot, selected as `network[signalParameter]`             | `Param.signal(...)`                                                                                                                   |
-| `Decider`, `when`, or `IF`            | Copied output Signal selected from a readable Network, such as `input[channel]`                             | `Param.signal(...)`                                                                                                                   |
-| `Decider`, `when`, or `IF`            | Constant output row written as `number * Signal`, `EACH`, `ANYTHING`, or `EVERYTHING` (`ANY`/`ALL` aliases) | Number, number parameter, local numeric expression, or recipe ingredient amount/expression; Signal parameters in weighted Signal rows |
-| `Selector` with `operation: 'select'` | `index`                                                                                                     | Number, Signal, Signal parameter, direct recipe ingredient amount or local numeric expression containing amount leaves                |
-| `Selector` with `operation: 'count'`  | `output`                                                                                                    | Signal or Signal parameter                                                                                                            |
+| Constructor                           | Field                                                                                                       | Accepted source value                                                                                                                                                      |
+| ------------------------------------- | ----------------------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `Arithmetic`                          | `left`, `right` as constant operands                                                                        | Number or local numeric expression, including owning Signal `.stackSize`                                                                                                   |
+| `Arithmetic`                          | `left`, `right` as Signal operands                                                                          | Readable `Network[SignalParameter]`                                                                                                                                        |
+| Source Arithmetic operator            | Numeric operand opposite a readable circuit operand                                                         | Number or local numeric expression, including owning Signal `.stackSize`                                                                                                   |
+| Source Arithmetic operator            | Signal read operand                                                                                         | Readable `Network[SignalParameter]`                                                                                                                                        |
+| `Arithmetic`                          | `output`                                                                                                    | Signal or Signal parameter                                                                                                                                                 |
+| Source Arithmetic operator            | Existing output slot through `.as(...)`                                                                     | `Param.signal(...)`                                                                                                                                                        |
+| `Constant`                            | `sections[].filters[].value`                                                                                | Number, number parameter or local numeric expression                                                                                                                       |
+| `Constant`                            | `sections[].filters[].signal`                                                                               | Signal or `Param.signal(...)`                                                                                                                                              |
+| `Constant`                            | `sections[].multiplier`                                                                                     | Number or local numeric expression                                                                                                                                         |
+| `Decider`, `when`, or `IF`            | Right-hand numeric comparison threshold in `condition`, including nested conditions                         | Number, local numeric expression including owning Signal `.stackSize`, or recipe ingredient amount/expression                                                              |
+| `Decider`, `when`, or `IF`            | Concrete Signal operand in either comparison input slot, selected as `network[signalParameter]`             | `Param.signal(...)`                                                                                                                                                        |
+| `Decider`, `when`, or `IF`            | Copied output Signal selected from a readable Network, such as `input[channel]`                             | `Param.signal(...)`                                                                                                                                                        |
+| `Decider`, `when`, or `IF`            | Constant output row written as `number * Signal`, `EACH`, `ANYTHING`, or `EVERYTHING` (`ANY`/`ALL` aliases) | Number, number parameter, local numeric expression including owning Signal `.stackSize`, or recipe ingredient amount/expression; Signal parameters in weighted Signal rows |
+| `Selector` with `operation: 'select'` | `index`                                                                                                     | Number, Signal, Signal parameter, direct recipe ingredient amount or local numeric expression containing amount leaves or Signal `.stackSize`                              |
+| `Selector` with `operation: 'count'`  | `output`                                                                                                    | Signal or Signal parameter                                                                                                                                                 |
 
 An owning Signal parameter also exposes the read-only symbolic numeric
-property `.stackSize` (or `['stackSize']`). It is supported only as a direct or
-composed expression in `Constant` filter counts. For example:
+property `.stackSize` (or `['stackSize']`). It can be used in existing int32
+numeric slots: Constant filter counts, exact or operator Arithmetic operands,
+Decider comparison thresholds and constant then/else counts, and a Selector
+Select index. For example:
 
 ```typescript
 const material = Param.signal('Material');
+const input = new Network();
 const output = new Network();
+const selected = new Network();
 output += CC(material.stackSize * Signal('virtual', 'signal-A'));
+output += input[Signal('virtual', 'signal-A')] + material.stackSize;
+output += when(input[Signal('virtual', 'signal-A')] > material.stackSize).then(
+  material.stackSize * Signal('virtual', 'signal-B'),
+);
+selected += Selector({ input, operation: 'select', index: material.stackSize });
 ```
 
 When bound to an item, the property reads that selected item's stored stack
 size; it does not inspect recipes or adjust for quality. A valid fluid or
-virtual Signal has no stack size, so its direct count or the whole composed
-count keeps its final original. Each stack-dependent root receives a chosen,
-unused signed-int32 original even when its current item default resolves. The
-native Number row uses that original with the `pN_s` formula; local item binding
-still computes the selected item's actual stack size. Known int32 defaults,
+virtual Signal has no stack size, so its direct numeric slot or the whole
+composed slot keeps its final original. Each stack-dependent root receives a
+chosen, unused signed-int32 original even when its current item default
+resolves. Local item binding computes the selected item's actual stack size.
+Known int32 defaults,
 numeric slot literals, resolved slot values, and other derived originals are
 reserved during allocation. Repeated uses of one root share its original, and
 distinct roots retain distinct originals. A default-free parameter can be
 declared and exported before it has a value, but a concrete binding that
-evaluates the count must supply one. The formula uses the owning Signal ID and
-creates no extra Signal ID row. Fixed-quality views do not expose this property.
-This bounded support does not enable `.stackSize` in Arithmetic, Decider,
-Selector, Section multipliers, or other fields, and does not imply Factorio
-in-game formula evaluation.
+evaluates a slot must supply one. The native Number row uses the allocated root
+original and a `pN_s` formula that references the owning Signal ID; it creates
+no extra Signal ID row. Fixed-quality views do not expose this property. It does not
+enable Section multiplier or other unsupported fields, and it does not imply
+Factorio in-game formula evaluation.
 
 A Factorio 2.1.24 placed capture recorded direct Constant `pN_s` stored counts
 of 50 for engine-unit and 100 for the item `concrete`, while sulfuric-acid
@@ -235,7 +244,7 @@ Weighted Constant and Decider Signal rows also accept that channel as the
 Signal half of a weighted value. `.as(channel)` on non-Arithmetic values and a
 bare `channel` as a numeric or circuit operand remain unsupported. Browser case
 controls and broader producer slots remain pending. The bounded `.stackSize`
-dependency described above is available only in Constant filter counts; other
+dependency described above is available in the listed numeric slots; other
 public property dependencies remain unsupported.
 
 #### Weighted Signal values
@@ -1351,8 +1360,9 @@ consumed in exact Arithmetic numeric constant slots, as the numeric operand of a
 source Arithmetic operator with one readable circuit operand, direct Constant
 filter count/multiplier slots, as the right numeric threshold in an exact
 Decider, fluent `when`, or `IF` condition, or a Selector `select` numeric index
-described above, plus `.stackSize` from an owning Signal parameter in a
-Constant filter count. Do not use derived expressions for pure numeric modulo,
+described above. `.stackSize` from an owning Signal parameter is available in
+the listed Constant, Arithmetic, Decider, and Selector numeric slots. Do not use
+derived expressions for pure numeric modulo,
 shifts or bitwise operations, ordinary JavaScript comparisons, truthiness,
 coercion, other property access, parameter keys, other Constant fields, qualified wildcard
 output products, other
@@ -1640,8 +1650,9 @@ preceding ingredient Signal rows on initial import and placement in Factorio
 2.1.23; it did not verify preservation after arbitrary edits, save, and reopen.
 Generated amount rows and codec round trips are structural evidence, not a new
 in-game acceptance claim. Separately, the owning Signal `.stackSize` property
-is supported only in Constant filter counts as documented above; it does not
-extend ingredient dependencies or other property/field combinations.
+is supported in the listed Constant, Arithmetic, Decider, and Selector numeric
+slots as documented above; it does not extend ingredient dependencies or other
+property/field combinations.
 
 ## Local numeric expressions and recipe amounts in Arithmetic, Constant and Decider slots
 

@@ -210,6 +210,11 @@ accessors, symbols and invalid indices fail with source-aware diagnostics.
 Select `index` accepts a direct number, Signal, Signal parameter, direct recipe
 ingredient amount, or a registered local numeric expression; count `output`
 accepts a direct Signal parameter.
+An owning Signal's `.stackSize` is supported as a direct or composed expression
+in the Select index. Item bindings evaluate the selected item locally, while
+fluid and virtual bindings retain the whole index's allocated original. Native
+formula metadata uses the owning Signal's `pN_s` value; these index cases have
+host and structural coverage only.
 `selectMax` stays concrete. Local binding and opt-in native-template export
 have different supported subsets; see
 [Param](parameters.md#supported-fields).

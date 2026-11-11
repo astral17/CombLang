@@ -275,14 +275,6 @@ function numericSlot(
   }
   if (isRegisteredBlueprintNumericExpression(value)) {
     const inspection = inspectRegisteredBlueprintNumericExpression(session, value, path);
-    if (inspection.signalPropertyDependencies.length > 0) {
-      throw new BlueprintParameterError(
-        'CP1001',
-        path,
-        'Signal properties are supported only in Constant filter counts.',
-        inspection.source,
-      );
-    }
     if (!budget.expressionRoots.has(value)) {
       budget.expressionRoots.add(value);
       budget.nodes += inspection.nodeCount;
@@ -294,6 +286,9 @@ function numericSlot(
         fail(path, `template exceeds the byte limit of ${constantConfigurationLimits.maxBytes}.`);
       }
       for (const parameter of inspection.dependencies) budget.usedParameters.add(parameter);
+      for (const parameter of inspection.signalPropertyDependencies) {
+        budget.usedParameters.add(parameter);
+      }
       for (const dependency of inspection.ingredientDependencies) {
         accountRecipeIngredientReference(dependency, path, session, budget);
       }
