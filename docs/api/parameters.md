@@ -1301,9 +1301,12 @@ import/re-export checkpoint, identical same-section placeholder rows instead
 retained only the last row. The latter evidence motivated this conservative
 export refusal; the differing observations do not establish behavior for all
 versions, qualities or mods. The older placed export contained no parameter
-metadata and was not an independently run game gate. Item/fluid placement and
-selection, Arithmetic or Selector Signal placement, parameterized save/reopen,
-other qualities or native roles, and browser/mobile behavior remain unverified.
+metadata and was not an independently run game gate. At that checkpoint,
+item/fluid placement and selection, Arithmetic or Selector Signal placement,
+parameterized save/reopen, other qualities or native roles, and browser/mobile
+behavior remained unverified. The later 2.1.24 capture below covers only its
+listed non-Constant quality occurrences and `.stackSize` fields; it does not
+establish arbitrary quality substitution or editing/save-reopen behavior.
 
 A later import/re-export check in Factorio 2.1.23 retained all 11 devices across
 four generated cases after correcting the private placeholder namespace to
@@ -1606,11 +1609,15 @@ located error. Native parameter-template export allocates the derived leaf from
 the same bounded `parameter-0` through `parameter-9` pool used by Constant
 ingredient Signals. The Selector's `index_signal` points to that child ID, and
 using the same leaf in Constant and Selector shares one child. Sparse ingredient
-indices reserve preceding child rows. Parent defaults and explicit bindings
-continue to require normal quality for native ID parameters. `.amount`, Selector
-count-output, and other Selector roles remain unsupported. This describes local binding
-and structural export; it does not establish Factorio's in-game replacement,
-import, or placement behavior for these Selector references.
+indices reserve preceding child rows. The native ID rows carry the existing
+normal-quality `quality-condition`; this metadata does not impose a normal-only
+local parent default or binding. Local Signal binding retains provider-valid
+quality as described above. A placed capture has not established how Factorio
+resolves a non-normal recipe parent through `ingredient-of`. Recipe `.amount` is
+separately supported as a numeric Select index, including bounded expressions;
+count-output and other Selector roles remain unsupported for these recipe-derived
+values. This is local binding and structural export evidence, not a claim about
+native selection, import or placement behavior.
 
 ## Native ingredient Signal export
 
@@ -1655,9 +1662,10 @@ The Constant filter references the child ID (`parameter-1`). For a sparse use
 such as index 2, metadata rows for indices 0 and 1 are emitted first as well;
 they consume the same bounded `parameter-0` through `parameter-9` pool, but add
 no source declarations, physical devices, or independently bindable overrides.
-The native placeholders use the item namespace even when the selected ingredient
-is a fluid. Parent defaults and explicit bindings must satisfy the existing
-normal-quality native Signal restrictions.
+The private child placeholders use the item namespace even when the selected
+ingredient is a fluid. Generated ID rows retain the normal-quality condition
+described above; no placed capture verifies a non-normal recipe-parent selection
+through these child rows.
 
 An amount-only Constant count creates a dependent numeric parameter row with the
 allocated original and exact formula `pN_iK`; it does not allocate an

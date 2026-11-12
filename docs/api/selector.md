@@ -132,8 +132,12 @@ nextOutput += Selector({ input, operation: 'select', selectMax: false, index: ra
 Three devices. At T2 with the default, the direct index selects C = 1 and the
 derived index 1 selects B = 3. Binding Rank to 1 changes those indices to 1/2,
 selecting B = 3 and A = 5. Binding reuses the captured source execution. The
-native-template exporter can structurally represent the derived index formula,
-but no Factorio placement or evaluation evidence exists for Selector formulas.
+native-template exporter can structurally represent the derived index formula.
+Factorio 2.1.24 captures also record recipe-amount formulas and a composed
+`.stackSize` formula in selected `index_constant` fields; see the [native parameter
+matrix](parameters.md#native-parameter-matrix-capture) and [stack-size capture](../../packages/compiler/src/fixtures/native-stack-quality-placed.blueprint.json).
+Those observations cover their exact stored fields, not this `rank + 1` example
+or general Selector formula evaluation.
 
 ## Recipe ingredient amount index
 

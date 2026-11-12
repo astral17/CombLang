@@ -26,14 +26,15 @@ second spelling for destination-side binding on Decider, Constant, Selector,
 Entity, Network, or pair values. See [Arithmetic](arithmetic.md).
 
 Exact `Constant({ sections: [...] })` accepts a direct current-session number
-parameter in a section's `multiplier`, with a required finite-double default.
-Host-local binding updates the same Constant Producer and linked Entity, including
-fractional multipliers, without source execution or hardware changes. Count slots
-still require safe integers and normalize to int32. Default `1` remains ordinarily
-simulatable; non-unit values keep the existing `FC1003`/Unknown model boundary.
+parameter or local numeric expression in a section's `multiplier`; the bound
+result must be a finite double. Host-local binding updates the same Constant
+Producer and linked Entity, including fractional multipliers, without source
+execution or hardware changes. Count slots still require safe integers and
+normalize to int32. Default `1` remains ordinarily simulatable; non-unit values
+keep the existing `FC1003`/Unknown model boundary.
 Native symbolic multiplier export remains unsupported (`CP1002`), while ordinary
-concrete export works. No binding UI, formula syntax or `CC`/Section parameter
-scaling is added. See the
+concrete export works. Use exact Constant configuration for symbolic multipliers;
+the Section scaling operator requires a finite literal. See the
 [complete source and host example](../native-objects-deciders-and-parameters.md#constant-multiplier-parameters).
 
 ## Network context

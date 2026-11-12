@@ -41,10 +41,11 @@ registered `Math` functions in a Constant count, for example
 and owning ingredient Signal selections are supported too. Amounts and
 expressions containing them can also occupy an Arithmetic numeric input when
 paired with a readable circuit operand; see [Arithmetic ingredient inputs](arithmetic.md#recipe-ingredient-amounts-in-numeric-operands).
-Weighted rows remain Constant rows. Wildcard/Network selections, Section
-multipliers and Selector roles do not accept amount expressions. Decider amount
-expressions are supported only in its existing numeric threshold and constant
-output-count slots; see the [Decider amount reference](decider.md#recipe-ingredient-amounts-in-thresholds-and-counts).
+Weighted rows remain Constant rows. Wildcard/Network selections and Section
+multipliers do not accept recipe amount expressions. Selector Select `index`
+does accept a direct amount or bounded amount expression; other Selector roles
+do not. Decider amount expressions are supported only in its existing numeric
+threshold and constant output-count slots; see the [Decider amount reference](decider.md#recipe-ingredient-amounts-in-thresholds-and-counts).
 Item quantities are evaluated locally. If any required leaf is
 fluid, absent or unresolved, binding retains the original for the whole count
 expression rather than doing arithmetic on a leaf fallback. Native export uses
@@ -250,8 +251,11 @@ Item quantities, whole-expression
 fluid/absent fallbacks and native originals follow the rules described in
 [recipe ingredient parameters](parameters.md#recipe-ingredient-references-in-constant-filters-and-arithmetic-inputs).
 Count results must be safe integers before int32 normalization, while
-multipliers remain finite doubles; Section scaling itself still accepts only a
-finite literal multiplier. See the
+multipliers remain finite doubles. The Section `*` scaling operator takes only
+a finite literal; exact Constant configuration also accepts a Number parameter
+or local numeric expression in `sections[].multiplier`. Recipe amount expressions
+remain unsupported in that field, and local symbolic binding does not imply
+native formula export. See the
 [weighted Signal example](parameters.md#weighted-signal-values) for source and
 case binding.
 See [Param](parameters.md#supported-fields) for local binding, numeric field
