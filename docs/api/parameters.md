@@ -95,12 +95,14 @@ no extra Signal ID row. Fixed-quality views do not expose this property. It does
 enable Section multiplier or other unsupported fields, and it does not imply
 Factorio in-game formula evaluation.
 
-A Factorio 2.1.24 placed capture recorded direct Constant `pN_s` stored counts
-of 50 for engine-unit and 100 for the item `concrete`, while sulfuric-acid
-retained its original. Those are observations from that captured placement;
-they do not require the current exporter to use a resolved stack size as the
-native original. Composed `pN_s` formulas have host and structural coverage
-only; their in-game evaluation has not been verified.
+A Factorio 2.1.24 [placed capture](../../packages/compiler/src/fixtures/native-stack-quality-placed.blueprint.json)
+with [provenance](../../packages/compiler/src/fixtures/native-stack-quality-placed.provenance.json)
+recorded `Material.stackSize` as 50 in direct Constant, Arithmetic and Decider
+numeric fields, and `(Material.stackSize * x) + 3` as 203 in a composed Constant
+count, Decider else count and Selector index at `x = 4`. The sulfuric-acid
+`NoStack.stackSize` field retained its original 4. This records only those
+stored fields for that source, selected values, version and mod set; it does not
+define current native originals, general formula behavior or circuit ticking.
 
 Every Signal parameter slot in this table also accepts a fixed-quality view
 created with `parameter.withQuality(quality)`. The view keeps the original
@@ -110,6 +112,15 @@ select their own qualities. Requalifying a view replaces its previous fixed
 quality. The same behavior applies to Constant/CC, exact and operator
 Arithmetic slots, Decider condition and output slots, and Selector index/count
 slots.
+
+The same capture preserves nine non-Constant quality occurrences: three
+Arithmetic fields, four Decider fields, and the Selector Select index and Count
+output. In the native placement, an unqualified occurrence kept its source
+`rare` quality even though the chosen `Material` value was normal; fixed normal
+and legendary occurrences kept their own qualities. Concrete local binding and
+native placeholder substitution are separate layers, so full configuration
+equality is not expected from this case. This is a bounded occurrence result,
+not arbitrary quality substitution evidence.
 
 In addition to the `Arithmetic.output` constructor field, a Signal parameter can
 occupy the same output slot on an existing physical Arithmetic from source
@@ -1300,7 +1311,13 @@ four generated cases after correcting the private placeholder namespace to
 including the four direct placeholder roles, rare/uncommon Constant filters,
 concrete Arithmetic output shadowing and numeric formula text. Device positions
 were snapped by the game. This confirms import retention for those cases, not
-formula evaluation, placement, dialog selection or quality substitution.
+formula evaluation, placement, dialog selection or arbitrary quality
+substitution. A separate Factorio 2.1.24
+[stack-size/quality capture](../../packages/compiler/src/fixtures/native-stack-quality-placed.blueprint.json)
+records nine exact non-Constant quality occurrences across Arithmetic, Decider
+and Selector fields, plus direct/composed `.stackSize` results in its listed
+native slots. That capture does not establish arbitrary quality replacement or
+editing/save-reopen behavior.
 
 When the compilation has a selected prototype profile, native parameter export
 also checks the final item, fluid and virtual Signal references in Constant

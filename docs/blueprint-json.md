@@ -183,9 +183,15 @@ calls require one argument for `abs`/`log2`/`sign` and 2–255 for `min`/`max`;
 parameter-free calls remain ordinary JavaScript. Native export can retain these
 nodes as bounded function-formula text in its existing eligible slots, but that
 text is not Factorio parsing or placement evidence. TypeScript `^` remains
-bitwise XOR. Outside the bounded recipe-amount fields in that capture,
-Arithmetic, Decider and Selector formula placement and general formula validity
-remain unverified. Signal parameters are supported for concrete item, fluid,
+bitwise XOR. Outside the exact recipe-amount and stack-size fields in the two
+captures, Arithmetic, Decider and Selector formula placement and general formula
+validity remain unverified. The [stack-size/quality placement](../packages/compiler/src/fixtures/native-stack-quality-placed.blueprint.json)
+records direct `pN_s` value 50 in Constant, Arithmetic and Decider fields and
+composed value 203 in Constant, Decider else-count and Selector-index fields.
+Its nine non-Constant quality
+occurrences cover Arithmetic, Decider and Selector fields; it does not establish
+arbitrary formula syntax, quality substitution or circuit ticking. Signal
+parameters are supported for concrete item, fluid,
 or virtual defaults, including non-normal qualities accepted by the selected
 provider when it exposes quality capability, in direct Constant
 filter `signal`, exact Arithmetic `first`, `second` and `output`, Selector select-index Signal or

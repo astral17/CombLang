@@ -701,6 +701,129 @@ describe('compiler Worker blueprint import endpoint', () => {
     expect(exchangeResult.result.verification).toEqual(result.result.verification);
   });
 
+  test('reconstructs captured stack-size and fixed-quality roles through JSON and exchange', async () => {
+    const documentText = await readFile(
+      new URL(
+        '../../../packages/compiler/src/fixtures/native-stack-quality-placed.blueprint.json',
+        import.meta.url,
+      ),
+      'utf8',
+    );
+    const pinned = await pinnedCanonicalHost();
+    const worker = new CompilerWorkerRuntime({
+      resolveEntityReplayContext(transport) {
+        return entityReplayContextIdentity(transport) ===
+          entityReplayContextIdentity(pinned.entityReplayContext)
+          ? { trustedEntityReplayContext: pinned.trustedEntityReplayContext }
+          : undefined;
+      },
+    });
+    const compile = vi.spyOn(sourceCompilation, 'compileSourceProgram');
+    const assertReconstruction = (result: any) => {
+      expect(result.state).toBe('verified');
+      if (result.state !== 'verified') {
+        throw new Error(`Expected verified stack-quality import: ${JSON.stringify(result)}`);
+      }
+      expect(result.verification).toMatchObject({ state: 'verified', entityCount: 16 });
+      expect(result.correspondence.entities).toHaveLength(16);
+      expect(result.source.text.match(/\.at\(/g)).toHaveLength(16);
+      expect(result.source.text.match(/import_network_\d+ \+= import_entity_\d+;/g)).toHaveLength(
+        7,
+      );
+      expect(result.source.text).toContain('Signal("item","engine-unit","rare")');
+      expect(result.source.text).toContain('Signal("item","engine-unit","normal")');
+      expect(result.source.text).toContain('Signal("item","engine-unit","legendary")');
+      expect(result.source.text).toContain('.at(-13,2.5,4)');
+
+      const compilation = compile.mock.results.at(-1)?.value as ReturnType<
+        typeof sourceCompilation.compileSourceProgram
+      >;
+      expect(
+        compilation.pipelineDiagnostics.filter(({ severity }) => severity === 'error'),
+      ).toEqual([]);
+      const ir = compilation.resolvedCircuit?.ir;
+      if (ir === undefined)
+        throw new Error('Expected the captured stack-quality placement to compile.');
+      expect(ir.entities).toHaveLength(16);
+      const constantValues = ir.producers.flatMap((producer) =>
+        producer.kind === 'constant' && producer.config.configuration !== undefined
+          ? producer.config.configuration.sections.flatMap((section) =>
+              section.filters.map(({ value }) => value),
+            )
+          : [],
+      );
+      expect(constantValues).toEqual(expect.arrayContaining([4, 50, 203]));
+      const arithmeticValues = ir.producers.flatMap((producer) =>
+        producer.kind === 'arithmetic' && producer.config.right.kind === 'constant'
+          ? [producer.config.right.value]
+          : [],
+      );
+      expect(arithmeticValues).toContain(50);
+      const deciderValues = ir.producers.flatMap((producer) => {
+        if (producer.kind !== 'decider' || producer.config.condition.kind !== 'compare') return [];
+        const condition =
+          producer.config.condition.right.kind === 'constant'
+            ? [producer.config.condition.right.value]
+            : [];
+        return [
+          ...condition,
+          ...producer.config.outputs.flatMap((row) => (row.mode === 'constant' ? [row.value] : [])),
+          ...(producer.config.elseOutputs ?? []).flatMap((row) =>
+            row.mode === 'constant' ? [row.value] : [],
+          ),
+        ];
+      });
+      expect(deciderValues).toEqual(expect.arrayContaining([50, 203]));
+      const selectors = ir.producers.filter((producer) => producer.kind === 'selector');
+      expect(selectors.map(({ config }) => config.operation).sort()).toEqual([
+        'count',
+        'select',
+        'select',
+      ]);
+      expect(
+        selectors.flatMap((producer) =>
+          producer.config.operation === 'select' ? [producer.config.index] : [],
+        ),
+      ).toEqual(expect.arrayContaining([203]));
+    };
+
+    const requestBase = {
+      prototypeProfile: {
+        source: pinned.providerSource,
+        assetManifest: pinned.assetManifest,
+        expectedIdentity: pinned.prototypes.identity,
+      },
+      entityReplayContext: pinned.entityReplayContext,
+      sourcePath: 'native-stack-quality.factorio.ts',
+    };
+    const jsonResult = await worker.handleImport({
+      ...request(1280),
+      ...requestBase,
+      document: { text: documentText, format: 'json' },
+    });
+    assertReconstruction(jsonResult.result);
+    if (jsonResult.result.state !== 'verified') {
+      throw new Error('Expected verified stack-quality JSON import.');
+    }
+
+    const exchange = await blueprintExchangeCodec.encodeBlueprintExchange(
+      parseLosslessJson(documentText),
+    );
+    const exchangeResult = await worker.handleImport({
+      ...request(1281),
+      ...requestBase,
+      document: { text: exchange, format: 'exchange' },
+    });
+    assertReconstruction(exchangeResult.result);
+    if (exchangeResult.result.state !== 'verified') {
+      throw new Error('Expected verified stack-quality exchange import.');
+    }
+    expect(exchangeResult.result.source.text).toBe(jsonResult.result.source.text);
+    expect(exchangeResult.result.correspondence).toEqual(jsonResult.result.correspondence);
+    expect(exchangeResult.result.verification).toEqual(jsonResult.result.verification);
+    expect(compile).toHaveBeenCalledTimes(2);
+  });
+
   test('imports native-derived Constant defaults from JSON and exchange', async () => {
     const compile = vi.spyOn(sourceCompilation, 'compileSourceProgram');
     const worker = runtime();

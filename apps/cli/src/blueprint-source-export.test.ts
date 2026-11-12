@@ -2019,7 +2019,7 @@ output += Constant({ sections: [{ filters: [{ signal: channel, value: 5 }] }] })
     expect(error).not.toHaveBeenCalled();
   });
 
-  test('exports a non-normal Signal default with plain and fixed-quality occurrences', async () => {
+  test('keeps a rare source placeholder distinct from a concrete normal Signal binding', async () => {
     const { environment } = await parameterHost(true);
     const path =
       await sourceFile(`const material = Param.signal('Material', Signal('item', 'iron-plate', 'rare'));
@@ -2030,9 +2030,7 @@ output += CC(1 * material, 2 * normal, 3 * legendary);`);
     const overridesPath = join(dirname(path), 'non-normal-signal-values.json');
     await writeFile(
       overridesPath,
-      JSON.stringify([
-        { id: 0, value: { type: 'item', name: 'copper-plate', quality: 'uncommon' } },
-      ]),
+      JSON.stringify([{ id: 0, value: { type: 'item', name: 'iron-plate', quality: 'normal' } }]),
     );
     const { log, error } = capture();
 
@@ -2059,6 +2057,22 @@ output += CC(1 * material, 2 * normal, 3 * legendary);`);
     const concrete = JSON.parse(String(log.mock.calls[0]?.[0])).document.blueprint;
     expect(concrete).not.toHaveProperty('parameters');
     expect(concrete.entities[0].control_behavior.sections.sections[0].filters).toMatchObject([
+      { name: 'iron-plate', quality: 'normal', count: 1 },
+      { name: 'iron-plate', quality: 'normal', count: 2 },
+      { name: 'iron-plate', quality: 'legendary', count: 3 },
+    ]);
+    await writeFile(
+      overridesPath,
+      JSON.stringify([
+        { id: 0, value: { type: 'item', name: 'copper-plate', quality: 'uncommon' } },
+      ]),
+    );
+    log.mockClear();
+    expect(
+      await run(['blueprint', 'export', '--json', '--overrides', overridesPath, path], environment),
+    ).toBe(0);
+    const changedItem = JSON.parse(String(log.mock.calls[0]?.[0])).document.blueprint;
+    expect(changedItem.entities[0].control_behavior.sections.sections[0].filters).toMatchObject([
       { name: 'copper-plate', quality: 'uncommon', count: 1 },
       { name: 'copper-plate', quality: 'normal', count: 2 },
       { name: 'copper-plate', quality: 'legendary', count: 3 },

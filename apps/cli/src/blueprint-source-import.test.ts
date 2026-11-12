@@ -933,6 +933,133 @@ describe('blueprint source import CLI', () => {
     expect(compile).toHaveBeenCalledTimes(2);
   });
 
+  test('reconstructs the captured stack-size and fixed-quality roles from JSON and exchange', async () => {
+    const fixture = await readFile(
+      new URL(
+        '../../../packages/compiler/src/fixtures/native-stack-quality-placed.blueprint.json',
+        import.meta.url,
+      ),
+      'utf8',
+    );
+    const pinned = await pinnedCanonicalHost();
+    const input = await temporaryFile('native-stack-quality.json', fixture);
+    const provider = await temporaryFile('space-age-2.1.17.json', pinned.providerSource);
+    const { log, error } = capture();
+    const compile = vi.spyOn(sourceApi, 'compileSourceProgram');
+
+    const assertReconstruction = (report: Record<string, any>) => {
+      expect(report).toMatchObject({
+        ok: true,
+        verification: { state: 'verified', entityCount: 16 },
+      });
+      expect(report.correspondence.entities).toHaveLength(16);
+      expect(report.source.text.match(/\.at\(/g)).toHaveLength(16);
+      expect(report.source.text.match(/import_network_\d+ \+= import_entity_\d+;/g)).toHaveLength(
+        7,
+      );
+      expect(report.source.text).toContain('Signal("item","engine-unit","rare")');
+      expect(report.source.text).toContain('Signal("item","engine-unit","normal")');
+      expect(report.source.text).toContain('Signal("item","engine-unit","legendary")');
+      expect(report.source.text).toContain('.at(-13,2.5,4)');
+
+      const compilation = compile.mock.results.at(-1)?.value as ReturnType<
+        typeof sourceApi.compileSourceProgram
+      >;
+      expect(
+        compilation.pipelineDiagnostics.filter(({ severity }) => severity === 'error'),
+      ).toEqual([]);
+      const ir = compilation.resolvedCircuit?.ir;
+      if (ir === undefined)
+        throw new Error('Expected the captured stack-quality placement to compile.');
+      expect(ir.entities).toHaveLength(16);
+
+      const constantValues = ir.producers.flatMap((producer) =>
+        producer.kind === 'constant' && producer.config.configuration !== undefined
+          ? producer.config.configuration.sections.flatMap((section) =>
+              section.filters.map(({ value }) => value),
+            )
+          : [],
+      );
+      expect(constantValues).toEqual(expect.arrayContaining([4, 50, 203]));
+      const arithmeticValues = ir.producers.flatMap((producer) =>
+        producer.kind === 'arithmetic' && producer.config.right.kind === 'constant'
+          ? [producer.config.right.value]
+          : [],
+      );
+      expect(arithmeticValues).toContain(50);
+      const deciderValues = ir.producers.flatMap((producer) => {
+        if (producer.kind !== 'decider' || producer.config.condition.kind !== 'compare') return [];
+        const condition =
+          producer.config.condition.right.kind === 'constant'
+            ? [producer.config.condition.right.value]
+            : [];
+        return [
+          ...condition,
+          ...producer.config.outputs.flatMap((row) => (row.mode === 'constant' ? [row.value] : [])),
+          ...(producer.config.elseOutputs ?? []).flatMap((row) =>
+            row.mode === 'constant' ? [row.value] : [],
+          ),
+        ];
+      });
+      expect(deciderValues).toEqual(expect.arrayContaining([50, 203]));
+      const selectors = ir.producers.filter((producer) => producer.kind === 'selector');
+      expect(selectors.map(({ config }) => config.operation).sort()).toEqual([
+        'count',
+        'select',
+        'select',
+      ]);
+      expect(
+        selectors.flatMap((producer) =>
+          producer.config.operation === 'select' ? [producer.config.index] : [],
+        ),
+      ).toEqual(expect.arrayContaining([203]));
+    };
+
+    expect(
+      await run(
+        [
+          'blueprint',
+          'import',
+          '--json',
+          '--prototypes',
+          provider,
+          '--prototype-identity',
+          pinned.prototypes.identity,
+          input,
+        ],
+        { trustedEntityReplayContext: pinned.trustedEntityReplayContext },
+      ),
+    ).toBe(0);
+    const jsonReport = reportAt(log);
+    assertReconstruction(jsonReport);
+
+    const exchange = await encodeBlueprintExchange(parseLosslessJson(fixture));
+    await writeFile(input, exchange);
+    log.mockClear();
+    expect(
+      await run(
+        [
+          'blueprint',
+          'import',
+          '--json',
+          '--prototypes',
+          provider,
+          '--prototype-identity',
+          pinned.prototypes.identity,
+          input,
+        ],
+        { trustedEntityReplayContext: pinned.trustedEntityReplayContext },
+      ),
+    ).toBe(0);
+    const exchangeReport = reportAt(log);
+    assertReconstruction(exchangeReport);
+    expect(exchangeReport.source.text).toBe(jsonReport.source.text);
+    expect(exchangeReport.correspondence).toEqual(jsonReport.correspondence);
+    expect(exchangeReport.verification).toEqual(jsonReport.verification);
+    expect(compile).toHaveBeenCalledTimes(2);
+    expect(error).not.toHaveBeenCalled();
+  });
+
   test('imports JSON and exchange files through the same core once with equal verified results', async () => {
     const host = await canonicalHost();
     const sourceText = blueprintDocument({ metadata: true });

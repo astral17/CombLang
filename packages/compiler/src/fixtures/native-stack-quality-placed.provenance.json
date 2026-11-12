@@ -1,0 +1,322 @@
+{
+  "captureDate": "2026-11-12",
+  "gameVersion": "2.1.24",
+  "activeMods": {
+    "base": "2.1.24",
+    "elevated-rails": "2.1.24",
+    "recycler": "2.1.24",
+    "quality": "2.1.24",
+    "space-age": "2.1.24"
+  },
+  "hashes": {
+    "rawReportSha256": "603ef380aa315c63cf567e56ffcbabb6afc9614ef19f90a89c05616134d519b6",
+    "sourceSha256": "fd92832d094372b7f3c6f66f29bc3a60fc39b379761ca182804914b4ae5232e5",
+    "inputBlueprintSha256": "eb028a2e602d7b4a84d2ff7751ef4dc9e0b178c638c3650c18ba14a065caadcb",
+    "inputExchangeSha256": "d929b527b10b4566d430ef7f610ef218973073de93deee42573e91efa237a8e9",
+    "placedBlueprintSha256": "a32e70f51fd7a1aae46bfa57d88e2ec6b0c294f5bce788dfea29f13a0d8df770"
+  },
+  "provider": {
+    "profile": "bundled Space Age 2.1.17",
+    "identity": "comblang-prototypes-v1-sha256:d42b19e7bddfdaa7c1c3e01125e2cefd49e94eb232c682a641c9297c20dfc2be",
+    "databaseSha256": "9717fca50212dc693f741da7b1c47756b55a5021ca21530e1d63e3fece88f75c",
+    "engineUnitStackSize": 50
+  },
+  "anchorEntity": 1,
+  "deviceRoles": [
+    {
+      "role": "root-control-board",
+      "entityNumber": 1,
+      "prototype": "constant-combinator",
+      "relativePosition": [0, 0]
+    },
+    {
+      "role": "numeric-board",
+      "entityNumber": 2,
+      "prototype": "constant-combinator",
+      "relativePosition": [0, 4]
+    },
+    {
+      "role": "arithmetic-quality-input",
+      "entityNumber": 3,
+      "prototype": "constant-combinator",
+      "relativePosition": [0, 20]
+    },
+    {
+      "role": "selector-numeric-input",
+      "entityNumber": 4,
+      "prototype": "constant-combinator",
+      "relativePosition": [0, 30]
+    },
+    {
+      "role": "arithmetic-quality",
+      "entityNumber": 5,
+      "prototype": "arithmetic-combinator",
+      "relativePosition": [3.5, 20],
+      "direction": 4
+    },
+    {
+      "role": "selector-numeric",
+      "entityNumber": 6,
+      "prototype": "selector-combinator",
+      "relativePosition": [3.5, 30],
+      "direction": 4
+    },
+    {
+      "role": "arithmetic-numeric-input",
+      "entityNumber": 7,
+      "prototype": "constant-combinator",
+      "relativePosition": [10, 20]
+    },
+    {
+      "role": "selector-quality-input",
+      "entityNumber": 8,
+      "prototype": "constant-combinator",
+      "relativePosition": [10, 30]
+    },
+    {
+      "role": "arithmetic-numeric",
+      "entityNumber": 9,
+      "prototype": "arithmetic-combinator",
+      "relativePosition": [13.5, 20],
+      "direction": 4
+    },
+    {
+      "role": "selector-quality",
+      "entityNumber": 10,
+      "prototype": "selector-combinator",
+      "relativePosition": [13.5, 30],
+      "direction": 4
+    },
+    {
+      "role": "decider-quality-input",
+      "entityNumber": 11,
+      "prototype": "constant-combinator",
+      "relativePosition": [20, 20]
+    },
+    {
+      "role": "selector-count-input",
+      "entityNumber": 12,
+      "prototype": "constant-combinator",
+      "relativePosition": [20, 30]
+    },
+    {
+      "role": "decider-quality",
+      "entityNumber": 13,
+      "prototype": "decider-combinator",
+      "relativePosition": [23.5, 20],
+      "direction": 4
+    },
+    {
+      "role": "selector-count",
+      "entityNumber": 14,
+      "prototype": "selector-combinator",
+      "relativePosition": [23.5, 30],
+      "direction": 4
+    },
+    {
+      "role": "decider-numeric-input",
+      "entityNumber": 15,
+      "prototype": "constant-combinator",
+      "relativePosition": [30, 20]
+    },
+    {
+      "role": "decider-numeric",
+      "entityNumber": 16,
+      "prototype": "decider-combinator",
+      "relativePosition": [33.5, 20],
+      "direction": 4
+    }
+  ],
+  "wireRoles": [
+    ["arithmetic-quality-input", "arithmetic-quality", 3, 5],
+    ["selector-numeric-input", "selector-numeric", 4, 6],
+    ["arithmetic-numeric-input", "arithmetic-numeric", 7, 9],
+    ["selector-quality-input", "selector-quality", 8, 10],
+    ["decider-quality-input", "decider-quality", 11, 13],
+    ["selector-count-input", "selector-count", 12, 14],
+    ["decider-numeric-input", "decider-numeric", 15, 16]
+  ],
+  "rootMarkers": [
+    {
+      "role": "material-source-rare",
+      "type": "item",
+      "name": "engine-unit",
+      "quality": "rare",
+      "count": 41001
+    },
+    {
+      "role": "material-fixed-normal",
+      "type": "item",
+      "name": "engine-unit",
+      "quality": "normal",
+      "count": 41002
+    },
+    {
+      "role": "material-fixed-legendary",
+      "type": "item",
+      "name": "engine-unit",
+      "quality": "legendary",
+      "count": 41003
+    },
+    {
+      "role": "nostack-fluid-root",
+      "type": "fluid",
+      "name": "sulfuric-acid",
+      "quality": "normal",
+      "count": 42001
+    }
+  ],
+  "independentControls": [
+    { "role": "scale-x", "signal": "signal-A", "formula": "x", "original": 17, "observed": 4 },
+    {
+      "role": "literal-seven",
+      "signal": "signal-B",
+      "formula": "7",
+      "original": 700007,
+      "observed": 7
+    },
+    {
+      "role": "ordinary-arithmetic",
+      "signal": "signal-C",
+      "formula": "2*x+3",
+      "original": 37,
+      "observed": 11
+    }
+  ],
+  "numericObservations": [
+    {
+      "role": "constant-direct-stack-size",
+      "entityNumber": 2,
+      "fieldPath": "sections.sections[0].filters[signal-D].count",
+      "expression": "Material.stackSize",
+      "original": 2,
+      "observed": 50
+    },
+    {
+      "role": "constant-composed-stack-size",
+      "entityNumber": 2,
+      "fieldPath": "sections.sections[0].filters[signal-E].count",
+      "expression": "Material.stackSize*x+3",
+      "original": 3,
+      "observed": 203
+    },
+    {
+      "role": "arithmetic-second-constant",
+      "entityNumber": 9,
+      "fieldPath": "arithmetic_conditions.second_constant",
+      "expression": "Material.stackSize",
+      "original": 2,
+      "observed": 50
+    },
+    {
+      "role": "decider-threshold",
+      "entityNumber": 16,
+      "fieldPath": "decider_conditions.conditions[0].constant",
+      "expression": "Material.stackSize",
+      "original": 2,
+      "observed": 50
+    },
+    {
+      "role": "decider-then-weight",
+      "entityNumber": 13,
+      "fieldPath": "decider_conditions.outputs[1].constant",
+      "expression": "Material.stackSize",
+      "original": 2,
+      "observed": 50
+    },
+    {
+      "role": "decider-else-weight",
+      "entityNumber": 13,
+      "fieldPath": "decider_conditions.else_outputs[0].constant",
+      "expression": "Material.stackSize*x+3",
+      "original": 3,
+      "observed": 203
+    },
+    {
+      "role": "selector-index-constant",
+      "entityNumber": 6,
+      "fieldPath": "index_constant",
+      "expression": "Material.stackSize*x+3",
+      "original": 3,
+      "observed": 203
+    },
+    {
+      "role": "nostack-fluid-stack-size",
+      "entityNumber": 2,
+      "fieldPath": "sections.sections[0].filters[signal-F].count",
+      "expression": "NoStack.stackSize",
+      "original": 4,
+      "observed": 4
+    }
+  ],
+  "qualityObservations": [
+    {
+      "role": "arithmetic-quality",
+      "entityNumber": 5,
+      "fieldPath": "arithmetic_conditions.first_signal",
+      "sourceQuality": "rare",
+      "actualQuality": "rare"
+    },
+    {
+      "role": "arithmetic-quality",
+      "entityNumber": 5,
+      "fieldPath": "arithmetic_conditions.second_signal",
+      "sourceQuality": "normal",
+      "actualQuality": "normal"
+    },
+    {
+      "role": "arithmetic-quality",
+      "entityNumber": 5,
+      "fieldPath": "arithmetic_conditions.output_signal",
+      "sourceQuality": "legendary",
+      "actualQuality": "legendary"
+    },
+    {
+      "role": "decider-quality",
+      "entityNumber": 13,
+      "fieldPath": "decider_conditions.conditions[0].first_signal",
+      "sourceQuality": "normal",
+      "actualQuality": "normal"
+    },
+    {
+      "role": "decider-quality",
+      "entityNumber": 13,
+      "fieldPath": "decider_conditions.outputs[0].signal",
+      "sourceQuality": "rare",
+      "actualQuality": "rare"
+    },
+    {
+      "role": "decider-quality",
+      "entityNumber": 13,
+      "fieldPath": "decider_conditions.outputs[1].signal",
+      "sourceQuality": "legendary",
+      "actualQuality": "legendary"
+    },
+    {
+      "role": "decider-quality",
+      "entityNumber": 13,
+      "fieldPath": "decider_conditions.else_outputs[0].signal",
+      "sourceQuality": "normal",
+      "actualQuality": "normal"
+    },
+    {
+      "role": "selector-quality",
+      "entityNumber": 10,
+      "fieldPath": "index_signal",
+      "sourceQuality": "legendary",
+      "actualQuality": "legendary"
+    },
+    {
+      "role": "selector-count",
+      "entityNumber": 14,
+      "fieldPath": "count_signal",
+      "sourceQuality": "normal",
+      "actualQuality": "normal"
+    }
+  ],
+  "limits": [
+    "These are stored-field observations for this source, selected values, Factorio 2.1.24 and the listed mods.",
+    "No circuit ticking, arbitrary qualities/slots, Section multiplier evaluation, edit/save/reopen behavior or general formula/reference/cycle behavior is established.",
+    "The native rare placeholder and concrete local normal binding are different observed layers; this provenance does not imply local full-configuration equality."
+  ]
+}

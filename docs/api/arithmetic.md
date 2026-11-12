@@ -104,8 +104,12 @@ constant field. This is structural export, not evidence of Factorio formula
 evaluation. Parameter-free JavaScript operators retain their normal behavior.
 For `.stackSize`, local item binding evaluates the selected item's stack size;
 fluid and virtual bindings retain the whole numeric slot's allocated original.
-Native formulas use the owning Signal's `pN_s` field. This is host and structural
-coverage, not evidence of in-game formula evaluation for Arithmetic.
+Native formulas use the owning Signal's `pN_s` field. A Factorio 2.1.24
+[placed capture](../../packages/compiler/src/fixtures/native-stack-quality-placed.blueprint.json)
+records direct `Material.stackSize` value 50 in the Arithmetic
+`second_constant`. The same capture records composed value 203 in Constant,
+Decider else-count and Selector-index fields, but it does not include a composed
+Arithmetic field or establish general formula evaluation or ticking.
 
 ## Recipe ingredient amounts in numeric operands
 

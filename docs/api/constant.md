@@ -220,6 +220,14 @@ quality substitution, combinator ticking or output behavior. Source binding's
 full-Signal and fixed-quality rules remain described in the
 [Param reference](parameters.md#fixed-quality-signal-parameter-uses).
 
+A separate [stack-size and quality fixture](../../packages/compiler/src/fixtures/native-stack-quality-placed.blueprint.json)
+records the Constant root markers, direct `Material.stackSize` count 50,
+composed count 203 at `x = 4`, retained fluid original 4, and the other captured
+Arithmetic, Decider and Selector fields. The native source-quality placeholder
+remains rare in that capture while the chosen value is normal; local concrete
+binding is a distinct operation. See its [provenance](../../packages/compiler/src/fixtures/native-stack-quality-placed.provenance.json)
+for the bounded nine-field quality record and capture limits.
+
 Supported Constants emit their fixed counts at T1 from an initially empty model;
 they do not consume inputs. The result supports [Combinator](combinator.md)
 `.at(...)`, `.to(...)` and two output lanes. Section creation has no ticks or topology.

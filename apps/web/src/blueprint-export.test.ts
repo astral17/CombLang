@@ -853,6 +853,27 @@ void extra;`,
 
   test('stackSize originals and item-to-fluid bindings match through CLI and retained Worker', async () => {
     const host = await pinnedNativeParameterMatrixHost();
+    const stackQualityProvenance = JSON.parse(
+      await readFile(
+        new URL(
+          '../../../packages/compiler/src/fixtures/native-stack-quality-placed.provenance.json',
+          import.meta.url,
+        ),
+        'utf8',
+      ),
+    ) as {
+      readonly numericObservations: readonly {
+        readonly role: string;
+        readonly observed: number;
+      }[];
+    };
+    const capturedDirect = stackQualityProvenance.numericObservations.find(
+      ({ role }) => role === 'constant-direct-stack-size',
+    )?.observed;
+    const capturedComposed = stackQualityProvenance.numericObservations.find(
+      ({ role }) => role === 'constant-composed-stack-size',
+    )?.observed;
+    expect([capturedDirect, capturedComposed]).toEqual([50, 203]);
     const directory = await mkdtemp(join(tmpdir(), 'comblang-stack-size-consumers-'));
     directories.push(directory);
     const runKey = '__comblang_stack_size_consumer_runs';
@@ -864,7 +885,7 @@ void extra;`,
     const overridePath = join(directory, 'stack-size-overrides.json');
     const source = `globalThis.${runKey} = Number(globalThis.${runKey} ?? 0) + 1;
 const material = Param.signal('Material', Signal('item', 'engine-unit'));
-const scale = Param.number('Scale', 2, { variable: 'x' });
+const scale = Param.number('Scale', 4, { variable: 'x' });
 const recipe = Param.signal('Recipe', Signal('item', 'advanced-circuit'));
 const direct = material.stackSize;
 const composed = direct * scale + 3;
@@ -944,8 +965,8 @@ selected += Selector({ input, operation: 'select', index: mixed });`;
         Number(workerComposed.number),
         Number(workerMixed.number),
       ];
-      expect(originals[0]).not.toBe(50);
-      expect(originals[1]).not.toBe(103);
+      expect(originals[0]).not.toBe(capturedDirect);
+      expect(originals[1]).not.toBe(capturedComposed);
 
       const display = (plan: any, resolvedCircuit: any) => {
         const artifact = createSourceCircuitArtifact(plan, resolvedCircuit);
@@ -978,16 +999,19 @@ selected += Selector({ input, operation: 'select', index: mixed });`;
           selector: selectors.map((entity) => entity.control_behavior?.index_constant),
         };
       };
-      const workerBind = (revision: number, material: ReturnType<typeof signal>, scale: number) => {
+      const workerBind = (revision: number, material?: ReturnType<typeof signal>, scale = 4) => {
         const response = runtime.handleBinding({
           kind: 'bind-parameters',
           revision,
           sourceRevision: parsed.revision,
           token,
-          overrides: [
-            { id: 0, value: material },
-            { id: 1, value: scale },
-          ],
+          overrides:
+            material === undefined
+              ? []
+              : [
+                  { id: 0, value: material },
+                  { id: 1, value: scale },
+                ],
         });
         if (response.kind !== 'bound') {
           throw new Error('Worker returned a stale stackSize binding response.');
@@ -1001,11 +1025,15 @@ selected += Selector({ input, operation: 'select', index: mixed });`;
       };
       const workerFluid = workerBind(421, signal('fluid', 'water'), 4);
       const workerItem = workerBind(422, signal('item', 'iron-plate'), 4);
-      const workerReset = workerBind(423, signal('item', 'engine-unit'), 2);
+      const workerNative = workerBind(423, signal('item', 'engine-unit'), 4);
+      const workerX2 = workerBind(424, signal('item', 'engine-unit'), 2);
+      const workerReset = workerBind(425);
       const workerItemRoles = numericRoles(workerItem);
+      const workerNativeRoles = numericRoles(workerNative);
       const workerResetRoles = numericRoles(workerReset);
       expect(counts(workerFluid)).toEqual([originals[0], originals[0], 50]);
       expect(counts(workerItem)).toEqual([100, 100, 50]);
+      expect(counts(workerNative)).toEqual([50, 50, 50]);
       expect(counts(workerReset)).toEqual([50, 50, 50]);
       expect(numericRoles(workerFluid)).toEqual({
         arithmetic: [originals[0], originals[1]],
@@ -1021,13 +1049,21 @@ selected += Selector({ input, operation: 'select', index: mixed });`;
         deciderElse: 100,
         selector: [100, 403, workerResetRoles.selector[2] + 50],
       });
-      expect(workerResetRoles).toEqual({
+      expect(workerNativeRoles).toEqual({
+        arithmetic: [capturedDirect, capturedComposed],
+        deciderThreshold: capturedDirect,
+        deciderThen: capturedComposed,
+        deciderElse: capturedDirect,
+        selector: [capturedDirect, capturedComposed, expect.any(Number)],
+      });
+      expect(numericRoles(workerX2)).toEqual({
         arithmetic: [50, 103],
         deciderThreshold: 50,
         deciderThen: 103,
         deciderElse: 50,
         selector: [50, 103, expect.any(Number)],
       });
+      expect(workerResetRoles).toEqual(workerNativeRoles);
       expect(globals[runKey]).toBe(1);
 
       const report = () => JSON.parse(String(log.mock.calls.at(-1)?.[0])).document;

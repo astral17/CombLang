@@ -214,7 +214,11 @@ An owning Signal's `.stackSize` is supported as a direct or composed expression
 in the Select index. Item bindings evaluate the selected item locally, while
 fluid and virtual bindings retain the whole index's allocated original. Native
 formula metadata uses the owning Signal's `pN_s` value; these index cases have
-host and structural coverage only.
+bounded native evidence: the Factorio 2.1.24 [placed capture](../../packages/compiler/src/fixtures/native-stack-quality-placed.blueprint.json)
+records composed value 203 in the Select index. It also preserves the fixed
+legendary Select-index Signal and normal Count-output Signal. These exact
+stored fields do not establish general formula behavior, ticking or arbitrary
+quality substitution.
 `selectMax` stays concrete. Local binding and opt-in native-template export
 have different supported subsets; see
 [Param](parameters.md#supported-fields).

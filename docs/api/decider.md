@@ -241,17 +241,23 @@ Decider example and test binding](parameters.md#weighted-signal-values).
 
 Native parameter templates project the weighted Signal in the shared
 `parameter-0` through `parameter-9` pool and keep the row's constant-count mask.
-This is structural export evidence, not Factorio evaluation or placement
-acceptance. Bare Signal parameters, wildcard-bound Signal parameters and
-`.as(channel)` on Deciders remain unsupported.
+The template test alone is structural evidence. A separate Factorio 2.1.24
+[placed capture](../../packages/compiler/src/fixtures/native-stack-quality-placed.blueprint.json)
+records the exact captured weighted Signal qualities and direct/composed counts
+described below; it does not extend support to arbitrary placements or ticking.
+Bare Signal parameters, wildcard-bound Signal parameters and `.as(channel)` on
+Deciders remain unsupported.
 
 An owning Signal's `.stackSize` can also be used in the existing numeric roles:
 the right side of a comparison and the count in a weighted constant output in
 either branch. Exact `Decider`, `IF`, and fluent `when(...).then(...).else(...)`
 captures share the same rule. Item bindings evaluate the selected item locally;
 fluid and virtual bindings retain the whole slot's allocated original. Native
-formula rows refer to the owning Signal's `pN_s` value. These are host and
-structural checks; no additional in-game Decider formula evaluation is claimed.
+formula rows refer to the owning Signal's `pN_s` value. The 2.1.24 capture
+records direct value 50 in the threshold and weighted then count, and composed
+value 203 in the weighted else count for its exact source and selected values.
+This is bounded stored-field evidence, not a general Decider formula or ticking
+claim.
 
 ### Signal parameters in condition inputs
 
