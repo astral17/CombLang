@@ -824,6 +824,97 @@ describe('compiler Worker blueprint import endpoint', () => {
     expect(compile).toHaveBeenCalledTimes(2);
   });
 
+  test('reconstructs the native formula-retention placement without changing its input', async () => {
+    const documentText = await readFile(
+      new URL(
+        '../../../packages/compiler/src/fixtures/native-formula-retention-placed.blueprint.json',
+        import.meta.url,
+      ),
+      'utf8',
+    );
+    const originalDocument = JSON.parse(documentText);
+    const pinned = await pinnedCanonicalHost();
+    const worker = new CompilerWorkerRuntime({
+      resolveEntityReplayContext(transport) {
+        return entityReplayContextIdentity(transport) ===
+          entityReplayContextIdentity(pinned.entityReplayContext)
+          ? { trustedEntityReplayContext: pinned.trustedEntityReplayContext }
+          : undefined;
+      },
+    });
+    const compile = vi.spyOn(sourceCompilation, 'compileSourceProgram');
+    const requestBase = {
+      prototypeProfile: {
+        source: pinned.providerSource,
+        assetManifest: pinned.assetManifest,
+        expectedIdentity: pinned.prototypes.identity,
+      },
+      entityReplayContext: pinned.entityReplayContext,
+      sourcePath: 'native-formula-retention.factorio.ts',
+    };
+    const assertReconstruction = (result: any) => {
+      expect(result.state).toBe('verified');
+      if (result.state !== 'verified') {
+        throw new Error(`Expected verified native placement import: ${JSON.stringify(result)}`);
+      }
+      expect(result.verification).toMatchObject({ state: 'verified', entityCount: 1 });
+      expect(result.correspondence.entities).toEqual([
+        expect.objectContaining({ entityNumber: 1, family: 'constant' }),
+      ]);
+      expect(result.source.text).toContain('Signal("virtual","signal-A","normal")');
+      expect(result.source.text).toContain('Signal("virtual","signal-F","normal")');
+
+      const compilation = compile.mock.results.at(-1)?.value as ReturnType<
+        typeof sourceCompilation.compileSourceProgram
+      >;
+      const ir = compilation.resolvedCircuit?.ir;
+      if (ir === undefined) throw new Error('Expected the placed Constant to compile.');
+      const filters = ir.producers.flatMap((producer) =>
+        producer.kind === 'constant' && producer.config.configuration !== undefined
+          ? producer.config.configuration.sections.flatMap((section) =>
+              section.filters.flatMap((filter) =>
+                filter.signal === undefined
+                  ? []
+                  : [[filter.signal.type, filter.signal.name, filter.signal.quality, filter.value]],
+              ),
+            )
+          : [],
+      );
+      expect(filters).toEqual([
+        ['virtual', 'signal-A', 'normal', 4],
+        ['virtual', 'signal-B', 'normal', 7],
+        ['virtual', 'signal-C', 'normal', 11],
+        ['virtual', 'signal-D', 'normal', 4],
+        ['virtual', 'signal-E', 'normal', 22],
+        ['virtual', 'signal-F', 'normal', 913579],
+      ]);
+    };
+
+    const jsonResult = await worker.handleImport({
+      ...request(1282),
+      ...requestBase,
+      document: { text: documentText, format: 'json' },
+    });
+    assertReconstruction(jsonResult.result);
+    const exchange = await blueprintExchangeCodec.encodeBlueprintExchange(
+      parseLosslessJson(documentText),
+    );
+    const exchangeResult = await worker.handleImport({
+      ...request(1283),
+      ...requestBase,
+      document: { text: exchange, format: 'exchange' },
+    });
+    assertReconstruction(exchangeResult.result);
+    if (jsonResult.result.state !== 'verified' || exchangeResult.result.state !== 'verified') {
+      throw new Error('Expected both native placement formats to verify.');
+    }
+    expect(exchangeResult.result.source.text).toBe(jsonResult.result.source.text);
+    expect(exchangeResult.result.correspondence).toEqual(jsonResult.result.correspondence);
+    expect(exchangeResult.result.verification).toEqual(jsonResult.result.verification);
+    expect(JSON.parse(documentText)).toEqual(originalDocument);
+    expect(compile).toHaveBeenCalledTimes(2);
+  });
+
   test('imports native-derived Constant defaults from JSON and exchange', async () => {
     const compile = vi.spyOn(sourceCompilation, 'compileSourceProgram');
     const worker = runtime();

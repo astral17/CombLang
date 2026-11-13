@@ -1060,6 +1060,101 @@ describe('blueprint source import CLI', () => {
     expect(error).not.toHaveBeenCalled();
   });
 
+  test('reconstructs the native formula-retention placement without changing its input', async () => {
+    const fixture = await readFile(
+      new URL(
+        '../../../packages/compiler/src/fixtures/native-formula-retention-placed.blueprint.json',
+        import.meta.url,
+      ),
+      'utf8',
+    );
+    const pinned = await pinnedCanonicalHost();
+    const input = await temporaryFile('native-formula-retention.json', fixture);
+    const provider = await temporaryFile('space-age-2.1.17.json', pinned.providerSource);
+    const { log, error } = capture();
+    const compile = vi.spyOn(sourceApi, 'compileSourceProgram');
+    const assertReconstruction = (report: Record<string, any>) => {
+      expect(report).toMatchObject({
+        ok: true,
+        verification: { state: 'verified', entityCount: 1 },
+        correspondence: { entities: [{ entityNumber: 1, family: 'constant' }] },
+      });
+      expect(report.source.text).toContain('Signal("virtual","signal-A","normal")');
+      expect(report.source.text).toContain('Signal("virtual","signal-F","normal")');
+
+      const compilation = compile.mock.results.at(-1)?.value as ReturnType<
+        typeof sourceApi.compileSourceProgram
+      >;
+      const ir = compilation.resolvedCircuit?.ir;
+      if (ir === undefined) throw new Error('Expected the placed Constant to compile.');
+      const filters = ir.producers.flatMap((producer) =>
+        producer.kind === 'constant' && producer.config.configuration !== undefined
+          ? producer.config.configuration.sections.flatMap((section) =>
+              section.filters.flatMap((filter) =>
+                filter.signal === undefined
+                  ? []
+                  : [[filter.signal.type, filter.signal.name, filter.signal.quality, filter.value]],
+              ),
+            )
+          : [],
+      );
+      expect(filters).toEqual([
+        ['virtual', 'signal-A', 'normal', 4],
+        ['virtual', 'signal-B', 'normal', 7],
+        ['virtual', 'signal-C', 'normal', 11],
+        ['virtual', 'signal-D', 'normal', 4],
+        ['virtual', 'signal-E', 'normal', 22],
+        ['virtual', 'signal-F', 'normal', 913579],
+      ]);
+    };
+
+    expect(
+      await run(
+        [
+          'blueprint',
+          'import',
+          '--json',
+          '--prototypes',
+          provider,
+          '--prototype-identity',
+          pinned.prototypes.identity,
+          input,
+        ],
+        { trustedEntityReplayContext: pinned.trustedEntityReplayContext },
+      ),
+    ).toBe(0);
+    const jsonReport = reportAt(log);
+    assertReconstruction(jsonReport);
+    expect(await readFile(input, 'utf8')).toBe(fixture);
+
+    const exchange = await encodeBlueprintExchange(parseLosslessJson(fixture));
+    await writeFile(input, exchange);
+    log.mockClear();
+    expect(
+      await run(
+        [
+          'blueprint',
+          'import',
+          '--json',
+          '--prototypes',
+          provider,
+          '--prototype-identity',
+          pinned.prototypes.identity,
+          input,
+        ],
+        { trustedEntityReplayContext: pinned.trustedEntityReplayContext },
+      ),
+    ).toBe(0);
+    const exchangeReport = reportAt(log);
+    assertReconstruction(exchangeReport);
+    expect(exchangeReport.source.text).toBe(jsonReport.source.text);
+    expect(exchangeReport.correspondence).toEqual(jsonReport.correspondence);
+    expect(exchangeReport.verification).toEqual(jsonReport.verification);
+    expect(await readFile(input, 'utf8')).toBe(exchange);
+    expect(compile).toHaveBeenCalledTimes(2);
+    expect(error).not.toHaveBeenCalled();
+  });
+
   test('imports JSON and exchange files through the same core once with equal verified results', async () => {
     const host = await canonicalHost();
     const sourceText = blueprintDocument({ metadata: true });

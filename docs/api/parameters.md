@@ -1148,6 +1148,33 @@ identities. Native JSON omits the `type` field for these item Signals. This
 placeholder is an export detail: it does not become a source default or change
 the namespace and quality chosen for local test bindings.
 
+#### Native editor formula-retention capture
+
+The [sanitized template](../../packages/compiler/src/fixtures/native-formula-retention-template.blueprint.json),
+[placed blueprint](../../packages/compiler/src/fixtures/native-formula-retention-placed.blueprint.json)
+and [provenance](../../packages/compiler/src/fixtures/native-formula-retention.provenance.json)
+record one Factorio 2.1.24 capture with `base`, `elevated-rails`, `recycler`,
+`quality` and `space-age` all at 2.1.24. The imported template, both
+owner-confirmed editor snapshots (including reopen), and held blueprint after
+placement had equal documents. All five Number rows remained: `x = 17`,
+formula-only `y = 700001` with `2*x+3`, transitive `z = 700003` with `y*2`,
+formula `7` with original 700007, and the explicit formula `((x * 2) + 3)` with
+original 37. The `y` original was metadata only; it did not appear in the
+Constant's physical counts.
+
+After the owner confirmed the parameter dialog again and placed with `x = 4`,
+the one-Constant blueprint stored normal virtual Signal counts A=4, B=7, C=11,
+D=4, E=22 and F=913579. These are the captured x, formula-seven, typed numeric
+expression, ordinary literal, transitive formula and unchanged-anchor roles.
+The ordinary literal also started at 17, so this capture observes native global
+replacement in that field. The owner confirmed the actual dialog; the capture
+automation did not observe a confirm/cancel event. This is limited to the listed
+version/mods and stored values: it does not establish world save/reload,
+arbitrary formula grammar, cycle/error behavior, or local evaluation of opaque
+formula strings. Local nominal binding remains separate: an input binding does
+not rewrite an equal ordinary literal, and explicit formula metadata stays
+opaque locally.
+
 Constant example (requires the selected environment's existing Constant
 provisioning capabilities):
 

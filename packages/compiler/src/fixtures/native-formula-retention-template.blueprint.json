@@ -1,0 +1,120 @@
+{
+  "blueprint": {
+    "icons": [
+      {
+        "signal": {
+          "name": "blueprint"
+        },
+        "index": 1
+      }
+    ],
+    "entities": [
+      {
+        "entity_number": 1,
+        "name": "constant-combinator",
+        "position": {
+          "x": 0.5,
+          "y": 0.5
+        },
+        "direction": 4,
+        "control_behavior": {
+          "sections": {
+            "sections": [
+              {
+                "index": 1,
+                "filters": [
+                  {
+                    "index": 1,
+                    "type": "virtual",
+                    "name": "signal-A",
+                    "quality": "normal",
+                    "comparator": "=",
+                    "count": 17
+                  },
+                  {
+                    "index": 2,
+                    "type": "virtual",
+                    "name": "signal-B",
+                    "quality": "normal",
+                    "comparator": "=",
+                    "count": 700007
+                  },
+                  {
+                    "index": 3,
+                    "type": "virtual",
+                    "name": "signal-C",
+                    "quality": "normal",
+                    "comparator": "=",
+                    "count": 37
+                  },
+                  {
+                    "index": 4,
+                    "type": "virtual",
+                    "name": "signal-D",
+                    "quality": "normal",
+                    "comparator": "=",
+                    "count": 17
+                  },
+                  {
+                    "index": 5,
+                    "type": "virtual",
+                    "name": "signal-E",
+                    "quality": "normal",
+                    "comparator": "=",
+                    "count": 700003
+                  },
+                  {
+                    "index": 6,
+                    "type": "virtual",
+                    "name": "signal-F",
+                    "quality": "normal",
+                    "comparator": "=",
+                    "count": 913579
+                  }
+                ]
+              }
+            ]
+          }
+        }
+      }
+    ],
+    "parameters": [
+      {
+        "type": "number",
+        "number": "17",
+        "name": "Input x",
+        "variable": "x"
+      },
+      {
+        "type": "number",
+        "number": "700001",
+        "name": "Intermediate y",
+        "variable": "y",
+        "formula": "2*x+3",
+        "dependent": true
+      },
+      {
+        "type": "number",
+        "number": "700003",
+        "name": "Final z",
+        "formula": "y*2",
+        "dependent": true
+      },
+      {
+        "type": "number",
+        "number": "700007",
+        "name": "Formula seven",
+        "formula": "7",
+        "dependent": true
+      },
+      {
+        "type": "number",
+        "number": "37",
+        "formula": "((x * 2) + 3)",
+        "dependent": true
+      }
+    ],
+    "item": "blueprint",
+    "version": 562954249961473
+  }
+}

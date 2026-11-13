@@ -1,0 +1,141 @@
+{
+  "captureDate": "2026-11-12",
+  "gameVersion": "2.1.24",
+  "activeMods": {
+    "base": "2.1.24",
+    "elevated-rails": "2.1.24",
+    "recycler": "2.1.24",
+    "quality": "2.1.24",
+    "space-age": "2.1.24"
+  },
+  "hashes": {
+    "rawReportSourceSha256": "452d64830217b11bafda50f88e763a2c77b8b8804a133d3e9f11d50b7fcbae4c",
+    "rawReportCopySha256": "452d64830217b11bafda50f88e763a2c77b8b8804a133d3e9f11d50b7fcbae4c",
+    "inputBlueprintSha256": "d2bb60cfc4ddee7b6fb965001a777e3f1a89f856f540a5585993cbd24fe623a6",
+    "inputExchangeSha256": "cf2dd9640c3b94d82eb78b25fed088e705ee6e92b2a11599377c9bbc43dd9adc",
+    "rawTemplateDocumentSha256": "e131a38845ef9ce4a8cf8be26fbbcf18daf2fc2e97cc61d17ce4ae3b994bb912",
+    "publicTemplateFixtureSha256": "3a08a2f04b3fa2f6fb3f3836648cd9e1db52a5983455123e654270573a22b08f",
+    "placedFixtureSha256": "81badb25f56d3434d6abdb51ea65a470a402bae7b8fab18ec24355249de92cbd"
+  },
+  "templateSnapshots": {
+    "count": 4,
+    "stages": [
+      "imported template",
+      "after first owner confirmation",
+      "after reopening and owner confirmation",
+      "held blueprint after placement"
+    ],
+    "allDocumentsEqual": true,
+    "documentSha256": "e131a38845ef9ce4a8cf8be26fbbcf18daf2fc2e97cc61d17ce4ae3b994bb912",
+    "publicSanitization": "Removed only blueprint.label; every other field and value is unchanged."
+  },
+  "numberRows": [
+    { "type": "number", "number": "17", "name": "Input x", "variable": "x" },
+    {
+      "type": "number",
+      "number": "700001",
+      "name": "Intermediate y",
+      "variable": "y",
+      "formula": "2*x+3",
+      "dependent": true
+    },
+    {
+      "type": "number",
+      "number": "700003",
+      "name": "Final z",
+      "formula": "y*2",
+      "dependent": true
+    },
+    {
+      "type": "number",
+      "number": "700007",
+      "name": "Formula seven",
+      "formula": "7",
+      "dependent": true
+    },
+    { "type": "number", "number": "37", "formula": "((x * 2) + 3)", "dependent": true }
+  ],
+  "formulaOnlyDependency": {
+    "name": "Intermediate y",
+    "original": 700001,
+    "variable": "y",
+    "formula": "2*x+3",
+    "dependent": true,
+    "physicalCountWithOriginal": false
+  },
+  "placedControls": [
+    {
+      "entity": 1,
+      "filter": 1,
+      "type": "virtual",
+      "signal": "signal-A",
+      "quality": "normal",
+      "role": "x",
+      "sourceOriginal": 17,
+      "placed": 4
+    },
+    {
+      "entity": 1,
+      "filter": 2,
+      "type": "virtual",
+      "signal": "signal-B",
+      "quality": "normal",
+      "role": "formula seven",
+      "sourceOriginal": 700007,
+      "placed": 7
+    },
+    {
+      "entity": 1,
+      "filter": 3,
+      "type": "virtual",
+      "signal": "signal-C",
+      "quality": "normal",
+      "role": "typed 2*x+3",
+      "sourceOriginal": 37,
+      "placed": 11
+    },
+    {
+      "entity": 1,
+      "filter": 4,
+      "type": "virtual",
+      "signal": "signal-D",
+      "quality": "normal",
+      "role": "literal equal to x original",
+      "sourceOriginal": 17,
+      "placed": 4
+    },
+    {
+      "entity": 1,
+      "filter": 5,
+      "type": "virtual",
+      "signal": "signal-E",
+      "quality": "normal",
+      "role": "transitive z=y*2",
+      "sourceOriginal": 700003,
+      "placed": 22
+    },
+    {
+      "entity": 1,
+      "filter": 6,
+      "type": "virtual",
+      "signal": "signal-F",
+      "quality": "normal",
+      "role": "unique mapping anchor",
+      "sourceOriginal": 913579,
+      "placed": 913579
+    }
+  ],
+  "placedDocument": {
+    "entityCount": 1,
+    "wireConnections": 0,
+    "wiresProperty": "omitted in the native export and preserved as omitted",
+    "blueprintJsonUnchanged": true
+  },
+  "ownerAttestation": "The owner confirmed the actual parameter dialog before and after reopening, then placed once with x=4. Lua did not observe a confirm/cancel event.",
+  "sourceImportPolicy": "The bounded source importer reconstructs supported placed entity configuration. Native top-level blueprint.parameters rows are retained by the document and exchange codec; source import does not synthesize Param declarations from those rows.",
+  "limits": [
+    "This stored-value and placement observation is bounded to Factorio 2.1.24 and the listed active mods.",
+    "No world save/reload, general formula grammar, cycle/error behavior, or local evaluation of opaque formula strings is established.",
+    "The signal-D replacement proves only this ordinary literal field in this capture; local nominal binding remains independent."
+  ]
+}

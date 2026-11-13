@@ -2570,6 +2570,65 @@ output += CC(result * Signal('virtual', 'signal-A'));`);
     }
   });
 
+  test('keeps local nominal binding separate from native global formula replacement', () => {
+    const key = '__comblang_local_native_formula_boundary_runs';
+    const globals = globalThis as Record<string, unknown>;
+    const existed = Object.hasOwn(globals, key);
+    const previous = globals[key];
+    globals[key] = 0;
+    try {
+      const compilation = compile(`globalThis.${key} = Number(globalThis.${key} ?? 0) + 1;
+const input = Param.number('Input x', 17, { variable: 'x' });
+const typed = input * 2 + 3;
+const opaque = Param.number('Final z', 700003, { formula: 'y*2', dependent: true });
+const output = new Network();
+output += CC(
+  input * Signal('virtual', 'signal-A'),
+  typed * Signal('virtual', 'signal-C'),
+  17 * Signal('virtual', 'signal-D'),
+  opaque * Signal('virtual', 'signal-E'),
+);`);
+      const artifact = structuredClone(sourceApi.sourceCompilationArtifact(compilation));
+      const declarations = sourceApi.listSourceCompilationParameters(compilation);
+      const input = declarations.find(({ label }) => label === 'Input x')!;
+      const defaults = sourceApi.bindSourceCompilationCircuit(compilation);
+      const bound = sourceApi.bindSourceCompilationCircuit(compilation, [
+        { parameter: input.parameter, value: 4 },
+      ]);
+      const reset = sourceApi.bindSourceCompilationCircuit(compilation, []);
+      const counts = (pair: typeof defaults) => {
+        const filters = generateBlueprintJson(pair.resolvedCircuit.ir).blueprint.entities[0]!
+          .control_behavior as {
+          sections: { sections: { filters: { name: string; count: number }[] }[] };
+        };
+        return Object.fromEntries(
+          filters.sections.sections.flatMap((section) =>
+            section.filters.map(({ name, count }) => [name, count]),
+          ),
+        );
+      };
+
+      expect(counts(defaults)).toEqual({
+        'signal-A': 17,
+        'signal-C': 37,
+        'signal-D': 17,
+        'signal-E': 700003,
+      });
+      expect(counts(bound)).toEqual({
+        'signal-A': 4,
+        'signal-C': 11,
+        'signal-D': 17,
+        'signal-E': 700003,
+      });
+      expect(reset).toEqual(defaults);
+      expect(globals[key]).toBe(1);
+      expect(sourceApi.sourceCompilationArtifact(compilation)).toEqual(artifact);
+    } finally {
+      if (existed) globals[key] = previous;
+      else delete globals[key];
+    }
+  });
+
   test('retains automatically defaulted numeric formula dependencies when they have hardware slots', () => {
     const compilation = compile(`const input = Param.number('Input', undefined, { variable: 'x' });
 const result = Param.number('Result', 111, { formula: '2*x+3', dependent: true });

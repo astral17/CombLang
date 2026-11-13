@@ -350,6 +350,18 @@ For compiler validation budgets and the generated lookup acceptance example,
 see [projection evidence](compiler-worker-parameters.md#generated-lookup-evidence).
 Those are implementation/model limits, not Factorio device-capacity claims.
 
+The [native editor retention template](../packages/compiler/src/fixtures/native-formula-retention-template.blueprint.json),
+[placed blueprint](../packages/compiler/src/fixtures/native-formula-retention-placed.blueprint.json)
+and [provenance](../packages/compiler/src/fixtures/native-formula-retention.provenance.json)
+record the bounded Factorio 2.1.24 formula-only/transitive parameter capture,
+including one placed Constant with six stored virtual-signal values and an
+omitted `wires` property. The document/exchange codec preserves the top-level
+native parameter metadata losslessly. Source import reconstructs supported
+placed physical configuration and does not synthesize source `Param`
+declarations from those native metadata rows. See the [parameter capture and
+limits](api/parameters.md#native-editor-formula-retention-capture); it does not
+claim general native formula evaluation or local evaluation of opaque strings.
+
 Embedding applications may call `generateBlueprintJson(ir, { label })` from
 `@comblang/compiler`; that takes an existing concrete circuit IR. It is not a DSL
 operation and does not create a retained parameter session or perform native
