@@ -32,6 +32,7 @@ export interface CircuitSchematicPage {
 export interface SchematicPort {
   readonly key: string;
   readonly label: string;
+  readonly targetNodeId?: string;
   readonly networkId?: string;
   readonly color?: 'red' | 'green';
   readonly direction: string;
@@ -103,6 +104,7 @@ export interface CircuitSchematicScene {
 interface MutablePort {
   key: string;
   label: string;
+  targetNodeId?: string;
   networkId?: string;
   color?: 'red' | 'green';
   direction: string;
@@ -1004,6 +1006,7 @@ export function buildCircuitSchematicScene(
           network.ports.push({
             key: participantKey,
             label: node.label,
+            targetNodeId: node.id,
             networkId: port.networkId,
             networkLabel: network.label,
             ...(details.name === undefined ? {} : { networkName: details.name }),

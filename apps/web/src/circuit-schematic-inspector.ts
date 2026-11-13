@@ -67,6 +67,7 @@ export function renderSchematicPortWindow(
   parent: HTMLElement,
   node: SchematicNode,
   page: CircuitSchematicPage,
+  onReveal?: (nodeId: string) => void,
 ): SchematicPortWindow {
   parent.replaceChildren();
   parent.classList.add('schematic-port-window');
@@ -115,6 +116,19 @@ export function renderSchematicPortWindow(
     if (port.roles.length > 0) appendField(fields, 'Roles', port.roles.join(' · '));
     details.append(entrySummary, fields);
     item.append(details);
+    const targetId = node.kind === 'network' ? port.targetNodeId : port.networkId;
+    if (
+      targetId !== undefined &&
+      onReveal !== undefined &&
+      (node.kind === 'network' || port.networkLabel !== undefined)
+    ) {
+      const reveal = document.createElement('button');
+      reveal.type = 'button';
+      reveal.textContent = node.kind === 'network' ? 'Show device' : 'Show network';
+      reveal.dataset.revealNodeId = node.kind === 'network' ? targetId : `network:${targetId}`;
+      reveal.addEventListener('click', () => onReveal(reveal.dataset.revealNodeId!));
+      item.append(reveal);
+    }
     list.append(item);
   }
   parent.append(list);

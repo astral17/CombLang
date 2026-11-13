@@ -373,6 +373,32 @@
               <pre id="schematic-selection-config" class="schematic-selection-config" hidden></pre>
               <output id="schematic-source-reason" aria-live="polite"></output>
             </section>
+            <section id="selected-network-live" class="selected-network-live" hidden>
+              <div class="schematic-inspector-heading">
+                <div>
+                  <p class="section-kicker">Live workspace</p>
+                  <h3 id="selected-network-title">Selected network values</h3>
+                </div>
+                <button id="return-to-schematic" type="button">Return to schematic</button>
+              </div>
+              <p id="selected-network-context"></p>
+              <label class="selected-network-search">
+                <span>Filter signals</span>
+                <input
+                  id="selected-network-filter"
+                  type="search"
+                  aria-label="Filter selected network signals"
+                />
+              </label>
+              <output id="selected-network-status" aria-live="polite"></output>
+              <output id="selected-network-metrics"></output>
+              <ul id="selected-network-signals" class="selected-network-signals"></ul>
+              <div class="schematic-catalog-paging">
+                <button id="selected-network-prev" type="button">Previous signals</button>
+                <output id="selected-network-page"></output>
+                <button id="selected-network-next" type="button">Next signals</button>
+              </div>
+            </section>
             <section class="proof" aria-labelledby="proof-title">
               <div class="proof-copy">
                 <p class="section-kicker">Current source · live circuit</p>

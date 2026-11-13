@@ -16,6 +16,22 @@ in the current source editor. The action is disabled when provenance is missing,
 belongs to another file, or the source/profile has changed since the artifact
 was built. Selection does not compile the source.
 
+Use **Find topology** to switch between Devices and Networks, then search by
+identity, label, producer kind, color, resolved alias, or recorded origin. Kind
+and color filters apply to the complete compact catalog, including objects beyond
+the current diagram page. Results show at most 50 rows at a time; selecting one
+reveals its exact identity in the existing schematic and Values inspector. Entity
+producer facets remain part of their owning Entity, while standalone Producers
+have their own entries. Expand a result's Details to read its full identity and
+recorded origin. Search updates do not take focus away from the search field.
+
+Selecting a Network also shows its recorded signals at the selected Live tick.
+Signal names include quality, and the list can be filtered and paged in groups of 50. An observed empty bus means every absent signal is zero for that captured
+sample; a missing tick or Network is reported as unavailable. Use **Return to
+schematic** in the Values panel on a narrow screen to go back to the diagram.
+Test snapshots remain a separate inspector context and do not supply these Live
+values.
+
 The legend distinguishes red and green network incidences, explicit mandatory
 circuit wires, and copper wires. Networks are shared junctions, not all-pairs
 device links. Off-page and unavailable endpoints remain marked as clipped. The
@@ -28,9 +44,11 @@ ports and logical connections in windows of 120; its compact identity indexes
 can grow with the scanned bindings, while scene, layout, and DOM entries remain
 bounded to the visible window. The Values panel lists every port in that window
 as an individually expandable row, including full native connector IDs. A
-network lists at most 32 participants from the visible device page. Status text
-reports entries beyond the active view budget. Tests continue to use their own
-snapshot and do not replace the Live workspace schematic.
+network lists at most 32 participant links from the visible device page. Each
+recorded participant link reveals the exact owning device; device port links
+reveal the exact Network identity. Status text reports entries beyond the active
+view budget. Tests continue to use their own snapshot and do not replace the Live
+workspace schematic.
 
 ## Shared provenance
 

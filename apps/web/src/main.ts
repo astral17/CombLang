@@ -92,6 +92,8 @@ import {
   type TestBindingRunSnapshot,
 } from './test-binding-controller.js';
 import { buildDetailTimeline, buildOverviewTimeline, signalLabel } from './timeline-view.js';
+import { selectedNetworkSampleAt } from './circuit-schematic-live-values.js';
+import type { NetworkTimelineSample } from './source-demo.js';
 import type {
   BrowserPrototypeProfile,
   CompilerWorkerBindRequest,
@@ -232,6 +234,17 @@ const schematicSelectionFields = requiredElement<HTMLElement>('#schematic-select
 const schematicSelectionConfig = requiredElement<HTMLPreElement>('#schematic-selection-config');
 const schematicSourceJump = requiredElement<HTMLButtonElement>('#schematic-source-jump');
 const schematicSourceReason = requiredElement<HTMLOutputElement>('#schematic-source-reason');
+const selectedNetworkPanel = requiredElement<HTMLElement>('#selected-network-live');
+const selectedNetworkTitle = requiredElement<HTMLHeadingElement>('#selected-network-title');
+const selectedNetworkContext = requiredElement<HTMLElement>('#selected-network-context');
+const selectedNetworkFilter = requiredElement<HTMLInputElement>('#selected-network-filter');
+const selectedNetworkStatus = requiredElement<HTMLOutputElement>('#selected-network-status');
+const selectedNetworkMetrics = requiredElement<HTMLOutputElement>('#selected-network-metrics');
+const selectedNetworkSignals = requiredElement<HTMLUListElement>('#selected-network-signals');
+const selectedNetworkPrevious = requiredElement<HTMLButtonElement>('#selected-network-prev');
+const selectedNetworkNext = requiredElement<HTMLButtonElement>('#selected-network-next');
+const selectedNetworkPageStatus = requiredElement<HTMLOutputElement>('#selected-network-page');
+const returnToSchematic = requiredElement<HTMLButtonElement>('#return-to-schematic');
 const parameterPanel = new ParameterPanel(
   {
     fields: requiredElement<HTMLElement>('#parameter-fields'),
@@ -258,8 +271,10 @@ const circuitSchematic: CircuitSchematicView = createCircuitSchematicView(
   (node) => {
     selectedSchematicNode = node;
     renderSchematicSelection();
+    renderSelectedNetworkValues();
     if (node !== undefined) {
       workbenchViewState = activateWorkspaceInspection(workbenchViewState);
+      workbenchViewState = activateWorkbenchMobilePanel(workbenchViewState, 'values');
       renderWorkbenchView();
     }
   },
@@ -315,6 +330,13 @@ interface SourcePreview extends SourceCircuitSummary {
 let currentDemo: SourcePreview | undefined;
 let sourceSimulation: SourceSimulationController | undefined;
 let selectedSimulationTick = 0;
+let selectedNetworkSignalSource: NetworkTimelineSample | undefined;
+let selectedNetworkSignalNodeId: string | undefined;
+let selectedNetworkSignalRows: readonly {
+  readonly label: string;
+  readonly value: number;
+}[] = [];
+let selectedNetworkSignalPage = 0;
 let simulationTimer: ReturnType<typeof setInterval> | undefined;
 let testWorker: Worker | undefined;
 let testRenderTimer: ReturnType<typeof setTimeout> | undefined;
@@ -457,6 +479,101 @@ function displaySchematicValue(value: string, limit = 96): string {
   return value.length <= limit ? value : `${value.slice(0, limit - 1)}…`;
 }
 
+const SELECTED_NETWORK_SIGNAL_PAGE_SIZE = 50;
+
+function renderSelectedNetworkValues(): void {
+  const node = selectedSchematicNode;
+  const identity = circuitSchematic.currentIdentity();
+  const fresh =
+    identity !== undefined && isCircuitSchematicCurrent(identity, currentSchematicIdentity());
+  if (
+    node?.kind !== 'network' ||
+    !fresh ||
+    sourceSimulation === undefined ||
+    currentDemo === undefined
+  ) {
+    selectedNetworkPanel.hidden = true;
+    selectedNetworkSignals.replaceChildren();
+    selectedNetworkSignalSource = undefined;
+    selectedNetworkSignalNodeId = undefined;
+    selectedNetworkSignalRows = [];
+    selectedNetworkSignalPage = 0;
+    return;
+  }
+
+  selectedNetworkPanel.hidden = false;
+  if (selectedNetworkSignalNodeId !== node.id) {
+    selectedNetworkSignalNodeId = node.id;
+    selectedNetworkSignalSource = undefined;
+    selectedNetworkSignalPage = 0;
+    selectedNetworkFilter.value = '';
+  }
+  const selected = selectedNetworkSampleAt(
+    sourceSimulation.timeline,
+    selectedSimulationTick,
+    node.id.slice('network:'.length),
+  );
+  selectedNetworkTitle.textContent = node.label;
+  selectedNetworkContext.textContent = `Live workspace · T${selectedSimulationTick}${node.networkColor === undefined ? '' : ` · ${node.networkColor} network`}`;
+  const metrics = currentDemo.graphMetrics;
+  selectedNetworkMetrics.textContent = [
+    `Graph depth: ${metrics.depth ?? 'Unknown'}`,
+    `feedback ${metrics.feedback ? 'detected' : 'not detected'}`,
+    metrics.unknownLatency ? 'producer latency: Unknown' : 'producer latency: known',
+  ].join(' · ');
+
+  if (selected.state === 'unavailable') {
+    selectedNetworkSignalSource = undefined;
+    selectedNetworkSignalRows = [];
+    selectedNetworkStatus.textContent =
+      selected.reason === 'tick'
+        ? `Unavailable: no captured sample exists at T${selectedSimulationTick}.`
+        : `Unavailable: Network ${node.id} is absent from the T${selectedSimulationTick} sample.`;
+    selectedNetworkSignals.replaceChildren();
+    selectedNetworkPageStatus.textContent = '0 of 0';
+    selectedNetworkPrevious.disabled = true;
+    selectedNetworkNext.disabled = true;
+    return;
+  }
+
+  if (selectedNetworkSignalSource !== selected.network) {
+    selectedNetworkSignalSource = selected.network;
+    selectedNetworkSignalRows = selected.network.signals
+      .map(({ signal: signalId, value }) => ({ label: signalLabel(signalId), value }))
+      .sort((left, right) => left.label.localeCompare(right.label));
+  }
+  const filter = selectedNetworkFilter.value.trim().toLocaleLowerCase();
+  const matching =
+    filter.length === 0
+      ? selectedNetworkSignalRows
+      : selectedNetworkSignalRows.filter((row) => row.label.toLocaleLowerCase().includes(filter));
+  const pageCount = Math.ceil(matching.length / SELECTED_NETWORK_SIGNAL_PAGE_SIZE);
+  selectedNetworkSignalPage = Math.min(selectedNetworkSignalPage, Math.max(0, pageCount - 1));
+  const start = selectedNetworkSignalPage * SELECTED_NETWORK_SIGNAL_PAGE_SIZE;
+  const visible = matching.slice(start, start + SELECTED_NETWORK_SIGNAL_PAGE_SIZE);
+  selectedNetworkStatus.textContent =
+    selected.network.signals.length === 0
+      ? `Observed empty bus at T${selectedSimulationTick}; all signals are known zero in this sample.`
+      : `${matching.length} matching of ${selectedNetworkSignalRows.length} observed signals at T${selectedSimulationTick}.`;
+  selectedNetworkSignals.replaceChildren(
+    ...visible.map(({ label, value }) => {
+      const row = document.createElement('li');
+      row.textContent = `${label}: ${value}`;
+      if (value === 0) row.classList.add('timeline-zero');
+      return row;
+    }),
+  );
+  if (visible.length === 0 && selected.network.signals.length > 0) {
+    const empty = document.createElement('li');
+    empty.textContent = 'No observed signals match this filter.';
+    selectedNetworkSignals.append(empty);
+  }
+  selectedNetworkPageStatus.textContent =
+    pageCount === 0 ? '0 of 0' : `${selectedNetworkSignalPage + 1} of ${pageCount}`;
+  selectedNetworkPrevious.disabled = selectedNetworkSignalPage <= 0;
+  selectedNetworkNext.disabled = selectedNetworkSignalPage + 1 >= pageCount;
+}
+
 function renderSchematicSelection(): void {
   const node = selectedSchematicNode;
   schematicSelectionPanel.hidden = node === undefined;
@@ -510,7 +627,9 @@ function renderSchematicSelection(): void {
     const term = document.createElement('dt');
     term.textContent = node.kind === 'network' ? 'Recorded participants' : 'Port entries';
     const description = document.createElement('dd');
-    renderSchematicPortWindow(description, node, circuitSchematic.currentPage());
+    renderSchematicPortWindow(description, node, circuitSchematic.currentPage(), (nodeId) =>
+      circuitSchematic.revealNode(nodeId),
+    );
     schematicSelectionFields.append(term, description);
   } else if (node.kind === 'entity') {
     appendSchematicDetail('Recorded ports', 'No port bindings were recorded for this Entity.');
@@ -820,6 +939,20 @@ for (const button of document.querySelectorAll<HTMLButtonElement>(
 }
 renderWorkbenchView();
 
+selectedNetworkFilter.addEventListener('input', () => {
+  selectedNetworkSignalPage = 0;
+  renderSelectedNetworkValues();
+});
+selectedNetworkPrevious.addEventListener('click', () => {
+  selectedNetworkSignalPage = Math.max(0, selectedNetworkSignalPage - 1);
+  renderSelectedNetworkValues();
+});
+selectedNetworkNext.addEventListener('click', () => {
+  selectedNetworkSignalPage += 1;
+  renderSelectedNetworkValues();
+});
+returnToSchematic.addEventListener('click', () => activateMobilePanel('editor'));
+
 addTest.addEventListener('click', () => {
   activateDocument('tests');
   const number = addedTestNumber;
@@ -954,6 +1087,7 @@ function renderSimulation(): void {
   syncSimulationDemo();
   refreshSimulationSummary();
   renderTimeline();
+  renderSelectedNetworkValues();
 }
 
 function selectSimulationTick(tick: number): void {

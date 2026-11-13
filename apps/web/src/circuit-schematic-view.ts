@@ -9,6 +9,14 @@ import {
 import { layoutCircuitSchematic, type PositionedEdge } from './circuit-schematic-layout.js';
 import type { CircuitSchematicIdentity } from './circuit-schematic-freshness.js';
 import type { SourceCircuitArtifact } from './source-circuit-artifact.js';
+import {
+  buildCircuitSchematicCatalog,
+  CIRCUIT_CATALOG_PAGE_SIZE,
+  queryCircuitSchematicCatalog,
+  type CircuitCatalogCategory,
+  type CircuitCatalogDeviceKind,
+  type CircuitCatalogEntry,
+} from './circuit-schematic-catalog.js';
 
 const SVG_NS = 'http://www.w3.org/2000/svg';
 const INITIAL_PAGE: CircuitSchematicPage = { devices: 0, networks: 0, incidences: 0, wires: 0 };
@@ -69,6 +77,7 @@ function edgeClass(edge: SchematicEdge): string {
 export interface CircuitSchematicView {
   setArtifact(artifact: SourceCircuitArtifact, identity: CircuitSchematicIdentity): void;
   clear(message: string): void;
+  revealNode(nodeId: string): boolean;
   currentIdentity(): CircuitSchematicIdentity | undefined;
   currentPage(): CircuitSchematicPage;
   selectedNode(): SchematicNode | undefined;
@@ -150,6 +159,73 @@ export function createCircuitSchematicView(
     controls.append(item);
   }
 
+  const catalog = htmlElement('section', 'schematic-catalog');
+  catalog.setAttribute('aria-label', 'Search devices and networks');
+  const catalogHeading = htmlElement('h3');
+  catalogHeading.textContent = 'Find topology';
+  const catalogControls = htmlElement('div', 'schematic-catalog-controls');
+  const categoryButtons = new Map<CircuitCatalogCategory, HTMLButtonElement>();
+  for (const [category, label] of [
+    ['device', 'Devices'],
+    ['network', 'Networks'],
+  ] as const) {
+    const button = actionButton(label, `catalog-${category}`);
+    button.setAttribute('aria-pressed', String(category === 'device'));
+    categoryButtons.set(category, button);
+    catalogControls.append(button);
+  }
+  const searchLabel = htmlElement('label');
+  searchLabel.textContent = 'Search';
+  const searchInput = htmlElement('input');
+  searchInput.type = 'search';
+  searchInput.setAttribute('aria-label', 'Search devices and networks');
+  searchLabel.append(searchInput);
+  const kindLabel = htmlElement('label');
+  kindLabel.textContent = 'Kind';
+  const kindSelect = htmlElement('select');
+  kindSelect.setAttribute('aria-label', 'Filter by device kind');
+  for (const [value, label] of [
+    ['all', 'Any kind'],
+    ['entity', 'Entity'],
+    ['arithmetic', 'Arithmetic'],
+    ['constant', 'Constant'],
+    ['decider', 'Decider'],
+    ['selector', 'Selector'],
+  ] as const) {
+    const option = htmlElement('option');
+    option.value = value;
+    option.textContent = label;
+    kindSelect.append(option);
+  }
+  kindSelect.value = 'all';
+  kindLabel.append(kindSelect);
+  const colorLabel = htmlElement('label');
+  colorLabel.textContent = 'Color';
+  const colorSelect = htmlElement('select');
+  colorSelect.setAttribute('aria-label', 'Filter by network color');
+  for (const [value, label] of [
+    ['all', 'Any color'],
+    ['red', 'Red'],
+    ['green', 'Green'],
+  ] as const) {
+    const option = htmlElement('option');
+    option.value = value;
+    option.textContent = label;
+    colorSelect.append(option);
+  }
+  colorSelect.value = 'all';
+  colorLabel.append(colorSelect);
+  catalogControls.append(searchLabel, kindLabel, colorLabel);
+  const catalogStatus = htmlElement('output', 'schematic-catalog-status');
+  catalogStatus.setAttribute('aria-live', 'polite');
+  const catalogRows = htmlElement('ul', 'schematic-catalog-rows');
+  const catalogPaging = htmlElement('div', 'schematic-catalog-paging');
+  const catalogPrevious = actionButton('Previous results', 'catalog-prev');
+  const catalogPageStatus = htmlElement('output');
+  const catalogNext = actionButton('Next results', 'catalog-next');
+  catalogPaging.append(catalogPrevious, catalogPageStatus, catalogNext);
+  catalog.append(catalogHeading, catalogControls, catalogStatus, catalogRows, catalogPaging);
+
   const legend = htmlElement('div', 'schematic-legend');
   legend.setAttribute('aria-label', 'Schematic legend');
   for (const [className, labelText] of [
@@ -182,7 +258,7 @@ export function createCircuitSchematicView(
   edgeSummary.textContent = 'Connections on this page';
   const edgeList = htmlElement('ul', 'schematic-connection-list');
   edgeDetails.append(edgeSummary, edgeList);
-  host.replaceChildren(header, status, controls, legend, viewport, edgeDetails);
+  host.replaceChildren(header, status, controls, catalog, legend, viewport, edgeDetails);
 
   let artifact: SourceCircuitArtifact | undefined;
   let identity: CircuitSchematicIdentity | undefined;
@@ -192,6 +268,102 @@ export function createCircuitSchematicView(
   let zoom = 1;
   let selected: SchematicNode | undefined;
   let nodeElements = new Map<string, SVGGElement>();
+  let catalogEntries: readonly CircuitCatalogEntry[] = [];
+  let catalogCategory: CircuitCatalogCategory = 'device';
+  let catalogPage = 0;
+
+  const renderCatalog = (): void => {
+    const model = queryCircuitSchematicCatalog(catalogEntries, {
+      category: catalogCategory,
+      text: searchInput.value,
+      kind: kindSelect.value as CircuitCatalogDeviceKind | 'all',
+      color: colorSelect.value as 'red' | 'green' | 'all',
+      page: catalogPage,
+    });
+    catalogPage = model.page;
+    catalogRows.replaceChildren();
+    catalogStatus.textContent =
+      artifact === undefined
+        ? 'Catalog is unavailable until the current workspace compiles.'
+        : `${model.matching} matching of ${model.total} ${catalogCategory === 'device' ? 'devices' : 'networks'}.`;
+    catalogPageStatus.textContent =
+      model.pageCount === 0 ? '0 of 0' : `${model.page + 1} of ${model.pageCount}`;
+    catalogPrevious.disabled = model.page <= 0;
+    catalogNext.disabled = model.page + 1 >= model.pageCount;
+    for (const entry of model.entries) {
+      const item = htmlElement('li');
+      const row = htmlElement('div', 'schematic-catalog-row');
+      const choose = htmlElement('button');
+      choose.type = 'button';
+      choose.dataset.catalogNodeId = entry.nodeId;
+      choose.setAttribute('aria-label', `Reveal ${entry.kind}: ${entry.label}`);
+      choose.textContent = boundedLabel(entry.label);
+      choose.title = entry.label;
+      choose.addEventListener('click', () => revealNode(entry.nodeId));
+      row.append(choose);
+      const details = htmlElement('details');
+      const summary = htmlElement('summary');
+      summary.textContent = 'Details';
+      const fields = htmlElement('dl', 'schematic-catalog-details');
+      const appendCatalogField = (label: string, value: string): void => {
+        const term = htmlElement('dt');
+        term.textContent = label;
+        const description = htmlElement('dd');
+        description.textContent = value;
+        fields.append(term, description);
+      };
+      appendCatalogField('Full label', entry.label);
+      appendCatalogField('Identity', entry.id);
+      appendCatalogField('Kind', entry.kind);
+      if (entry.colors.length > 0) appendCatalogField('Network colors', entry.colors.join(', '));
+      if (entry.facetKinds.length > 0)
+        appendCatalogField('Producer facets', entry.facetKinds.join(', '));
+      if (entry.aliases.length > 0)
+        appendCatalogField('Resolved aliases', entry.aliases.join(', '));
+      const origins = entry.originRecords.flatMap(({ context, source, instancePath }) => [
+        `${context}${source === undefined ? '' : ` · ${source.fileId}:${source.start}-${source.end}`}`,
+        ...(instancePath.length === 0 ? [] : [`Instance path · ${instancePath.join(' → ')}`]),
+      ]);
+      if (origins.length > 0) appendCatalogField('Recorded origin', origins.join(' · '));
+      details.append(summary, fields);
+      row.append(details);
+      item.append(row);
+      catalogRows.append(item);
+    }
+    if (model.entries.length === 0) {
+      const empty = htmlElement('li');
+      empty.textContent =
+        artifact === undefined ? 'No compiled topology is available.' : 'No matching objects.';
+      catalogRows.append(empty);
+    }
+  };
+
+  const resetCatalogPage = (): void => {
+    catalogPage = 0;
+    renderCatalog();
+  };
+
+  for (const [category, button] of categoryButtons) {
+    button.addEventListener('click', () => {
+      catalogCategory = category;
+      for (const [candidate, tab] of categoryButtons)
+        tab.setAttribute('aria-pressed', String(candidate === category));
+      kindSelect.value = 'all';
+      kindSelect.disabled = category === 'network';
+      resetCatalogPage();
+    });
+  }
+  searchInput.addEventListener('input', resetCatalogPage);
+  kindSelect.addEventListener('change', resetCatalogPage);
+  colorSelect.addEventListener('change', resetCatalogPage);
+  catalogPrevious.addEventListener('click', () => {
+    catalogPage = Math.max(0, catalogPage - 1);
+    renderCatalog();
+  });
+  catalogNext.addEventListener('click', () => {
+    catalogPage += 1;
+    renderCatalog();
+  });
 
   const paint = (notifySelection = false): void => {
     if (artifact === undefined) return;
@@ -422,6 +594,24 @@ export function createCircuitSchematicView(
     onSelection(node);
   };
 
+  const revealNode = (nodeId: string): boolean => {
+    const entry = catalogEntries.find((candidate) => candidate.nodeId === nodeId);
+    if (entry === undefined || artifact === undefined) return false;
+    page = {
+      ...withoutFocusedDevice(page),
+      ...(entry.category === 'device'
+        ? {
+            devices: Math.floor(entry.ordinal / CIRCUIT_SCHEMATIC_LIMITS.devicesPerPage),
+            incidences: 0,
+          }
+        : { networks: Math.floor(entry.ordinal / CIRCUIT_SCHEMATIC_LIMITS.networksPerPage) }),
+    };
+    selectedId = entry.nodeId;
+    viewport.scrollTo({ top: 0, left: 0 });
+    paint(true);
+    return selected?.id === nodeId;
+  };
+
   for (const group of Object.values(pageGroups)) {
     group.previous.addEventListener('click', () => {
       const action = group.previous.dataset.schematicAction;
@@ -511,6 +701,9 @@ export function createCircuitSchematicView(
   return {
     setArtifact(nextArtifact, nextIdentity) {
       artifact = nextArtifact;
+      catalogEntries = buildCircuitSchematicCatalog(nextArtifact);
+      catalogPage = 0;
+      renderCatalog();
       identity = { ...nextIdentity };
       page = { ...INITIAL_PAGE };
       selectedId = undefined;
@@ -523,6 +716,9 @@ export function createCircuitSchematicView(
     },
     clear(message) {
       artifact = undefined;
+      catalogEntries = [];
+      catalogPage = 0;
+      renderCatalog();
       identity = undefined;
       scene = undefined;
       page = { ...INITIAL_PAGE };
@@ -546,6 +742,7 @@ export function createCircuitSchematicView(
       viewport.scrollTo({ top: 0, left: 0 });
       nodeElements.clear();
     },
+    revealNode,
     currentIdentity: () => identity,
     currentPage: () => ({ ...page }),
     selectedNode: () => selected,

@@ -2614,7 +2614,7 @@ main.workbench-shell {
 .circuit-schematic {
   display: grid;
   min-height: 100%;
-  grid-template-rows: auto auto auto auto minmax(320px, 1fr);
+  grid-template-rows: auto auto auto auto auto minmax(320px, 1fr) auto;
   gap: 9px;
   color: #d5ded7;
 }
@@ -2656,6 +2656,123 @@ main.workbench-shell {
   display: grid;
   grid-template-columns: repeat(2, minmax(0, 1fr));
   gap: 6px;
+}
+
+.schematic-catalog {
+  display: grid;
+  gap: 6px;
+  min-width: 0;
+  padding: 8px;
+  border: 1px solid #34443a;
+  border-radius: 6px;
+  background: #18211b;
+}
+
+.schematic-catalog h3 {
+  margin: 0;
+  font-size: 0.82rem;
+}
+
+.schematic-catalog-controls,
+.schematic-catalog-paging {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+}
+
+.schematic-catalog-controls label,
+.selected-network-search {
+  display: flex;
+  flex: 1 1 150px;
+  align-items: center;
+  gap: 5px;
+  min-width: 110px;
+  color: #aebbb1;
+  font-size: 0.68rem;
+}
+
+.schematic-catalog-controls input,
+.schematic-catalog-controls select,
+.selected-network-search input {
+  min-width: 0;
+  max-width: 100%;
+  min-height: 30px;
+  padding: 4px 7px;
+  color: #d5ded7;
+  border: 1px solid #44564a;
+  border-radius: 4px;
+  background: #111813;
+}
+
+.schematic-catalog-controls input {
+  flex: 1;
+}
+
+.schematic-catalog-status,
+.schematic-catalog-paging,
+.selected-network-live output,
+.selected-network-context {
+  color: #aebbb1;
+  font-size: 0.68rem;
+}
+
+.schematic-catalog-rows,
+.selected-network-signals {
+  display: grid;
+  gap: 3px;
+  max-height: 260px;
+  overflow: auto;
+  margin: 0;
+  padding: 0 0 0 20px;
+}
+
+.schematic-catalog-row {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-items: start;
+  gap: 8px;
+}
+
+.schematic-catalog-row > button {
+  min-width: 0;
+  overflow-wrap: anywhere;
+  text-align: left;
+}
+
+.schematic-catalog-row > details {
+  min-width: 48px;
+  max-width: 100%;
+  font-size: 0.66rem;
+}
+
+.schematic-catalog-row summary {
+  cursor: pointer;
+}
+
+.schematic-catalog-details {
+  display: grid;
+  grid-template-columns: minmax(75px, 0.35fr) minmax(0, 1fr);
+  gap: 3px 8px;
+  margin: 5px 0;
+  overflow-wrap: anywhere;
+}
+
+.schematic-catalog-details dt {
+  color: #93a196;
+}
+
+.schematic-catalog-details dd {
+  min-width: 0;
+  margin: 0;
+}
+
+.schematic-catalog-paging {
+  justify-content: center;
+}
+
+.schematic-catalog-paging button {
+  min-height: 30px;
 }
 
 .schematic-page-group {
@@ -2953,6 +3070,36 @@ main.workbench-shell {
   font-size: 0.68rem;
 }
 
+.selected-network-live {
+  display: grid;
+  gap: 8px;
+  padding: 12px;
+  border-bottom: 1px solid #34443a;
+  background: #19221c;
+}
+
+.selected-network-live[hidden] {
+  display: none;
+}
+
+.selected-network-live > p {
+  margin: 0;
+}
+
+.selected-network-live #return-to-schematic {
+  display: none;
+}
+
+.selected-network-signals {
+  max-height: 260px;
+  overflow-wrap: anywhere;
+}
+
+.selected-network-signals li {
+  padding: 2px 0;
+  font-size: 0.72rem;
+}
+
 @media (max-width: 860px) {
   .schematic-document {
     padding: 8px;
@@ -2968,5 +3115,9 @@ main.workbench-shell {
   }
   .schematic-selection-fields {
     grid-template-columns: minmax(90px, 0.4fr) minmax(0, 1fr);
+  }
+
+  .selected-network-live #return-to-schematic {
+    display: inline-flex;
   }
 }

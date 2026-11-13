@@ -60,9 +60,10 @@ and native game acceptance remain separate from this support. See the
   - [ ] Replace raw-debug-first panels with searchable device/network tables, clear configurations, connector roles, source origins and a shared selected-object inspector; retain raw JSON as an optional detail view.
   - [x] Implement a bounded read-only device/network schematic with recorded endpoints, color-separated junctions, explicit circuit/copper wires, resolved aliases, and no duplicate Entity/Producer nodes.
   - [x] Implement pointer/keyboard selection, scroll/zoom/Fit controls and schematic layout separate from physical blueprint coordinates. Actual browser/touch acceptance remains open below.
+  - [x] Implement searchable device/network catalogs with exact-ID reveal and bounded selected-network Live values for the chosen tick. Actual browser/touch acceptance remains open below.
   - [x] Navigate from selected devices/networks to recorded original source spans, guarded by exact source/profile/build identity, retaining recorded instance paths and explicitly unavailable origins.
-  - [ ] Add grouping, searchable topology navigation and navigation from source expressions back to their rendered instances.
-  - [ ] Integrate existing graph metrics and selected-network live/test tables without mixing sessions or inventing timing for unknown devices.
+  - [ ] Add topology grouping and navigation from source expressions back to their rendered instances.
+  - [ ] Integrate selected-network test tables with Live inspection without mixing sessions or inventing timing for unknown devices.
   - [ ] Capture effective placement-call provenance, then offer previewed, undoable, revision-checked literal `.at` edits only for unambiguous sites. Add absent-placement insertion only on proven Combinator/Entity receivers; require explicit decisions for variables, loops and shared helpers.
   - [ ] Preserve optional source-comment descriptions with same-line/immediately-previous-line attachment, explicit-description precedence, ambiguity handling, privacy controls and verified native export.
   - [ ] Verify blueprint import/confirmation, parameter controls, tests/preview, asynchronous clipboard, stale source/profile/Worker recovery and cached-offline use in real desktop/mobile browsers.

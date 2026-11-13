@@ -19,6 +19,11 @@ import {
   type SchematicEdge,
 } from './circuit-schematic-data.js';
 import {
+  buildCircuitSchematicCatalog,
+  CIRCUIT_CATALOG_PAGE_SIZE,
+  queryCircuitSchematicCatalog,
+} from './circuit-schematic-catalog.js';
+import {
   isCircuitSchematicCurrent,
   type CircuitSchematicIdentity,
 } from './circuit-schematic-freshness.js';
@@ -261,6 +266,74 @@ function oneDevicePortFanoutArtifact(portCount: number): SourceCircuitArtifact {
 }
 
 describe('circuit schematic scene', () => {
+  test('indexes exact identities, collapsed facets, resolved aliases, and filtered pages', () => {
+    const catalog = buildCircuitSchematicCatalog(testArtifact());
+    expect(catalog.map(({ id }) => id)).toEqual([
+      'entity:entity:machine',
+      'entity:entity:isolated',
+      'producer:producer:standalone',
+      'network:network:red',
+      'network:network:green',
+    ]);
+    expect(catalog.find(({ id }) => id === 'entity:entity:machine')?.facetKinds).toEqual([
+      'arithmetic',
+    ]);
+    expect(catalog.some(({ id }) => id === 'producer:producer:facet')).toBe(false);
+    const alias = queryCircuitSchematicCatalog(catalog, {
+      category: 'network',
+      text: 'takenAlias',
+      kind: 'all',
+      color: 'all',
+      page: 0,
+    });
+    expect(alias.entries.map(({ id, aliases }) => [id, aliases])).toEqual([
+      ['network:network:red', ['takenAlias']],
+    ]);
+    expect(
+      queryCircuitSchematicCatalog(catalog, {
+        category: 'device',
+        text: '',
+        kind: 'arithmetic',
+        color: 'red',
+        page: 0,
+      }).entries.map(({ id }) => id),
+    ).toEqual(['entity:entity:machine']);
+  });
+
+  test.each([100, 1000, 5000])(
+    'searches a %i-object host catalog and materializes at most one page',
+    (size) => {
+      const catalog = buildCircuitSchematicCatalog(scaleArtifact(size));
+      const result = queryCircuitSchematicCatalog(catalog, {
+        category: 'device',
+        text: `scale-${size - 1}`,
+        kind: 'all',
+        color: 'red',
+        page: 0,
+      });
+      expect(result.matching).toBe(1);
+      expect(result.entries).toHaveLength(1);
+      expect(result.entries[0]?.id).toBe(`entity:entity:scale-${size - 1}`);
+      expect(result.entries.length).toBeLessThanOrEqual(CIRCUIT_CATALOG_PAGE_SIZE);
+    },
+  );
+
+  test('keeps equal labels as separate entries and pages filtered results deterministically', () => {
+    const catalog = buildCircuitSchematicCatalog(scaleArtifact(100));
+    const result = queryCircuitSchematicCatalog(catalog, {
+      category: 'device',
+      text: 'scale-device',
+      kind: 'all',
+      color: 'red',
+      page: 1,
+    });
+    expect(result.matching).toBe(100);
+    expect(result.pageCount).toBe(2);
+    expect(result.entries).toHaveLength(50);
+    expect(result.entries[0]?.id).toBe('entity:entity:scale-50');
+    expect(result.entries[49]?.id).toBe('entity:entity:scale-99');
+  });
+
   test('reuses a real compiled source artifact for a bounded readable scene', () => {
     const sourceText = `const A = Signal('virtual', 'signal-A');
 const input = new Network();

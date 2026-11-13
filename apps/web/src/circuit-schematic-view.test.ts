@@ -24,6 +24,7 @@ class FakeElement {
   type = '';
   disabled = false;
   hidden = false;
+  value = '';
   clientWidth = 800;
   clientHeight = 600;
 
@@ -219,6 +220,28 @@ function fanoutArtifact(deviceCount: number, firstDevicePortCount: number): Sour
   } as unknown as SourceCircuitArtifact;
 }
 
+function networkCatalogArtifact(networkCount: number): SourceCircuitArtifact {
+  const base = fanoutArtifact(1, 1);
+  const ir = base.execution.circuit.ir;
+  const networks = Array.from({ length: networkCount }, (_, index) => ({
+    id: `network:catalog-${index}` as never,
+    name: `network-${index}`,
+    color: index % 2 === 0 ? ('red' as const) : ('green' as const),
+    provenance: {
+      source: { fileId: sourceFileId('fixture.ts'), start: index, end: index + 1 },
+      instancePath: [],
+      expansionStack: [],
+    },
+  }));
+  return {
+    ...base,
+    execution: {
+      ...base.execution,
+      circuit: { ...base.execution.circuit, ir: { ...ir, networks } },
+    },
+  } as unknown as SourceCircuitArtifact;
+}
+
 const identity: CircuitSchematicIdentity = {
   sourceRevision: 1,
   sourceText: 'fixture',
@@ -227,6 +250,100 @@ const identity: CircuitSchematicIdentity = {
 };
 
 describe('circuit schematic view and inspector', () => {
+  test('search keeps focus and reveals an exact object beyond the first device page', () => {
+    const fakeDocument = new FakeDocument();
+    vi.stubGlobal('document', fakeDocument);
+    const host = fakeDocument.createElement('main');
+    const selections: (SchematicNode | undefined)[] = [];
+    const view = createCircuitSchematicView(host as unknown as HTMLElement, (node) =>
+      selections.push(node),
+    );
+    view.setArtifact(fanoutArtifact(17, 1), identity);
+
+    const search = findElement(
+      host,
+      (element) => element.getAttribute('aria-label') === 'Search devices and networks',
+    );
+    if (search === undefined) throw new Error('Expected the persistent catalog search input.');
+    search.focus();
+    search.value = 'fixture-16';
+    search.dispatch('input');
+    expect(fakeDocument.activeElement).toBe(search);
+
+    const result = findElement(
+      host,
+      (element) => element.dataset.catalogNodeId === 'entity:entity:device-16',
+    );
+    if (result === undefined) throw new Error('Expected the exact off-page catalog result.');
+    result.click();
+    expect(view.currentPage().devices).toBe(1);
+    expect(view.selectedNode()?.id).toBe('entity:entity:device-16');
+    expect(selections.at(-1)?.id).toBe('entity:entity:device-16');
+  });
+
+  test('search reveals an exact Network beyond the first network page', () => {
+    const fakeDocument = new FakeDocument();
+    vi.stubGlobal('document', fakeDocument);
+    const host = fakeDocument.createElement('main');
+    const view = createCircuitSchematicView(host as unknown as HTMLElement, () => {});
+    view.setArtifact(networkCatalogArtifact(30), identity);
+    findAction(host, 'catalog-network').click();
+    const search = findElement(
+      host,
+      (element) => element.getAttribute('aria-label') === 'Search devices and networks',
+    );
+    if (search === undefined) throw new Error('Expected the catalog search input.');
+    search.value = 'network-29';
+    search.dispatch('input');
+    const result = findElement(
+      host,
+      (element) => element.dataset.catalogNodeId === 'network:network:catalog-29',
+    );
+    if (result === undefined) throw new Error('Expected the exact off-page Network result.');
+    result.click();
+    expect(view.currentPage().networks).toBe(1);
+    expect(view.selectedNode()?.id).toBe('network:network:catalog-29');
+  });
+
+  test('inspector links reveal exact device and Network identities', () => {
+    const fakeDocument = new FakeDocument();
+    vi.stubGlobal('document', fakeDocument);
+    const scene = buildCircuitSchematicScene(fanoutArtifact(17, 1));
+    const device = scene.nodes.find((node) => node.kind === 'entity');
+    const network = scene.nodes.find((node) => node.kind === 'network');
+    if (device === undefined || network === undefined)
+      throw new Error('Expected visible device and Network nodes.');
+    const revealed: string[] = [];
+    const networkInspector = fakeDocument.createElement('section');
+    renderSchematicPortWindow(
+      networkInspector as unknown as HTMLElement,
+      network,
+      { devices: 0, networks: 0, incidences: 0, wires: 0 },
+      (nodeId) => revealed.push(nodeId),
+    );
+    const showDevice = findElement(
+      networkInspector,
+      (element) => element.dataset.revealNodeId === 'entity:entity:device-0',
+    );
+    if (showDevice === undefined) throw new Error('Expected a participant device link.');
+    showDevice.click();
+
+    const deviceInspector = fakeDocument.createElement('section');
+    renderSchematicPortWindow(
+      deviceInspector as unknown as HTMLElement,
+      device,
+      { devices: 0, networks: 0, incidences: 0, wires: 0 },
+      (nodeId) => revealed.push(nodeId),
+    );
+    const showNetwork = findElement(
+      deviceInspector,
+      (element) => element.dataset.revealNodeId === 'network:network:shared',
+    );
+    if (showNetwork === undefined) throw new Error('Expected a device Network link.');
+    showNetwork.click();
+    expect(revealed).toEqual(['entity:entity:device-0', 'network:network:shared']);
+  });
+
   test('keeps selection in sync through paging and resets dependent pages when scope changes', () => {
     const fakeDocument = new FakeDocument();
     vi.stubGlobal('document', fakeDocument);
@@ -327,6 +444,7 @@ describe('circuit schematic view and inspector', () => {
     expect(findAction(host, 'incidences-next').disabled).toBe(true);
     expect(view.currentPage()).toEqual({ devices: 0, networks: 0, incidences: 0, wires: 0 });
     expect(view.selectedNode()).toBeUndefined();
+    expect(view.revealNode('entity:entity:device-0')).toBe(false);
     expect(selections.at(-1)).toBeUndefined();
   });
 
