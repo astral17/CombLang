@@ -54,13 +54,16 @@ import { ParameterPanel } from './parameter-panel.js';
 import { loadTestDraft, saveTestDraft } from './test-draft.js';
 import { TestTracePanel } from './test-trace-panel.js';
 import {
+  activateWorkbenchTestInspection,
   activateWorkbenchDocument,
   activateWorkbenchMobilePanel,
   activateWorkbenchOutput,
   activateWorkspaceInspection,
+  clearWorkbenchTestSelection,
   initialWorkbenchViewState,
   isEditableDocumentSnapshotCurrent,
   isWorkbenchTestRunSnapshotCurrent,
+  reconcileWorkbenchTestRun,
   selectWorkbenchTest,
   testCaseDisplayStatus,
   type EditableDocumentSnapshot,
@@ -371,20 +374,44 @@ function renderWorkbenchView(): void {
   const inTestContext = workbenchViewState.inspectionContext.kind === 'test';
   inspectorViews.workspace.hidden = inTestContext;
   inspectorViews.test.hidden = !inTestContext;
-  inspectorTestTab.disabled = currentTestRun?.results.length === 0 || currentTestRun === undefined;
+  inspectorTestTab.disabled =
+    currentTestRun === undefined ||
+    currentTestRun.results.length === 0 ||
+    !testRunSnapshotIsCurrent();
   for (const button of document.querySelectorAll<HTMLButtonElement>('[data-inspector-context]')) {
     const active = button.dataset.inspectorContext === workbenchViewState.inspectionContext.kind;
     button.setAttribute('aria-selected', String(active));
     button.tabIndex = active ? 0 : -1;
   }
+  const selected = workbenchViewState.selectedTest;
+  const selectedRunIsCurrent =
+    selected !== undefined &&
+    selected.runRevision === currentTestRunSnapshot?.runRevision &&
+    selected.resultIndex < (currentTestRun?.results.length ?? 0) &&
+    testRunSnapshotIsCurrent();
+  for (const button of testExplorerList.querySelectorAll<HTMLButtonElement>(
+    '[data-test-result-index]',
+  )) {
+    button.setAttribute(
+      'aria-pressed',
+      String(
+        selectedRunIsCurrent && Number(button.dataset.testResultIndex) === selected.resultIndex,
+      ),
+    );
+  }
   if (workbenchViewState.inspectionContext.kind === 'workspace') {
     inspectorContext.textContent = 'Live workspace';
     inspectorContext.dataset.context = 'workspace';
   } else {
-    const result = currentTestRun?.results[workbenchViewState.inspectionContext.resultIndex];
+    const result = selectedRunIsCurrent ? currentTestRun?.results[selected.resultIndex] : undefined;
     inspectorContext.textContent = `Test snapshot · ${result?.name ?? 'selected case'}`;
     inspectorContext.dataset.context = 'test';
   }
+}
+
+function requestActiveEditorMeasure(): void {
+  if (workbenchViewState.activeDocument === 'source') sourceEditor.requestMeasure();
+  else if (workbenchViewState.activeDocument === 'tests') testEditor.requestMeasure();
 }
 
 function activateDocument(documentId: WorkbenchDocumentId): void {
@@ -402,13 +429,35 @@ function activateOutput(output: WorkbenchOutputPanelId): void {
 }
 
 function activateMobilePanel(panel: WorkbenchMobilePanelId): void {
+  const returningToEditor = panel === 'editor' && workbenchViewState.mobilePanel !== 'editor';
   workbenchViewState = activateWorkbenchMobilePanel(workbenchViewState, panel);
   renderWorkbenchView();
+  if (returningToEditor) requestAnimationFrame(requestActiveEditorMeasure);
 }
 
 function activateLiveInspection(): void {
   workbenchViewState = activateWorkspaceInspection(workbenchViewState);
   renderWorkbenchView();
+}
+
+function activateTestInspection(): void {
+  const run = currentTestRun;
+  const runSnapshot = currentTestRunSnapshot;
+  if (run === undefined || runSnapshot === undefined || !testRunSnapshotIsCurrent(runSnapshot)) {
+    workbenchViewState = clearWorkbenchTestSelection(workbenchViewState);
+    renderWorkbenchView();
+    return;
+  }
+  workbenchViewState = activateWorkbenchTestInspection(
+    workbenchViewState,
+    runSnapshot.runRevision,
+    run.results.length,
+  );
+  renderWorkbenchView();
+  const selected = workbenchViewState.selectedTest;
+  if (selected === undefined) return;
+  testTracePanel.show(selected.resultIndex, false);
+  requestAnimationFrame(requestActiveEditorMeasure);
 }
 
 function syncSelectedTestContext(index: number): boolean {
@@ -423,17 +472,13 @@ function syncSelectedTestContext(index: number): boolean {
   }
   workbenchViewState = selectWorkbenchTest(workbenchViewState, snapshotToCheck.runRevision, index);
   renderWorkbenchView();
-  for (const [buttonIndex, button] of [
-    ...testExplorerList.querySelectorAll<HTMLButtonElement>('[data-test-result-index]'),
-  ].entries()) {
-    button.setAttribute('aria-pressed', String(buttonIndex === index));
-  }
+  requestAnimationFrame(requestActiveEditorMeasure);
   return true;
 }
 
 function selectTestResult(index: number): void {
   if (!syncSelectedTestContext(index)) return;
-  testTracePanel.show(index);
+  testTracePanel.show(index, false);
 }
 
 function revealCurrentSourceSpan(span: Parameters<typeof sourceNavigationRange>[2]): void {
@@ -457,7 +502,7 @@ function revealCurrentSourceSpan(span: Parameters<typeof sourceNavigationRange>[
 function clearTestExplorer(message: string, state: 'pending' | 'invalid' = 'pending'): void {
   currentTestRun = undefined;
   currentTestRunSnapshot = undefined;
-  workbenchViewState = activateWorkspaceInspection(workbenchViewState);
+  workbenchViewState = clearWorkbenchTestSelection(workbenchViewState);
   testExplorerList.replaceChildren();
   testExplorerEmpty.hidden = false;
   testExplorerEmpty.textContent = message;
@@ -599,8 +644,7 @@ bindTabList(requiredElement<HTMLElement>('.dock-tabs'), '[role="tab"]', (button)
 );
 bindTabList(requiredElement<HTMLElement>('.inspector-tabs'), '[role="tab"]', (button) => {
   if (button.dataset.inspectorContext === 'workspace') activateLiveInspection();
-  else if (workbenchViewState.inspectionContext.kind === 'test')
-    selectTestResult(workbenchViewState.inspectionContext.resultIndex);
+  else activateTestInspection();
 });
 for (const button of document.querySelectorAll<HTMLButtonElement>(
   '.mobile-panel-switcher [data-mobile-panel]',
@@ -1264,6 +1308,11 @@ function offsetForTestLine(source: string, line: number): { start: number; end: 
 function renderTestRun(run: TestWorkerTestedResponse['run']): void {
   const runSnapshot = currentTestRunSnapshot;
   if (runSnapshot === undefined || !testRunSnapshotIsCurrent(runSnapshot)) return;
+  workbenchViewState = reconcileWorkbenchTestRun(
+    workbenchViewState,
+    runSnapshot.runRevision,
+    run.results.length,
+  );
   testStatus.textContent = `${run.passed} passed · ${run.failed} failed`;
   testStatus.dataset.state = run.failed === 0 ? 'valid' : 'invalid';
   const source = runSnapshot.tests.text;
@@ -1340,7 +1389,7 @@ function renderTestRun(run: TestWorkerTestedResponse['run']): void {
   }
   renderTestExplorer(run);
   testTracePanel.setRun(run);
-  if (run.results.length === 0) activateLiveInspection();
+  renderWorkbenchView();
 }
 
 function terminateTestWorker(): void {

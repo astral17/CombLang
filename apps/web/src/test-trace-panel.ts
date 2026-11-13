@@ -74,10 +74,10 @@ export class TestTracePanel {
     this.#selectCase(false);
   }
 
-  show(index: number): void {
+  show(index: number, notifySelection = true): void {
     if (this.#run?.results[index] === undefined) return;
     this.#case.value = String(index);
-    this.#selectCase();
+    this.#selectCase(notifySelection);
     this.#host.scrollIntoView({ block: 'nearest', behavior: 'smooth' });
   }
 

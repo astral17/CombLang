@@ -1,12 +1,15 @@
 import { describe, expect, test } from 'vitest';
 
 import {
+  activateWorkbenchTestInspection,
   activateWorkbenchDocument,
   activateWorkbenchMobilePanel,
   activateWorkbenchOutput,
+  activateWorkspaceInspection,
   initialWorkbenchViewState,
   isEditableDocumentSnapshotCurrent,
   isWorkbenchTestRunSnapshotCurrent,
+  reconcileWorkbenchTestRun,
   selectWorkbenchTest,
   testCaseDisplayStatus,
 } from './workbench-view-state.js';
@@ -18,19 +21,74 @@ describe('workbench view state', () => {
       activeDocument: 'tests',
       activeOutput: 'tests',
       mobilePanel: 'values',
-      inspectionContext: { kind: 'test', runRevision: 12, resultIndex: 1 },
+      inspectionContext: { kind: 'test' },
+      selectedTest: { runRevision: 12, resultIndex: 1 },
     });
 
     const source = activateWorkbenchDocument(testContext, 'source');
     expect(source).toMatchObject({
       activeDocument: 'source',
       inspectionContext: { kind: 'workspace' },
+      selectedTest: { runRevision: 12, resultIndex: 1 },
     });
     expect(activateWorkbenchOutput(source, 'blueprint-import')).toMatchObject({
       activeOutput: 'blueprint-import',
       mobilePanel: 'output',
     });
     expect(activateWorkbenchMobilePanel(source, 'files').mobilePanel).toBe('files');
+  });
+
+  test('restores the remembered valid case from Live without changing the current document or panel', () => {
+    const selected = selectWorkbenchTest(initialWorkbenchViewState, 12, 1);
+    const live = activateWorkbenchMobilePanel(
+      activateWorkbenchDocument(selected, 'source'),
+      'files',
+    );
+    const restored = activateWorkbenchTestInspection(live, 12, 3);
+
+    expect(restored).toMatchObject({
+      activeDocument: 'source',
+      mobilePanel: 'files',
+      inspectionContext: { kind: 'test' },
+      selectedTest: { runRevision: 12, resultIndex: 1 },
+    });
+    expect(activateWorkbenchTestInspection(live, 12, 3).activeOutput).toBe(live.activeOutput);
+  });
+
+  test('chooses the first actual case when Test is opened without a remembered selection', () => {
+    const files = activateWorkbenchMobilePanel(
+      activateWorkbenchDocument(initialWorkbenchViewState, 'source'),
+      'files',
+    );
+    expect(activateWorkbenchTestInspection(files, 8, 2)).toMatchObject({
+      activeDocument: 'source',
+      mobilePanel: 'files',
+      inspectionContext: { kind: 'test' },
+      selectedTest: { runRevision: 8, resultIndex: 0 },
+    });
+  });
+
+  test('passive run publication preserves navigation and clears stale or empty selections', () => {
+    const selected = selectWorkbenchTest(initialWorkbenchViewState, 12, 1);
+    const liveFiles = activateWorkbenchMobilePanel(
+      activateWorkbenchDocument(selected, 'source'),
+      'files',
+    );
+    expect(reconcileWorkbenchTestRun(liveFiles, 12, 3)).toBe(liveFiles);
+
+    const stale = reconcileWorkbenchTestRun(liveFiles, 13, 3);
+    expect(stale).toMatchObject({
+      activeDocument: 'source',
+      mobilePanel: 'files',
+      inspectionContext: { kind: 'workspace' },
+      selectedTest: undefined,
+    });
+
+    const empty = reconcileWorkbenchTestRun(selectWorkbenchTest(selected, 12, 1), 13, 0);
+    expect(empty).toMatchObject({
+      inspectionContext: { kind: 'workspace' },
+      selectedTest: undefined,
+    });
   });
 
   test('rejects same-length edits and mismatched editor snapshots', () => {

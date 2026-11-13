@@ -56,7 +56,7 @@ and native game acceptance remain separate from this support. See the
   </details>
 
 - [ ] Phase 9 — browser workbench, interactive schematic inspection, and source-linked editing.
-  - [ ] Build a VS Code-like desktop/mobile workspace with a central editor and document tabs, file and test lists, debugging values and a selected-object inspector, using restrained Factorio-inspired panels and local assets with no backend/CDN prerequisite.
+  - [x] Implement the responsive editor workspace with central source/test tabs, file and test lists, independent Live/Test value panels, and Factorio-inspired styling. Actual desktop/mobile visual and input acceptance remains in the browser verification item below.
   - [ ] Replace raw-debug-first panels with searchable device/network tables, clear configurations, connector roles, source origins and a shared selected-object inspector; retain raw JSON as an optional detail view.
   - [ ] Build a bounded read-only physical scene with recorded endpoints, explicit connector-coverage limits, color-separated network junctions, feedback and no duplicate Entity/Producer nodes; add grouping and host-resolved alias labels.
   - [ ] Add accessible diagram selection, pan/zoom and semantic layout, keeping schematic arrangement separate from physical blueprint coordinates.

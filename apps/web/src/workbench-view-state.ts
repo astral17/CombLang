@@ -3,15 +3,19 @@ export type WorkbenchOutputPanelId = 'tests' | 'blueprint-import';
 export type WorkbenchMobilePanelId = 'files' | 'editor' | 'values' | 'output';
 export type EditableDocumentId = 'source' | 'tests';
 
-export type WorkbenchInspectionContext =
-  | { readonly kind: 'workspace' }
-  | { readonly kind: 'test'; readonly runRevision: number; readonly resultIndex: number };
+export interface WorkbenchTestSelection {
+  readonly runRevision: number;
+  readonly resultIndex: number;
+}
+
+export type WorkbenchInspectionContext = { readonly kind: 'workspace' } | { readonly kind: 'test' };
 
 export interface WorkbenchViewState {
   readonly activeDocument: WorkbenchDocumentId;
   readonly activeOutput: WorkbenchOutputPanelId;
   readonly mobilePanel: WorkbenchMobilePanelId;
   readonly inspectionContext: WorkbenchInspectionContext;
+  readonly selectedTest: WorkbenchTestSelection | undefined;
 }
 
 export interface EditableDocumentSnapshot {
@@ -33,6 +37,7 @@ export const initialWorkbenchViewState: WorkbenchViewState = {
   activeOutput: 'tests',
   mobilePanel: 'editor',
   inspectionContext: { kind: 'workspace' },
+  selectedTest: undefined,
 };
 
 export function activateWorkbenchDocument(
@@ -75,7 +80,54 @@ export function selectWorkbenchTest(
     activeDocument: 'tests',
     activeOutput: 'tests',
     mobilePanel: 'values',
-    inspectionContext: { kind: 'test', runRevision, resultIndex },
+    inspectionContext: { kind: 'test' },
+    selectedTest: { runRevision, resultIndex },
+  };
+}
+
+export function activateWorkbenchTestInspection(
+  state: WorkbenchViewState,
+  runRevision: number,
+  resultCount: number,
+): WorkbenchViewState {
+  const current = reconcileWorkbenchTestRun(state, runRevision, resultCount);
+  if (resultCount === 0) return current;
+  const resultIndex = current.selectedTest?.resultIndex ?? 0;
+  return {
+    ...current,
+    inspectionContext: { kind: 'test' },
+    selectedTest: { runRevision, resultIndex },
+  };
+}
+
+export function reconcileWorkbenchTestRun(
+  state: WorkbenchViewState,
+  runRevision: number,
+  resultCount: number,
+): WorkbenchViewState {
+  if (!Number.isSafeInteger(runRevision) || runRevision < 0)
+    throw new RangeError('Test run revision must be a non-negative safe integer.');
+  if (!Number.isSafeInteger(resultCount) || resultCount < 0)
+    throw new RangeError('Test result count must be a non-negative safe integer.');
+  const selected = state.selectedTest;
+  if (
+    resultCount > 0 &&
+    selected !== undefined &&
+    selected.runRevision === runRevision &&
+    selected.resultIndex < resultCount
+  ) {
+    return state;
+  }
+  return clearWorkbenchTestSelection(state);
+}
+
+export function clearWorkbenchTestSelection(state: WorkbenchViewState): WorkbenchViewState {
+  return {
+    ...state,
+    selectedTest: undefined,
+    ...(state.inspectionContext.kind === 'test'
+      ? { inspectionContext: { kind: 'workspace' as const } }
+      : {}),
   };
 }
 
