@@ -53,6 +53,22 @@ import {
 import { ParameterPanel } from './parameter-panel.js';
 import { loadTestDraft, saveTestDraft } from './test-draft.js';
 import { TestTracePanel } from './test-trace-panel.js';
+import {
+  activateWorkbenchDocument,
+  activateWorkbenchMobilePanel,
+  activateWorkbenchOutput,
+  activateWorkspaceInspection,
+  initialWorkbenchViewState,
+  isEditableDocumentSnapshotCurrent,
+  isWorkbenchTestRunSnapshotCurrent,
+  selectWorkbenchTest,
+  testCaseDisplayStatus,
+  type EditableDocumentSnapshot,
+  type WorkbenchDocumentId,
+  type WorkbenchMobilePanelId,
+  type WorkbenchOutputPanelId,
+  type WorkbenchTestRunSnapshot,
+} from './workbench-view-state.js';
 import type {
   TestWorkerBindRequest,
   TestWorkerRequest,
@@ -141,10 +157,28 @@ function requiredElement<ElementType extends Element>(selector: string): Element
 }
 
 const sourceHost = requiredElement<HTMLElement>('#source-editor');
+const workbenchShell = requiredElement<HTMLElement>('#workbench-shell');
+const documentPanels: Readonly<Record<WorkbenchDocumentId, HTMLElement>> = {
+  source: requiredElement<HTMLElement>('#source-document'),
+  tests: requiredElement<HTMLElement>('#tests-document'),
+  blueprint: requiredElement<HTMLElement>('#blueprint-document'),
+};
+const outputPanels: Readonly<Record<WorkbenchOutputPanelId, HTMLElement>> = {
+  tests: requiredElement<HTMLElement>('#test-output-view'),
+  'blueprint-import': requiredElement<HTMLElement>('#blueprint-import-view'),
+};
+const inspectorViews = {
+  workspace: requiredElement<HTMLElement>('#live-inspector'),
+  test: requiredElement<HTMLElement>('#test-inspector'),
+};
+const inspectorContext = requiredElement<HTMLOutputElement>('#inspector-context');
+const inspectorTestTab = requiredElement<HTMLButtonElement>('#inspector-test-tab');
+const testExplorerStatus = requiredElement<HTMLOutputElement>('#test-explorer-status');
+const testExplorerEmpty = requiredElement<HTMLParagraphElement>('#test-explorer-empty');
+const testExplorerList = requiredElement<HTMLElement>('#test-explorer-list');
 const editorMode = requiredElement<HTMLButtonElement>('#editor-mode');
 const editorLabel = requiredElement<HTMLElement>('#editor-label');
 const status = requiredElement<HTMLOutputElement>('#status');
-const result = requiredElement<HTMLPreElement>('#result');
 const proof = requiredElement<HTMLElement>('.proof');
 const proofTitle = requiredElement<HTMLHeadingElement>('#proof-title');
 const proofDescription = requiredElement<HTMLParagraphElement>('#proof-description');
@@ -199,14 +233,14 @@ const testEditorMode = requiredElement<HTMLButtonElement>('#test-editor-mode');
 const testEditorLabel = requiredElement<HTMLElement>('#test-editor-label');
 const testStatus = requiredElement<HTMLOutputElement>('#test-status');
 const testResults = requiredElement<HTMLElement>('#test-results');
-const testTracePanel = new TestTracePanel(requiredElement<HTMLElement>('#test-trace'), (span) => {
-  const range = sourceNavigationRange(
-    sourceEditor.getValue(),
-    sourceFileId('main.factorio.ts'),
-    span,
-  );
-  if (range !== undefined) sourceEditor.revealRange(range.start, range.end);
-});
+let workbenchViewState = initialWorkbenchViewState;
+let currentTestRun: TestWorkerTestedResponse['run'] | undefined;
+let currentTestRunSnapshot: WorkbenchTestRunSnapshot | undefined;
+const testTracePanel = new TestTracePanel(
+  requiredElement<HTMLElement>('#test-trace'),
+  (span) => revealCurrentSourceSpan(span),
+  (index) => syncSelectedTestContext(index),
+);
 const addTest = requiredElement<HTMLButtonElement>('#add-test');
 const prototypeProfileFile = requiredElement<HTMLInputElement>('#prototype-profile-file');
 const prototypeProfileClear = requiredElement<HTMLButtonElement>('#prototype-profile-clear');
@@ -271,6 +305,231 @@ let blueprintImportInputEditGeneration = 0;
 let blueprintImportRequestRevision = 0;
 let blueprintImportProfileWarnings: readonly string[] = [];
 let parameterImportNoticeShown = false;
+
+function snapshot(document: EditableDocumentSnapshot['document']): EditableDocumentSnapshot {
+  return document === 'source'
+    ? { document, revision: currentRevision, text: sourceEditor.getValue() }
+    : { document, revision: testRevision, text: testEditor.getValue() };
+}
+
+function currentTestSnapshot(runRevision: number): WorkbenchTestRunSnapshot {
+  return {
+    runRevision,
+    source: snapshot('source'),
+    tests: snapshot('tests'),
+  };
+}
+
+function testRunSnapshotIsCurrent(snapshotToCheck = currentTestRunSnapshot): boolean {
+  return (
+    snapshotToCheck !== undefined &&
+    isWorkbenchTestRunSnapshotCurrent(
+      snapshotToCheck,
+      currentTestSnapshot(snapshotToCheck.runRevision),
+    )
+  );
+}
+
+function renderWorkbenchView(): void {
+  workbenchShell.dataset.mobilePanel = workbenchViewState.mobilePanel;
+  for (const [document, panel] of Object.entries(documentPanels) as [
+    WorkbenchDocumentId,
+    HTMLElement,
+  ][]) {
+    panel.hidden = document !== workbenchViewState.activeDocument;
+  }
+  for (const button of document.querySelectorAll<HTMLButtonElement>('[data-workbench-document]')) {
+    const documentId = button.dataset.workbenchDocument as WorkbenchDocumentId | undefined;
+    if (documentId === undefined) continue;
+    const active = documentId === workbenchViewState.activeDocument;
+    if (button.getAttribute('role') === 'tab') {
+      button.setAttribute('aria-selected', String(active));
+      button.tabIndex = active ? 0 : -1;
+    } else if (active && (documentId === 'source' || documentId === 'tests')) {
+      button.setAttribute('aria-current', 'page');
+    } else {
+      button.removeAttribute('aria-current');
+    }
+  }
+  for (const [output, panel] of Object.entries(outputPanels) as [
+    WorkbenchOutputPanelId,
+    HTMLElement,
+  ][]) {
+    panel.hidden = output !== workbenchViewState.activeOutput;
+  }
+  for (const button of document.querySelectorAll<HTMLButtonElement>('[data-output-panel]')) {
+    const active = button.dataset.outputPanel === workbenchViewState.activeOutput;
+    button.setAttribute('aria-selected', String(active));
+    button.tabIndex = active ? 0 : -1;
+  }
+  for (const button of document.querySelectorAll<HTMLButtonElement>('[data-mobile-panel]')) {
+    button.setAttribute(
+      'aria-pressed',
+      String(button.dataset.mobilePanel === workbenchViewState.mobilePanel),
+    );
+  }
+  const inTestContext = workbenchViewState.inspectionContext.kind === 'test';
+  inspectorViews.workspace.hidden = inTestContext;
+  inspectorViews.test.hidden = !inTestContext;
+  inspectorTestTab.disabled = currentTestRun?.results.length === 0 || currentTestRun === undefined;
+  for (const button of document.querySelectorAll<HTMLButtonElement>('[data-inspector-context]')) {
+    const active = button.dataset.inspectorContext === workbenchViewState.inspectionContext.kind;
+    button.setAttribute('aria-selected', String(active));
+    button.tabIndex = active ? 0 : -1;
+  }
+  if (workbenchViewState.inspectionContext.kind === 'workspace') {
+    inspectorContext.textContent = 'Live workspace';
+    inspectorContext.dataset.context = 'workspace';
+  } else {
+    const result = currentTestRun?.results[workbenchViewState.inspectionContext.resultIndex];
+    inspectorContext.textContent = `Test snapshot · ${result?.name ?? 'selected case'}`;
+    inspectorContext.dataset.context = 'test';
+  }
+}
+
+function activateDocument(documentId: WorkbenchDocumentId): void {
+  workbenchViewState = activateWorkbenchDocument(workbenchViewState, documentId);
+  renderWorkbenchView();
+  requestAnimationFrame(() => {
+    if (documentId === 'source') sourceEditor.requestMeasure();
+    if (documentId === 'tests') testEditor.requestMeasure();
+  });
+}
+
+function activateOutput(output: WorkbenchOutputPanelId): void {
+  workbenchViewState = activateWorkbenchOutput(workbenchViewState, output);
+  renderWorkbenchView();
+}
+
+function activateMobilePanel(panel: WorkbenchMobilePanelId): void {
+  workbenchViewState = activateWorkbenchMobilePanel(workbenchViewState, panel);
+  renderWorkbenchView();
+}
+
+function activateLiveInspection(): void {
+  workbenchViewState = activateWorkspaceInspection(workbenchViewState);
+  renderWorkbenchView();
+}
+
+function syncSelectedTestContext(index: number): boolean {
+  const snapshotToCheck = currentTestRunSnapshot;
+  if (
+    currentTestRun === undefined ||
+    snapshotToCheck === undefined ||
+    currentTestRun.results[index] === undefined ||
+    !testRunSnapshotIsCurrent(snapshotToCheck)
+  ) {
+    return false;
+  }
+  workbenchViewState = selectWorkbenchTest(workbenchViewState, snapshotToCheck.runRevision, index);
+  renderWorkbenchView();
+  for (const [buttonIndex, button] of [
+    ...testExplorerList.querySelectorAll<HTMLButtonElement>('[data-test-result-index]'),
+  ].entries()) {
+    button.setAttribute('aria-pressed', String(buttonIndex === index));
+  }
+  return true;
+}
+
+function selectTestResult(index: number): void {
+  if (!syncSelectedTestContext(index)) return;
+  testTracePanel.show(index);
+}
+
+function revealCurrentSourceSpan(span: Parameters<typeof sourceNavigationRange>[2]): void {
+  const sourceSnapshot = currentTestRunSnapshot?.source;
+  if (
+    sourceSnapshot === undefined ||
+    !isEditableDocumentSnapshotCurrent(sourceSnapshot, snapshot('source'))
+  ) {
+    return;
+  }
+  const range = sourceNavigationRange(
+    sourceEditor.getValue(),
+    sourceFileId('main.factorio.ts'),
+    span,
+  );
+  if (range === undefined) return;
+  activateDocument('source');
+  sourceEditor.revealRange(range.start, range.end);
+}
+
+function clearTestExplorer(message: string, state: 'pending' | 'invalid' = 'pending'): void {
+  currentTestRun = undefined;
+  currentTestRunSnapshot = undefined;
+  workbenchViewState = activateWorkspaceInspection(workbenchViewState);
+  testExplorerList.replaceChildren();
+  testExplorerEmpty.hidden = false;
+  testExplorerEmpty.textContent = message;
+  testExplorerStatus.textContent = state === 'pending' ? 'Pending' : 'Unavailable';
+  testExplorerStatus.dataset.state = state;
+  if (testResults.childElementCount > 0) testResults.dataset.state = 'stale';
+  renderWorkbenchView();
+}
+
+function renderTestExplorer(run: TestWorkerTestedResponse['run']): void {
+  currentTestRun = run;
+  testExplorerEmpty.hidden = run.results.length > 0;
+  testExplorerEmpty.textContent = 'No test(...) blocks were registered in this run.';
+  testExplorerStatus.textContent = `${run.passed} passed · ${run.failed} failed`;
+  testExplorerStatus.dataset.state = run.failed === 0 ? 'valid' : 'invalid';
+  testExplorerList.replaceChildren(
+    ...run.results.map((result, index) => {
+      const statusValue = testCaseDisplayStatus(result.status);
+      const button = document.createElement('button');
+      button.type = 'button';
+      button.className = 'explorer-item test-explorer-item';
+      button.dataset.state = statusValue;
+      button.dataset.testResultIndex = String(index);
+      button.setAttribute('aria-pressed', 'false');
+      const marker = document.createElement('span');
+      marker.className = 'test-state-mark';
+      marker.textContent =
+        statusValue === 'passed'
+          ? 'PASS'
+          : statusValue === 'failed'
+            ? 'FAIL'
+            : statusValue.toUpperCase();
+      const name = document.createElement('span');
+      name.className = 'test-case-name';
+      name.textContent = result.name;
+      button.append(marker, name);
+      button.addEventListener('click', () => selectTestResult(index));
+      return button;
+    }),
+  );
+  delete testResults.dataset.state;
+}
+
+function bindTabList(
+  tabList: HTMLElement,
+  selector: string,
+  activate: (button: HTMLButtonElement) => void,
+): void {
+  const tabs = [...tabList.querySelectorAll<HTMLButtonElement>(selector)];
+  for (const [index, tab] of tabs.entries()) {
+    tab.addEventListener('click', () => activate(tab));
+    tab.addEventListener('keydown', (event) => {
+      const nextIndex =
+        event.key === 'ArrowRight'
+          ? (index + 1) % tabs.length
+          : event.key === 'ArrowLeft'
+            ? (index - 1 + tabs.length) % tabs.length
+            : event.key === 'Home'
+              ? 0
+              : event.key === 'End'
+                ? tabs.length - 1
+                : -1;
+      if (nextIndex < 0) return;
+      event.preventDefault();
+      const next = tabs[nextIndex];
+      if (next === undefined || next.disabled) return;
+      next.focus();
+      activate(next);
+    });
+  }
+}
+
 let sourceEditor = createSourceEditor(sourceHost, initialSource, scheduleRender);
 let testEditor = createSourceEditor(
   testHost,
@@ -324,7 +583,37 @@ testEditorMode.addEventListener('click', () => {
 });
 updateTestEditorModeUi();
 
+bindTabList(requiredElement<HTMLElement>('.document-tabs'), '[role="tab"]', (button) =>
+  activateDocument(button.dataset.workbenchDocument as WorkbenchDocumentId),
+);
+for (const button of document.querySelectorAll<HTMLButtonElement>(
+  '.explorer-panel [data-workbench-document]',
+)) {
+  button.addEventListener('click', () => {
+    const documentId = button.dataset.workbenchDocument as WorkbenchDocumentId | undefined;
+    if (documentId !== undefined) activateDocument(documentId);
+  });
+}
+bindTabList(requiredElement<HTMLElement>('.dock-tabs'), '[role="tab"]', (button) =>
+  activateOutput(button.dataset.outputPanel as WorkbenchOutputPanelId),
+);
+bindTabList(requiredElement<HTMLElement>('.inspector-tabs'), '[role="tab"]', (button) => {
+  if (button.dataset.inspectorContext === 'workspace') activateLiveInspection();
+  else if (workbenchViewState.inspectionContext.kind === 'test')
+    selectTestResult(workbenchViewState.inspectionContext.resultIndex);
+});
+for (const button of document.querySelectorAll<HTMLButtonElement>(
+  '.mobile-panel-switcher [data-mobile-panel]',
+)) {
+  button.addEventListener('click', () => {
+    const panel = button.dataset.mobilePanel as WorkbenchMobilePanelId | undefined;
+    if (panel !== undefined) activateMobilePanel(panel);
+  });
+}
+renderWorkbenchView();
+
 addTest.addEventListener('click', () => {
+  activateDocument('tests');
   const number = addedTestNumber;
   addedTestNumber += 1;
   testEditor.insertText(`test("new circuit test ${number}", ({ network, tick, expectSignal, session }) => {
@@ -947,12 +1236,14 @@ copyBlueprint.addEventListener('click', () => {
 function setTestsWaiting(message: string): void {
   testTracePanel.clear(message);
   for (const button of testResults.querySelectorAll('button')) button.disabled = true;
+  if (testResults.childElementCount > 0) testResults.dataset.state = 'stale';
   testStatus.textContent = message;
   testStatus.dataset.state = 'pending';
 }
 
 function renderTestsBlocked(message: string): void {
   testTracePanel.clear(message);
+  clearTestExplorer(message, 'invalid');
   testEditor.setDiagnostics([]);
   testStatus.textContent = 'Tests not run';
   testStatus.dataset.state = 'invalid';
@@ -971,10 +1262,11 @@ function offsetForTestLine(source: string, line: number): { start: number; end: 
 }
 
 function renderTestRun(run: TestWorkerTestedResponse['run']): void {
-  testTracePanel.setRun(run);
+  const runSnapshot = currentTestRunSnapshot;
+  if (runSnapshot === undefined || !testRunSnapshotIsCurrent(runSnapshot)) return;
   testStatus.textContent = `${run.passed} passed · ${run.failed} failed`;
   testStatus.dataset.state = run.failed === 0 ? 'valid' : 'invalid';
-  const source = testEditor.getValue();
+  const source = runSnapshot.tests.text;
   const fileId = sourceFileId('circuit.test.js');
   const diagnostics: Diagnostic[] = [];
   const items = run.results.map((testResult, index) => {
@@ -993,7 +1285,7 @@ function renderTestRun(run: TestWorkerTestedResponse['run']): void {
       trace.type = 'button';
       trace.className = 'view-test-trace';
       trace.textContent = 'View trace';
-      trace.addEventListener('click', () => testTracePanel.show(index));
+      trace.addEventListener('click', () => selectTestResult(index));
       heading.append(trace);
     }
     if (testResult.code !== undefined) {
@@ -1009,7 +1301,9 @@ function renderTestRun(run: TestWorkerTestedResponse['run']): void {
       const selection = testFailureRange(source, testResult.line, testResult.column);
       location.disabled = selection === undefined;
       location.addEventListener('click', () => {
-        if (selection !== undefined) testEditor.revealRange(selection.start, selection.end);
+        if (selection === undefined || !testRunSnapshotIsCurrent(runSnapshot)) return;
+        activateDocument('tests');
+        testEditor.revealRange(selection.start, selection.end);
       });
       heading.append(location);
       const span = offsetForTestLine(source, testResult.line);
@@ -1044,6 +1338,9 @@ function renderTestRun(run: TestWorkerTestedResponse['run']): void {
   } else {
     testResults.replaceChildren(...items);
   }
+  renderTestExplorer(run);
+  testTracePanel.setRun(run);
+  if (run.results.length === 0) activateLiveInspection();
 }
 
 function terminateTestWorker(): void {
@@ -1128,6 +1425,9 @@ function runTests(): void {
   }
   testRevision += 1;
   const revision = testRevision;
+  clearTestExplorer('Test cases appear after this run finishes.');
+  currentTestRunSnapshot = currentTestSnapshot(revision);
+  const testSource = currentTestRunSnapshot.tests.text;
   terminateTestWorker();
   const worker = new Worker(new URL('./test.worker.ts', import.meta.url), { type: 'module' });
   testWorker = worker;
@@ -1147,7 +1447,7 @@ function runTests(): void {
       kind: 'test-source',
       revision,
       sourceRevision: currentRevision,
-      source: testEditor.getValue(),
+      source: testSource,
     };
     setTestsWaiting('Running per-case tests…');
   } else {
@@ -1156,7 +1456,7 @@ function runTests(): void {
       revision,
       plan: plan!,
       ...(resolvedCircuit === undefined ? {} : { resolvedCircuit }),
-      source: testEditor.getValue(),
+      source: testSource,
     };
     setTestsWaiting('Running tests…');
   }
@@ -1193,6 +1493,7 @@ function runTests(): void {
 function scheduleTestRender(): void {
   saveTestDraft(draftStorage, testEditor.getValue());
   testRevision += 1;
+  clearTestExplorer('Test results are stale after this document changed.');
   terminateTestWorker();
   if (testRenderTimer !== undefined) clearTimeout(testRenderTimer);
   testEditor.setDiagnostics([]);
@@ -1246,6 +1547,7 @@ function scheduleRender(saveDraft = true): void {
   if (saveDraft) saveSourceDraft(draftStorage, sourceEditor.getValue());
   invalidateBlueprintImportPreview('Source or profile changed; convert again.');
   currentRevision = ++operationCounter;
+  clearTestExplorer('Test results are stale after the source or environment changed.');
   parameterSourceRevision = undefined;
   currentSourceParameterCount = 0;
   parameterPanel.setParameters(undefined);
@@ -1910,11 +2212,6 @@ function handleWorkerMessage(
       );
     }
   }
-  result.textContent =
-    parsed.elaborationJavaScript ??
-    parsed.pipelineDiagnostics
-      .map((diagnostic) => formatSourceDiagnostic(diagnostic, sourceEditor.getValue()))
-      .join('\n');
   pumpCompilerWorker();
 }
 
@@ -1946,7 +2243,6 @@ function handleWorkerBootstrapTimeout(worker: Worker, workerId: number): void {
   status.dataset.state = 'invalid';
   renderProofError(bootstrapFailure);
   renderTestsBlocked('The compiler Worker did not become ready.');
-  result.textContent = bootstrapFailure;
   if (rolledBack) scheduleRender();
   else pumpCompilerWorker();
 }
@@ -2018,7 +2314,6 @@ function handleWorkerError(event: ErrorEvent, worker: Worker, workerId: number):
     status.dataset.state = 'invalid';
     renderProofError(bootstrapFailure);
     renderTestsBlocked('The compiler Worker failed before it became ready.');
-    result.textContent = bootstrapFailure;
   } else if (failedTestBinding) {
     status.textContent = 'Compiler Worker lost during test binding';
     status.dataset.state = 'warning';
@@ -2041,7 +2336,6 @@ function handleWorkerError(event: ErrorEvent, worker: Worker, workerId: number):
     status.dataset.state = 'invalid';
     renderProofError(failureMessage);
     renderTestsBlocked('The compiler circuit Worker failed.');
-    result.textContent = failureMessage;
   }
   if (rolledBack) scheduleRender();
   else pumpCompilerWorker();

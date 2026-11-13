@@ -10,7 +10,7 @@ The current repository implements the completed Phase 0–8 foundation, from the
 - a CLI that checks syntax, DSL semantics, executed elaboration, topology, and wire colors;
 - a responsive source editor with CodeMirror 6 on desktop and a native mobile textarea fallback;
 - a reload-safe draft isolated per browser tab, a persistent compiler Worker, and production offline asset caching;
-- a responsive browser workbench with generated-JavaScript inspection, live circuit statistics, a waveform, and copyable blueprint JSON;
+- a responsive browser workbench with live circuit statistics, a waveform, and copyable blueprint JSON;
 - initial `SignalId`, Factorio `int32`, `SparseBus`, network aggregation, and synchronous tick-kernel primitives;
 - arithmetic and decider combinator evaluation, including wildcard and one-tick device adapters;
 - a direct elaboration runtime that builds EG/NCIR, solves red/green constraints, and materializes a synchronous simulation;
@@ -56,7 +56,7 @@ and native game acceptance remain separate from this support. See the
   </details>
 
 - [ ] Phase 9 — browser workbench, interactive schematic inspection, and source-linked editing.
-  - [ ] Define a readable desktop/mobile workspace around source, schematic, tests and inspection; use a restrained Factorio-inspired visual language with local assets and no backend/CDN prerequisite.
+  - [ ] Build a VS Code-like desktop/mobile workspace with a central editor and document tabs, file and test lists, debugging values and a selected-object inspector, using restrained Factorio-inspired panels and local assets with no backend/CDN prerequisite.
   - [ ] Replace raw-debug-first panels with searchable device/network tables, clear configurations, connector roles, source origins and a shared selected-object inspector; retain raw JSON as an optional detail view.
   - [ ] Build a bounded read-only physical scene with recorded endpoints, explicit connector-coverage limits, color-separated network junctions, feedback and no duplicate Entity/Producer nodes; add grouping and host-resolved alias labels.
   - [ ] Add accessible diagram selection, pan/zoom and semantic layout, keeping schematic arrangement separate from physical blueprint coordinates.

@@ -10,146 +10,22 @@
     <title>CombLang circuit compiler workbench</title>
   </head>
   <body>
-    <main>
-      <section class="proof" aria-labelledby="proof-title">
-        <div class="proof-copy">
-          <p class="section-kicker">Current source · live circuit proof</p>
-          <h2 id="proof-title">Compiling the editor source…</h2>
-          <p id="proof-description">
-            A valid direct plan from the editor is elaborated and simulated here.
-          </p>
-          <dl class="proof-stats">
-            <div>
-              <dt id="proof-combinators">—</dt>
-              <dd>combinators</dd>
-            </div>
-            <div>
-              <dt id="proof-attachments">—</dt>
-              <dd>attachments</dd>
-            </div>
-            <div>
-              <dt id="proof-stages">—</dt>
-              <dd>graph depth</dd>
-            </div>
-            <div>
-              <dt id="proof-feedback">—</dt>
-              <dd>feedback SCCs</dd>
-            </div>
-            <div>
-              <dt id="proof-latency">—</dt>
-              <dd>device latency</dd>
-            </div>
-            <div>
-              <dt id="proof-folds">—</dt>
-              <dd>folded ops</dd>
-            </div>
-          </dl>
+    <header class="app-header">
+      <div class="brand-lockup">
+        <span class="brand-mark" aria-hidden="true">CL</span>
+        <div>
+          <h1>CombLang</h1>
+          <p>FACTORIO CIRCUIT WORKBENCH</p>
         </div>
-        <div class="waveform-card">
-          <div class="waveform-head">
-            <div>
-              <strong>Circuit timeline</strong>
-              <span id="waveform-view-label">Networks overview</span>
-            </div>
-            <label>
-              <span>Detail</span>
-              <select id="waveform-network" aria-label="Select a Network timeline">
-                <option value="">All Networks</option>
-              </select>
-            </label>
-          </div>
-          <div class="simulation-toolbar" aria-label="Simulation controls">
-            <output id="simulation-status">T0 · paused</output>
-            <div class="simulation-buttons">
-              <button id="simulation-reset" type="button">Reset</button>
-              <button id="simulation-play" type="button">Play</button>
-              <button id="simulation-step" type="button">Step</button>
-              <label>
-                <span>Tick</span>
-                <input id="simulation-tick" type="number" min="0" value="0" />
-              </label>
-              <button id="simulation-select-tick" type="button">Go</button>
-              <label>
-                <span>Steps</span>
-                <input id="simulation-step-count" type="number" min="1" max="10000" value="10" />
-              </label>
-              <button id="simulation-run" type="button">Run N</button>
-              <label>
-                <span>Show</span>
-                <input id="timeline-window" type="number" min="1" max="512" value="32" />
-              </label>
-            </div>
-          </div>
-          <form id="state-editor" class="state-editor">
-            <strong>Edit selected tick</strong>
-            <label>
-              <span>Network</span>
-              <select id="state-network" aria-label="Network to edit"></select>
-            </label>
-            <label>
-              <span>Type</span>
-              <select id="state-signal-type" aria-label="Signal type">
-                <option value="virtual">virtual</option>
-                <option value="item">item</option>
-                <option value="fluid">fluid</option>
-                <option value="entity">entity</option>
-                <option value="recipe">recipe</option>
-                <option value="space-location">space-location</option>
-                <option value="asteroid-chunk">asteroid-chunk</option>
-                <option value="quality">quality</option>
-              </select>
-            </label>
-            <label>
-              <span>Signal</span>
-              <input id="state-signal-name" value="signal-A" autocomplete="off" />
-            </label>
-            <label>
-              <span>Quality (optional)</span>
-              <input id="state-signal-quality" placeholder="normal" autocomplete="off" />
-            </label>
-            <label>
-              <span>Value</span>
-              <input id="state-signal-value" type="number" step="1" value="1" />
-            </label>
-            <div class="state-actions">
-              <button type="submit">Set</button>
-              <button id="state-remove-signal" type="button">Set zero</button>
-              <button id="state-clear-network" type="button">Clear Network</button>
-            </div>
-            <output id="state-status"></output>
-          </form>
-          <div id="instance-paths" class="instance-paths" aria-label="Lowered call paths"></div>
-          <div id="waveform" class="waveform" aria-label="Current circuit timeline"></div>
-          <div
-            id="network-colors"
-            class="network-colors"
-            aria-label="Resolved network colors"
-          ></div>
-        </div>
-      </section>
-
-      <section class="parameter-panel" aria-labelledby="parameter-panel-title">
-        <div class="parameter-panel-header">
-          <div>
-            <p class="section-kicker">Current source · parameter binding</p>
-            <h2 id="parameter-panel-title">Circuit parameters</h2>
-          </div>
-          <div class="parameter-panel-actions">
-            <output id="parameter-panel-status" data-state="pending" aria-live="polite">
-              Waiting for source compilation.
-            </output>
-            <button id="parameter-apply" type="button" disabled>Apply</button>
-            <button id="parameter-reset" type="button" disabled>Reset</button>
-            <button id="parameter-recompile" type="button">Recompile source</button>
-          </div>
-        </div>
-        <p id="parameter-empty" class="parameter-empty" hidden></p>
-        <div id="parameter-fields" class="parameter-fields"></div>
-      </section>
-
+      </div>
+      <div class="header-compile-status">
+        <span class="status-light" aria-hidden="true"></span>
+        <output id="status" data-state="pending" aria-live="polite">Waiting for source…</output>
+        <button id="compiler-stop" type="button">Stop</button>
+      </div>
       <section class="prototype-profile" aria-labelledby="prototype-profile-title">
         <div>
-          <strong id="prototype-profile-title">Prototype environment</strong>
+          <strong id="prototype-profile-title">Environment</strong>
           <output id="prototype-profile-status">None · ordinary circuits remain available</output>
         </div>
         <div class="prototype-profile-actions">
@@ -165,159 +41,481 @@
           <button id="prototype-profile-clear" type="button" disabled>Disable</button>
         </div>
       </section>
+    </header>
 
-      <section class="blueprint-import-panel" aria-labelledby="blueprint-import-title">
-        <div class="blueprint-import-header">
-          <div>
-            <p class="section-kicker">Explicit import · JSON or exchange string</p>
-            <h2 id="blueprint-import-title">Blueprint to source</h2>
-          </div>
-          <div class="blueprint-import-actions">
-            <output id="blueprint-import-status" data-state="pending" aria-live="polite">
-              Select a validated prototype profile to convert.
-            </output>
-            <button id="blueprint-import-convert" type="button" disabled>Convert to source</button>
-            <button id="blueprint-import-apply" type="button" disabled>Replace source…</button>
-          </div>
+    <nav class="mobile-panel-switcher" aria-label="Workspace panels">
+      <button type="button" data-mobile-panel="files">Files</button>
+      <button type="button" data-mobile-panel="editor" aria-pressed="true">Code</button>
+      <button type="button" data-mobile-panel="values">Values</button>
+      <button type="button" data-mobile-panel="output">Output</button>
+    </nav>
+
+    <main id="workbench-shell" class="workbench-shell" aria-label="CombLang workbench">
+      <aside id="explorer-panel" class="explorer-panel" aria-label="Files and tests">
+        <div class="panel-heading">
+          <span class="section-kicker">Workspace</span>
+          <h2>Explorer</h2>
         </div>
-        <label class="blueprint-import-label" for="blueprint-import-json">
-          Paste blueprint JSON or a Factorio exchange string
-        </label>
-        <textarea
-          id="blueprint-import-json"
-          rows="5"
-          spellcheck="false"
-          autocapitalize="off"
-          autocomplete="off"
-          autocorrect="off"
-          wrap="off"
-          aria-describedby="blueprint-import-hint"
-        ></textarea>
-        <p id="blueprint-import-hint" class="blueprint-import-hint">
-          Exchange strings are detected by their leading marker and are passed through unchanged.
-          Books and files are not accepted. Conversion uses the selected prototype environment and
-          shows only verified generated source.
-        </p>
-        <ul
-          id="blueprint-import-diagnostics"
-          class="blueprint-import-diagnostics"
-          aria-live="polite"
-        ></ul>
-        <pre
-          id="blueprint-import-preview"
-          class="blueprint-import-preview"
-          tabindex="0"
-          aria-label="Verified generated TypeScript preview"
-          hidden
-        ></pre>
-      </section>
+        <section class="explorer-section" aria-labelledby="documents-heading">
+          <h3 id="documents-heading">Documents</h3>
+          <div class="explorer-items">
+            <button
+              class="explorer-item"
+              type="button"
+              data-workbench-document="source"
+              aria-current="page"
+            >
+              <span class="file-glyph" aria-hidden="true">TS</span>
+              <span><strong>main.factorio.ts</strong><small>Source</small></span>
+            </button>
+            <button class="explorer-item" type="button" data-workbench-document="tests">
+              <span class="file-glyph test-glyph" aria-hidden="true">JS</span>
+              <span><strong>circuit.test.js</strong><small>Tests</small></span>
+            </button>
+          </div>
+        </section>
+        <section class="explorer-section" aria-labelledby="outputs-heading">
+          <h3 id="outputs-heading">Generated views</h3>
+          <div class="explorer-items">
+            <button class="explorer-item" type="button" data-workbench-document="blueprint">
+              <span class="file-glyph output-glyph" aria-hidden="true">JSON</span>
+              <span><strong>Blueprint JSON</strong><small>Read only</small></span>
+            </button>
+          </div>
+        </section>
+        <section
+          class="explorer-section test-explorer-section"
+          aria-labelledby="test-explorer-heading"
+        >
+          <div class="explorer-section-heading">
+            <h3 id="test-explorer-heading">Test cases</h3>
+            <output id="test-explorer-status" data-state="pending">Waiting for a run</output>
+          </div>
+          <p id="test-explorer-empty" class="explorer-empty">
+            Run the test document to discover its cases.
+          </p>
+          <div id="test-explorer-list" class="explorer-items" aria-live="polite"></div>
+        </section>
+      </aside>
 
-      <section class="workbench" aria-label="Compiler workbench">
-        <div class="pane">
-          <div class="pane-header">
-            <span>Source</span>
-            <div class="editor-meta">
-              <small id="editor-label">main.factorio.ts · CodeMirror 6</small>
-              <button id="editor-mode" type="button">Native editor</button>
-              <button id="compiler-stop" type="button">Stop compilation</button>
+      <section id="editor-column" class="editor-column" aria-label="Editor and output">
+        <nav class="document-tabs" role="tablist" aria-label="Open documents and outputs">
+          <button
+            type="button"
+            role="tab"
+            data-workbench-document="source"
+            aria-selected="true"
+            aria-controls="source-document"
+          >
+            <span class="tab-dot source-dot" aria-hidden="true"></span>main.factorio.ts
+          </button>
+          <button
+            type="button"
+            role="tab"
+            data-workbench-document="tests"
+            aria-selected="false"
+            aria-controls="tests-document"
+            tabindex="-1"
+          >
+            <span class="tab-dot test-dot" aria-hidden="true"></span>circuit.test.js
+          </button>
+          <button
+            type="button"
+            role="tab"
+            data-workbench-document="blueprint"
+            aria-selected="false"
+            aria-controls="blueprint-document"
+            tabindex="-1"
+          >
+            Blueprint JSON <span class="read-only-mark">RO</span>
+          </button>
+        </nav>
+
+        <section class="document-views" aria-label="Active document">
+          <section
+            id="source-document"
+            class="document-view"
+            role="tabpanel"
+            aria-label="Source editor"
+          >
+            <div class="pane editor-pane">
+              <div class="pane-header">
+                <span>Source</span>
+                <div class="editor-meta">
+                  <small id="editor-label">main.factorio.ts · CodeMirror 6</small>
+                  <button id="editor-mode" type="button">Native editor</button>
+                </div>
+              </div>
+              <div id="source-editor" class="source-editor"></div>
             </div>
-          </div>
-          <div id="source-editor" class="source-editor"></div>
-        </div>
-        <div class="pane result-pane">
-          <div class="result-header">
-            <h2>Generated JavaScript</h2>
-            <output id="status"></output>
-          </div>
-          <pre id="result" aria-live="polite"></pre>
-        </div>
-      </section>
+          </section>
 
-      <section class="test-panel" aria-labelledby="test-title">
-        <div class="test-panel-header">
-          <div>
-            <p class="section-kicker">Current source · browser-local tests</p>
-            <h2 id="test-title">Circuit tests</h2>
-          </div>
-          <div class="test-actions">
-            <output id="test-status" data-state="pending">Waiting for compiler…</output>
-            <button id="add-test" type="button">Add test</button>
+          <section
+            id="tests-document"
+            class="document-view"
+            role="tabpanel"
+            aria-label="Test editor"
+            hidden
+          >
+            <section class="test-panel test-editor-document" aria-labelledby="test-title">
+              <div class="test-panel-header">
+                <div>
+                  <p class="section-kicker">Browser-local test document</p>
+                  <h2 id="test-title">Circuit tests</h2>
+                </div>
+                <div class="test-actions">
+                  <button id="add-test" type="button">Add test</button>
+                </div>
+              </div>
+              <div class="pane test-editor-pane">
+                <div class="pane-header">
+                  <span>Tests</span>
+                  <div class="editor-meta">
+                    <small id="test-editor-label">circuit.test.js · CodeMirror 6</small>
+                    <button id="test-editor-mode" type="button">Native editor</button>
+                  </div>
+                </div>
+                <div id="test-editor" class="source-editor test-editor"></div>
+              </div>
+            </section>
+          </section>
+
+          <section
+            id="blueprint-document"
+            class="document-view readonly-document"
+            role="tabpanel"
+            aria-label="Factorio blueprint JSON, read only"
+            hidden
+          >
+            <section class="blueprint-panel" aria-labelledby="blueprint-title">
+              <div class="result-header">
+                <div>
+                  <p class="section-kicker">Current source · uncompressed export</p>
+                  <h2 id="blueprint-title">Factorio blueprint JSON</h2>
+                </div>
+                <div class="blueprint-actions">
+                  <label class="blueprint-parameter-option" for="blueprint-parameters">
+                    <input id="blueprint-parameters" type="checkbox" />
+                    <span>Include parameters</span>
+                  </label>
+                  <output id="blueprint-status" data-state="pending">Waiting for compiler…</output>
+                  <button id="copy-blueprint" type="button" disabled>Copy blueprint</button>
+                </div>
+              </div>
+              <pre id="blueprint-result" aria-live="polite">{}</pre>
+            </section>
+          </section>
+        </section>
+
+        <section class="output-dock" aria-label="Test and import output">
+          <div class="dock-header">
+            <nav class="dock-tabs" role="tablist" aria-label="Output panels">
+              <button
+                type="button"
+                role="tab"
+                data-output-panel="tests"
+                aria-selected="true"
+                aria-controls="test-output-view"
+              >
+                Test output <span id="test-status" data-state="pending">Waiting for compiler…</span>
+              </button>
+              <button
+                type="button"
+                role="tab"
+                data-output-panel="blueprint-import"
+                aria-selected="false"
+                aria-controls="blueprint-import-view"
+                tabindex="-1"
+              >
+                Blueprint import
+              </button>
+            </nav>
             <button id="test-stop" type="button">Stop tests</button>
           </div>
-        </div>
-        <div class="test-workbench">
-          <div class="pane test-editor-pane">
-            <div class="pane-header">
-              <span>Tests</span>
-              <div class="editor-meta">
-                <small id="test-editor-label">circuit.test.js · CodeMirror 6</small>
-                <button id="test-editor-mode" type="button">Native editor</button>
+          <section id="test-output-view" class="dock-view test-output-view" role="tabpanel">
+            <div class="test-results-pane">
+              <div class="pane-header">
+                <span>Results</span>
+                <small>fresh circuit per test</small>
               </div>
+              <div id="test-results" class="test-results" aria-live="polite"></div>
             </div>
-            <div id="test-editor" class="source-editor test-editor"></div>
-          </div>
-          <div class="pane test-results-pane">
-            <div class="pane-header">
-              <span>Results</span>
-              <small>fresh circuit per test</small>
-            </div>
-            <div id="test-results" class="test-results" aria-live="polite"></div>
-          </div>
-        </div>
+          </section>
+          <section
+            id="blueprint-import-view"
+            class="dock-view"
+            role="tabpanel"
+            aria-label="Blueprint import"
+            hidden
+          >
+            <section class="blueprint-import-panel" aria-labelledby="blueprint-import-title">
+              <div class="blueprint-import-header">
+                <div>
+                  <p class="section-kicker">Explicit import · JSON or exchange string</p>
+                  <h2 id="blueprint-import-title">Blueprint to source</h2>
+                </div>
+                <div class="blueprint-import-actions">
+                  <output id="blueprint-import-status" data-state="pending" aria-live="polite">
+                    Select a validated prototype profile to convert.
+                  </output>
+                  <button id="blueprint-import-convert" type="button" disabled>
+                    Convert to source
+                  </button>
+                  <button id="blueprint-import-apply" type="button" disabled>
+                    Replace source…
+                  </button>
+                </div>
+              </div>
+              <label class="blueprint-import-label" for="blueprint-import-json">
+                Paste blueprint JSON or a Factorio exchange string
+              </label>
+              <textarea
+                id="blueprint-import-json"
+                rows="5"
+                spellcheck="false"
+                autocapitalize="off"
+                autocomplete="off"
+                autocorrect="off"
+                wrap="off"
+                aria-describedby="blueprint-import-hint"
+              ></textarea>
+              <p id="blueprint-import-hint" class="blueprint-import-hint">
+                Exchange strings are detected by their leading marker and are passed through
+                unchanged. Books and files are not accepted. Conversion uses the selected prototype
+                environment and shows only verified generated source.
+              </p>
+              <ul
+                id="blueprint-import-diagnostics"
+                class="blueprint-import-diagnostics"
+                aria-live="polite"
+              ></ul>
+              <pre
+                id="blueprint-import-preview"
+                class="blueprint-import-preview"
+                tabindex="0"
+                aria-label="Verified generated TypeScript preview"
+                hidden
+              ></pre>
+            </section>
+          </section>
+        </section>
       </section>
 
-      <section id="test-trace" class="test-trace" aria-labelledby="test-trace-title">
-        <div class="test-panel-header">
+      <aside id="inspector-panel" class="inspector-panel" aria-label="Live and test values">
+        <div class="inspector-header">
           <div>
-            <p class="section-kicker">Saved test history · read-only</p>
-            <h2 id="test-trace-title">Test trace</h2>
+            <span class="section-kicker">Inspection</span>
+            <h2>Values</h2>
           </div>
-          <output id="trace-status" aria-live="polite">Waiting for tests…</output>
+          <output id="inspector-context" data-context="workspace">Live workspace</output>
         </div>
-        <div class="trace-controls">
-          <label>Test<select id="trace-case" aria-label="Trace test"></select></label>
-          <label>View<select id="trace-target" aria-label="Trace target"></select></label>
-          <label
-            >Start tick<input id="trace-start" type="number" min="0" step="1" value="0"
-          /></label>
-          <label
-            >Ticks per page<input
-              id="trace-window"
-              type="number"
-              min="1"
-              max="256"
-              step="1"
-              value="32"
-          /></label>
-          <button id="trace-previous" type="button">Previous</button>
-          <button id="trace-next" type="button">Next</button>
+        <nav class="inspector-tabs" role="tablist" aria-label="Value context">
+          <button
+            id="inspector-live-tab"
+            type="button"
+            role="tab"
+            data-inspector-context="workspace"
+            aria-selected="true"
+            aria-controls="live-inspector"
+          >
+            Live
+          </button>
+          <button
+            id="inspector-test-tab"
+            type="button"
+            role="tab"
+            data-inspector-context="test"
+            aria-selected="false"
+            aria-controls="test-inspector"
+            disabled
+            tabindex="-1"
+          >
+            Test snapshot
+          </button>
+        </nav>
+        <div class="inspector-views">
+          <section id="live-inspector" role="tabpanel" aria-label="Live workspace values">
+            <section class="proof" aria-labelledby="proof-title">
+              <div class="proof-copy">
+                <p class="section-kicker">Current source · live circuit</p>
+                <h2 id="proof-title">Compiling the editor source…</h2>
+                <p id="proof-description">
+                  A valid direct plan from the editor is elaborated and simulated here.
+                </p>
+                <dl class="proof-stats">
+                  <div>
+                    <dt id="proof-combinators">—</dt>
+                    <dd>combinators</dd>
+                  </div>
+                  <div>
+                    <dt id="proof-attachments">—</dt>
+                    <dd>attachments</dd>
+                  </div>
+                  <div>
+                    <dt id="proof-stages">—</dt>
+                    <dd>graph depth</dd>
+                  </div>
+                  <div>
+                    <dt id="proof-feedback">—</dt>
+                    <dd>feedback SCCs</dd>
+                  </div>
+                  <div>
+                    <dt id="proof-latency">—</dt>
+                    <dd>device latency</dd>
+                  </div>
+                  <div>
+                    <dt id="proof-folds">—</dt>
+                    <dd>folded ops</dd>
+                  </div>
+                </dl>
+              </div>
+              <div class="waveform-card">
+                <div class="waveform-head">
+                  <div>
+                    <strong>Circuit timeline</strong
+                    ><span id="waveform-view-label">Networks overview</span>
+                  </div>
+                  <label>
+                    <span>Detail</span>
+                    <select id="waveform-network" aria-label="Select a Network timeline">
+                      <option value="">All Networks</option>
+                    </select>
+                  </label>
+                </div>
+                <div class="simulation-toolbar" aria-label="Simulation controls">
+                  <output id="simulation-status">T0 · paused</output>
+                  <div class="simulation-buttons">
+                    <button id="simulation-reset" type="button">Reset</button>
+                    <button id="simulation-play" type="button">Play</button>
+                    <button id="simulation-step" type="button">Step</button>
+                    <label
+                      ><span>Tick</span><input id="simulation-tick" type="number" min="0" value="0"
+                    /></label>
+                    <button id="simulation-select-tick" type="button">Go</button>
+                    <label
+                      ><span>Steps</span
+                      ><input
+                        id="simulation-step-count"
+                        type="number"
+                        min="1"
+                        max="10000"
+                        value="10"
+                    /></label>
+                    <button id="simulation-run" type="button">Run N</button>
+                    <label
+                      ><span>Show</span
+                      ><input id="timeline-window" type="number" min="1" max="512" value="32"
+                    /></label>
+                  </div>
+                </div>
+                <form id="state-editor" class="state-editor">
+                  <strong>Edit selected live tick</strong>
+                  <label
+                    ><span>Network</span
+                    ><select id="state-network" aria-label="Network to edit"></select
+                  ></label>
+                  <label>
+                    <span>Type</span>
+                    <select id="state-signal-type" aria-label="Signal type">
+                      <option value="virtual">virtual</option>
+                      <option value="item">item</option>
+                      <option value="fluid">fluid</option>
+                      <option value="entity">entity</option>
+                      <option value="recipe">recipe</option>
+                      <option value="space-location">space-location</option>
+                      <option value="asteroid-chunk">asteroid-chunk</option>
+                      <option value="quality">quality</option>
+                    </select>
+                  </label>
+                  <label
+                    ><span>Signal</span
+                    ><input id="state-signal-name" value="signal-A" autocomplete="off"
+                  /></label>
+                  <label
+                    ><span>Quality (optional)</span
+                    ><input id="state-signal-quality" placeholder="normal" autocomplete="off"
+                  /></label>
+                  <label
+                    ><span>Value</span
+                    ><input id="state-signal-value" type="number" step="1" value="1"
+                  /></label>
+                  <div class="state-actions">
+                    <button type="submit">Set</button
+                    ><button id="state-remove-signal" type="button">Set zero</button>
+                    <button id="state-clear-network" type="button">Clear Network</button>
+                  </div>
+                  <output id="state-status"></output>
+                </form>
+                <div
+                  id="instance-paths"
+                  class="instance-paths"
+                  aria-label="Lowered call paths"
+                ></div>
+                <div id="waveform" class="waveform" aria-label="Current circuit timeline"></div>
+                <div
+                  id="network-colors"
+                  class="network-colors"
+                  aria-label="Resolved network colors"
+                ></div>
+              </div>
+            </section>
+            <section class="parameter-panel" aria-labelledby="parameter-panel-title">
+              <div class="parameter-panel-header">
+                <div>
+                  <p class="section-kicker">Live workspace · parameter binding</p>
+                  <h2 id="parameter-panel-title">Circuit parameters</h2>
+                </div>
+                <div class="parameter-panel-actions">
+                  <output id="parameter-panel-status" data-state="pending" aria-live="polite"
+                    >Waiting for source compilation.</output
+                  >
+                  <button id="parameter-apply" type="button" disabled>Apply</button>
+                  <button id="parameter-reset" type="button" disabled>Reset</button>
+                  <button id="parameter-recompile" type="button">Recompile source</button>
+                </div>
+              </div>
+              <p id="parameter-empty" class="parameter-empty" hidden></p>
+              <div id="parameter-fields" class="parameter-fields"></div>
+            </section>
+          </section>
+          <section id="test-inspector" role="tabpanel" aria-label="Selected test values" hidden>
+            <section id="test-trace" class="test-trace" aria-labelledby="test-trace-title">
+              <div class="test-panel-header">
+                <div>
+                  <p class="section-kicker">Saved test history · read only</p>
+                  <h2 id="test-trace-title">Test trace</h2>
+                </div>
+                <output id="trace-status" aria-live="polite">Waiting for tests…</output>
+              </div>
+              <div class="trace-controls">
+                <label>Test<select id="trace-case" aria-label="Trace test"></select></label>
+                <label>View<select id="trace-target" aria-label="Trace target"></select></label>
+                <label
+                  >Start tick<input id="trace-start" type="number" min="0" step="1" value="0"
+                /></label>
+                <label
+                  >Ticks per page<input
+                    id="trace-window"
+                    type="number"
+                    min="1"
+                    max="256"
+                    step="1"
+                    value="32"
+                /></label>
+                <button id="trace-previous" type="button">Previous</button>
+                <button id="trace-next" type="button">Next</button>
+              </div>
+              <div
+                id="test-trace-table"
+                class="waveform"
+                tabindex="0"
+                aria-label="Scrollable test trace"
+              ></div>
+              <div id="test-debug" class="test-debug"></div>
+            </section>
+          </section>
         </div>
-        <div
-          id="test-trace-table"
-          class="waveform"
-          tabindex="0"
-          aria-label="Scrollable test trace"
-        ></div>
-        <div id="test-debug" class="test-debug"></div>
-      </section>
-
-      <section class="blueprint-panel" aria-labelledby="blueprint-title">
-        <div class="result-header">
-          <div>
-            <p class="section-kicker">Current source · uncompressed export</p>
-            <h2 id="blueprint-title">Factorio blueprint JSON</h2>
-          </div>
-          <div class="blueprint-actions">
-            <label class="blueprint-parameter-option" for="blueprint-parameters">
-              <input id="blueprint-parameters" type="checkbox" />
-              <span>Include parameters</span>
-            </label>
-            <output id="blueprint-status" data-state="pending">Waiting for compiler…</output>
-            <button id="copy-blueprint" type="button" disabled>Copy blueprint</button>
-          </div>
-        </div>
-        <pre id="blueprint-result" aria-live="polite">{}</pre>
-      </section>
+      </aside>
     </main>
     <script type="module" src="/src/main.ts"></script>
   </body>

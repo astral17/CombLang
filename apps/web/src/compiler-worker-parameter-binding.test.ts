@@ -707,7 +707,7 @@ output += CC(count * A);`,
     expect(runCount()).toBe(1);
   });
 
-  test('routes cloneable browser cases through independent Worker bindings without changing preview/export', async () => {
+  test('routes cloneable browser cases through independent bindings without changing an applied workspace or its live tick', async () => {
     resetRunCount();
     const runtime = parameterRuntime();
     const sameLabelFile = {
@@ -740,8 +740,32 @@ output += CC(count * A);`,
       export: parsed.result.blueprintExport,
       parameters: binding.parameters,
     });
-    const calls: unknown[] = [];
     let revision = parsed.revision;
+    const applied = structuredClone(
+      runtime.handleBinding({
+        kind: 'bind-parameters',
+        revision: ++revision,
+        sourceRevision: parsed.revision,
+        token: binding.token,
+        overrides: [{ id: 0, value: 7 }],
+      }),
+    );
+    if (!applied.result.ok) throw new Error('Expected workspace Apply to produce a circuit.');
+    const workspaceArtifact = createSourceCircuitArtifact(
+      applied.result.plan,
+      applied.result.resolvedCircuit,
+    );
+    const workspaceSimulation = new SourceSimulationController(workspaceArtifact);
+    workspaceSimulation.stepFrom(0);
+    const workspaceBeforeTests = structuredClone({
+      blueprint: workspaceArtifact.blueprint,
+      plan: applied.result.plan,
+      resolvedCircuit: applied.result.resolvedCircuit,
+      currentTick: workspaceSimulation.currentTick,
+      timeline: workspaceSimulation.timeline,
+    });
+    expect(workspaceSimulation.signalValueAt(1, 'output', signal('virtual', 'signal-A'))).toBe(7);
+    const calls: unknown[] = [];
     const runKey = '__worker_browser_per_case_registration_runs';
     const globals = globalThis as Record<string, unknown>;
     const previousRun = globals[runKey];
@@ -847,6 +871,14 @@ test('omitted values restore source defaults', ({ network, tick, expectSignal })
         export: parsed.result.blueprintExport,
         parameters: binding.parameters,
       }).toEqual(previewBefore);
+      expect({
+        blueprint: workspaceArtifact.blueprint,
+        plan: applied.result.plan,
+        resolvedCircuit: applied.result.resolvedCircuit,
+        currentTick: workspaceSimulation.currentTick,
+        timeline: workspaceSimulation.timeline,
+      }).toEqual(workspaceBeforeTests);
+      expect(workspaceSimulation.signalValueAt(1, 'output', signal('virtual', 'signal-A'))).toBe(7);
     } finally {
       if (previousRun === undefined) delete globals[runKey];
       else globals[runKey] = previousRun;

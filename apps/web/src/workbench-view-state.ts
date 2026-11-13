@@ -1,0 +1,112 @@
+export type WorkbenchDocumentId = 'source' | 'tests' | 'blueprint';
+export type WorkbenchOutputPanelId = 'tests' | 'blueprint-import';
+export type WorkbenchMobilePanelId = 'files' | 'editor' | 'values' | 'output';
+export type EditableDocumentId = 'source' | 'tests';
+
+export type WorkbenchInspectionContext =
+  | { readonly kind: 'workspace' }
+  | { readonly kind: 'test'; readonly runRevision: number; readonly resultIndex: number };
+
+export interface WorkbenchViewState {
+  readonly activeDocument: WorkbenchDocumentId;
+  readonly activeOutput: WorkbenchOutputPanelId;
+  readonly mobilePanel: WorkbenchMobilePanelId;
+  readonly inspectionContext: WorkbenchInspectionContext;
+}
+
+export interface EditableDocumentSnapshot {
+  readonly document: EditableDocumentId;
+  readonly revision: number;
+  readonly text: string;
+}
+
+export interface WorkbenchTestRunSnapshot {
+  readonly runRevision: number;
+  readonly source: EditableDocumentSnapshot;
+  readonly tests: EditableDocumentSnapshot;
+}
+
+export type TestCaseDisplayStatus = 'pending' | 'passed' | 'failed' | 'unknown';
+
+export const initialWorkbenchViewState: WorkbenchViewState = {
+  activeDocument: 'source',
+  activeOutput: 'tests',
+  mobilePanel: 'editor',
+  inspectionContext: { kind: 'workspace' },
+};
+
+export function activateWorkbenchDocument(
+  state: WorkbenchViewState,
+  document: WorkbenchDocumentId,
+): WorkbenchViewState {
+  return {
+    ...state,
+    activeDocument: document,
+    mobilePanel: 'editor',
+    ...(document === 'source' ? { inspectionContext: { kind: 'workspace' as const } } : {}),
+  };
+}
+
+export function activateWorkbenchOutput(
+  state: WorkbenchViewState,
+  output: WorkbenchOutputPanelId,
+): WorkbenchViewState {
+  return { ...state, activeOutput: output, mobilePanel: 'output' };
+}
+
+export function activateWorkbenchMobilePanel(
+  state: WorkbenchViewState,
+  panel: WorkbenchMobilePanelId,
+): WorkbenchViewState {
+  return { ...state, mobilePanel: panel };
+}
+
+export function selectWorkbenchTest(
+  state: WorkbenchViewState,
+  runRevision: number,
+  resultIndex: number,
+): WorkbenchViewState {
+  if (!Number.isSafeInteger(runRevision) || runRevision < 0)
+    throw new RangeError('Test run revision must be a non-negative safe integer.');
+  if (!Number.isSafeInteger(resultIndex) || resultIndex < 0)
+    throw new RangeError('Test result index must be a non-negative safe integer.');
+  return {
+    ...state,
+    activeDocument: 'tests',
+    activeOutput: 'tests',
+    mobilePanel: 'values',
+    inspectionContext: { kind: 'test', runRevision, resultIndex },
+  };
+}
+
+export function activateWorkspaceInspection(state: WorkbenchViewState): WorkbenchViewState {
+  return { ...state, inspectionContext: { kind: 'workspace' } };
+}
+
+export function isEditableDocumentSnapshotCurrent(
+  snapshot: EditableDocumentSnapshot,
+  current: EditableDocumentSnapshot,
+): boolean {
+  return (
+    snapshot.document === current.document &&
+    snapshot.revision === current.revision &&
+    snapshot.text === current.text
+  );
+}
+
+export function isWorkbenchTestRunSnapshotCurrent(
+  snapshot: WorkbenchTestRunSnapshot,
+  current: WorkbenchTestRunSnapshot,
+): boolean {
+  return (
+    snapshot.runRevision === current.runRevision &&
+    isEditableDocumentSnapshotCurrent(snapshot.source, current.source) &&
+    isEditableDocumentSnapshotCurrent(snapshot.tests, current.tests)
+  );
+}
+
+export function testCaseDisplayStatus(status: string | undefined): TestCaseDisplayStatus {
+  if (status === undefined) return 'pending';
+  if (status === 'passed' || status === 'failed') return status;
+  return 'unknown';
+}

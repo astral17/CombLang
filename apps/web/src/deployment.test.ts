@@ -18,9 +18,11 @@ describe('static deployment configuration', () => {
     });
   });
 
-  it('keeps the compiler workbench focused on emitted JavaScript', () => {
+  it('exposes circuit documents and debugging without compiler internals', () => {
     const page = readFileSync(new URL('../index.html', import.meta.url), 'utf8');
-    expect(page).toContain('Generated JavaScript');
+    expect(page).toContain('id="source-document"');
+    expect(page).toContain('id="tests-document"');
+    expect(page).not.toContain('javascript-document');
     expect(page).toContain('id="simulation-reset"');
     expect(page).toContain('id="state-signal-quality"');
     expect(page).not.toContain('Parse + semantic result');

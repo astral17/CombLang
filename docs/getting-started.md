@@ -36,9 +36,8 @@ output[A] += input[A] * 2 + 1;
 ```
 
 You should get three combinators: one Constant and two arithmetic stages. Source
-changes trigger compilation automatically. Diagnostics link back to the source;
-the generated-JavaScript panel shows how the source is executed, and the
-blueprint panel shows the exported document. **Copy blueprint** copies the
+changes trigger compilation automatically. Diagnostics link back to the source,
+and the blueprint panel shows the exported document. **Copy blueprint** copies the
 current readable JSON, not a compressed Factorio exchange string.
 
 For supported numeric parameter declarations, enable **Include numeric

@@ -16,11 +16,17 @@ export class TestTracePanel {
   readonly #status: HTMLOutputElement;
   readonly #table: HTMLElement;
   readonly #debug: TestDebugPanel;
+  readonly #onCaseSelected: (index: number) => void;
   #run: WebTestRun | undefined;
   #reader: TraceReader | undefined;
 
-  constructor(host: HTMLElement, revealSource: (span: SourceSpan) => void) {
+  constructor(
+    host: HTMLElement,
+    revealSource: (span: SourceSpan) => void,
+    onCaseSelected: (index: number) => void = () => undefined,
+  ) {
     this.#host = host;
+    this.#onCaseSelected = onCaseSelected;
     const element = <T extends HTMLElement>(selector: string): T => {
       const value = host.querySelector<T>(selector);
       if (value === null) throw new Error(`Missing trace control: ${selector}`);
@@ -65,7 +71,7 @@ export class TestTracePanel {
       ),
     );
     this.#case.disabled = run.results.length === 0;
-    this.#selectCase();
+    this.#selectCase(false);
   }
 
   show(index: number): void {
@@ -87,11 +93,13 @@ export class TestTracePanel {
     this.#table.replaceChildren(paragraph);
   }
 
-  #selectCase(): void {
+  #selectCase(notifySelection = true): void {
     this.#reader = undefined;
     this.#enableRange(false);
     this.#target.replaceChildren();
-    const result = this.#run?.results[Number(this.#case.value)];
+    const index = Number(this.#case.value);
+    const result = this.#run?.results[index];
+    if (notifySelection && result !== undefined) this.#onCaseSelected(index);
     this.#debug.setResult(result);
     if (result?.trace === undefined) {
       this.#status.textContent = 'No recorded history';

@@ -160,6 +160,7 @@ export function toEditorDiagnostics(
 export interface SourceEditor {
   readonly kind: SourceEditorKind;
   getValue(): string;
+  requestMeasure(): void;
   insertText(text: string): void;
   revealRange(start: number, end: number): void;
   setDiagnostics(diagnostics: readonly Diagnostic[]): void;
@@ -202,6 +203,7 @@ export function createSourceEditor(
     return {
       kind,
       getValue: () => textarea.value,
+      requestMeasure: () => undefined,
       revealRange: (start, end) => {
         textarea.focus();
         textarea.setSelectionRange(start, end);
@@ -292,6 +294,7 @@ export function createSourceEditor(
   return {
     kind,
     getValue: () => view.state.doc.toString(),
+    requestMeasure: () => view.requestMeasure(),
     revealRange: (start, end) => {
       const effects: ReturnType<typeof unfoldEffect.of>[] = [];
       foldedRanges(view.state).between(start, end, (from, to) => {
