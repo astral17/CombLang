@@ -41,6 +41,13 @@ import {
   type SourceCircuitSummary,
 } from './source-demo.js';
 import { createSourceCircuitArtifact } from './source-circuit-artifact.js';
+import { createCircuitSchematicView, type CircuitSchematicView } from './circuit-schematic-view.js';
+import { renderSchematicPortWindow } from './circuit-schematic-inspector.js';
+import {
+  isCircuitSchematicCurrent,
+  type CircuitSchematicIdentity,
+} from './circuit-schematic-freshness.js';
+import type { SchematicNode } from './circuit-schematic-data.js';
 import {
   BlueprintImportSession,
   type BlueprintImportSnapshot,
@@ -165,6 +172,7 @@ const documentPanels: Readonly<Record<WorkbenchDocumentId, HTMLElement>> = {
   source: requiredElement<HTMLElement>('#source-document'),
   tests: requiredElement<HTMLElement>('#tests-document'),
   blueprint: requiredElement<HTMLElement>('#blueprint-document'),
+  schematic: requiredElement<HTMLElement>('#schematic-document'),
 };
 const outputPanels: Readonly<Record<WorkbenchOutputPanelId, HTMLElement>> = {
   tests: requiredElement<HTMLElement>('#test-output-view'),
@@ -218,6 +226,12 @@ const blueprintStatus = requiredElement<HTMLOutputElement>('#blueprint-status');
 const blueprintResult = requiredElement<HTMLPreElement>('#blueprint-result');
 const copyBlueprint = requiredElement<HTMLButtonElement>('#copy-blueprint');
 const includeNumericParameters = requiredElement<HTMLInputElement>('#blueprint-parameters');
+const schematicSelectionPanel = requiredElement<HTMLElement>('#schematic-selection-details');
+const schematicSelectionTitle = requiredElement<HTMLHeadingElement>('#schematic-selection-title');
+const schematicSelectionFields = requiredElement<HTMLElement>('#schematic-selection-fields');
+const schematicSelectionConfig = requiredElement<HTMLPreElement>('#schematic-selection-config');
+const schematicSourceJump = requiredElement<HTMLButtonElement>('#schematic-source-jump');
+const schematicSourceReason = requiredElement<HTMLOutputElement>('#schematic-source-reason');
 const parameterPanel = new ParameterPanel(
   {
     fields: requiredElement<HTMLElement>('#parameter-fields'),
@@ -237,6 +251,19 @@ const testEditorLabel = requiredElement<HTMLElement>('#test-editor-label');
 const testStatus = requiredElement<HTMLOutputElement>('#test-status');
 const testResults = requiredElement<HTMLElement>('#test-results');
 let workbenchViewState = initialWorkbenchViewState;
+let selectedSchematicNode: SchematicNode | undefined;
+let schematicBuildIdentity = 0;
+const circuitSchematic: CircuitSchematicView = createCircuitSchematicView(
+  requiredElement<HTMLElement>('#circuit-schematic'),
+  (node) => {
+    selectedSchematicNode = node;
+    renderSchematicSelection();
+    if (node !== undefined) {
+      workbenchViewState = activateWorkspaceInspection(workbenchViewState);
+      renderWorkbenchView();
+    }
+  },
+);
 let currentTestRun: TestWorkerTestedResponse['run'] | undefined;
 let currentTestRunSnapshot: WorkbenchTestRunSnapshot | undefined;
 const testTracePanel = new TestTracePanel(
@@ -348,7 +375,7 @@ function renderWorkbenchView(): void {
     if (button.getAttribute('role') === 'tab') {
       button.setAttribute('aria-selected', String(active));
       button.tabIndex = active ? 0 : -1;
-    } else if (active && (documentId === 'source' || documentId === 'tests')) {
+    } else if (active) {
       button.setAttribute('aria-current', 'page');
     } else {
       button.removeAttribute('aria-current');
@@ -407,6 +434,120 @@ function renderWorkbenchView(): void {
     inspectorContext.textContent = `Test snapshot · ${result?.name ?? 'selected case'}`;
     inspectorContext.dataset.context = 'test';
   }
+}
+
+function currentSchematicIdentity(): CircuitSchematicIdentity {
+  return {
+    sourceRevision: currentRevision,
+    sourceText: sourceEditor.getValue(),
+    profileSelectionRevision,
+    buildIdentity: schematicBuildIdentity,
+  };
+}
+
+function appendSchematicDetail(label: string, value: string): void {
+  const term = document.createElement('dt');
+  term.textContent = label;
+  const description = document.createElement('dd');
+  description.textContent = value;
+  schematicSelectionFields.append(term, description);
+}
+
+function displaySchematicValue(value: string, limit = 96): string {
+  return value.length <= limit ? value : `${value.slice(0, limit - 1)}…`;
+}
+
+function renderSchematicSelection(): void {
+  const node = selectedSchematicNode;
+  schematicSelectionPanel.hidden = node === undefined;
+  schematicSelectionFields.replaceChildren();
+  schematicSelectionConfig.textContent = '';
+  schematicSelectionConfig.hidden = true;
+  schematicSourceJump.disabled = true;
+  schematicSourceReason.textContent = '';
+  if (node === undefined) return;
+
+  schematicSelectionTitle.textContent = node.label;
+  appendSchematicDetail('Kind', node.subtitle);
+  if (node.networkColor !== undefined) appendSchematicDetail('Resolved color', node.networkColor);
+  if (node.aliasCount !== undefined) {
+    appendSchematicDetail(
+      'Aliases',
+      displaySchematicValue(
+        node.facets.filter((facet) => facet.startsWith('Alias:')).join(', '),
+        1000,
+      ) || 'No readable aliases on this page',
+    );
+    if ((node.omittedAliases ?? 0) > 0)
+      appendSchematicDetail('Additional aliases', String(node.omittedAliases));
+  }
+  if (node.facets.length > 0 && node.kind !== 'network') {
+    appendSchematicDetail('Producer facets', displaySchematicValue(node.facets.join(' · '), 2000));
+  }
+  if (node.omittedFacets > 0)
+    appendSchematicDetail('Additional producer facets', String(node.omittedFacets));
+  if (node.instancePath.length > 0)
+    appendSchematicDetail(
+      'Instance path',
+      displaySchematicValue(node.instancePath.join(' → '), 512),
+    );
+  if (node.source !== undefined) {
+    appendSchematicDetail(
+      'Source origin',
+      `${displaySchematicValue(node.source.fileId)} · offsets ${node.source.start}–${node.source.end}`,
+    );
+  } else {
+    appendSchematicDetail('Source origin', 'Not recorded');
+  }
+
+  const hasPortDetails =
+    node.kind === 'network' ||
+    node.ports.length > 0 ||
+    (node.portCount ?? 0) > 0 ||
+    node.omittedPorts > 0 ||
+    node.omittedRoleAnnotations > 0;
+  if (hasPortDetails) {
+    const term = document.createElement('dt');
+    term.textContent = node.kind === 'network' ? 'Recorded participants' : 'Port entries';
+    const description = document.createElement('dd');
+    renderSchematicPortWindow(description, node, circuitSchematic.currentPage());
+    schematicSelectionFields.append(term, description);
+  } else if (node.kind === 'entity') {
+    appendSchematicDetail('Recorded ports', 'No port bindings were recorded for this Entity.');
+  }
+  if (node.configuration !== undefined) {
+    schematicSelectionConfig.textContent = node.configuration;
+    schematicSelectionConfig.hidden = false;
+  }
+
+  const identity = circuitSchematic.currentIdentity();
+  const fresh =
+    identity !== undefined && isCircuitSchematicCurrent(identity, currentSchematicIdentity());
+  if (!fresh) {
+    schematicSourceReason.textContent =
+      'This schematic is stale; navigation is disabled until the current workspace finishes compiling.';
+    return;
+  }
+  if (node.source === undefined) {
+    schematicSourceReason.textContent = 'No source span was recorded for this object.';
+    return;
+  }
+  const range = sourceNavigationRange(
+    sourceEditor.getValue(),
+    sourceFileId('main.factorio.ts'),
+    node.source,
+  );
+  if (range === undefined) {
+    schematicSourceReason.textContent =
+      'The recorded source span does not belong to the current source snapshot.';
+    return;
+  }
+  schematicSourceJump.disabled = false;
+}
+
+function clearCircuitSchematic(message: string): void {
+  circuitSchematic.clear(message);
+  renderSchematicSelection();
 }
 
 function requestActiveEditorMeasure(): void {
@@ -602,6 +743,29 @@ editorMode.addEventListener('click', () => {
   replaceSourceEditor(sourceEditor.kind === 'native' ? 'codemirror' : 'native');
 });
 updateEditorModeUi();
+
+schematicSourceJump.addEventListener('click', () => {
+  const node = selectedSchematicNode;
+  const captured = circuitSchematic.currentIdentity();
+  if (node?.source === undefined || captured === undefined) return;
+  if (!isCircuitSchematicCurrent(captured, currentSchematicIdentity())) {
+    clearCircuitSchematic(
+      'Source or profile changed; waiting for a current workspace compilation.',
+    );
+    return;
+  }
+  const range = sourceNavigationRange(
+    sourceEditor.getValue(),
+    sourceFileId('main.factorio.ts'),
+    node.source,
+  );
+  if (range === undefined) {
+    renderSchematicSelection();
+    return;
+  }
+  activateDocument('source');
+  sourceEditor.revealRange(range.start, range.end);
+});
 
 function updateTestEditorModeUi(): void {
   const native = testEditor.kind === 'native';
@@ -1093,6 +1257,7 @@ function renderBlueprintPanel(view: BlueprintPanelView): void {
 }
 
 function renderProofPending(): void {
+  clearCircuitSchematic('Compilation is pending; the previous workspace schematic was cleared.');
   pauseSimulation();
   setSimulationEnabled(false);
   currentPlan = undefined;
@@ -1111,6 +1276,7 @@ function renderProofError(
   compiledPlan?: DirectElaborationPlan,
   compiledResolvedCircuit?: ResolvedCircuit,
 ): void {
+  clearCircuitSchematic('No current concrete workspace artifact is available.');
   pauseSimulation();
   currentPlan = compiledPlan;
   currentResolvedCircuit = compiledResolvedCircuit;
@@ -1152,6 +1318,7 @@ function renderProofError(
 }
 
 function renderSymbolicProofWaiting(): void {
+  clearCircuitSchematic('A concrete parameter binding is required for a workspace schematic.');
   pauseSimulation();
   currentPlan = undefined;
   currentResolvedCircuit = undefined;
@@ -1194,6 +1361,13 @@ function renderSourceProof(
     resolvedCircuit === undefined
       ? createSourceCircuitArtifact(plan)
       : createSourceCircuitArtifact(plan, resolvedCircuit);
+  schematicBuildIdentity += 1;
+  circuitSchematic.setArtifact(artifact, {
+    sourceRevision: currentRevision,
+    sourceText: sourceEditor.getValue(),
+    profileSelectionRevision,
+    buildIdentity: schematicBuildIdentity,
+  });
   const controller = new SourceSimulationController(artifact);
   sourceSimulation = controller;
   selectedSimulationTick = 0;

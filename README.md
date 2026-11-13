@@ -58,9 +58,10 @@ and native game acceptance remain separate from this support. See the
 - [ ] Phase 9 — browser workbench, interactive schematic inspection, and source-linked editing.
   - [x] Implement the responsive editor workspace with central source/test tabs, file and test lists, independent Live/Test value panels, and Factorio-inspired styling. Actual desktop/mobile visual and input acceptance remains in the browser verification item below.
   - [ ] Replace raw-debug-first panels with searchable device/network tables, clear configurations, connector roles, source origins and a shared selected-object inspector; retain raw JSON as an optional detail view.
-  - [ ] Build a bounded read-only physical scene with recorded endpoints, explicit connector-coverage limits, color-separated network junctions, feedback and no duplicate Entity/Producer nodes; add grouping and host-resolved alias labels.
-  - [ ] Add accessible diagram selection, pan/zoom and semantic layout, keeping schematic arrangement separate from physical blueprint coordinates.
-  - [ ] Navigate between rendered objects and exact original source expressions, guarded by tab/file, source revision and concrete build identity; retain helper/loop instance context and generated-origin labels.
+  - [x] Implement a bounded read-only device/network schematic with recorded endpoints, color-separated junctions, explicit circuit/copper wires, resolved aliases, and no duplicate Entity/Producer nodes.
+  - [x] Implement pointer/keyboard selection, scroll/zoom/Fit controls and schematic layout separate from physical blueprint coordinates. Actual browser/touch acceptance remains open below.
+  - [x] Navigate from selected devices/networks to recorded original source spans, guarded by exact source/profile/build identity, retaining recorded instance paths and explicitly unavailable origins.
+  - [ ] Add grouping, searchable topology navigation and navigation from source expressions back to their rendered instances.
   - [ ] Integrate existing graph metrics and selected-network live/test tables without mixing sessions or inventing timing for unknown devices.
   - [ ] Capture effective placement-call provenance, then offer previewed, undoable, revision-checked literal `.at` edits only for unambiguous sites. Add absent-placement insertion only on proven Combinator/Entity receivers; require explicit decisions for variables, loops and shared helpers.
   - [ ] Preserve optional source-comment descriptions with same-line/immediately-previous-line attachment, explicit-description precedence, ambiguity handling, privacy controls and verified native export.

@@ -1,4 +1,4 @@
-export type WorkbenchDocumentId = 'source' | 'tests' | 'blueprint';
+export type WorkbenchDocumentId = 'source' | 'tests' | 'blueprint' | 'schematic';
 export type WorkbenchOutputPanelId = 'tests' | 'blueprint-import';
 export type WorkbenchMobilePanelId = 'files' | 'editor' | 'values' | 'output';
 export type EditableDocumentId = 'source' | 'tests';
@@ -48,7 +48,9 @@ export function activateWorkbenchDocument(
     ...state,
     activeDocument: document,
     mobilePanel: 'editor',
-    ...(document === 'source' ? { inspectionContext: { kind: 'workspace' as const } } : {}),
+    ...(document === 'source' || document === 'schematic'
+      ? { inspectionContext: { kind: 'workspace' as const } }
+      : {}),
   };
 }
 

@@ -1,11 +1,36 @@
 # Source-linked schematic editing
 
-CombLang's debug index connects physical producers to source spans, dynamic
-instance paths, and resolved placement. This provenance supports inspection; it
-is not a general schematic-to-source editing plan. Automatic comment export,
-rendered-schematic navigation, and drag-to-source write-back are not implemented.
-The constraints below describe the safety boundary any such editor would need;
-they do not describe current UI behavior.
+The workbench includes a read-only Live workspace schematic with source
+navigation for objects that have a valid source span. It is a bounded view of
+the current concrete compilation, not a general schematic-to-source editing
+plan. Automatic comment export and drag-to-source write-back are not implemented.
+
+## Read the Live workspace schematic
+
+Open **Schematic** beside Source, Tests, and Blueprint JSON. Select an Entity,
+producer, or network with a pointer or keyboard. The Values panel shows its
+available configuration, recorded connector bindings, network color, aliases,
+and source instance path. Network declarations navigate through their own
+recorded IR provenance. **Go to source** selects the exact recorded source span
+in the current source editor. The action is disabled when provenance is missing,
+belongs to another file, or the source/profile has changed since the artifact
+was built. Selection does not compile the source.
+
+The legend distinguishes red and green network incidences, explicit mandatory
+circuit wires, and copper wires. Networks are shared junctions, not all-pairs
+device links. Off-page and unavailable endpoints remain marked as clipped. The
+diagram does not claim Factorio wire reach or physical placement from its layout.
+
+The view lays out at most 16 devices, 24 networks, 120 incidences, and 120
+physical wires at a time. Overview scenes allocate at most 4,000 port entries,
+with a 250-entry budget per visible device. Focus pages one device's recorded
+ports and logical connections in windows of 120; its compact identity indexes
+can grow with the scanned bindings, while scene, layout, and DOM entries remain
+bounded to the visible window. The Values panel lists every port in that window
+as an individually expandable row, including full native connector IDs. A
+network lists at most 32 participants from the visible device page. Status text
+reports entries beyond the active view budget. Tests continue to use their own
+snapshot and do not replace the Live workspace schematic.
 
 ## Shared provenance
 
@@ -50,20 +75,17 @@ blueprint round trips before claiming Factorio export compatibility. Treat text 
 plain text in the UI. Automatic export also needs a visible opt-out so private
 source comments are not unknowingly included in shared blueprints.
 
-## Navigate from a combinator to code
+## Source navigation and future editing
 
-Selecting a rendered combinator should offer navigation to its creation span in
-the correct source tab/file. Highlight the exact expression, not just a line
-number. Include instance context (function calls and loop iterations); offer the
-placement site separately when different. Generated/intermediate combinators
-must navigate to their closest actual source origin with a generated-origin label,
-not an invented location. Existing debug-index source buttons can provide the
-navigation foundation for the future rendered schematic.
+The current schematic navigates Entity and Producer-facet selections through
+their recorded source spans and shows the retained instance path. It does not
+infer an origin for missing provenance or redirect a stale span. A separate
+placement origin is not currently shown.
 
-If the editor has changed since compilation, recompile or resolve the source
-anchor before navigation/editing; never apply stale offsets to another revision
-or another tab. Multiple diagram entities may legitimately highlight the same
-source expression while remaining separately selectable.
+One expression may create intermediate combinators, loop iterations, or repeated
+function instances. Multiple diagram objects may therefore highlight the same
+source expression while remaining separately selectable. Navigation always
+uses the current source snapshot; no edit or placement is applied.
 
 ## Dragging and `.at` write-back
 

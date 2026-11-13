@@ -2606,3 +2606,367 @@ main.workbench-shell {
     max-width: 105px;
   }
 }
+
+.schematic-document {
+  padding: 10px;
+}
+
+.circuit-schematic {
+  display: grid;
+  min-height: 100%;
+  grid-template-rows: auto auto auto auto minmax(320px, 1fr);
+  gap: 9px;
+  color: #d5ded7;
+}
+
+.schematic-header,
+.schematic-inspector-heading {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 12px;
+}
+
+.schematic-header h2,
+.schematic-inspector-heading h3 {
+  margin: 2px 0 4px;
+}
+
+.schematic-description {
+  max-width: 760px;
+  margin: 0;
+  color: #94a398;
+  font-size: 0.72rem;
+  line-height: 1.5;
+}
+
+.schematic-zoom-controls,
+.schematic-page-group {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+}
+
+.schematic-zoom-controls {
+  flex-wrap: wrap;
+  justify-content: flex-end;
+}
+
+.schematic-pages {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 6px;
+}
+
+.schematic-page-group {
+  min-width: 0;
+  justify-content: space-between;
+  padding: 4px 6px;
+  border: 1px solid #34443a;
+  border-radius: 5px;
+  color: #aebbb1;
+  font-size: 0.65rem;
+}
+
+.schematic-page-group output {
+  min-width: 72px;
+  text-align: center;
+  color: #dce4dd;
+  font-variant-numeric: tabular-nums;
+}
+
+.schematic-page-group button,
+.schematic-zoom-controls button {
+  min-height: 30px;
+  padding: 0 8px;
+  font-size: 0.65rem;
+}
+
+.schematic-page-group button:disabled {
+  opacity: 0.4;
+}
+
+.schematic-status {
+  color: #aebbb1;
+  font-size: 0.68rem;
+}
+
+.schematic-legend {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px 12px;
+  color: #aebbb1;
+  font-size: 0.62rem;
+}
+
+.schematic-legend-item {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+}
+
+.schematic-legend-item i {
+  display: inline-block;
+  width: 16px;
+  height: 3px;
+  border-radius: 2px;
+  background: #9aa79e;
+}
+
+.schematic-legend-red {
+  background: #d76c58 !important;
+}
+.schematic-legend-green {
+  background: #63ad76 !important;
+}
+.schematic-legend-mandatory {
+  height: 0 !important;
+  border-top: 2px dashed #9faee7;
+  background: transparent !important;
+}
+.schematic-legend-copper {
+  height: 0 !important;
+  border-top: 2px solid #e4b45e;
+  background: transparent !important;
+}
+.schematic-legend-clipped {
+  width: 9px !important;
+  height: 9px !important;
+  border: 1px solid #e19a78;
+  border-radius: 50% !important;
+  background: transparent !important;
+}
+
+.schematic-viewport {
+  min-height: 320px;
+  overflow: auto;
+  border: 1px solid #34443a;
+  border-radius: 6px;
+  background: #111813;
+  overscroll-behavior: contain;
+  touch-action: pan-x pan-y;
+}
+
+.schematic-viewport svg {
+  display: block;
+  max-width: none;
+  background-image: radial-gradient(#26352b 0.7px, transparent 0.7px);
+  background-size: 18px 18px;
+}
+
+.schematic-connection-details {
+  max-height: 250px;
+  overflow: auto;
+  border: 1px solid #34443a;
+  border-radius: 5px;
+  background: #151d18;
+  color: #aebbb1;
+  font-size: 0.67rem;
+}
+
+.schematic-connection-details summary {
+  position: sticky;
+  top: 0;
+  padding: 8px;
+  background: #202a23;
+  cursor: pointer;
+}
+
+.schematic-connection-list {
+  margin: 0;
+  padding: 7px 12px 10px 28px;
+}
+.schematic-connection-list li {
+  padding: 3px 0;
+  overflow-wrap: anywhere;
+}
+
+.schematic-edge {
+  fill: none;
+  stroke-width: 2.2;
+  opacity: 0.8;
+  vector-effect: non-scaling-stroke;
+}
+
+.schematic-incidence {
+  stroke: #a5b5a8;
+}
+.schematic-edge.schematic-red {
+  stroke: #d76c58;
+}
+.schematic-edge.schematic-green {
+  stroke: #63ad76;
+}
+.schematic-mandatory-wire {
+  stroke: #9faee7;
+  stroke-dasharray: 8 5;
+}
+.schematic-copper-wire {
+  stroke: #e4b45e;
+}
+.schematic-clipped-endpoint {
+  fill: #111813;
+  stroke: #e19a78;
+  stroke-width: 2;
+  vector-effect: non-scaling-stroke;
+}
+
+.schematic-node {
+  cursor: pointer;
+  outline: none;
+}
+.schematic-node text {
+  fill: #e1e8e2;
+  font:
+    13px system-ui,
+    sans-serif;
+  pointer-events: none;
+}
+.schematic-node .schematic-node-subtitle {
+  fill: #95a499;
+  font-size: 11px;
+}
+.schematic-device-box {
+  fill: #202a23;
+  stroke: #637268;
+  stroke-width: 1.5;
+  vector-effect: non-scaling-stroke;
+}
+.schematic-node-producer .schematic-device-box {
+  fill: #29261e;
+  stroke: #9c8354;
+}
+.schematic-network-junction {
+  fill: #242d26;
+  stroke: #9fb0a2;
+  stroke-width: 3;
+  vector-effect: non-scaling-stroke;
+}
+.schematic-network-junction.schematic-red {
+  stroke: #d76c58;
+}
+.schematic-network-junction.schematic-green {
+  stroke: #63ad76;
+}
+.schematic-node-network text {
+  font-weight: 650;
+}
+.schematic-node:hover .schematic-device-box {
+  stroke: #9bc9d8;
+  stroke-width: 2.5;
+}
+.schematic-node:focus-visible .schematic-device-box {
+  stroke: #79c8ed;
+  stroke-width: 3;
+}
+.schematic-node.is-selected .schematic-device-box {
+  stroke: #f1c576;
+  stroke-width: 3;
+}
+.schematic-node:focus-visible .schematic-network-junction {
+  stroke: #79c8ed;
+  stroke-width: 5;
+  filter: drop-shadow(0 0 5px #79c8ed);
+}
+.schematic-node.is-selected .schematic-network-junction {
+  stroke: #f1c576;
+  stroke-width: 5;
+  filter: drop-shadow(0 0 5px #f1c576);
+}
+
+.schematic-inspector {
+  padding: 12px;
+  border-bottom: 1px solid #34443a;
+  background: #19221c;
+}
+
+.schematic-selection-fields {
+  display: grid;
+  grid-template-columns: minmax(105px, 0.35fr) minmax(0, 1fr);
+  gap: 5px 10px;
+  margin: 10px 0;
+  font-size: 0.7rem;
+}
+
+.schematic-selection-fields dt {
+  color: #93a196;
+}
+.schematic-selection-fields dd {
+  min-width: 0;
+  margin: 0;
+  overflow-wrap: anywhere;
+}
+.schematic-port-window {
+  max-height: 280px;
+  overflow: auto;
+  border: 1px solid #34443a;
+  border-radius: 5px;
+  background: #151d18;
+}
+.schematic-port-window > p {
+  position: sticky;
+  top: 0;
+  z-index: 1;
+  margin: 0;
+  padding: 7px;
+  background: #202a23;
+}
+.schematic-port-list {
+  display: grid;
+  gap: 3px;
+  margin: 0;
+  padding: 7px 10px 10px 28px;
+}
+.schematic-port-list li {
+  min-width: 0;
+  padding: 3px 0;
+  overflow-wrap: anywhere;
+}
+.schematic-port-list summary {
+  cursor: pointer;
+  overflow-wrap: anywhere;
+}
+.schematic-port-list dl {
+  display: grid;
+  grid-template-columns: minmax(90px, 0.35fr) minmax(0, 1fr);
+  gap: 3px 8px;
+  margin: 6px 0;
+  padding: 6px;
+  border-left: 2px solid #526557;
+}
+.schematic-port-list dt {
+  color: #93a196;
+}
+.schematic-port-list dd {
+  min-width: 0;
+  margin: 0;
+  overflow-wrap: anywhere;
+}
+.schematic-selection-config {
+  max-height: 220px;
+  overflow: auto;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+.schematic-inspector output {
+  color: #e0b977;
+  font-size: 0.68rem;
+}
+
+@media (max-width: 860px) {
+  .schematic-document {
+    padding: 8px;
+  }
+  .circuit-schematic {
+    gap: 7px;
+  }
+  .schematic-pages {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .schematic-header {
+    flex-direction: column;
+  }
+  .schematic-selection-fields {
+    grid-template-columns: minmax(90px, 0.4fr) minmax(0, 1fr);
+  }
+}

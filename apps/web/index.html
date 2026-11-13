@@ -77,6 +77,12 @@
         <section class="explorer-section" aria-labelledby="outputs-heading">
           <h3 id="outputs-heading">Generated views</h3>
           <div class="explorer-items">
+            <button class="explorer-item" type="button" data-workbench-document="schematic">
+              <span class="file-glyph output-glyph" aria-hidden="true">SVG</span>
+              <span
+                ><strong>Circuit schematic</strong><small>Live workspace · read only</small></span
+              >
+            </button>
             <button class="explorer-item" type="button" data-workbench-document="blueprint">
               <span class="file-glyph output-glyph" aria-hidden="true">JSON</span>
               <span><strong>Blueprint JSON</strong><small>Read only</small></span>
@@ -118,6 +124,16 @@
             tabindex="-1"
           >
             <span class="tab-dot test-dot" aria-hidden="true"></span>circuit.test.js
+          </button>
+          <button
+            type="button"
+            role="tab"
+            data-workbench-document="schematic"
+            aria-selected="false"
+            aria-controls="schematic-document"
+            tabindex="-1"
+          >
+            Schematic <span class="read-only-mark">LIVE</span>
           </button>
           <button
             type="button"
@@ -178,6 +194,16 @@
                 <div id="test-editor" class="source-editor test-editor"></div>
               </div>
             </section>
+          </section>
+
+          <section
+            id="schematic-document"
+            class="document-view schematic-document"
+            role="tabpanel"
+            aria-label="Live workspace circuit schematic, read only"
+            hidden
+          >
+            <div id="circuit-schematic" class="circuit-schematic"></div>
           </section>
 
           <section
@@ -335,6 +361,18 @@
         </nav>
         <div class="inspector-views">
           <section id="live-inspector" role="tabpanel" aria-label="Live workspace values">
+            <section id="schematic-selection-details" class="schematic-inspector" hidden>
+              <div class="schematic-inspector-heading">
+                <div>
+                  <p class="section-kicker">Live workspace</p>
+                  <h3 id="schematic-selection-title">Selected schematic object</h3>
+                </div>
+                <button id="schematic-source-jump" type="button" disabled>Go to source</button>
+              </div>
+              <dl id="schematic-selection-fields" class="schematic-selection-fields"></dl>
+              <pre id="schematic-selection-config" class="schematic-selection-config" hidden></pre>
+              <output id="schematic-source-reason" aria-live="polite"></output>
+            </section>
             <section class="proof" aria-labelledby="proof-title">
               <div class="proof-copy">
                 <p class="section-kicker">Current source · live circuit</p>

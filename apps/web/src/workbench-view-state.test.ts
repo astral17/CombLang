@@ -36,6 +36,11 @@ describe('workbench view state', () => {
       mobilePanel: 'output',
     });
     expect(activateWorkbenchMobilePanel(source, 'files').mobilePanel).toBe('files');
+    expect(activateWorkbenchDocument(testContext, 'schematic')).toMatchObject({
+      activeDocument: 'schematic',
+      inspectionContext: { kind: 'workspace' },
+      selectedTest: { runRevision: 12, resultIndex: 1 },
+    });
   });
 
   test('restores the remembered valid case from Live without changing the current document or panel', () => {
