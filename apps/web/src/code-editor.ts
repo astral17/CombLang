@@ -3,7 +3,6 @@ import {
   closeBrackets,
   closeBracketsKeymap,
   completionKeymap,
-  snippetCompletion,
   type Completion,
   type CompletionContext,
   type CompletionResult,
@@ -57,41 +56,12 @@ const combLangHighlightStyle = HighlightStyle.define([
 ]);
 
 const dslCompletions: readonly Completion[] = [
-  snippetCompletion('new Network<${R}>()', {
-    label: 'Network',
-    detail: 'create a circuit network',
-    type: 'class',
-  }),
-  snippetCompletion('Signal("${virtual}", "${signal-A}")', {
-    label: 'Signal (typed)',
-    detail: 'typed Factorio signal identity',
-    type: 'function',
-  }),
-  snippetCompletion('Signal("${iron-plate}")', {
-    label: 'Signal (item)',
-    detail: 'Factorio item signal with default type',
-    type: 'function',
-  }),
-  snippetCompletion('CC(${1} * ${SIGNAL_A})', {
-    label: 'CC',
-    detail: 'constant combinator producer',
-    type: 'function',
-  }),
-  snippetCompletion('IF(${condition}, ${output})', {
-    label: 'IF',
-    detail: 'decider producer',
-    type: 'function',
-  }),
-  snippetCompletion('when(${condition}).then(${output})', {
-    label: 'when',
-    detail: 'fluent decider producer',
-    type: 'function',
-  }),
-  snippetCompletion('to(${first}, ${second})', {
-    label: 'to',
-    detail: 'multi-destination attachment',
-    type: 'function',
-  }),
+  { label: 'Network', type: 'class' },
+  { label: 'Signal', type: 'function' },
+  { label: 'CC', type: 'function' },
+  { label: 'IF', type: 'function' },
+  { label: 'when', type: 'function' },
+  { label: 'to', type: 'function' },
   { label: 'Each', detail: 'each signal wildcard', type: 'constant' },
   { label: 'Anything', detail: 'anything wildcard', type: 'constant' },
   { label: 'Any', detail: 'alias of Anything', type: 'constant' },
@@ -105,7 +75,7 @@ const dslCompletions: readonly Completion[] = [
   { label: 'ConstantCombinator', detail: 'stored constant producer', type: 'type' },
 ];
 
-function dslCompletionSource(context: CompletionContext): CompletionResult | null {
+export function dslCompletionSource(context: CompletionContext): CompletionResult | null {
   const word = context.matchBefore(/[\w$]*$/);
   if (word === null || (word.from === word.to && !context.explicit)) return null;
   return { from: word.from, options: dslCompletions, validFor: /^[\w$]*$/ };
@@ -160,6 +130,7 @@ export function toEditorDiagnostics(
 export interface SourceEditor {
   readonly kind: SourceEditorKind;
   getValue(): string;
+  getSelection(): SourceEditorSelection;
   requestMeasure(): void;
   insertText(text: string): void;
   revealRange(start: number, end: number): void;
@@ -167,8 +138,48 @@ export interface SourceEditor {
   destroy(): void;
 }
 
+/** UTF-16 editor offsets; anchor/head retain orientation while start/end are normalized. */
+export interface SourceEditorSelection {
+  readonly anchor: number;
+  readonly head: number;
+  readonly start: number;
+  readonly end: number;
+}
+
+function normalizedSelection(anchor: number, head: number): SourceEditorSelection {
+  return { anchor, head, start: Math.min(anchor, head), end: Math.max(anchor, head) };
+}
+
+export function sourceSelectionFromCodeMirror(anchor: number, head: number): SourceEditorSelection {
+  return normalizedSelection(anchor, head);
+}
+
+export function sourceSelectionFromNative(
+  selectionStart: number,
+  selectionEnd: number,
+  direction: 'forward' | 'backward' | 'none',
+): SourceEditorSelection {
+  return direction === 'backward'
+    ? normalizedSelection(selectionEnd, selectionStart)
+    : normalizedSelection(selectionStart, selectionEnd);
+}
+
 export type SourceEditorKind = 'codemirror' | 'native';
 export type SourceEditorMode = SourceEditorKind | 'auto';
+
+// The installed CodeMirror view reads this per-constructor switch before using
+// Android EditContext. Keep the workaround local to these editors, not global.
+class AndroidEditorView extends EditorView {
+  static EDIT_CONTEXT = false;
+}
+
+export function codeMirrorInputPolicy(userAgent: string): {
+  readonly view: typeof EditorView;
+  readonly activateOnTyping: boolean;
+} {
+  const android = /\bAndroid\b/.test(userAgent);
+  return { view: android ? AndroidEditorView : EditorView, activateOnTyping: !android };
+}
 
 export function chooseSourceEditorKind(
   mode: SourceEditorMode,
@@ -203,6 +214,12 @@ export function createSourceEditor(
     return {
       kind,
       getValue: () => textarea.value,
+      getSelection: () =>
+        sourceSelectionFromNative(
+          textarea.selectionStart,
+          textarea.selectionEnd,
+          textarea.selectionDirection,
+        ),
       requestMeasure: () => undefined,
       revealRange: (start, end) => {
         textarea.focus();
@@ -247,6 +264,7 @@ export function createSourceEditor(
     };
   }
 
+  const inputPolicy = codeMirrorInputPolicy(navigator.userAgent);
   const state = EditorState.create({
     doc: initialValue,
     extensions: [
@@ -260,7 +278,7 @@ export function createSourceEditor(
       syntaxHighlighting(combLangHighlightStyle),
       bracketMatching(),
       closeBrackets(),
-      autocompletion(),
+      autocompletion({ activateOnTyping: inputPolicy.activateOnTyping }),
       lintGutter(),
       highlightActiveLine(),
       highlightActiveLineGutter(),
@@ -290,10 +308,15 @@ export function createSourceEditor(
       ]),
     ],
   });
-  const view = new EditorView({ state, parent });
+  const view = new inputPolicy.view({ state, parent });
   return {
     kind,
     getValue: () => view.state.doc.toString(),
+    getSelection: () =>
+      sourceSelectionFromCodeMirror(
+        view.state.selection.main.anchor,
+        view.state.selection.main.head,
+      ),
     requestMeasure: () => view.requestMeasure(),
     revealRange: (start, end) => {
       const effects: ReturnType<typeof unfoldEffect.of>[] = [];

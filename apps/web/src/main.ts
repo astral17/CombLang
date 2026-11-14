@@ -43,6 +43,8 @@ import {
 import { createSourceCircuitArtifact } from './source-circuit-artifact.js';
 import { createCircuitSchematicView, type CircuitSchematicView } from './circuit-schematic-view.js';
 import { createCircuitSchematicLiveView } from './circuit-schematic-live-view.js';
+import { createSourceSchematicChooserView } from './source-schematic-chooser-view.js';
+import { isSourceOriginLookupCurrent } from './source-schematic-navigation.js';
 import { renderSchematicPortWindow } from './circuit-schematic-inspector.js';
 import {
   isCircuitSchematicCurrent,
@@ -191,6 +193,8 @@ const testExplorerEmpty = requiredElement<HTMLParagraphElement>('#test-explorer-
 const testExplorerList = requiredElement<HTMLElement>('#test-explorer-list');
 const editorMode = requiredElement<HTMLButtonElement>('#editor-mode');
 const editorLabel = requiredElement<HTMLElement>('#editor-label');
+const findInSchematic = requiredElement<HTMLButtonElement>('#find-in-schematic');
+const findInSchematicStatus = requiredElement<HTMLOutputElement>('#find-in-schematic-status');
 const status = requiredElement<HTMLOutputElement>('#status');
 const proof = requiredElement<HTMLElement>('.proof');
 const proofTitle = requiredElement<HTMLHeadingElement>('#proof-title');
@@ -263,6 +267,29 @@ const selectedNetworkPrevious = requiredElement<HTMLButtonElement>('#selected-ne
 const selectedNetworkNext = requiredElement<HTMLButtonElement>('#selected-network-next');
 const selectedNetworkPageStatus = requiredElement<HTMLOutputElement>('#selected-network-page');
 const returnToSchematic = requiredElement<HTMLButtonElement>('#return-to-schematic');
+const sourceOriginChooser = createSourceSchematicChooserView(
+  {
+    panel: requiredElement<HTMLElement>('#source-origin-chooser'),
+    summary: requiredElement<HTMLElement>('#source-origin-summary'),
+    filter: requiredElement<HTMLInputElement>('#source-origin-filter'),
+    status: requiredElement<HTMLOutputElement>('#source-origin-status'),
+    groupsView: requiredElement<HTMLElement>('#source-origin-groups-view'),
+    groups: requiredElement<HTMLUListElement>('#source-origin-groups'),
+    groupPrevious: requiredElement<HTMLButtonElement>('#source-origin-group-prev'),
+    groupNext: requiredElement<HTMLButtonElement>('#source-origin-group-next'),
+    groupPage: requiredElement<HTMLOutputElement>('#source-origin-group-page'),
+    membersView: requiredElement<HTMLElement>('#source-origin-members-view'),
+    memberHeading: requiredElement<HTMLHeadingElement>('#source-origin-member-heading'),
+    backToGroups: requiredElement<HTMLButtonElement>('#source-origin-back'),
+    members: requiredElement<HTMLUListElement>('#source-origin-members'),
+    memberPrevious: requiredElement<HTMLButtonElement>('#source-origin-member-prev'),
+    memberNext: requiredElement<HTMLButtonElement>('#source-origin-member-next'),
+    memberPage: requiredElement<HTMLOutputElement>('#source-origin-member-page'),
+    close: requiredElement<HTMLButtonElement>('#source-origin-close'),
+  },
+  selectSourceOriginNode,
+  closeSourceOriginChooser,
+);
 const selectedNetworkLiveView = createCircuitSchematicLiveView(
   {
     panel: selectedNetworkPanel,
@@ -301,6 +328,7 @@ let workbenchViewState = initialWorkbenchViewState;
 let selectedSchematicNode: SchematicNode | undefined;
 let selectedNetworkParticipantNodeId: string | undefined;
 let selectedNetworkParticipantPage = 0;
+let sourceOriginQueryIdentity: CircuitSchematicIdentity | undefined;
 let schematicBuildIdentity = 0;
 const circuitSchematic: CircuitSchematicView = createCircuitSchematicView(
   requiredElement<HTMLElement>('#circuit-schematic'),
@@ -414,6 +442,28 @@ function testRunSnapshotIsCurrent(snapshotToCheck = currentTestRunSnapshot): boo
   );
 }
 
+const SOURCE_ORIGIN_STALE_MESSAGE =
+  'Source, profile, or workspace build changed. Find again when the current workspace is ready.';
+
+function clearSourceOriginQuery(message = ''): void {
+  sourceOriginQueryIdentity = undefined;
+  sourceOriginChooser.clear();
+  findInSchematicStatus.textContent = message;
+}
+
+function sourceOriginQueryIsFresh(): boolean {
+  return isSourceOriginLookupCurrent(
+    sourceOriginQueryIdentity,
+    circuitSchematic.currentIdentity(),
+    currentSchematicIdentity(),
+  );
+}
+
+function clearStaleSourceOriginQuery(): void {
+  if (sourceOriginQueryIdentity !== undefined && !sourceOriginQueryIsFresh())
+    clearSourceOriginQuery(SOURCE_ORIGIN_STALE_MESSAGE);
+}
+
 function renderWorkbenchView(): void {
   workbenchShell.dataset.mobilePanel = workbenchViewState.mobilePanel;
   for (const [document, panel] of Object.entries(documentPanels) as [
@@ -488,6 +538,7 @@ function renderWorkbenchView(): void {
     inspectorContext.textContent = `Test snapshot · ${result?.name ?? 'selected case'}`;
     inspectorContext.dataset.context = 'test';
   }
+  clearStaleSourceOriginQuery();
   renderSelectedNetworkValues();
 }
 
@@ -663,6 +714,7 @@ function renderSchematicSelection(): void {
 }
 
 function clearCircuitSchematic(message: string): void {
+  if (sourceOriginQueryIdentity !== undefined) clearSourceOriginQuery(SOURCE_ORIGIN_STALE_MESSAGE);
   circuitSchematic.clear(message);
   renderSchematicSelection();
 }
@@ -833,7 +885,76 @@ function bindTabList(
   }
 }
 
-let sourceEditor = createSourceEditor(sourceHost, initialSource, scheduleRender);
+function onSourceChanged(): void {
+  clearSourceOriginQuery(SOURCE_ORIGIN_STALE_MESSAGE);
+  scheduleRender();
+}
+
+function findCurrentSourceSelectionInSchematic(): void {
+  const selection = sourceEditor.getSelection();
+  const sourceText = sourceEditor.getValue();
+  const artifactIdentity = circuitSchematic.currentIdentity();
+  findInSchematicStatus.textContent = '';
+  if (artifactIdentity === undefined) {
+    clearSourceOriginQuery('No current compiled workspace schematic is available.');
+    return;
+  }
+  if (
+    !isSourceOriginLookupCurrent(artifactIdentity, artifactIdentity, currentSchematicIdentity())
+  ) {
+    clearSourceOriginQuery(SOURCE_ORIGIN_STALE_MESSAGE);
+    return;
+  }
+
+  const lookup = circuitSchematic.sourceOrigins(
+    sourceText,
+    sourceFileId('main.factorio.ts'),
+    selection,
+  );
+  if (lookup.matches.length === 0) {
+    clearSourceOriginQuery('No recorded source origin overlaps this selection.');
+    return;
+  }
+  if (lookup.matches.length === 1) {
+    clearSourceOriginQuery();
+    if (!circuitSchematic.revealNode(lookup.matches[0]!.nodeId)) {
+      findInSchematicStatus.textContent =
+        'The matching object is no longer present in the current workspace artifact.';
+      return;
+    }
+    activateDocument('schematic');
+    return;
+  }
+
+  sourceOriginQueryIdentity = { ...artifactIdentity };
+  sourceOriginChooser.show(lookup, sourceText, selection);
+  activateDocument('schematic');
+  requestAnimationFrame(() => {
+    if (sourceOriginQueryIsFresh()) sourceOriginChooser.focus();
+  });
+}
+
+function selectSourceOriginNode(nodeId: string): void {
+  if (!sourceOriginQueryIsFresh()) {
+    clearSourceOriginQuery(SOURCE_ORIGIN_STALE_MESSAGE);
+    return;
+  }
+  if (!circuitSchematic.revealNode(nodeId)) {
+    clearSourceOriginQuery(
+      'The matching object is no longer present in the current workspace artifact.',
+    );
+    return;
+  }
+  findInSchematicStatus.textContent = '';
+}
+
+function closeSourceOriginChooser(): void {
+  clearSourceOriginQuery();
+  activateDocument('source');
+  findInSchematic.focus();
+}
+
+let sourceEditor = createSourceEditor(sourceHost, initialSource, onSourceChanged);
 let testEditor = createSourceEditor(
   testHost,
   initialTests,
@@ -851,7 +972,7 @@ function updateEditorModeUi(): void {
 function replaceSourceEditor(kind: SourceEditorKind): void {
   const value = sourceEditor.getValue();
   sourceEditor.destroy();
-  sourceEditor = createSourceEditor(sourceHost, value, scheduleRender, kind);
+  sourceEditor = createSourceEditor(sourceHost, value, onSourceChanged, kind);
   updateEditorModeUi();
   scheduleRender();
 }
@@ -859,6 +980,7 @@ function replaceSourceEditor(kind: SourceEditorKind): void {
 editorMode.addEventListener('click', () => {
   replaceSourceEditor(sourceEditor.kind === 'native' ? 'codemirror' : 'native');
 });
+findInSchematic.addEventListener('click', findCurrentSourceSelectionInSchematic);
 updateEditorModeUi();
 
 schematicSourceJump.addEventListener('click', () => {
@@ -2086,11 +2208,11 @@ function applyBlueprintImport(): void {
   }
   const editorKind = sourceEditor.kind;
   sourceEditor.destroy();
-  sourceEditor = createSourceEditor(sourceHost, generated.source.text, scheduleRender, editorKind);
+  sourceEditor = createSourceEditor(sourceHost, generated.source.text, onSourceChanged, editorKind);
   updateEditorModeUi();
   blueprintImportProfileWarnings = [];
   refreshBlueprintImportPanel();
-  scheduleRender();
+  onSourceChanged();
 }
 
 blueprintImportInput.addEventListener('input', () => {

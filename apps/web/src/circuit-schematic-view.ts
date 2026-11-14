@@ -9,6 +9,12 @@ import {
 import { layoutCircuitSchematic, type PositionedEdge } from './circuit-schematic-layout.js';
 import type { CircuitSchematicIdentity } from './circuit-schematic-freshness.js';
 import type { SourceCircuitArtifact } from './source-circuit-artifact.js';
+import type { SourceFileId } from '@comblang/shared';
+import type { SourceEditorSelection } from './code-editor.js';
+import {
+  querySourceSchematicOrigins,
+  type SourceSchematicOriginLookup,
+} from './source-schematic-navigation.js';
 import {
   buildCircuitSchematicCatalog,
   CIRCUIT_CATALOG_PAGE_SIZE,
@@ -81,6 +87,11 @@ export interface CircuitSchematicView {
   clear(message: string): void;
   revealNode(nodeId: string): boolean;
   networkParticipants(networkNodeId: string, page: number): CircuitCatalogParticipantPage;
+  sourceOrigins(
+    text: string,
+    fileId: SourceFileId,
+    selection: SourceEditorSelection,
+  ): SourceSchematicOriginLookup;
   currentIdentity(): CircuitSchematicIdentity | undefined;
   currentPage(): CircuitSchematicPage;
   selectedNode(): SchematicNode | undefined;
@@ -753,6 +764,8 @@ export function createCircuitSchematicView(
     revealNode,
     networkParticipants: (networkNodeId, participantPage) =>
       queryCircuitNetworkParticipants(catalogEntries, networkNodeId, participantPage),
+    sourceOrigins: (text, fileId, selection) =>
+      querySourceSchematicOrigins(catalogEntries, text, fileId, selection),
     currentIdentity: () => identity,
     currentPage: () => ({ ...page }),
     selectedNode: () => selected,

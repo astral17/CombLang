@@ -159,9 +159,11 @@
                 <span>Source</span>
                 <div class="editor-meta">
                   <small id="editor-label">main.factorio.ts · CodeMirror 6</small>
+                  <button id="find-in-schematic" type="button">Find in schematic</button>
                   <button id="editor-mode" type="button">Native editor</button>
                 </div>
               </div>
+              <output id="find-in-schematic-status" aria-live="polite"></output>
               <div id="source-editor" class="source-editor"></div>
             </div>
           </section>
@@ -203,6 +205,44 @@
             aria-label="Live workspace circuit schematic, read only"
             hidden
           >
+            <section
+              id="source-origin-chooser"
+              class="source-origin-chooser schematic-catalog"
+              aria-labelledby="source-origin-heading"
+              tabindex="-1"
+              hidden
+            >
+              <div class="source-origin-heading">
+                <div>
+                  <h2 id="source-origin-heading">Objects from source selection</h2>
+                  <p id="source-origin-summary"></p>
+                </div>
+                <button id="source-origin-close" type="button">Return to source</button>
+              </div>
+              <label class="source-origin-filter">
+                Filter source expressions and instances
+                <input id="source-origin-filter" type="search" autocomplete="off" />
+              </label>
+              <output id="source-origin-status" aria-live="polite"></output>
+              <section id="source-origin-groups-view">
+                <ul id="source-origin-groups" class="source-origin-groups"></ul>
+                <div class="schematic-catalog-paging">
+                  <button id="source-origin-group-prev" type="button">Previous groups</button>
+                  <output id="source-origin-group-page"></output>
+                  <button id="source-origin-group-next" type="button">Next groups</button>
+                </div>
+              </section>
+              <section id="source-origin-members-view" hidden>
+                <button id="source-origin-back" type="button">Back to source groups</button>
+                <h3 id="source-origin-member-heading" tabindex="-1"></h3>
+                <ul id="source-origin-members" class="source-origin-members"></ul>
+                <div class="schematic-catalog-paging">
+                  <button id="source-origin-member-prev" type="button">Previous instances</button>
+                  <output id="source-origin-member-page"></output>
+                  <button id="source-origin-member-next" type="button">Next instances</button>
+                </div>
+              </section>
+            </section>
             <div id="circuit-schematic" class="circuit-schematic"></div>
           </section>
 

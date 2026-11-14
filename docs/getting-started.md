@@ -91,6 +91,13 @@ On desktop the workbench uses CodeMirror. Narrow coarse-pointer devices use a
 native textarea to avoid mobile keyboard/IME issues; the Source header can
 switch editor mode manually.
 
+DSL completions insert names only, without constructor templates or example
+arguments. On Android, CodeMirror uses a compatibility input path and opens
+completions only on an explicit request (for example, Ctrl+Space with a keyboard).
+These measures address known input failure paths; they do not establish that all
+phone/browser/keyboard combinations are reliable. Use **Native editor** if moving
+the cursor still duplicates or replaces text.
+
 A production web build caches the application for offline use after a
 successful initial load. Development mode does not install that production
 cache; an already open development page can recompile offline while its

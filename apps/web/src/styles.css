@@ -1337,6 +1337,15 @@ pre {
   font: inherit;
   cursor: pointer;
 }
+#find-in-schematic-status {
+  display: block;
+  min-height: 0;
+  color: #c7ad76;
+  font-size: 0.66rem;
+}
+#find-in-schematic-status:empty {
+  display: none;
+}
 .source-editor .cm-line {
   padding: 0 18px 0 8px;
 }
@@ -2666,6 +2675,87 @@ main.workbench-shell {
   border: 1px solid #34443a;
   border-radius: 6px;
   background: #18211b;
+}
+
+.source-origin-chooser {
+  margin-bottom: 9px;
+}
+
+.source-origin-heading {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 10px;
+}
+
+.source-origin-heading h2,
+.source-origin-chooser h3 {
+  margin: 0;
+  font-size: 0.82rem;
+}
+
+.source-origin-heading p {
+  margin: 4px 0 0;
+  color: #9da99f;
+  font-size: 0.66rem;
+}
+
+.source-origin-filter {
+  display: grid;
+  gap: 4px;
+  color: #aebbb1;
+  font-size: 0.68rem;
+}
+
+.source-origin-filter input {
+  width: 100%;
+  min-width: 0;
+  min-height: 30px;
+  padding: 4px 7px;
+  color: #d5ded7;
+  border: 1px solid #44564a;
+  border-radius: 4px;
+  background: #111813;
+}
+
+.source-origin-groups,
+.source-origin-members {
+  display: grid;
+  gap: 5px;
+  max-height: 300px;
+  overflow: auto;
+  margin: 0;
+  padding: 0 0 0 20px;
+}
+
+.source-origin-groups li,
+.source-origin-members li {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.source-origin-groups li > button,
+.source-origin-members li > div > button {
+  max-width: 100%;
+  text-align: left;
+}
+
+.source-origin-groups li > p,
+.source-origin-members li > small {
+  display: block;
+  margin: 3px 0 0;
+  color: #aebbb1;
+  font-size: 0.64rem;
+  overflow-wrap: anywhere;
+}
+
+.source-origin-members li > details {
+  margin-top: 3px;
+  font-size: 0.64rem;
+}
+
+.source-origin-members li > details summary {
+  cursor: pointer;
 }
 
 .schematic-catalog h3 {

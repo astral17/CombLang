@@ -13,6 +13,7 @@ import { buildCircuitSchematicScene } from './circuit-schematic-data.js';
 import { renderSchematicPortWindow } from './circuit-schematic-inspector.js';
 import { createCircuitSchematicLiveView } from './circuit-schematic-live-view.js';
 import { createCircuitSchematicView, type CircuitSchematicView } from './circuit-schematic-view.js';
+import { sourceSelectionFromCodeMirror } from './code-editor.js';
 import type { CircuitSchematicIdentity } from './circuit-schematic-freshness.js';
 import type { SchematicNode } from './circuit-schematic-data.js';
 import {
@@ -261,6 +262,27 @@ const identity: CircuitSchematicIdentity = {
 };
 
 describe('circuit schematic view and inspector', () => {
+  test('exposes all exact source-origin matches through the current view catalog', () => {
+    const fakeDocument = new FakeDocument();
+    vi.stubGlobal('document', fakeDocument);
+    const host = fakeDocument.createElement('main');
+    const view = createCircuitSchematicView(host as unknown as HTMLElement, () => {});
+    view.setArtifact(fanoutArtifact(1, 1), identity);
+
+    const matches = view.sourceOrigins(
+      'x',
+      sourceFileId('fixture.ts'),
+      sourceSelectionFromCodeMirror(0, 0),
+    );
+    expect(matches.matches.map(({ nodeId }) => nodeId)).toEqual([
+      'entity:entity:device-0',
+      'network:network:shared',
+    ]);
+    expect(matches.matches).toHaveLength(2);
+    expect(view.revealNode(matches.matches[0]!.nodeId)).toBe(true);
+    expect(view.selectedNode()?.id).toBe(matches.matches[0]!.nodeId);
+  });
+
   test('search keeps focus and reveals an exact object beyond the first device page', () => {
     const fakeDocument = new FakeDocument();
     vi.stubGlobal('document', fakeDocument);

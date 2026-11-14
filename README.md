@@ -62,7 +62,7 @@ and native game acceptance remain separate from this support. See the
   - [x] Implement pointer/keyboard selection, scroll/zoom/Fit controls and schematic layout separate from physical blueprint coordinates. Actual browser/touch acceptance remains open below.
   - [x] Implement searchable device/network catalogs with exact-ID reveal, paged recorded participants across device pages, and bounded selected-network Live values for the chosen tick. Explicit selection opens Values; detail refresh preserves navigation, and Return activates the Schematic document. Actual browser/touch acceptance remains open below.
   - [x] Navigate from selected devices/networks to recorded original source spans, guarded by exact source/profile/build identity, retaining recorded instance paths and explicitly unavailable origins.
-  - [ ] Add topology grouping and navigation from source expressions back to their rendered instances.
+  - [x] Add source-expression navigation groups and exact instance reveal from the current editor selection. These groups are navigation-only and do not collapse schematic topology; browser/touch acceptance remains open.
   - [ ] Integrate selected-network test tables with Live inspection without mixing sessions or inventing timing for unknown devices.
   - [ ] Capture effective placement-call provenance, then offer previewed, undoable, revision-checked literal `.at` edits only for unambiguous sites. Add absent-placement insertion only on proven Combinator/Entity receivers; require explicit decisions for variables, loops and shared helpers.
   - [ ] Preserve optional source-comment descriptions with same-line/immediately-previous-line attachment, explicit-description precedence, ambiguity handling, privacy controls and verified native export.

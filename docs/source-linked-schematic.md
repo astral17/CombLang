@@ -109,6 +109,25 @@ their recorded source spans and shows the retained instance path. It does not
 infer an origin for missing provenance or redirect a stale span. A separate
 placement origin is not currently shown.
 
+In the Source editor, **Find in schematic** reads the current CodeMirror or
+native-editor selection without changing it or compiling. A caret matches a
+recorded nonempty half-open span (`start <= caret < end`); a nonempty selection
+matches every recorded span it intersects. A single physical object is revealed
+directly. When several objects match, the Schematic shows a paged chooser grouped
+by each exact recorded source span, with the recorded origin contexts and common
+instance-path prefix. A physical object with multiple matching origins appears
+in each applicable source group but remains one object in the overall match
+count. Selecting an instance reveals that exact catalog identity. Missing,
+foreign-file, out-of-range, or stale provenance produces no nearest-line fallback;
+the workbench reports that no current source match is available. The chooser is
+cleared when its source, profile, or concrete workspace build becomes stale.
+
+These source-expression groups are navigation aids only. They do not collapse
+the diagram, combine electrical nodes, invent parent instances, or change Live
+and Test inspection contexts. Filtering and paging the chooser keep keyboard
+focus in place, and the chooser returns to the Source editor without altering
+the editor selection or undo history.
+
 One expression may create intermediate combinators, loop iterations, or repeated
 function instances. Multiple diagram objects may therefore highlight the same
 source expression while remaining separately selectable. Navigation always
