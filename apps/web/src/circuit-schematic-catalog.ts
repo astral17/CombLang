@@ -15,6 +15,13 @@ export interface CircuitCatalogOrigin {
   readonly instancePath: readonly string[];
 }
 
+export interface CircuitCatalogParticipant {
+  readonly id: string;
+  readonly nodeId: string;
+  readonly kind: Exclude<CircuitCatalogDeviceKind, 'network'>;
+  readonly label: string;
+}
+
 export interface CircuitCatalogEntry {
   readonly id: string;
   readonly nodeId: string;
@@ -25,6 +32,7 @@ export interface CircuitCatalogEntry {
   readonly aliases: readonly string[];
   readonly facetKinds: readonly Exclude<CircuitCatalogDeviceKind, 'entity'>[];
   readonly originRecords: readonly CircuitCatalogOrigin[];
+  readonly participants?: readonly CircuitCatalogParticipant[];
   readonly ordinal: number;
   readonly searchText: string;
 }
@@ -40,6 +48,13 @@ export interface CircuitCatalogQuery {
 export interface CircuitCatalogPage {
   readonly entries: readonly CircuitCatalogEntry[];
   readonly matching: number;
+  readonly total: number;
+  readonly page: number;
+  readonly pageCount: number;
+}
+
+export interface CircuitCatalogParticipantPage {
+  readonly participants: readonly CircuitCatalogParticipant[];
   readonly total: number;
   readonly page: number;
   readonly pageCount: number;
@@ -91,6 +106,13 @@ export function buildCircuitSchematicCatalog(
   for (const network of ir.networks) networkColors.set(String(network.id), network.color);
 
   const deviceColors = new Map<string, Set<CircuitCatalogColor>>();
+  const participantIdsByNetwork = new Map<string, Set<string>>();
+  const addParticipant = (networkId: string, nodeId: string): void => {
+    if (!networkColors.has(networkId)) return;
+    const participantIds = participantIdsByNetwork.get(networkId) ?? new Set<string>();
+    participantIds.add(nodeId);
+    participantIdsByNetwork.set(networkId, participantIds);
+  };
   const addDeviceColor = (deviceId: string, networkId: string): void => {
     const color = networkColors.get(networkId);
     if (color === undefined) return;
@@ -100,8 +122,12 @@ export function buildCircuitSchematicCatalog(
   };
   for (const entity of ir.entities) {
     const deviceId = `entity:${String(entity.id)}`;
-    for (const binding of entity.connectorBindings)
-      if (binding.network !== undefined) addDeviceColor(deviceId, String(binding.network));
+    for (const binding of entity.connectorBindings) {
+      if (binding.network === undefined) continue;
+      const networkId = String(binding.network);
+      addDeviceColor(deviceId, networkId);
+      addParticipant(networkId, deviceId);
+    }
   }
 
   const producersByEntity = new Map<string, typeof ir.producers>();
@@ -109,12 +135,18 @@ export function buildCircuitSchematicCatalog(
   for (const producer of ir.producers) {
     const producerId = String(producer.id);
     const references = [...producerInputNetworkIds(producer), ...producer.destinations];
+    const participantId =
+      producer.entityId === undefined
+        ? `producer:${producerId}`
+        : `entity:${String(producer.entityId)}`;
     const colors = new Set<CircuitCatalogColor>();
     for (const reference of references) {
-      const color = networkColors.get(String(reference));
+      const networkId = String(reference);
+      const color = networkColors.get(networkId);
       if (color !== undefined) colors.add(color);
       if (producer.entityId !== undefined)
-        addDeviceColor(`entity:${String(producer.entityId)}`, String(reference));
+        addDeviceColor(`entity:${String(producer.entityId)}`, networkId);
+      addParticipant(networkId, participantId);
     }
     producerColors.set(producerId, colors);
     if (producer.entityId !== undefined) {
@@ -183,6 +215,10 @@ export function buildCircuitSchematicCatalog(
     standaloneOrdinal += 1;
   }
 
+  const devicesByNodeId = new Map(
+    entries.filter((entry) => entry.category === 'device').map((entry) => [entry.nodeId, entry]),
+  );
+
   for (let index = 0; index < ir.networks.length; index += 1) {
     const network = ir.networks[index];
     if (network === undefined) continue;
@@ -197,12 +233,48 @@ export function buildCircuitSchematicCatalog(
       aliases: aliasesByNetwork.get(String(network.id)) ?? [],
       facetKinds: [] as Exclude<CircuitCatalogDeviceKind, 'entity'>[],
       originRecords: [provenanceOrigin('Network', network.provenance)],
+      participants: [...(participantIdsByNetwork.get(String(network.id)) ?? [])].flatMap(
+        (nodeId) => {
+          const participant = devicesByNodeId.get(nodeId);
+          return participant === undefined
+            ? []
+            : [
+                {
+                  id: participant.id,
+                  nodeId: participant.nodeId,
+                  kind: participant.kind as Exclude<CircuitCatalogDeviceKind, 'network'>,
+                  label: participant.label,
+                },
+              ];
+        },
+      ),
       ordinal: index,
     };
     entries.push({ ...base, searchText: searchValue(base) });
   }
 
   return entries;
+}
+
+/** Returns a bounded, identity-preserving page across every recorded device page. */
+export function queryCircuitNetworkParticipants(
+  catalog: readonly CircuitCatalogEntry[],
+  networkNodeId: string,
+  page: number,
+  pageSize = CIRCUIT_CATALOG_PAGE_SIZE,
+): CircuitCatalogParticipantPage {
+  const network = catalog.find(
+    (entry) => entry.category === 'network' && entry.nodeId === networkNodeId,
+  );
+  const participants = network?.participants ?? [];
+  const pageCount = Math.ceil(participants.length / pageSize);
+  const safePage = Math.min(Math.max(0, page), Math.max(0, pageCount - 1));
+  return {
+    participants: participants.slice(safePage * pageSize, (safePage + 1) * pageSize),
+    total: participants.length,
+    page: safePage,
+    pageCount,
+  };
 }
 
 /** Filters the complete compact catalog, then materializes only one bounded page. */

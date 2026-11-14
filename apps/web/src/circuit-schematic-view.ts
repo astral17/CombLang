@@ -12,10 +12,12 @@ import type { SourceCircuitArtifact } from './source-circuit-artifact.js';
 import {
   buildCircuitSchematicCatalog,
   CIRCUIT_CATALOG_PAGE_SIZE,
+  queryCircuitNetworkParticipants,
   queryCircuitSchematicCatalog,
   type CircuitCatalogCategory,
   type CircuitCatalogDeviceKind,
   type CircuitCatalogEntry,
+  type CircuitCatalogParticipantPage,
 } from './circuit-schematic-catalog.js';
 
 const SVG_NS = 'http://www.w3.org/2000/svg';
@@ -78,15 +80,18 @@ export interface CircuitSchematicView {
   setArtifact(artifact: SourceCircuitArtifact, identity: CircuitSchematicIdentity): void;
   clear(message: string): void;
   revealNode(nodeId: string): boolean;
+  networkParticipants(networkNodeId: string, page: number): CircuitCatalogParticipantPage;
   currentIdentity(): CircuitSchematicIdentity | undefined;
   currentPage(): CircuitSchematicPage;
   selectedNode(): SchematicNode | undefined;
 }
 
+export type CircuitSchematicSelectionReason = 'explicit' | 'refresh' | 'clear';
+
 /** Accessible SVG presentation for a bounded detached scene. */
 export function createCircuitSchematicView(
   host: HTMLElement,
-  onSelection: (node: SchematicNode | undefined) => void,
+  onSelection: (node: SchematicNode | undefined, reason: CircuitSchematicSelectionReason) => void,
 ): CircuitSchematicView {
   const header = htmlElement('div', 'schematic-header');
   const headerCopy = htmlElement('div');
@@ -365,7 +370,10 @@ export function createCircuitSchematicView(
     renderCatalog();
   });
 
-  const paint = (notifySelection = false): void => {
+  const paint = (
+    notifySelection = false,
+    selectionReason: CircuitSchematicSelectionReason = 'refresh',
+  ): void => {
     if (artifact === undefined) return;
     scene = buildCircuitSchematicScene(artifact, page);
     exitFocusButton.hidden = scene.focusedDeviceId === undefined;
@@ -579,7 +587,7 @@ export function createCircuitSchematicView(
     }
     focusButton.disabled = selected === undefined || selected.kind === 'network';
     if ((notifySelection && selected !== undefined) || (hadSelection && selected === undefined))
-      onSelection(selected);
+      onSelection(selected, selectionReason);
   };
 
   const select = (node: SchematicNode): void => {
@@ -591,7 +599,7 @@ export function createCircuitSchematicView(
       element.classList.toggle('is-selected', isSelected);
       element.setAttribute('aria-pressed', String(isSelected));
     }
-    onSelection(node);
+    onSelection(node, 'explicit');
   };
 
   const revealNode = (nodeId: string): boolean => {
@@ -608,7 +616,7 @@ export function createCircuitSchematicView(
     };
     selectedId = entry.nodeId;
     viewport.scrollTo({ top: 0, left: 0 });
-    paint(true);
+    paint(true, 'explicit');
     return selected?.id === nodeId;
   };
 
@@ -708,7 +716,7 @@ export function createCircuitSchematicView(
       page = { ...INITIAL_PAGE };
       selectedId = undefined;
       selected = undefined;
-      onSelection(undefined);
+      onSelection(undefined, 'clear');
       focusButton.disabled = true;
       zoom = 1;
       status.textContent = 'Building a bounded Live workspace scene…';
@@ -724,7 +732,7 @@ export function createCircuitSchematicView(
       page = { ...INITIAL_PAGE };
       selectedId = undefined;
       selected = undefined;
-      onSelection(undefined);
+      onSelection(undefined, 'clear');
       focusButton.disabled = true;
       exitFocusButton.hidden = true;
       zoom = 1;
@@ -743,6 +751,8 @@ export function createCircuitSchematicView(
       nodeElements.clear();
     },
     revealNode,
+    networkParticipants: (networkNodeId, participantPage) =>
+      queryCircuitNetworkParticipants(catalogEntries, networkNodeId, participantPage),
     currentIdentity: () => identity,
     currentPage: () => ({ ...page }),
     selectedNode: () => selected,

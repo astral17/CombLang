@@ -9,6 +9,7 @@ export interface WorkbenchTestSelection {
 }
 
 export type WorkbenchInspectionContext = { readonly kind: 'workspace' } | { readonly kind: 'test' };
+export type WorkbenchSchematicSelectionIntent = 'explicit' | 'refresh' | 'clear';
 
 export interface WorkbenchViewState {
   readonly activeDocument: WorkbenchDocumentId;
@@ -135,6 +136,20 @@ export function clearWorkbenchTestSelection(state: WorkbenchViewState): Workbenc
 
 export function activateWorkspaceInspection(state: WorkbenchViewState): WorkbenchViewState {
   return { ...state, inspectionContext: { kind: 'workspace' } };
+}
+
+/** Applies only deliberate schematic selection to workbench navigation state. */
+export function applyWorkbenchSchematicSelection(
+  state: WorkbenchViewState,
+  intent: WorkbenchSchematicSelectionIntent,
+  hasSelection: boolean,
+): WorkbenchViewState {
+  if (!hasSelection || intent !== 'explicit') return state;
+  return {
+    ...state,
+    inspectionContext: { kind: 'workspace' },
+    mobilePanel: 'values',
+  };
 }
 
 export function isEditableDocumentSnapshotCurrent(

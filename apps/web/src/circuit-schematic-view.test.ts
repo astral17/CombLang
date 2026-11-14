@@ -4,14 +4,22 @@ import type { DirectElaborationPlan } from '@comblang/compiler/direct-plan-schem
 import type { NativeCircuitIr } from '@comblang/compiler/ir';
 import type { ResolvedCircuit } from '@comblang/compiler/resolved-circuit';
 import type { NativeCircuitWireConnectorId } from '@comblang/factorio';
+import { signal } from '@comblang/factorio';
+import { compileSourceProgram } from '@comblang/runtime/source-compilation';
 import { sourceFileId } from '@comblang/shared';
 
+import * as circuitSchematicData from './circuit-schematic-data.js';
 import { buildCircuitSchematicScene } from './circuit-schematic-data.js';
 import { renderSchematicPortWindow } from './circuit-schematic-inspector.js';
+import { createCircuitSchematicLiveView } from './circuit-schematic-live-view.js';
 import { createCircuitSchematicView, type CircuitSchematicView } from './circuit-schematic-view.js';
 import type { CircuitSchematicIdentity } from './circuit-schematic-freshness.js';
 import type { SchematicNode } from './circuit-schematic-data.js';
-import type { SourceCircuitArtifact } from './source-circuit-artifact.js';
+import {
+  createSourceCircuitArtifact,
+  type SourceCircuitArtifact,
+} from './source-circuit-artifact.js';
+import { SourceSimulationController, type CircuitTimelineSample } from './source-demo.js';
 
 class FakeElement {
   readonly children: FakeElement[] = [];
@@ -133,7 +141,10 @@ class FakeDocument {
   }
 }
 
-afterEach(() => vi.unstubAllGlobals());
+afterEach(() => {
+  vi.restoreAllMocks();
+  vi.unstubAllGlobals();
+});
 
 function findElement(
   root: FakeElement,
@@ -303,6 +314,44 @@ describe('circuit schematic view and inspector', () => {
     result.click();
     expect(view.currentPage().networks).toBe(1);
     expect(view.selectedNode()?.id).toBe('network:network:catalog-29');
+  });
+
+  test('pages selected-Network participants across device pages and reveals their exact nodes', () => {
+    const fakeDocument = new FakeDocument();
+    vi.stubGlobal('document', fakeDocument);
+    const host = fakeDocument.createElement('main');
+    const view = createCircuitSchematicView(host as unknown as HTMLElement, () => {});
+    view.setArtifact(fanoutArtifact(70, 1), identity);
+
+    const first = view.networkParticipants('network:network:shared', 0);
+    const last = view.networkParticipants('network:network:shared', 1);
+    expect(first.total).toBe(70);
+    expect(first.participants).toHaveLength(50);
+    expect(last.participants).toHaveLength(20);
+    const target = last.participants.at(-1);
+    if (target === undefined) throw new Error('Expected the last cross-page participant.');
+    expect(view.revealNode(target.nodeId)).toBe(true);
+    expect(view.currentPage().devices).toBe(4);
+    expect(view.selectedNode()?.id).toBe('entity:entity:device-69');
+  });
+
+  test('reports explicit selection separately from page and focus refreshes', () => {
+    const fakeDocument = new FakeDocument();
+    vi.stubGlobal('document', fakeDocument);
+    const host = fakeDocument.createElement('main');
+    const reasons: string[] = [];
+    const view = createCircuitSchematicView(host as unknown as HTMLElement, (_node, reason) =>
+      reasons.push(reason),
+    );
+    view.setArtifact(fanoutArtifact(1, 1), identity);
+    const node = findElement(
+      host,
+      (element) => element.dataset.nodeId === 'entity:entity:device-0',
+    );
+    if (node === undefined) throw new Error('Expected the Entity scene node.');
+    node.click();
+    findAction(host, 'focus-selected').click();
+    expect(reasons).toEqual(['clear', 'explicit', 'refresh']);
   });
 
   test('inspector links reveal exact device and Network identities', () => {
@@ -558,5 +607,210 @@ describe('circuit schematic view and inspector', () => {
     });
     expect(longHost.textContent).toContain(longNativeId);
     expect(longHost.textContent).toContain(longNetworkName);
+  });
+});
+
+describe('selected Network live DOM view', () => {
+  function liveElements(owner: FakeDocument) {
+    return {
+      panel: owner.createElement('section'),
+      title: owner.createElement('h2'),
+      context: owner.createElement('p'),
+      filter: owner.createElement('input'),
+      status: owner.createElement('output'),
+      metrics: owner.createElement('output'),
+      signals: owner.createElement('ul'),
+      previous: owner.createElement('button'),
+      next: owner.createElement('button'),
+      pageStatus: owner.createElement('output'),
+      returnToSchematic: owner.createElement('button'),
+    };
+  }
+
+  function selectedNetwork(): SchematicNode {
+    const node = buildCircuitSchematicScene(fanoutArtifact(1, 1)).nodes.find(
+      (candidate) => candidate.kind === 'network',
+    );
+    if (node === undefined) throw new Error('Expected the fixture Network node.');
+    return node;
+  }
+
+  function sample(
+    tick: number,
+    values: readonly { signal: ReturnType<typeof signal>; value: number }[],
+  ): CircuitTimelineSample {
+    return {
+      tick,
+      networks: [
+        {
+          id: 'network:shared' as CircuitTimelineSample['networks'][number]['id'],
+          name: 'shared',
+          color: 'red',
+          signals: values,
+        },
+      ],
+    };
+  }
+
+  function input(
+    node: SchematicNode,
+    timeline: readonly CircuitTimelineSample[],
+    tick: number,
+    overrides: Partial<
+      Parameters<ReturnType<typeof createCircuitSchematicLiveView>['render']>[0]
+    > = {},
+  ) {
+    return {
+      context: 'workspace' as const,
+      selectedNode: node,
+      timeline,
+      tick,
+      current: true,
+      graphMetrics: undefined,
+      ...overrides,
+    };
+  }
+
+  test('pages all observed signals, distinguishes quality, and keeps filter focus', () => {
+    const owner = new FakeDocument();
+    vi.stubGlobal('document', owner);
+    const elements = liveElements(owner);
+    let returnActions = 0;
+    const view = createCircuitSchematicLiveView(elements as never, () => returnActions++);
+    const node = selectedNetwork();
+    const values = Array.from({ length: 51 }, (_, index) => ({
+      signal: signal('virtual', `signal-${String(index).padStart(2, '0')}`),
+      value: index,
+    }));
+    values.push(
+      { signal: signal('item', 'iron-plate'), value: 17 },
+      { signal: signal('item', 'iron-plate', 'legendary'), value: 23 },
+    );
+    const timeline = [sample(0, values)];
+
+    view.render(input(node, timeline, 0));
+    expect(elements.panel.hidden).toBe(false);
+    expect(elements.signals.children).toHaveLength(50);
+    expect(elements.signals.textContent).toContain('item/iron-plate: 17');
+    expect(elements.signals.textContent).toContain('item/iron-plate@legendary: 23');
+    expect(elements.pageStatus.textContent).toBe('1 of 2');
+
+    elements.next.click();
+    expect(elements.pageStatus.textContent).toBe('2 of 2');
+    expect(elements.signals.textContent).toContain('virtual/signal-50: 50');
+
+    elements.filter.value = 'signal-50';
+    elements.filter.focus();
+    elements.filter.dispatch('input');
+    expect(owner.activeElement).toBe(elements.filter);
+    expect(elements.pageStatus.textContent).toBe('1 of 1');
+    expect(elements.signals.children).toHaveLength(1);
+    expect(elements.signals.textContent).toBe('virtual/signal-50: 50');
+    elements.returnToSchematic.click();
+    expect(returnActions).toBe(1);
+  });
+
+  test('renders actual step, reset, and state-edit snapshots without rebuilding or replaying the scene', () => {
+    const owner = new FakeDocument();
+    vi.stubGlobal('document', owner);
+    const compiled = compileSourceProgram({
+      path: 'selected-network-live-view.factorio.ts',
+      text: 'const output = new Network();',
+    });
+    expect(compiled.pipelineDiagnostics).toEqual([]);
+    if (compiled.plan === undefined || compiled.resolvedCircuit === undefined)
+      throw new Error('Expected the live-view source artifact.');
+    const artifact = createSourceCircuitArtifact(compiled.plan, compiled.resolvedCircuit);
+    const simulation = new SourceSimulationController(artifact);
+    const networkId = artifact.execution.network('output').id;
+    const signalId = signal('virtual', 'signal-A');
+    simulation.setSignalAt(0, networkId, signalId, 3);
+
+    const schematicHost = owner.createElement('main');
+    let selectionNotifications = 0;
+    const schematic = createCircuitSchematicView(
+      schematicHost as unknown as HTMLElement,
+      () => selectionNotifications++,
+    );
+    const sceneBuilds = vi.spyOn(circuitSchematicData, 'buildCircuitSchematicScene');
+    schematic.setArtifact(artifact, identity);
+    const networkElement = findElement(
+      schematicHost,
+      (element) => element.dataset.nodeId === `network:${networkId}`,
+    );
+    if (networkElement === undefined) throw new Error('Expected a selectable Network node.');
+    networkElement.click();
+    const selectedNode = schematic.selectedNode();
+    if (selectedNode?.kind !== 'network') throw new Error('Expected the selected Network.');
+    const notificationsAfterSelection = selectionNotifications;
+    const buildsAfterSelection = sceneBuilds.mock.calls.length;
+    const steps = vi.spyOn(simulation, 'stepFrom');
+
+    const elements = liveElements(owner);
+    const live = createCircuitSchematicLiveView(elements as never, () => {});
+    live.render(input(selectedNode, simulation.timeline, 0));
+    expect(elements.signals.textContent).toContain('virtual/signal-A: 3');
+
+    simulation.stepFrom(0, 1);
+    live.render(input(selectedNode, simulation.timeline, 1));
+    expect(elements.context.textContent).toContain('T1');
+
+    simulation.setSignalAt(1, networkId, signalId, 8);
+    live.render(input(selectedNode, simulation.timeline, 1));
+    expect(elements.signals.textContent).toContain('virtual/signal-A: 8');
+
+    simulation.reset();
+    live.render(input(selectedNode, simulation.timeline, 0));
+    expect(elements.status.textContent).toContain('Observed empty bus');
+    expect(elements.signals.textContent).not.toContain('8');
+
+    simulation.setSignalAt(0, networkId, signalId, 13);
+    live.render(input(selectedNode, simulation.timeline, 0));
+    expect(elements.signals.textContent).toContain('virtual/signal-A: 13');
+    expect(schematic.selectedNode()).toBe(selectedNode);
+    expect(selectionNotifications).toBe(notificationsAfterSelection);
+    expect(sceneBuilds).toHaveBeenCalledTimes(buildsAfterSelection);
+    expect(steps).toHaveBeenCalledTimes(1);
+  });
+
+  test('distinguishes empty and unavailable samples and clears invalidated or test-owned values', () => {
+    const owner = new FakeDocument();
+    vi.stubGlobal('document', owner);
+    const elements = liveElements(owner);
+    const view = createCircuitSchematicLiveView(elements as never, () => {});
+    const node = selectedNetwork();
+
+    view.render(input(node, [sample(0, [])], 0));
+    expect(elements.status.textContent).toContain('Observed empty bus');
+    expect(elements.signals.children).toHaveLength(0);
+
+    view.render(input(node, [{ tick: 0, networks: [] }], 0));
+    expect(elements.status.textContent).toContain('absent from the T0 sample');
+    expect(elements.signals.children).toHaveLength(0);
+
+    view.render(input(node, [sample(3, [])], 2));
+    expect(elements.status.textContent).toContain('no captured sample exists at T2');
+
+    view.render(
+      input(node, [sample(0, [{ signal: signal('virtual', 'signal-A'), value: 41 }])], 0),
+    );
+    expect(elements.signals.textContent).toContain('virtual/signal-A: 41');
+    view.render(
+      input(node, [sample(0, [{ signal: signal('virtual', 'signal-A'), value: 99 }])], 0, {
+        context: 'test',
+      }),
+    );
+    expect(elements.panel.hidden).toBe(true);
+    expect(elements.signals.children).toHaveLength(0);
+    expect(elements.signals.textContent).not.toContain('99');
+
+    view.render(
+      input(node, [sample(0, [{ signal: signal('virtual', 'signal-A'), value: 55 }])], 0, {
+        current: false,
+      }),
+    );
+    expect(elements.panel.hidden).toBe(true);
+    expect(elements.signals.children).toHaveLength(0);
+    expect(elements.status.textContent).toBe('');
   });
 });

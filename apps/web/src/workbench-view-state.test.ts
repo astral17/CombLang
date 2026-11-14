@@ -6,6 +6,7 @@ import {
   activateWorkbenchMobilePanel,
   activateWorkbenchOutput,
   activateWorkspaceInspection,
+  applyWorkbenchSchematicSelection,
   initialWorkbenchViewState,
   isEditableDocumentSnapshotCurrent,
   isWorkbenchTestRunSnapshotCurrent,
@@ -15,6 +16,25 @@ import {
 } from './workbench-view-state.js';
 
 describe('workbench view state', () => {
+  test('only explicit schematic selection opens Values; refresh preserves panel and Return selects Schematic', () => {
+    const inSource = activateWorkbenchDocument(initialWorkbenchViewState, 'source');
+    const selected = applyWorkbenchSchematicSelection(inSource, 'explicit', true);
+    expect(selected).toMatchObject({
+      activeDocument: 'source',
+      mobilePanel: 'values',
+      inspectionContext: { kind: 'workspace' },
+    });
+
+    const returned = activateWorkbenchDocument(selected, 'schematic');
+    expect(returned).toMatchObject({
+      activeDocument: 'schematic',
+      mobilePanel: 'editor',
+      inspectionContext: { kind: 'workspace' },
+    });
+    expect(applyWorkbenchSchematicSelection(returned, 'refresh', true)).toBe(returned);
+    expect(applyWorkbenchSchematicSelection(returned, 'clear', false)).toBe(returned);
+  });
+
   test('keeps document navigation and live/test inspection contexts distinct', () => {
     const testContext = selectWorkbenchTest(initialWorkbenchViewState, 12, 1);
     expect(testContext).toMatchObject({

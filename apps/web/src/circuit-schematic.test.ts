@@ -21,6 +21,7 @@ import {
 import {
   buildCircuitSchematicCatalog,
   CIRCUIT_CATALOG_PAGE_SIZE,
+  queryCircuitNetworkParticipants,
   queryCircuitSchematicCatalog,
 } from './circuit-schematic-catalog.js';
 import {
@@ -332,6 +333,55 @@ describe('circuit schematic scene', () => {
     expect(result.entries).toHaveLength(50);
     expect(result.entries[0]?.id).toBe('entity:entity:scale-50');
     expect(result.entries[49]?.id).toBe('entity:entity:scale-99');
+  });
+
+  test('indexes all real participants even when the selected Network is off the current device page', () => {
+    const sourceText = `const A = Signal('virtual', 'signal-A');
+for (let i = 0; i < 40; i++) {
+  const n = new Network();
+  n += CC((i + 1) * A);
+}`;
+    const compiled = compileSourceProgram({
+      path: 'network-participants.factorio.ts',
+      text: sourceText,
+    });
+    expect(compiled.pipelineDiagnostics).toEqual([]);
+    if (compiled.plan === undefined || compiled.resolvedCircuit === undefined)
+      throw new Error('Expected the compiled 40-network fixture.');
+    const artifact = createSourceCircuitArtifact(compiled.plan, compiled.resolvedCircuit);
+    expect(artifact.execution.circuit.ir.networks).toHaveLength(40);
+    const lastNetwork = artifact.execution.circuit.ir.networks[39];
+    if (lastNetwork === undefined) throw new Error('Expected the fortieth resolved Network.');
+    const stalePageScene = buildCircuitSchematicScene(artifact, {
+      devices: 0,
+      networks: 1,
+      incidences: 0,
+      wires: 0,
+    });
+    expect(
+      stalePageScene.nodes.find((node) => node.id === `network:${lastNetwork.id}`)
+        ?.participantCount,
+    ).toBe(0);
+
+    const catalog = buildCircuitSchematicCatalog(artifact);
+    const participants = queryCircuitNetworkParticipants(catalog, `network:${lastNetwork.id}`, 0);
+    expect(participants.total).toBe(1);
+    expect(participants.participants[0]?.nodeId).toMatch(/^(entity|producer):/);
+  });
+
+  test('pages shared-network participants independently across device pages', () => {
+    const catalog = buildCircuitSchematicCatalog(scaleArtifact(70));
+    const networkNodeId = `network:${RED}`;
+    const first = queryCircuitNetworkParticipants(catalog, networkNodeId, 0);
+    const second = queryCircuitNetworkParticipants(catalog, networkNodeId, 1);
+    expect(first.total).toBe(70);
+    expect(first.participants).toHaveLength(50);
+    expect(second.participants).toHaveLength(20);
+    expect(first.participants[0]?.nodeId).toBe('entity:entity:scale-0');
+    expect(second.participants[0]?.nodeId).toBe('entity:entity:scale-50');
+    expect(new Set([...first.participants, ...second.participants].map(({ id }) => id)).size).toBe(
+      70,
+    );
   });
 
   test('reuses a real compiled source artifact for a bounded readable scene', () => {

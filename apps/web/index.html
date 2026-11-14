@@ -370,6 +370,21 @@
                 <button id="schematic-source-jump" type="button" disabled>Go to source</button>
               </div>
               <dl id="schematic-selection-fields" class="schematic-selection-fields"></dl>
+              <section id="schematic-network-participants" hidden>
+                <h4>Network participants</h4>
+                <p>Matched from Entity bindings and Producer input/output references.</p>
+                <output id="schematic-network-participant-count" aria-live="polite"></output>
+                <ul id="schematic-network-participant-list"></ul>
+                <div class="schematic-catalog-paging">
+                  <button id="schematic-network-participant-prev" type="button">
+                    Previous participants
+                  </button>
+                  <output id="schematic-network-participant-page"></output>
+                  <button id="schematic-network-participant-next" type="button">
+                    Next participants
+                  </button>
+                </div>
+              </section>
               <pre id="schematic-selection-config" class="schematic-selection-config" hidden></pre>
               <output id="schematic-source-reason" aria-live="polite"></output>
             </section>

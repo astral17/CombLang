@@ -60,7 +60,7 @@ and native game acceptance remain separate from this support. See the
   - [ ] Replace raw-debug-first panels with searchable device/network tables, clear configurations, connector roles, source origins and a shared selected-object inspector; retain raw JSON as an optional detail view.
   - [x] Implement a bounded read-only device/network schematic with recorded endpoints, color-separated junctions, explicit circuit/copper wires, resolved aliases, and no duplicate Entity/Producer nodes.
   - [x] Implement pointer/keyboard selection, scroll/zoom/Fit controls and schematic layout separate from physical blueprint coordinates. Actual browser/touch acceptance remains open below.
-  - [x] Implement searchable device/network catalogs with exact-ID reveal and bounded selected-network Live values for the chosen tick. Actual browser/touch acceptance remains open below.
+  - [x] Implement searchable device/network catalogs with exact-ID reveal, paged recorded participants across device pages, and bounded selected-network Live values for the chosen tick. Explicit selection opens Values; detail refresh preserves navigation, and Return activates the Schematic document. Actual browser/touch acceptance remains open below.
   - [x] Navigate from selected devices/networks to recorded original source spans, guarded by exact source/profile/build identity, retaining recorded instance paths and explicitly unavailable origins.
   - [ ] Add topology grouping and navigation from source expressions back to their rendered instances.
   - [ ] Integrate selected-network test tables with Live inspection without mixing sessions or inventing timing for unknown devices.

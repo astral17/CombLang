@@ -27,10 +27,20 @@ recorded origin. Search updates do not take focus away from the search field.
 
 Selecting a Network also shows its recorded signals at the selected Live tick.
 Signal names include quality, and the list can be filtered and paged in groups of 50. An observed empty bus means every absent signal is zero for that captured
-sample; a missing tick or Network is reported as unavailable. Use **Return to
-schematic** in the Values panel on a narrow screen to go back to the diagram.
-Test snapshots remain a separate inspector context and do not supply these Live
-values.
+sample; a missing tick or Network is reported as unavailable. New step, reset,
+and state-edit samples refresh the selected values from the current simulation
+timeline. Stale workspace selections are cleared when their source, profile, or
+concrete build identity changes. Test snapshots remain a separate inspector
+context and do not supply these Live values.
+
+The selected Network's Participants section indexes its recorded Entity bindings
+and standalone or Entity-faceted Producer network references across the compiled
+artifact, not only devices drawn on the current page. It lists at most 50 exact
+participant identities at a time; each link reveals the owning device or
+Producer even when it belongs to another device page. Selecting a schematic
+object deliberately opens Values. Paging or refreshing that object's details
+does not change the active document or mobile panel. **Return to schematic**
+activates the Schematic document, including after **Go to source** opened Source.
 
 The legend distinguishes red and green network incidences, explicit mandatory
 circuit wires, and copper wires. Networks are shared junctions, not all-pairs
@@ -43,12 +53,11 @@ with a 250-entry budget per visible device. Focus pages one device's recorded
 ports and logical connections in windows of 120; its compact identity indexes
 can grow with the scanned bindings, while scene, layout, and DOM entries remain
 bounded to the visible window. The Values panel lists every port in that window
-as an individually expandable row, including full native connector IDs. A
-network lists at most 32 participant links from the visible device page. Each
-recorded participant link reveals the exact owning device; device port links
-reveal the exact Network identity. Status text reports entries beyond the active
-view budget. Tests continue to use their own snapshot and do not replace the Live
-workspace schematic.
+as an individually expandable row, including full native connector IDs. The
+Participants section is independently paged from the complete compact catalog,
+so an off-page network can still reveal its recorded participants. Device port
+links reveal the exact Network identity. Tests continue to use their own snapshot
+and do not replace the Live workspace schematic.
 
 ## Shared provenance
 

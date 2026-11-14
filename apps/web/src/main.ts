@@ -42,6 +42,7 @@ import {
 } from './source-demo.js';
 import { createSourceCircuitArtifact } from './source-circuit-artifact.js';
 import { createCircuitSchematicView, type CircuitSchematicView } from './circuit-schematic-view.js';
+import { createCircuitSchematicLiveView } from './circuit-schematic-live-view.js';
 import { renderSchematicPortWindow } from './circuit-schematic-inspector.js';
 import {
   isCircuitSchematicCurrent,
@@ -66,6 +67,7 @@ import {
   activateWorkbenchMobilePanel,
   activateWorkbenchOutput,
   activateWorkspaceInspection,
+  applyWorkbenchSchematicSelection,
   clearWorkbenchTestSelection,
   initialWorkbenchViewState,
   isEditableDocumentSnapshotCurrent,
@@ -92,8 +94,6 @@ import {
   type TestBindingRunSnapshot,
 } from './test-binding-controller.js';
 import { buildDetailTimeline, buildOverviewTimeline, signalLabel } from './timeline-view.js';
-import { selectedNetworkSampleAt } from './circuit-schematic-live-values.js';
-import type { NetworkTimelineSample } from './source-demo.js';
 import type {
   BrowserPrototypeProfile,
   CompilerWorkerBindRequest,
@@ -231,6 +231,24 @@ const includeNumericParameters = requiredElement<HTMLInputElement>('#blueprint-p
 const schematicSelectionPanel = requiredElement<HTMLElement>('#schematic-selection-details');
 const schematicSelectionTitle = requiredElement<HTMLHeadingElement>('#schematic-selection-title');
 const schematicSelectionFields = requiredElement<HTMLElement>('#schematic-selection-fields');
+const schematicNetworkParticipants = requiredElement<HTMLElement>(
+  '#schematic-network-participants',
+);
+const schematicNetworkParticipantCount = requiredElement<HTMLOutputElement>(
+  '#schematic-network-participant-count',
+);
+const schematicNetworkParticipantList = requiredElement<HTMLUListElement>(
+  '#schematic-network-participant-list',
+);
+const schematicNetworkParticipantPrevious = requiredElement<HTMLButtonElement>(
+  '#schematic-network-participant-prev',
+);
+const schematicNetworkParticipantNext = requiredElement<HTMLButtonElement>(
+  '#schematic-network-participant-next',
+);
+const schematicNetworkParticipantPageStatus = requiredElement<HTMLOutputElement>(
+  '#schematic-network-participant-page',
+);
 const schematicSelectionConfig = requiredElement<HTMLPreElement>('#schematic-selection-config');
 const schematicSourceJump = requiredElement<HTMLButtonElement>('#schematic-source-jump');
 const schematicSourceReason = requiredElement<HTMLOutputElement>('#schematic-source-reason');
@@ -245,6 +263,22 @@ const selectedNetworkPrevious = requiredElement<HTMLButtonElement>('#selected-ne
 const selectedNetworkNext = requiredElement<HTMLButtonElement>('#selected-network-next');
 const selectedNetworkPageStatus = requiredElement<HTMLOutputElement>('#selected-network-page');
 const returnToSchematic = requiredElement<HTMLButtonElement>('#return-to-schematic');
+const selectedNetworkLiveView = createCircuitSchematicLiveView(
+  {
+    panel: selectedNetworkPanel,
+    title: selectedNetworkTitle,
+    context: selectedNetworkContext,
+    filter: selectedNetworkFilter,
+    status: selectedNetworkStatus,
+    metrics: selectedNetworkMetrics,
+    signals: selectedNetworkSignals,
+    previous: selectedNetworkPrevious,
+    next: selectedNetworkNext,
+    pageStatus: selectedNetworkPageStatus,
+    returnToSchematic,
+  },
+  () => activateDocument('schematic'),
+);
 const parameterPanel = new ParameterPanel(
   {
     fields: requiredElement<HTMLElement>('#parameter-fields'),
@@ -265,16 +299,21 @@ const testStatus = requiredElement<HTMLOutputElement>('#test-status');
 const testResults = requiredElement<HTMLElement>('#test-results');
 let workbenchViewState = initialWorkbenchViewState;
 let selectedSchematicNode: SchematicNode | undefined;
+let selectedNetworkParticipantNodeId: string | undefined;
+let selectedNetworkParticipantPage = 0;
 let schematicBuildIdentity = 0;
 const circuitSchematic: CircuitSchematicView = createCircuitSchematicView(
   requiredElement<HTMLElement>('#circuit-schematic'),
-  (node) => {
+  (node, reason) => {
+    workbenchViewState = applyWorkbenchSchematicSelection(
+      workbenchViewState,
+      reason,
+      node !== undefined,
+    );
     selectedSchematicNode = node;
     renderSchematicSelection();
     renderSelectedNetworkValues();
-    if (node !== undefined) {
-      workbenchViewState = activateWorkspaceInspection(workbenchViewState);
-      workbenchViewState = activateWorkbenchMobilePanel(workbenchViewState, 'values');
+    if (reason === 'explicit' && node !== undefined) {
       renderWorkbenchView();
     }
   },
@@ -330,13 +369,6 @@ interface SourcePreview extends SourceCircuitSummary {
 let currentDemo: SourcePreview | undefined;
 let sourceSimulation: SourceSimulationController | undefined;
 let selectedSimulationTick = 0;
-let selectedNetworkSignalSource: NetworkTimelineSample | undefined;
-let selectedNetworkSignalNodeId: string | undefined;
-let selectedNetworkSignalRows: readonly {
-  readonly label: string;
-  readonly value: number;
-}[] = [];
-let selectedNetworkSignalPage = 0;
 let simulationTimer: ReturnType<typeof setInterval> | undefined;
 let testWorker: Worker | undefined;
 let testRenderTimer: ReturnType<typeof setTimeout> | undefined;
@@ -456,6 +488,7 @@ function renderWorkbenchView(): void {
     inspectorContext.textContent = `Test snapshot · ${result?.name ?? 'selected case'}`;
     inspectorContext.dataset.context = 'test';
   }
+  renderSelectedNetworkValues();
 }
 
 function currentSchematicIdentity(): CircuitSchematicIdentity {
@@ -479,103 +512,68 @@ function displaySchematicValue(value: string, limit = 96): string {
   return value.length <= limit ? value : `${value.slice(0, limit - 1)}…`;
 }
 
-const SELECTED_NETWORK_SIGNAL_PAGE_SIZE = 50;
+function renderSchematicNetworkParticipants(node: SchematicNode | undefined): void {
+  if (node?.kind !== 'network') {
+    schematicNetworkParticipants.hidden = true;
+    schematicNetworkParticipantList.replaceChildren();
+    schematicNetworkParticipantCount.textContent = '';
+    schematicNetworkParticipantPageStatus.textContent = '0 of 0';
+    schematicNetworkParticipantPrevious.disabled = true;
+    schematicNetworkParticipantNext.disabled = true;
+    selectedNetworkParticipantNodeId = undefined;
+    selectedNetworkParticipantPage = 0;
+    return;
+  }
+
+  schematicNetworkParticipants.hidden = false;
+  if (selectedNetworkParticipantNodeId !== node.id) {
+    selectedNetworkParticipantNodeId = node.id;
+    selectedNetworkParticipantPage = 0;
+  }
+  const page = circuitSchematic.networkParticipants(node.id, selectedNetworkParticipantPage);
+  selectedNetworkParticipantPage = page.page;
+  schematicNetworkParticipantCount.textContent = `${page.total} topology participants across the workspace artifact.`;
+  schematicNetworkParticipantPageStatus.textContent =
+    page.pageCount === 0 ? '0 of 0' : `${page.page + 1} of ${page.pageCount}`;
+  schematicNetworkParticipantPrevious.disabled = page.page <= 0;
+  schematicNetworkParticipantNext.disabled = page.page + 1 >= page.pageCount;
+  schematicNetworkParticipantList.replaceChildren();
+  if (page.participants.length === 0) {
+    const empty = document.createElement('li');
+    empty.textContent = 'No Entity or Producer participants are indexed for this Network.';
+    schematicNetworkParticipantList.append(empty);
+    return;
+  }
+  for (const participant of page.participants) {
+    const item = document.createElement('li');
+    const button = document.createElement('button');
+    button.type = 'button';
+    button.dataset.participantNodeId = participant.nodeId;
+    button.textContent = `${participant.kind} · ${participant.label}`;
+    button.title = participant.id;
+    button.addEventListener('click', () => circuitSchematic.revealNode(participant.nodeId));
+    item.append(button);
+    schematicNetworkParticipantList.append(item);
+  }
+}
 
 function renderSelectedNetworkValues(): void {
-  const node = selectedSchematicNode;
   const identity = circuitSchematic.currentIdentity();
   const fresh =
     identity !== undefined && isCircuitSchematicCurrent(identity, currentSchematicIdentity());
-  if (
-    node?.kind !== 'network' ||
-    !fresh ||
-    sourceSimulation === undefined ||
-    currentDemo === undefined
-  ) {
-    selectedNetworkPanel.hidden = true;
-    selectedNetworkSignals.replaceChildren();
-    selectedNetworkSignalSource = undefined;
-    selectedNetworkSignalNodeId = undefined;
-    selectedNetworkSignalRows = [];
-    selectedNetworkSignalPage = 0;
-    return;
-  }
-
-  selectedNetworkPanel.hidden = false;
-  if (selectedNetworkSignalNodeId !== node.id) {
-    selectedNetworkSignalNodeId = node.id;
-    selectedNetworkSignalSource = undefined;
-    selectedNetworkSignalPage = 0;
-    selectedNetworkFilter.value = '';
-  }
-  const selected = selectedNetworkSampleAt(
-    sourceSimulation.timeline,
-    selectedSimulationTick,
-    node.id.slice('network:'.length),
-  );
-  selectedNetworkTitle.textContent = node.label;
-  selectedNetworkContext.textContent = `Live workspace · T${selectedSimulationTick}${node.networkColor === undefined ? '' : ` · ${node.networkColor} network`}`;
-  const metrics = currentDemo.graphMetrics;
-  selectedNetworkMetrics.textContent = [
-    `Graph depth: ${metrics.depth ?? 'Unknown'}`,
-    `feedback ${metrics.feedback ? 'detected' : 'not detected'}`,
-    metrics.unknownLatency ? 'producer latency: Unknown' : 'producer latency: known',
-  ].join(' · ');
-
-  if (selected.state === 'unavailable') {
-    selectedNetworkSignalSource = undefined;
-    selectedNetworkSignalRows = [];
-    selectedNetworkStatus.textContent =
-      selected.reason === 'tick'
-        ? `Unavailable: no captured sample exists at T${selectedSimulationTick}.`
-        : `Unavailable: Network ${node.id} is absent from the T${selectedSimulationTick} sample.`;
-    selectedNetworkSignals.replaceChildren();
-    selectedNetworkPageStatus.textContent = '0 of 0';
-    selectedNetworkPrevious.disabled = true;
-    selectedNetworkNext.disabled = true;
-    return;
-  }
-
-  if (selectedNetworkSignalSource !== selected.network) {
-    selectedNetworkSignalSource = selected.network;
-    selectedNetworkSignalRows = selected.network.signals
-      .map(({ signal: signalId, value }) => ({ label: signalLabel(signalId), value }))
-      .sort((left, right) => left.label.localeCompare(right.label));
-  }
-  const filter = selectedNetworkFilter.value.trim().toLocaleLowerCase();
-  const matching =
-    filter.length === 0
-      ? selectedNetworkSignalRows
-      : selectedNetworkSignalRows.filter((row) => row.label.toLocaleLowerCase().includes(filter));
-  const pageCount = Math.ceil(matching.length / SELECTED_NETWORK_SIGNAL_PAGE_SIZE);
-  selectedNetworkSignalPage = Math.min(selectedNetworkSignalPage, Math.max(0, pageCount - 1));
-  const start = selectedNetworkSignalPage * SELECTED_NETWORK_SIGNAL_PAGE_SIZE;
-  const visible = matching.slice(start, start + SELECTED_NETWORK_SIGNAL_PAGE_SIZE);
-  selectedNetworkStatus.textContent =
-    selected.network.signals.length === 0
-      ? `Observed empty bus at T${selectedSimulationTick}; all signals are known zero in this sample.`
-      : `${matching.length} matching of ${selectedNetworkSignalRows.length} observed signals at T${selectedSimulationTick}.`;
-  selectedNetworkSignals.replaceChildren(
-    ...visible.map(({ label, value }) => {
-      const row = document.createElement('li');
-      row.textContent = `${label}: ${value}`;
-      if (value === 0) row.classList.add('timeline-zero');
-      return row;
-    }),
-  );
-  if (visible.length === 0 && selected.network.signals.length > 0) {
-    const empty = document.createElement('li');
-    empty.textContent = 'No observed signals match this filter.';
-    selectedNetworkSignals.append(empty);
-  }
-  selectedNetworkPageStatus.textContent =
-    pageCount === 0 ? '0 of 0' : `${selectedNetworkSignalPage + 1} of ${pageCount}`;
-  selectedNetworkPrevious.disabled = selectedNetworkSignalPage <= 0;
-  selectedNetworkNext.disabled = selectedNetworkSignalPage + 1 >= pageCount;
+  selectedNetworkLiveView.render({
+    context: workbenchViewState.inspectionContext.kind,
+    selectedNode: selectedSchematicNode,
+    timeline: sourceSimulation?.timeline,
+    tick: selectedSimulationTick,
+    current: fresh,
+    graphMetrics: currentDemo?.graphMetrics,
+  });
 }
 
 function renderSchematicSelection(): void {
   const node = selectedSchematicNode;
+  renderSchematicNetworkParticipants(node);
   schematicSelectionPanel.hidden = node === undefined;
   schematicSelectionFields.replaceChildren();
   schematicSelectionConfig.textContent = '';
@@ -939,20 +937,14 @@ for (const button of document.querySelectorAll<HTMLButtonElement>(
 }
 renderWorkbenchView();
 
-selectedNetworkFilter.addEventListener('input', () => {
-  selectedNetworkSignalPage = 0;
-  renderSelectedNetworkValues();
+schematicNetworkParticipantPrevious.addEventListener('click', () => {
+  selectedNetworkParticipantPage = Math.max(0, selectedNetworkParticipantPage - 1);
+  renderSchematicNetworkParticipants(selectedSchematicNode);
 });
-selectedNetworkPrevious.addEventListener('click', () => {
-  selectedNetworkSignalPage = Math.max(0, selectedNetworkSignalPage - 1);
-  renderSelectedNetworkValues();
+schematicNetworkParticipantNext.addEventListener('click', () => {
+  selectedNetworkParticipantPage += 1;
+  renderSchematicNetworkParticipants(selectedSchematicNode);
 });
-selectedNetworkNext.addEventListener('click', () => {
-  selectedNetworkSignalPage += 1;
-  renderSelectedNetworkValues();
-});
-returnToSchematic.addEventListener('click', () => activateMobilePanel('editor'));
-
 addTest.addEventListener('click', () => {
   activateDocument('tests');
   const number = addedTestNumber;
