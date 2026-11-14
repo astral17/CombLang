@@ -1,0 +1,233 @@
+import { readFileSync } from 'node:fs';
+import { describe, expect, test } from 'vitest';
+import ts from 'typescript';
+
+const html = readFileSync(new URL('../index.html', import.meta.url), 'utf8');
+const main = readFileSync(new URL('./main.ts', import.meta.url), 'utf8');
+const css = readFileSync(new URL('./styles.css', import.meta.url), 'utf8');
+const schematicView = readFileSync(
+  new URL('./physical-blueprint-schematic-view.ts', import.meta.url),
+  'utf8',
+);
+
+describe('wide debugging workspace structure', () => {
+  test('provides every required bootstrap ID exactly once before creating the editors', () => {
+    const source = ts.createSourceFile('main.ts', main, ts.ScriptTarget.Latest, true);
+    const ids = [...html.matchAll(/\bid="([^"]+)"/g)].map((match) => match[1]!);
+    const requiredIds = new Set<string>();
+    const visit = (node: ts.Node): void => {
+      if (
+        ts.isCallExpression(node) &&
+        ts.isIdentifier(node.expression) &&
+        node.expression.text === 'requiredElement'
+      ) {
+        const selector = node.arguments[0];
+        if (
+          selector !== undefined &&
+          ts.isStringLiteral(selector) &&
+          /^#[\w-]+$/.test(selector.text)
+        )
+          requiredIds.add(selector.text.slice(1));
+      }
+      ts.forEachChild(node, visit);
+    };
+    visit(source);
+    expect(requiredIds.has('source-editor')).toBe(true);
+    expect(requiredIds.has('debug-workspace-header')).toBe(true);
+    const invalid = [...requiredIds].filter(
+      (id) => ids.filter((candidate) => candidate === id).length !== 1,
+    );
+    expect(
+      invalid,
+      'Missing or duplicate required bootstrap IDs prevent editor initialization',
+    ).toEqual([]);
+  });
+
+  test('gives every static form field an identity and disables autocomplete for filters', () => {
+    const fields = [...html.matchAll(/<(input|select|textarea)\b([^>]*)>/g)];
+    const missingIdentity = fields
+      .filter(([, , attributes]) => !/\b(?:id|name)="[^"]+"/.test(attributes!))
+      .map(([tag]) => tag);
+    const ids = [...html.matchAll(/\bid="([^"]+)"/g)].map((match) => match[1]!);
+    const duplicateIds = [...new Set(ids)].filter(
+      (id) => ids.filter((candidate) => candidate === id).length > 1,
+    );
+    expect(missingIdentity).toEqual([]);
+    expect(duplicateIds).toEqual([]);
+    for (const id of ['source-origin-filter', 'selected-network-filter', 'test-network-filter']) {
+      const field = fields.find(([, , attributes]) => attributes?.includes(`id="${id}"`));
+      expect(field?.[2]).toContain('autocomplete="off"');
+    }
+  });
+
+  test('moves existing single-instance inspectors below the document and keeps compact properties', () => {
+    expect(html).toContain('<aside id="inspector-panel"');
+    expect(html).toContain('<section id="debug-workspace"');
+    expect(html).toContain('id="properties-panel"');
+    expect(main).toContain('propertiesPanel.append(schematicSelectionPanel)');
+    expect(html).toContain('class="debug-workspace-context"');
+    expect(html).toContain('class="debug-workspace-output-controls"');
+    expect(main).toContain('debugWorkspaceContext.append(inspectorContext, inspectorTabs)');
+    expect(main).toContain('debugWorkspaceOutputControls.append(outputTabs, testStopButton)');
+    expect(main).toContain(
+      'debugWorkspaceContent.append(inspectorViews.workspace, inspectorViews.test, outputDock)',
+    );
+    expect(html.match(/id="live-inspector"/g)).toHaveLength(1);
+    expect(html.match(/id="test-inspector"/g)).toHaveLength(1);
+  });
+
+  test('keeps exports and test output out of the central editor rows and provides reachable panel toggles', () => {
+    const tabs = html.match(/<nav class="document-tabs"[^>]*>([\s\S]*?)<\/nav>/)?.[1];
+    expect(tabs).toBeDefined();
+    expect(tabs).not.toContain('blueprint');
+    expect(html).toContain('data-output-panel="blueprint-export"');
+    expect(main).toContain('outputDock.replaceChildren(...Object.values(outputPanels))');
+    for (const panel of ['explorer', 'properties', 'debug']) {
+      expect(html).toContain(`data-panel-toggle="${panel}"`);
+      expect(css).toContain(`[data-${panel}-visible='false']`);
+    }
+  });
+
+  test('keeps the compact brand, document tabs, and environment controls aligned in one header', () => {
+    expect(html).not.toContain('class="app-header"');
+    expect(css).not.toContain('.app-header');
+    const header = html.match(/<header class="workspace-header">([\s\S]*?)<\/header>/)?.[1];
+    if (header === undefined) throw new Error('Expected the compact workspace header.');
+    expect(header).toContain('<h1 class="workspace-brand">CombLang</h1>');
+    expect(header).toContain('class="document-tabs"');
+    expect(header).toContain('id="prototype-profile-title"');
+    expect(header).toContain('id="prototype-profile-version"');
+    expect(header).toContain('id="prototype-profile-state"');
+    expect(header).toContain('Load prototype JSON');
+    expect(header).not.toMatch(/\b(?:digest|sha256)\b/i);
+    expect(header).not.toContain('Ready');
+    expect(header.indexOf('class="prototype-profile-load"')).toBeLessThan(
+      header.indexOf('<details class="prototype-settings">'),
+    );
+    expect(header).toContain('<details class="technical-settings">');
+    expect(header).toContain('<details class="advanced-settings">');
+    expect(header).toContain('id="editor-input-diagnostics"');
+    expect(main).toContain('function setPrototypeProfileStatus(');
+    expect(main).toContain('workerPrototypeFactorioVersion.toLowerCase()');
+    expect(main).toContain('prototypeProfileTitle.textContent = builtinPrototypeAsset.name');
+    expect(css).toContain(
+      'grid-template-columns: var(--workspace-explorer-width) minmax(0, 1fr) auto',
+    );
+    expect(css).toContain('--explorer-width: var(--workspace-explorer-width)');
+  });
+
+  test('keeps the debug header grouped and the source chooser hidden until requested', () => {
+    expect(css).not.toMatch(/\.debug-workspace-header\s*\{[^}]*flex-wrap:\s*wrap/s);
+    expect(css).toContain('.debug-workspace-context .inspector-tabs');
+    expect(css).toContain('.debug-workspace-output-controls .dock-tabs');
+    expect(css).toContain('.source-origin-chooser[hidden]');
+    expect(html).toContain('Find generated objects');
+    expect(schematicView).toContain('function isCameraControlTarget');
+    expect(schematicView).toContain('if (isCameraControlTarget(event.target)) return');
+    expect(schematicView).not.toMatch(/svg\(['"]circle['"]\)/);
+    expect(css).toMatch(/\.physical-blueprint-node:focus\s*\{\s*outline:\s*none;/);
+    expect(css).toContain('user-select: none');
+    expect(css).toContain('-webkit-user-select: none');
+  });
+
+  test('provides bounded pointer and keyboard resizing for desktop workbench panels', () => {
+    for (const [panel, axis] of [
+      ['explorer', 'vertical'],
+      ['properties', 'vertical'],
+      ['debug', 'horizontal'],
+    ]) {
+      const handle = html.match(
+        new RegExp(`<div\\s+class="workbench-resizer[^>]*data-panel-resizer="${panel}"[^>]*>`),
+      );
+      expect(handle).toBeDefined();
+      expect(handle?.[0]).toContain('role="separator"');
+      expect(handle?.[0]).toContain(`aria-orientation="${axis}"`);
+    }
+    expect(main).toContain("addEventListener('pointerdown'");
+    expect(main).toContain("addEventListener('pointermove'");
+    expect(main).toContain("addEventListener('pointercancel'");
+    expect(main).toContain("addEventListener('keydown'");
+    expect(main).toContain("'--workspace-explorer-width'");
+    expect(main).toContain("'--workspace-properties-width'");
+    expect(main).toContain("'--workspace-debug-height'");
+    expect(css).toContain('.workbench-resizer-vertical');
+    expect(css).toContain('.workbench-resizer-horizontal');
+    expect(css).toContain('touch-action: none');
+    expect(css).toContain('right: var(--workspace-shell-padding);');
+    expect(css).toContain('.workbench-resizer {\n    display: none;');
+    const normalizedCss = css.replace(/\s+/g, ' ');
+    for (const panel of ['explorer', 'properties', 'debug']) {
+      expect(normalizedCss).toContain(
+        `data-${panel}-visible='false'] > .workbench-resizer[data-panel-resizer='${panel}']`,
+      );
+    }
+  });
+
+  test('keeps all document tabs in a dedicated scrollable mobile header row', () => {
+    expect(css).toContain('grid-template-rows: 72px 45px minmax(0, 1fr)');
+    expect(css).toContain('grid-template-rows: 34px 38px');
+    expect(css).toMatch(
+      /\.document-toolbar\s*\{[^}]*grid-column:\s*1\s*\/\s*-1;[^}]*grid-row:\s*2;/s,
+    );
+    expect(css).toMatch(/\.document-tabs,\s*\.dock-tabs\s*\{[^}]*overflow-x:\s*auto;/s);
+    expect(css).toContain('grid-template-columns: repeat(3, minmax(0, 1fr))');
+    expect(css).toMatch(/@media \(pointer: coarse\)\s*\{[^}]*min-height: 44px/s);
+    expect(css).not.toMatch(/\.document-tabs[^}]*display:\s*none/s);
+  });
+
+  test('shows live values from the Network filter and keeps port details in the Properties scroll area', () => {
+    expect(html).toContain('aria-label="Filter the Network values and timeline"');
+    expect(html).toContain('id="live-values-table"');
+    expect(main).toContain('liveValuesSnapshot(');
+    expect(main).toContain('waveformNetwork.value');
+    expect(main).not.toContain('Select a Network in schematic to inspect its current values.');
+    expect(css).toContain('.schematic-selection-fields > dd.schematic-port-window');
+    expect(css).toMatch(/\.schematic-port-window\s*\{[^}]*overflow:\s*visible;/s);
+    expect(css).not.toMatch(/\.schematic-port-window\s*\{[^}]*overflow:\s*auto;/s);
+  });
+
+  test('keeps simulation and Network controls on one row and renders object configuration as a summary', () => {
+    expect(html).toMatch(/class="simulation-toolbar"[\s\S]*<div class="waveform-head">/);
+    expect(html).not.toContain('schematic-selection-config');
+    expect(main).toContain("appendSchematicDetail('Configuration', node.configuration, true)");
+    expect(main).toContain("term.className = 'schematic-field-wide'");
+    const normalizedCss = css.replace(/\s+/g, ' ');
+    expect(normalizedCss).toContain(
+      '#live-inspector .simulation-toolbar { width: 100%; min-width: 0;',
+    );
+    expect(normalizedCss).toMatch(
+      /#live-inspector \.live-view-tabs \{[^}]*height: var\(--control-height\);[^}]*padding: 0;[^}]*box-shadow: inset 0 0 0 1px var\(--control-border\);/,
+    );
+    expect(normalizedCss).toMatch(
+      /#live-inspector \.live-view-tabs button \{[^}]*flex: 0 0 82px;[^}]*min-width: 82px;[^}]*height: var\(--control-height\);[^}]*min-height: var\(--control-height\);/,
+    );
+    expect(normalizedCss).toMatch(
+      /#live-inspector \.waveform-head select \{[^}]*height: var\(--control-height\);[^}]*min-height: var\(--control-height\);/,
+    );
+    expect(normalizedCss).toContain(
+      '#live-inspector .waveform-head select, #live-inspector .live-view-tabs, #live-inspector .live-view-tabs button, #live-inspector .waveform-head label > span { height: 44px; min-height: 44px; }',
+    );
+    expect(normalizedCss).toContain(
+      '#live-inspector .simulation-toolbar { flex-wrap: wrap; gap: 8px; overflow: visible; padding-bottom: 0; }',
+    );
+    expect(css).toContain('overflow-x: auto;');
+  });
+
+  test('keeps the collapsed state editor in the wide workspace and opens a full mobile Values panel', () => {
+    const stateEditor = html.match(
+      /<details id="state-editor-details" class="state-editor-details">([\s\S]*?)<\/details>/,
+    )?.[1];
+    expect(stateEditor).toContain('id="state-editor"');
+    expect(stateEditor).not.toMatch(/^\s*open(?:\s|>|$)/m);
+    expect(css).toMatch(
+      /\.debug-workspace\s*\{[^}]*grid-column:\s*2\s*\/\s*4;[^}]*grid-row:\s*2;/s,
+    );
+    expect(css).toMatch(
+      /\.workbench-shell\[data-mobile-panel='values'\]\s*\{[^}]*grid-template-rows:\s*minmax\(160px,[^;]+;[^}]*overflow-x:\s*hidden;[^}]*overflow-y:\s*auto;/s,
+    );
+    expect(css).toMatch(
+      /\.workbench-shell\[data-mobile-panel='values'\]\s*>\s*\.debug-workspace\s*\{[^}]*grid-row:\s*2;[^}]*min-height:\s*340px;/s,
+    );
+    expect(css).toContain(".workbench-shell[data-mobile-panel='output'] .editor-input-diagnostics");
+  });
+});

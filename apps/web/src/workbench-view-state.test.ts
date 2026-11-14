@@ -13,9 +13,39 @@ import {
   reconcileWorkbenchTestRun,
   selectWorkbenchTest,
   testCaseDisplayStatus,
+  toggleWorkbenchPanel,
 } from './workbench-view-state.js';
 
 describe('workbench view state', () => {
+  test('opens every output below the remembered code document and restores a collapsed dock', () => {
+    const hidden = toggleWorkbenchPanel(initialWorkbenchViewState, 'debug');
+    for (const output of ['tests', 'blueprint-import', 'blueprint-export'] as const) {
+      const opened = activateWorkbenchOutput(hidden, output);
+      expect(opened.activeDocument).toBe('source');
+      expect(opened).toMatchObject({
+        activeOutput: output,
+        bottomView: 'output',
+        panels: { debug: true },
+      });
+      const inspecting = activateWorkspaceInspection(opened);
+      expect(inspecting.activeDocument).toBe('source');
+      expect(inspecting.bottomView).toBe('inspection');
+      expect(activateWorkbenchMobilePanel(opened, 'values').bottomView).toBe('inspection');
+    }
+  });
+
+  test('toggles each surrounding panel without replacing the document or test selection', () => {
+    const selected = selectWorkbenchTest(initialWorkbenchViewState, 12, 1);
+    for (const panel of ['explorer', 'properties', 'debug'] as const) {
+      const collapsed = toggleWorkbenchPanel(selected, panel);
+      expect(collapsed.panels[panel]).toBe(false);
+      expect(collapsed.activeDocument).toBe(selected.activeDocument);
+      expect(collapsed.selectedTest).toBe(selected.selectedTest);
+      expect(collapsed.inspectionContext).toBe(selected.inspectionContext);
+      expect(toggleWorkbenchPanel(collapsed, panel)).toEqual(selected);
+    }
+  });
+
   test('only explicit schematic selection opens Values; refresh preserves panel and Return selects Schematic', () => {
     const inSource = activateWorkbenchDocument(initialWorkbenchViewState, 'source');
     const selected = applyWorkbenchSchematicSelection(inSource, 'explicit', true);

@@ -1,4 +1,4 @@
-import { describe, expect, test } from 'vitest';
+import { afterEach, describe, expect, test, vi } from 'vitest';
 
 import { generatePrototypeAsset, loadPrototypeAsset } from './generated-asset.js';
 
@@ -67,7 +67,35 @@ async function asset() {
   return generatePrototypeAsset(dumpSource, metadataSource);
 }
 
+afterEach(() => vi.unstubAllGlobals());
+
 describe('generated prototype assets', () => {
+  test.each([
+    ['crypto object without subtle', {} as Crypto],
+    ['crypto absent', undefined],
+  ] as const)('generates and validates original inputs with %s', async (_label, cryptoValue) => {
+    vi.stubGlobal('crypto', cryptoValue);
+    const generated = await asset();
+    const loaded = await loadPrototypeAsset(generated.databaseJson, generated.manifestJson, {
+      rawDumpSource: dumpSource,
+      metadataSource,
+    });
+
+    expect(loaded.manifest).toEqual(generated.manifest);
+    await expect(
+      loadPrototypeAsset(generated.databaseJson, generated.manifestJson, {
+        rawDumpSource: `${dumpSource} `,
+        metadataSource,
+      }),
+    ).rejects.toMatchObject({ code: 'PA1004', path: 'input.rawDumpSha256' });
+    await expect(
+      loadPrototypeAsset(generated.databaseJson, generated.manifestJson, {
+        rawDumpSource: dumpSource,
+        metadataSource: `${metadataSource} `,
+      }),
+    ).rejects.toMatchObject({ code: 'PA1004', path: 'input.metadataSha256' });
+  });
+
   test('regeneration is byte-identical and loading does not require raw input', async () => {
     const first = await asset();
     const second = await asset();

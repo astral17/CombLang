@@ -1,4 +1,5 @@
 import { sourceFileId, type Diagnostic } from '@comblang/shared';
+import { readFileSync } from 'node:fs';
 import { afterEach, describe, expect, test, vi } from 'vitest';
 import { CompletionContext } from '@codemirror/autocomplete';
 import { history, isolateHistory, undo } from '@codemirror/commands';
@@ -16,12 +17,15 @@ import {
 } from './code-editor.js';
 import { EditorInputDiagnosticRecorder } from './editor-input-diagnostics.js';
 
+const codeEditorSource = readFileSync(new URL('./code-editor.ts', import.meta.url), 'utf8');
+
 class FakeTextarea extends EventTarget {
   value = '';
   selectionStart = 0;
   selectionEnd = 0;
   selectionDirection: 'forward' | 'backward' | 'none' = 'none';
   className = '';
+  name = '';
   autocapitalize = '';
   autocomplete = '';
   spellcheck = true;
@@ -148,6 +152,11 @@ describe('CodeMirror diagnostic adapter', () => {
     );
     const sourceTextarea = sourceHost.children[0]!;
     const testTextarea = testHost.children[0]!;
+    expect(sourceTextarea.name).toBe('Source editor');
+    expect(testTextarea.name).toBe('Test editor');
+    expect(sourceTextarea.autocomplete).toBe('off');
+    expect(testTextarea.autocomplete).toBe('off');
+    expect(sourceTextarea.name).not.toBe(testTextarea.name);
     sourceTextarea.selectionStart = 1;
     sourceTextarea.selectionEnd = 4;
     sourceTextarea.selectionDirection = 'backward';
@@ -247,11 +256,15 @@ describe('CodeMirror diagnostic adapter', () => {
     expect(state.doc.toString()).toBe(original);
   });
 
-  test('uses the native editor automatically only for narrow coarse-pointer devices', () => {
-    expect(chooseSourceEditorKind('auto', true)).toBe('native');
+  test('uses CodeMirror automatically on both touch phones and desktop', () => {
+    expect(chooseSourceEditorKind('auto', true)).toBe('codemirror');
     expect(chooseSourceEditorKind('auto', false)).toBe('codemirror');
     expect(chooseSourceEditorKind('codemirror', true)).toBe('codemirror');
     expect(chooseSourceEditorKind('native', false)).toBe('native');
+  });
+
+  test('keeps CodeMirror lines unwrapped by default', () => {
+    expect(codeEditorSource).not.toContain('EditorView.lineWrapping');
   });
 
   test('preserves source ranges and diagnostic identity', () => {

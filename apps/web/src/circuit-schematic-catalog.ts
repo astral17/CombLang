@@ -1,6 +1,7 @@
 import { producerInputNetworkIds } from '@comblang/compiler/producer-network-references';
 
 import type { SourceCircuitArtifact } from './source-circuit-artifact.js';
+import { sourceFacingNetworkNames } from './source-facing-network-names.js';
 
 export const CIRCUIT_CATALOG_PAGE_SIZE = 50;
 
@@ -102,6 +103,7 @@ export function buildCircuitSchematicCatalog(
   artifact: SourceCircuitArtifact,
 ): readonly CircuitCatalogEntry[] {
   const ir = artifact.execution.circuit.ir;
+  const sourceNetworkNames = sourceFacingNetworkNames(artifact.plan, artifact.execution);
   const networkColors = new Map<string, CircuitCatalogColor>();
   for (const network of ir.networks) networkColors.set(String(network.id), network.color);
 
@@ -228,7 +230,7 @@ export function buildCircuitSchematicCatalog(
       nodeId: id,
       category: 'network' as const,
       kind: 'network' as const,
-      label: network.name ?? `Network ${index + 1}`,
+      label: sourceNetworkNames.get(network.id) ?? `Network ${index + 1}`,
       colors: [network.color],
       aliases: aliasesByNetwork.get(String(network.id)) ?? [],
       facetKinds: [] as Exclude<CircuitCatalogDeviceKind, 'entity'>[],

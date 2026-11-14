@@ -223,6 +223,86 @@ test('entity-free pair', ({ network, expectSignal, tick }) => {
     ).toMatchObject({ passed: 1, failed: 0 });
   });
 
+  test('retains exact linked physical identities and network contacts from one loop export', () => {
+    const environment = exactArithmeticEnvironment();
+    const compilation = compileSourceProgram(
+      {
+        path: 'canonical-linked-loop-artifact.factorio.ts',
+        text: `const A = Signal('virtual', 'signal-A');
+const input = new Network();
+const output = new Network();
+for (const amount of [1, 2]) {
+  output += input + amount;
+}`,
+      },
+      {
+        trustedEntityReplayContext: environment.context,
+        entityPrototypeResolver: environment.entityPrototypeResolver,
+      },
+    );
+    expect(compilation.pipelineDiagnostics).toEqual([]);
+    if (compilation.plan === undefined || compilation.resolvedCircuit === undefined)
+      throw new Error('Expected a resolved linked loop circuit.');
+
+    const artifact = createSourceCircuitArtifact(compilation.plan, compilation.resolvedCircuit);
+    const projection = artifact.blueprintProjection;
+    expect(projection.blueprint).toEqual(generateBlueprintJson(artifact.execution.circuit.ir));
+    expect(JSON.stringify(projection.blueprint)).not.toContain('presentation');
+    expect(projection.blueprint).toBe(artifact.blueprint);
+
+    const linkedEntities = artifact.execution.circuit.ir.entities ?? [];
+    const linkedProducers = artifact.execution.circuit.ir.producers.filter(
+      (producer) => producer.entityId !== undefined,
+    );
+    expect(linkedEntities).toHaveLength(2);
+    expect(linkedProducers).toHaveLength(2);
+    const rows = projection.presentation.entities;
+    const linkedRows = rows.filter((row) =>
+      row.owners.some(
+        (owner) => owner.kind === 'entity' && linkedEntities.some((e) => e.id === owner.entityId),
+      ),
+    );
+    expect(linkedRows).toHaveLength(2);
+    expect(projection.presentation.wires).toHaveLength(projection.blueprint.blueprint.wires.length);
+    for (const entity of linkedEntities) {
+      const producer = linkedProducers.find((candidate) => candidate.entityId === entity.id);
+      expect(producer).toBeDefined();
+      const row = rows.find((candidate) =>
+        candidate.owners.some((owner) => owner.kind === 'entity' && owner.entityId === entity.id),
+      );
+      expect(row?.owners).toContainEqual({ kind: 'producer', producerId: producer!.id });
+      const producerRow = rows.find((candidate) =>
+        candidate.owners.some(
+          (owner) => owner.kind === 'producer' && owner.producerId === producer!.id,
+        ),
+      );
+      expect(producerRow?.entityNumber).toBe(row?.entityNumber);
+      const inputNetworks =
+        producer!.kind === 'arithmetic'
+          ? [producer!.config.left, producer!.config.right].flatMap((operand) => {
+              if (operand.kind === 'constant') return [];
+              return operand.refKind === 'single' ? [operand.network] : operand.networks;
+            })
+          : [];
+      const expectedNetworks = [...new Set([...inputNetworks, ...producer!.destinations])].sort();
+      const actualNetworks = [
+        ...new Set(
+          projection.presentation.contacts
+            .filter((contact) => contact.entityNumber === row?.entityNumber)
+            .flatMap((contact) => contact.networkIds),
+        ),
+      ].sort();
+      expect(actualNetworks).toEqual(expectedNetworks);
+    }
+    expect(new Set(linkedRows.map((row) => row.entityNumber)).size).toBe(2);
+    expect(
+      new Set(linkedEntities.map((entity) => JSON.stringify(entity.provenance.source))).size,
+    ).toBe(1);
+    expect(Object.isFrozen(projection.presentation)).toBe(true);
+    expect(Object.isFrozen(projection.presentation.entities)).toBe(true);
+    expect(Object.isFrozen(projection.presentation.contacts)).toBe(true);
+  });
+
   test('shares default, override, and reset pairs across preview, tests, and blueprint consumers', () => {
     const environment = exactArithmeticEnvironment();
     let sourceExecutions = 0;

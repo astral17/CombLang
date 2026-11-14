@@ -80,7 +80,8 @@ Run the test with the workbench's test controls. Each test gets a fresh
 circuit/session. The test file is ordinary synchronous JavaScript, not the
 operator-transformed circuit DSL. Use the test API to read/write signals;
 do not paste circuit expressions such as `5 * A` into test drives.
-For saved values, select a case and open the **Test snapshot** tab in **Values**.
+For saved values, select a case and open **Test** in the lower debugging workspace
+(**Values** in the mobile panel navigation).
 Choose a recorded **Network**, then select a `Tn` button in its trace table.
 The inspector reads that case's saved trace without rerunning the test. An empty
 known bus means zero signals; **Unknown** shows its recorded origins. Live values
@@ -93,9 +94,13 @@ external inputs, assertions, traces and failures.
 
 Source and test drafts are independent per browser tab and survive reloads.
 Closing the tab ends its draft session; keep important code in files as well.
-On desktop the workbench uses CodeMirror. Narrow coarse-pointer devices use a
-native textarea to avoid mobile keyboard/IME issues; the Source header can
-switch editor mode manually.
+On desktop, drag the dividers beside **Files** and **Properties**, or above
+**Debug**, to resize those panels. Keyboard users can focus a divider and use
+the arrow keys. On phones, the document tabs have their own horizontally
+scrollable row beneath the environment header.
+CodeMirror is the default editor on desktop and mobile, with line wrapping off
+by default. The Source header can switch to a native textarea when that works
+better with a particular device's keyboard or IME.
 
 DSL completions insert names only, without constructor templates or example
 arguments. On Android, CodeMirror uses a compatibility input path and opens
@@ -104,10 +109,9 @@ These measures address known input failure paths; they do not establish that all
 phone/browser/keyboard combinations are reliable. Use **Native editor** if moving
 the cursor still duplicates or replaces text.
 
-For an optional local trace, open the collapsed **Editor input diagnostics**
-controls above the document tabs, switch Source to CodeMirror if needed, start
-capture, then focus a word and tap elsewhere a few times. Stop capture and choose **Copy trace** if the issue
-reproduces; the JSON identifies source/test editor modes, compatibility policy,
+For an optional local trace, open **More → Advanced settings → Editor input
+diagnostics**, then start capture, focus a word and tap elsewhere a few times.
+Stop capture and choose **Copy trace** if the issue reproduces; the JSON identifies source/test editor modes, compatibility policy,
 user agent, selection offsets and change lengths, but excludes source and
 clipboard text. The trace is kept in this page until you explicitly copy it.
 Compare **Native editor** if useful. This host-side trace helps describe an event

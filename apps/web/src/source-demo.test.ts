@@ -6,6 +6,49 @@ import { createSourceCircuitArtifact } from './source-circuit-artifact.js';
 import { SourceSimulationController } from './source-demo.js';
 
 describe('source-driven live preview controller', () => {
+  test('keeps source-facing Network names available for display', () => {
+    const compiled = compileSource({
+      path: 'network-labels.factorio.ts',
+      text: `const input = new Network();
+const output = new Network();
+output += input + 0;`,
+    });
+    expect(compiled.compilerDiagnostics).toEqual([]);
+    const artifact = createSourceCircuitArtifact(compiled.plan!, compiled.resolvedCircuit);
+    const controller = new SourceSimulationController(artifact);
+    const inputId = artifact.execution.network('input').id;
+    const input = controller.timeline[0]!.networks.find(({ id }) => id === inputId);
+
+    expect(input).toMatchObject({ displayName: 'input' });
+    expect(input?.name).toBeDefined();
+  });
+
+  test('labels generated function-local Networks from their source alias and call path', () => {
+    const compiled = compileSource({
+      path: 'network-labels.factorio.ts',
+      text: `function Scale(input: Readonly<Network>): Network {
+  const scaled = input * 2;
+  return scaled;
+}
+const input = new Network();
+const middle = Scale(input);`,
+    });
+    expect(compiled.compilerDiagnostics).toEqual([]);
+    const artifact = createSourceCircuitArtifact(compiled.plan!, compiled.resolvedCircuit);
+    const controller = new SourceSimulationController(artifact);
+    const scaledAlias = compiled.plan?.networkAliases?.find(({ name }) => name === 'scaled');
+    if (scaledAlias === undefined) throw new Error('Expected the Scale-local Network alias.');
+    const generatedId = artifact.execution.network('scaled').id;
+    const generated = controller.timeline[0]!.networks.find(({ id }) => id === generatedId);
+
+    expect(generated?.displayName).toContain('scaled');
+    expect(generated?.displayName).not.toMatch(/^\$combinator:/);
+    expect(scaledAlias.instancePath.length).toBeGreaterThan(0);
+    expect(
+      controller.timeline[0]!.networks.every(({ displayName }) => !displayName?.startsWith('$')),
+    ).toBe(true);
+  });
+
   test.each([
     [undefined, 'normal'],
     ['normal', undefined],

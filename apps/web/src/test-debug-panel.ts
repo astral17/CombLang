@@ -7,6 +7,7 @@ import {
 import type { SourceSpan } from '@comblang/shared';
 import type { TraceTarget } from '@comblang/simulator';
 
+import { displayNetworkName } from './timeline-view.js';
 import type { WebTestResult } from './web-test-runner.js';
 
 function scopeLabel(path: readonly string[]): string {
@@ -40,6 +41,7 @@ export class TestDebugPanel {
     const label = document.createElement('label');
     label.textContent = 'Debug scope';
     const select = document.createElement('select');
+    select.name = 'test-debug-scope';
     select.setAttribute('aria-label', 'Debug scope');
     for (const [index, scope] of this.#document.scopes.entries())
       select.add(new Option(scopeLabel(scope.path), String(index)));
@@ -108,7 +110,7 @@ export class TestDebugPanel {
     row.className = 'debug-entry';
     row.append(
       this.#sourceButton(
-        `Network ${entry.name}${entry.moved ? ' · moved alias' : ''}${entry.internal ? ' · internal' : ''} · ${scopeLabel(entry.instancePath)}`,
+        `Network ${displayNetworkName(entry.name)}${entry.moved ? ' · moved alias' : ''}${entry.internal ? ' · internal' : ''} · ${scopeLabel(entry.instancePath)}`,
         entry.source,
       ),
     );

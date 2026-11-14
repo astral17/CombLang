@@ -233,9 +233,9 @@ export function codeMirrorInputPolicy(userAgent: string): {
 
 export function chooseSourceEditorKind(
   mode: SourceEditorMode,
-  narrowCoarsePointer: boolean,
+  _narrowCoarsePointer: boolean,
 ): SourceEditorKind {
-  return mode === 'auto' ? (narrowCoarsePointer ? 'native' : 'codemirror') : mode;
+  return mode === 'auto' ? 'codemirror' : mode;
 }
 
 export function createSourceEditor(
@@ -253,6 +253,7 @@ export function createSourceEditor(
   if (kind === 'native') {
     const textarea = document.createElement('textarea');
     textarea.className = 'native-source-editor';
+    textarea.name = ariaLabel;
     textarea.value = initialValue;
     textarea.setAttribute('aria-label', ariaLabel);
     textarea.autocapitalize = 'off';
@@ -360,7 +361,6 @@ export function createSourceEditor(
       highlightActiveLine(),
       highlightActiveLineGutter(),
       highlightSelectionMatches(),
-      EditorView.lineWrapping,
       javascript({ typescript: true }),
       typescriptLanguage.data.of({ autocomplete: dslCompletionSource }),
       EditorView.contentAttributes.of({

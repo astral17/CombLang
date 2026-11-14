@@ -1,3 +1,4 @@
+import { sha256Utf8Hex } from '@comblang/shared';
 import { loadPrototypeInputJson, type LoadedPrototypeInput } from './input.js';
 import { loadPrototypeDatabaseJson, type LoadedPrototypeEnvironment } from './provider.js';
 import type { PrototypeDatabaseV1 } from './schema.js';
@@ -83,15 +84,8 @@ function nonEmptyString(value: unknown, path: string): string {
   return value;
 }
 
-function sha256(value: string): Promise<string> {
-  return globalThis.crypto.subtle
-    .digest('SHA-256', new TextEncoder().encode(value))
-    .then((digest) => {
-      const hex = [...new Uint8Array(digest)]
-        .map((byte) => byte.toString(16).padStart(2, '0'))
-        .join('');
-      return `sha256:${hex}`;
-    });
+async function sha256(value: string): Promise<string> {
+  return `sha256:${sha256Utf8Hex(value)}`;
 }
 
 function digest(value: unknown, path: string): string {

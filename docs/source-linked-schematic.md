@@ -1,63 +1,89 @@
-# Source-linked schematic editing
+# Physical schematic and source-linked inspection
 
-The workbench includes a read-only Live workspace schematic with source
-navigation for objects that have a valid source span. It is a bounded view of
-the current concrete compilation, not a general schematic-to-source editing
-plan. Automatic comment export and drag-to-source write-back are not implemented.
+The read-only Schematic view renders the exact entity positions, directions, and
+wire tuples from the same native blueprint projection used by Blueprint JSON. A
+detached sidecar keeps emitted `entity_number` values associated with their
+physical Entity and Producer owners, and records resolved Network identities at
+native contacts. The sidecar is not included in exported blueprint JSON. Creating
+or navigating the view does not replay source or export another blueprint.
 
-## Read the Live workspace schematic
+## Read the physical schematic
 
-Open **Schematic** beside Source, Tests, and Blueprint JSON. Select an Entity,
-producer, or network with a pointer or keyboard. The Values panel shows its
-available configuration, recorded connector bindings, network color, aliases,
-and source instance path. Network declarations navigate through their own
-recorded IR provenance. **Go to source** selects the exact recorded source span
-in the current source editor. The action is disabled when provenance is missing,
-belongs to another file, or the source/profile has changed since the artifact
-was built. Selection does not compile the source.
+Open **Schematic** beside the source and test-code tabs. Blueprint export is in
+the lower workspace beside test output and blueprint import. One scene unit is
+one Factorio tile; fractional and negative blueprint coordinates are preserved.
+Constant combinators use a known 1×1 footprint. Arithmetic and decider
+combinators and selector combinators use a 1×2 footprint, rotated for the
+exported cardinal orientation.
+Other prototypes currently use a visibly approximate 1×1 body until a known
+footprint is supplied. Display contact anchors are approximate: blueprint wire
+tuples identify entity and connector numbers, not exact socket coordinates.
+For non-cardinal directions of known rectangular combinators, the body is an
+approximate axis-aligned footprint extent; the exact exported direction remains
+available in selection details.
+Combinator bodies show short typed operation summaries at readable zoom; they do
+not print raw JSON on the drawing. Labels and summaries clip to the device body,
+and a direction marker shows its exported orientation. These labels do not change
+body dimensions. Very large scenes use a sparse coarse overview; Fit includes the
+full scene bounds, and the view observes hidden-to-visible and viewport resizing.
 
-Use **Find topology** to switch between Devices and Networks, then search by
-identity, label, producer kind, color, resolved alias, or recorded origin. Kind
-and color filters apply to the complete compact catalog, including objects beyond
-the current diagram page. Results show at most 50 rows at a time; selecting one
-reveals its exact identity in the existing schematic and Values inspector. Entity
-producer facets remain part of their owning Entity, while standalone Producers
-have their own entries. Expand a result's Details to read its full identity and
-recorded origin. Search updates do not take focus away from the search field.
+Use **Fit**, the zoom controls, the mouse wheel, or drag to move continuously
+through the exported scene. Arrow keys pan the focused viewport; plus and minus
+zoom. The view uses a spatial lookup to materialize only visible bodies, with a
+limit of 1,800 bodies and 4,000 wires per viewport render. Search by device or
+Network identity, label, producer kind, color, alias, or recorded origin. Search
+reveals the physical owner; if one source owner maps to several native entities,
+all of those instances are highlighted together. Selecting a device or Network
+keeps exact identity and source navigation in the compact Properties sidebar.
 
-Selecting a Network also shows its recorded signals at the selected Live tick.
-Signal names include quality, and the list can be filtered and paged in groups of 50. An observed empty bus means every absent signal is zero for that captured
-sample; a missing tick or Network is reported as unavailable. New step, reset,
-and state-edit samples refresh the selected values from the current simulation
-timeline. Stale workspace selections are cleared when their source, profile, or
-concrete build identity changes. Test snapshots remain a separate inspector
-context and do not supply these Live values.
+The diagram draws only wire tuples present in the accepted export. Automatic
+Network MST edges, mandatory circuit edges, and copper edges retain their exact
+edge index, endpoint entity numbers, connector roles, and recorded colors. Their
+orthogonal routes are presentation paths around nearby body rectangles; bends do
+not create electrical junctions or modify native wires. The router uses local
+indexed obstacles, considers at most 24 nearby bodies, 14,000 segment checks,
+4,096 spatial cells, and 5,000 search expansions per route. A route beyond those
+budgets is marked unresolved instead of being drawn through unchecked bodies.
+Long edges whose endpoint bounding box crosses the viewport remain eligible for
+rendering even if both endpoint bodies are outside it. A crossing is not a
+junction. None of this establishes Factorio reach, exact sprites, or exact socket
+placement.
 
-The selected Network's Participants section indexes its recorded Entity bindings
-and standalone or Entity-faceted Producer network references across the compiled
-artifact, not only devices drawn on the current page. It lists at most 50 exact
-participant identities at a time; each link reveals the owning device or
-Producer even when it belongs to another device page. Selecting a schematic
-object deliberately opens Values. Paging or refreshing that object's details
-does not change the active document or mobile panel. **Return to schematic**
-activates the Schematic document, including after **Go to source** opened Source.
+The lower **Debug workspace** has explicit **Live** and **Test** inspection contexts,
+plus **Test output**, **Blueprint import**, and **Blueprint export** tabs. Opening
+an output leaves the current code or schematic document in place. Live simulation
+controls, the selected Network's current signals,
+timeline, and collapsed state editor share the document and Properties width.
+On wide screens, the simulation controls and the Network, Values, and History
+choices share one aligned row. On narrow screens, controls wrap and the timeline
+table scrolls independently without widening the page.
+Recorded test traces remain read-only and retain their run, case, target, and tick
+identity. Selecting a recorded row still chooses its captured tick. On mobile,
+Values opens a full scrollable panel rather than a narrow desktop strip. Existing
+source/profile/build freshness guards remain in force; selecting or searching a
+diagram object does not compile source. Browser, touch, and native Factorio visual
+acceptance are separate and have not been established by unit tests.
 
-The legend distinguishes red and green network incidences, explicit mandatory
-circuit wires, and copper wires. Networks are shared junctions, not all-pairs
-device links. Off-page and unavailable endpoints remain marked as clipped. The
-diagram does not claim Factorio wire reach or physical placement from its layout.
+On desktop, **Files**, **Properties**, and **Debug** beside the document tabs toggle
+the surrounding panels. Drag the separators beside Files and Properties, or the
+separator above Debug, to resize those panels; keyboard users can focus a separator
+and use the arrow keys. Collapsing panels gives their space back to the document
+without clearing editor history, test selection, or captured simulation state.
+On mobile, the existing full-panel navigation provides access to the same content;
+**Output** opens test results and blueprint import/export in the lower workspace.
+The mobile header gives the document tabs their own horizontally scrollable row.
+On desktop, the compact top row places CombLang at the Files column, document tabs
+in the center, and the selected prototype environment with its Load action at the
+right.
+Source search results appear in the schematic only after **Find in schematic** is
+explicitly requested. On mobile, the same CodeMirror editor is selected by default;
+line wrapping is off unless the user changes the editor settings.
 
-The view lays out at most 16 devices, 24 networks, 120 incidences, and 120
-physical wires at a time. Overview scenes allocate at most 4,000 port entries,
-with a 250-entry budget per visible device. Focus pages one device's recorded
-ports and logical connections in windows of 120; its compact identity indexes
-can grow with the scanned bindings, while scene, layout, and DOM entries remain
-bounded to the visible window. The Values panel lists every port in that window
-as an individually expandable row, including full native connector IDs. The
-Participants section is independently paged from the complete compact catalog,
-so an off-page network can still reveal its recorded participants. Device port
-links reveal the exact Network identity. Tests continue to use their own snapshot
-and do not replace the Live workspace schematic.
+The catalog retains exact Entity/Producer facet ownership and standalone Producer
+identities. Network participant lists are derived from the complete compiled
+artifact, not only the currently visible scene. Current Values distinguish
+observed empty buses from missing or unavailable ticks and Networks. Test
+snapshots never supply Live values.
 
 ## Shared provenance
 
@@ -177,10 +203,10 @@ sites.
 
 ## Out of scope
 
-Schematic drag, physical drop editing, `.at` insertion, variable or expression
-editing, shared-generator edits, per-instance overrides, layout algorithms, and
-wire-reach checks are not implemented here. A schematic-only arrangement must
-not silently change source or blueprint positions.
+Drag-to-source editing, physical drop editing, `.at` insertion, variable or
+expression editing, shared-generator edits, per-instance overrides, and
+wire-reach checks are not implemented here. Camera movement and display routing
+must never change source or blueprint positions.
 
 ## Acceptance cases
 
@@ -192,5 +218,11 @@ not silently change source or blueprint positions.
 - Recompiled standalone Producer and linked Entity artifacts retain topology,
   receive the requested physical coordinates, and export no placement-origin
   metadata.
+- Physical-scene tests compare positions, footprints, owners, and exact endpoint
+  tuples with the accepted blueprint projection; display routes preserve the
+  exported edge set and expose bounded-work failures.
+- View callbacks retain owner selection, search reveal, and continuous camera
+  state without another source replay or blueprint export; a 10,000-entity fixture
+  bounds viewport DOM materialization.
 - Browser, touch, editor visual layout, and native Factorio acceptance remain
   separate checks; they are not established by these source and adapter tests.

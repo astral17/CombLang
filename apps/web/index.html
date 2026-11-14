@@ -10,101 +10,9 @@
     <title>CombLang circuit compiler workbench</title>
   </head>
   <body>
-    <header class="app-header">
-      <div class="brand-lockup">
-        <span class="brand-mark" aria-hidden="true">CL</span>
-        <div>
-          <h1>CombLang</h1>
-          <p>FACTORIO CIRCUIT WORKBENCH</p>
-        </div>
-      </div>
-      <div class="header-compile-status">
-        <span class="status-light" aria-hidden="true"></span>
-        <output id="status" data-state="pending" aria-live="polite">Waiting for source…</output>
-        <button id="compiler-stop" type="button">Stop</button>
-      </div>
-      <section class="prototype-profile" aria-labelledby="prototype-profile-title">
-        <div>
-          <strong id="prototype-profile-title">Environment</strong>
-          <output id="prototype-profile-status">None · ordinary circuits remain available</output>
-        </div>
-        <div class="prototype-profile-actions">
-          <label class="file-button">
-            Load prototype JSON
-            <input
-              id="prototype-profile-file"
-              type="file"
-              accept="application/json,.json"
-              multiple
-            />
-          </label>
-          <button id="prototype-profile-clear" type="button" disabled>Disable</button>
-        </div>
-      </section>
-    </header>
-
-    <nav class="mobile-panel-switcher" aria-label="Workspace panels">
-      <button type="button" data-mobile-panel="files">Files</button>
-      <button type="button" data-mobile-panel="editor" aria-pressed="true">Code</button>
-      <button type="button" data-mobile-panel="values">Values</button>
-      <button type="button" data-mobile-panel="output">Output</button>
-    </nav>
-
-    <main id="workbench-shell" class="workbench-shell" aria-label="CombLang workbench">
-      <aside id="explorer-panel" class="explorer-panel" aria-label="Files and tests">
-        <div class="panel-heading">
-          <span class="section-kicker">Workspace</span>
-          <h2>Explorer</h2>
-        </div>
-        <section class="explorer-section" aria-labelledby="documents-heading">
-          <h3 id="documents-heading">Documents</h3>
-          <div class="explorer-items">
-            <button
-              class="explorer-item"
-              type="button"
-              data-workbench-document="source"
-              aria-current="page"
-            >
-              <span class="file-glyph" aria-hidden="true">TS</span>
-              <span><strong>main.factorio.ts</strong><small>Source</small></span>
-            </button>
-            <button class="explorer-item" type="button" data-workbench-document="tests">
-              <span class="file-glyph test-glyph" aria-hidden="true">JS</span>
-              <span><strong>circuit.test.js</strong><small>Tests</small></span>
-            </button>
-          </div>
-        </section>
-        <section class="explorer-section" aria-labelledby="outputs-heading">
-          <h3 id="outputs-heading">Generated views</h3>
-          <div class="explorer-items">
-            <button class="explorer-item" type="button" data-workbench-document="schematic">
-              <span class="file-glyph output-glyph" aria-hidden="true">SVG</span>
-              <span
-                ><strong>Circuit schematic</strong><small>Live workspace · read only</small></span
-              >
-            </button>
-            <button class="explorer-item" type="button" data-workbench-document="blueprint">
-              <span class="file-glyph output-glyph" aria-hidden="true">JSON</span>
-              <span><strong>Blueprint JSON</strong><small>Read only</small></span>
-            </button>
-          </div>
-        </section>
-        <section
-          class="explorer-section test-explorer-section"
-          aria-labelledby="test-explorer-heading"
-        >
-          <div class="explorer-section-heading">
-            <h3 id="test-explorer-heading">Test cases</h3>
-            <output id="test-explorer-status" data-state="pending">Waiting for a run</output>
-          </div>
-          <p id="test-explorer-empty" class="explorer-empty">
-            Run the test document to discover its cases.
-          </p>
-          <div id="test-explorer-list" class="explorer-items" aria-live="polite"></div>
-        </section>
-      </aside>
-
-      <section id="editor-column" class="editor-column" aria-label="Editor and output">
+    <header class="workspace-header">
+      <h1 class="workspace-brand">CombLang</h1>
+      <div class="document-toolbar">
         <nav class="document-tabs" role="tablist" aria-label="Open documents and outputs">
           <button
             type="button"
@@ -135,32 +43,142 @@
           >
             Schematic <span class="read-only-mark">LIVE</span>
           </button>
+        </nav>
+        <nav class="layout-panel-switcher" aria-label="Show or hide workspace panels">
           <button
             type="button"
-            role="tab"
-            data-workbench-document="blueprint"
-            aria-selected="false"
-            aria-controls="blueprint-document"
-            tabindex="-1"
+            data-panel-toggle="explorer"
+            aria-controls="explorer-panel"
+            aria-expanded="true"
           >
-            Blueprint JSON <span class="read-only-mark">RO</span>
+            Files
+          </button>
+          <button
+            type="button"
+            data-panel-toggle="properties"
+            aria-controls="inspector-panel"
+            aria-expanded="true"
+          >
+            Properties
+          </button>
+          <button
+            type="button"
+            data-panel-toggle="debug"
+            aria-controls="debug-workspace"
+            aria-expanded="true"
+          >
+            Debug
           </button>
         </nav>
-
-        <details id="editor-input-diagnostics" class="editor-input-diagnostics">
-          <summary>Editor input diagnostics</summary>
-          <p>
-            Optional local capture. The trace contains editor events and ranges, never source or
-            clipboard text; nothing is sent automatically.
-          </p>
-          <output id="editor-input-diagnostics-status" aria-live="polite">Capture off.</output>
-          <div class="editor-input-diagnostics-controls">
-            <button id="editor-input-diagnostics-toggle" type="button">Start capture</button>
-            <button id="editor-input-diagnostics-clear" type="button">Clear</button>
-            <button id="editor-input-diagnostics-copy" type="button">Copy trace</button>
+      </div>
+      <div class="prototype-environment" aria-label="Environment profile">
+        <div class="prototype-profile-identity">
+          <strong id="prototype-profile-title">Loading profile…</strong>
+          <div class="prototype-profile-meta">
+            <output id="prototype-profile-version"></output>
+            <output id="prototype-profile-state" data-state="pending">Loading…</output>
+          </div>
+        </div>
+        <label class="file-button prototype-profile-load">
+          Load prototype JSON
+          <input id="prototype-profile-file" type="file" accept="application/json,.json" multiple />
+        </label>
+        <details class="prototype-settings">
+          <summary aria-label="Environment settings">More</summary>
+          <div class="prototype-settings-panel">
+            <button id="prototype-profile-clear" type="button" disabled>Disable</button>
+            <details class="technical-settings">
+              <summary>Profile status details</summary>
+              <output id="prototype-profile-status" aria-live="polite"
+                >None · ordinary circuits remain available</output
+              >
+            </details>
+            <details class="advanced-settings">
+              <summary>Advanced settings</summary>
+              <details id="editor-input-diagnostics" class="editor-input-diagnostics">
+                <summary>Editor input diagnostics</summary>
+                <p>
+                  Optional local capture. The trace contains editor events and ranges, never source
+                  or clipboard text; nothing is sent automatically.
+                </p>
+                <output id="editor-input-diagnostics-status" aria-live="polite"
+                  >Capture off.</output
+                >
+                <div class="editor-input-diagnostics-controls">
+                  <button id="editor-input-diagnostics-toggle" type="button">Start capture</button>
+                  <button id="editor-input-diagnostics-clear" type="button">Clear</button>
+                  <button id="editor-input-diagnostics-copy" type="button">Copy trace</button>
+                </div>
+              </details>
+            </details>
           </div>
         </details>
+      </div>
+    </header>
+    <nav class="mobile-panel-switcher" aria-label="Workspace panels">
+      <button type="button" data-mobile-panel="files">Files</button>
+      <button type="button" data-mobile-panel="editor" aria-pressed="true">Code</button>
+      <button type="button" data-mobile-panel="values">Values</button>
+      <button type="button" data-mobile-panel="output">Output</button>
+    </nav>
 
+    <main id="workbench-shell" class="workbench-shell" aria-label="CombLang workbench">
+      <aside id="explorer-panel" class="explorer-panel" aria-label="Files and tests">
+        <div class="panel-heading"><h2>Files</h2></div>
+        <div class="header-compile-status">
+          <span class="status-light" aria-hidden="true"></span>
+          <output id="status" data-state="pending" aria-live="polite">Waiting for source…</output>
+          <button id="compiler-stop" type="button">Stop</button>
+        </div>
+        <section class="explorer-section" aria-labelledby="documents-heading">
+          <h3 id="documents-heading">Documents</h3>
+          <div class="explorer-items">
+            <button
+              class="explorer-item"
+              type="button"
+              data-workbench-document="source"
+              aria-current="page"
+            >
+              <span class="file-glyph" aria-hidden="true">TS</span>
+              <span><strong>main.factorio.ts</strong><small>Source</small></span>
+            </button>
+            <button class="explorer-item" type="button" data-workbench-document="tests">
+              <span class="file-glyph test-glyph" aria-hidden="true">JS</span>
+              <span><strong>circuit.test.js</strong><small>Tests</small></span>
+            </button>
+          </div>
+        </section>
+        <section class="explorer-section" aria-labelledby="outputs-heading">
+          <h3 id="outputs-heading">Generated views</h3>
+          <div class="explorer-items">
+            <button class="explorer-item" type="button" data-workbench-document="schematic">
+              <span class="file-glyph output-glyph" aria-hidden="true">SVG</span>
+              <span
+                ><strong>Circuit schematic</strong><small>Live workspace · read only</small></span
+              >
+            </button>
+            <button class="explorer-item" type="button" data-output-panel="blueprint-export">
+              <span class="file-glyph output-glyph" aria-hidden="true">JSON</span>
+              <span><strong>Blueprint JSON</strong><small>Read only</small></span>
+            </button>
+          </div>
+        </section>
+        <section
+          class="explorer-section test-explorer-section"
+          aria-labelledby="test-explorer-heading"
+        >
+          <div class="explorer-section-heading">
+            <h3 id="test-explorer-heading">Test cases</h3>
+            <output id="test-explorer-status" data-state="pending">Waiting for a run</output>
+          </div>
+          <p id="test-explorer-empty" class="explorer-empty">
+            Run the test document to discover its cases.
+          </p>
+          <div id="test-explorer-list" class="explorer-items" aria-live="polite"></div>
+        </section>
+      </aside>
+
+      <section id="editor-column" class="editor-column" aria-label="Editor and output">
         <section class="document-views" aria-label="Active document">
           <section
             id="source-document"
@@ -230,7 +248,7 @@
             >
               <div class="source-origin-heading">
                 <div>
-                  <h2 id="source-origin-heading">Objects from source selection</h2>
+                  <h2 id="source-origin-heading">Find generated objects</h2>
                   <p id="source-origin-summary"></p>
                 </div>
                 <button id="source-origin-close" type="button">Return to source</button>
@@ -264,7 +282,7 @@
 
           <section
             id="blueprint-document"
-            class="document-view readonly-document"
+            class="dock-view"
             role="tabpanel"
             aria-label="Factorio blueprint JSON, read only"
             hidden
@@ -310,6 +328,16 @@
                 tabindex="-1"
               >
                 Blueprint import
+              </button>
+              <button
+                type="button"
+                role="tab"
+                data-output-panel="blueprint-export"
+                aria-selected="false"
+                aria-controls="blueprint-document"
+                tabindex="-1"
+              >
+                Blueprint export
               </button>
             </nav>
             <button id="test-stop" type="button">Stop tests</button>
@@ -383,14 +411,16 @@
         </section>
       </section>
 
-      <aside id="inspector-panel" class="inspector-panel" aria-label="Live and test values">
+      <aside id="inspector-panel" class="inspector-panel" aria-label="Selected object properties">
         <div class="inspector-header">
           <div>
-            <span class="section-kicker">Inspection</span>
-            <h2>Values</h2>
+            <span class="section-kicker">Selected object</span>
+            <h2>Properties</h2>
           </div>
           <output id="inspector-context" data-context="workspace">Live workspace</output>
         </div>
+
+        <div id="properties-panel" class="properties-panel"></div>
         <nav class="inspector-tabs" role="tablist" aria-label="Value context">
           <button
             id="inspector-live-tab"
@@ -412,7 +442,7 @@
             disabled
             tabindex="-1"
           >
-            Test snapshot
+            Test
           </button>
         </nav>
         <div class="inspector-views">
@@ -444,7 +474,6 @@
                   </button>
                 </div>
               </section>
-              <pre id="schematic-selection-config" class="schematic-selection-config" hidden></pre>
               <output id="schematic-source-reason" aria-live="polite"></output>
               <output id="schematic-placement-reason" aria-live="polite"></output>
               <section id="placement-edit-controls" class="placement-edit-controls" hidden>
@@ -476,79 +505,9 @@
                 </section>
               </section>
             </section>
-            <section id="selected-network-live" class="selected-network-live" hidden>
-              <div class="schematic-inspector-heading">
-                <div>
-                  <p class="section-kicker">Live workspace</p>
-                  <h3 id="selected-network-title">Selected network values</h3>
-                </div>
-                <button id="return-to-schematic" type="button">Return to schematic</button>
-              </div>
-              <p id="selected-network-context"></p>
-              <label class="selected-network-search">
-                <span>Filter signals</span>
-                <input
-                  id="selected-network-filter"
-                  type="search"
-                  aria-label="Filter selected network signals"
-                />
-              </label>
-              <output id="selected-network-status" aria-live="polite"></output>
-              <output id="selected-network-metrics"></output>
-              <ul id="selected-network-signals" class="selected-network-signals"></ul>
-              <div class="schematic-catalog-paging">
-                <button id="selected-network-prev" type="button">Previous signals</button>
-                <output id="selected-network-page"></output>
-                <button id="selected-network-next" type="button">Next signals</button>
-              </div>
-            </section>
             <section class="proof" aria-labelledby="proof-title">
-              <div class="proof-copy">
-                <p class="section-kicker">Current source · live circuit</p>
-                <h2 id="proof-title">Compiling the editor source…</h2>
-                <p id="proof-description">
-                  A valid direct plan from the editor is elaborated and simulated here.
-                </p>
-                <dl class="proof-stats">
-                  <div>
-                    <dt id="proof-combinators">—</dt>
-                    <dd>combinators</dd>
-                  </div>
-                  <div>
-                    <dt id="proof-attachments">—</dt>
-                    <dd>attachments</dd>
-                  </div>
-                  <div>
-                    <dt id="proof-stages">—</dt>
-                    <dd>graph depth</dd>
-                  </div>
-                  <div>
-                    <dt id="proof-feedback">—</dt>
-                    <dd>feedback SCCs</dd>
-                  </div>
-                  <div>
-                    <dt id="proof-latency">—</dt>
-                    <dd>device latency</dd>
-                  </div>
-                  <div>
-                    <dt id="proof-folds">—</dt>
-                    <dd>folded ops</dd>
-                  </div>
-                </dl>
-              </div>
+              <h2 id="proof-title" class="visually-hidden">Live circuit simulation</h2>
               <div class="waveform-card">
-                <div class="waveform-head">
-                  <div>
-                    <strong>Circuit timeline</strong
-                    ><span id="waveform-view-label">Networks overview</span>
-                  </div>
-                  <label>
-                    <span>Detail</span>
-                    <select id="waveform-network" aria-label="Select a Network timeline">
-                      <option value="">All Networks</option>
-                    </select>
-                  </label>
-                </div>
                 <div class="simulation-toolbar" aria-label="Simulation controls">
                   <output id="simulation-status">T0 · paused</output>
                   <div class="simulation-buttons">
@@ -570,80 +529,196 @@
                     /></label>
                     <button id="simulation-run" type="button">Run N</button>
                     <label
-                      ><span>Show</span
+                      ><span>Rows</span
                       ><input id="timeline-window" type="number" min="1" max="512" value="32"
                     /></label>
                   </div>
-                </div>
-                <form id="state-editor" class="state-editor">
-                  <strong>Edit selected live tick</strong>
-                  <label
-                    ><span>Network</span
-                    ><select id="state-network" aria-label="Network to edit"></select
-                  ></label>
-                  <label>
-                    <span>Type</span>
-                    <select id="state-signal-type" aria-label="Signal type">
-                      <option value="virtual">virtual</option>
-                      <option value="item">item</option>
-                      <option value="fluid">fluid</option>
-                      <option value="entity">entity</option>
-                      <option value="recipe">recipe</option>
-                      <option value="space-location">space-location</option>
-                      <option value="asteroid-chunk">asteroid-chunk</option>
-                      <option value="quality">quality</option>
-                    </select>
-                  </label>
-                  <label
-                    ><span>Signal</span
-                    ><input id="state-signal-name" value="signal-A" autocomplete="off"
-                  /></label>
-                  <label
-                    ><span>Quality (optional)</span
-                    ><input id="state-signal-quality" placeholder="normal" autocomplete="off"
-                  /></label>
-                  <label
-                    ><span>Value</span
-                    ><input id="state-signal-value" type="number" step="1" value="1"
-                  /></label>
-                  <div class="state-actions">
-                    <button type="submit">Set</button
-                    ><button id="state-remove-signal" type="button">Set zero</button>
-                    <button id="state-clear-network" type="button">Clear Network</button>
+                  <div class="waveform-head">
+                    <label class="waveform-network">
+                      <span>Network</span>
+                      <select
+                        id="waveform-network"
+                        aria-label="Filter the Network values and timeline"
+                      >
+                        <option value="">All Networks</option>
+                      </select>
+                    </label>
+                    <nav class="live-view-tabs" role="tablist" aria-label="Live values view">
+                      <button
+                        id="live-values-tab"
+                        type="button"
+                        role="tab"
+                        aria-selected="false"
+                        aria-controls="live-values-view"
+                        tabindex="-1"
+                      >
+                        Values
+                      </button>
+                      <button
+                        id="live-history-tab"
+                        type="button"
+                        role="tab"
+                        aria-selected="true"
+                        aria-controls="live-history-view"
+                      >
+                        History
+                      </button>
+                    </nav>
+                    <span id="waveform-view-label" class="visually-hidden">Networks overview</span>
                   </div>
-                  <output id="state-status"></output>
-                </form>
-                <div
-                  id="instance-paths"
-                  class="instance-paths"
-                  aria-label="Lowered call paths"
-                ></div>
-                <div id="waveform" class="waveform" aria-label="Current circuit timeline"></div>
-                <div
-                  id="network-colors"
-                  class="network-colors"
-                  aria-label="Resolved network colors"
-                ></div>
+                </div>
+                <section
+                  id="live-values-view"
+                  role="tabpanel"
+                  aria-labelledby="live-values-tab"
+                  hidden
+                >
+                  <section id="selected-network-live" class="selected-network-live" hidden>
+                    <div class="schematic-inspector-heading">
+                      <div>
+                        <p class="section-kicker">Live workspace</p>
+                        <h3 id="selected-network-title">Selected network values</h3>
+                      </div>
+                      <button id="return-to-schematic" type="button">Return to schematic</button>
+                    </div>
+                    <p id="selected-network-context"></p>
+                    <label class="selected-network-search">
+                      <span>Filter signals</span>
+                      <input
+                        id="selected-network-filter"
+                        type="search"
+                        autocomplete="off"
+                        aria-label="Filter selected network signals"
+                      />
+                    </label>
+                    <output id="selected-network-status" aria-live="polite"></output>
+                    <output id="selected-network-metrics"></output>
+                    <ul id="selected-network-signals" class="selected-network-signals"></ul>
+                    <div class="schematic-catalog-paging">
+                      <button id="selected-network-prev" type="button">Previous signals</button>
+                      <output id="selected-network-page"></output>
+                      <button id="selected-network-next" type="button">Next signals</button>
+                    </div>
+                  </section>
+                  <div id="live-values-snapshot" class="live-values-snapshot">
+                    <output id="live-values-status"></output>
+                    <p id="selected-network-empty" class="live-values-empty" hidden></p>
+                    <div id="live-values-table" aria-label="Current Network values"></div>
+                  </div>
+                </section>
+                <section
+                  id="live-history-view"
+                  class="live-history-view"
+                  role="tabpanel"
+                  aria-labelledby="live-history-tab"
+                >
+                  <div id="waveform" class="waveform" aria-label="Current circuit timeline"></div>
+                </section>
+                <details id="state-editor-details" class="state-editor-details">
+                  <summary>Edit selected live tick</summary>
+                  <form id="state-editor" class="state-editor">
+                    <label
+                      ><span>Network</span
+                      ><select id="state-network" aria-label="Network to edit"></select
+                    ></label>
+                    <label>
+                      <span>Type</span>
+                      <select id="state-signal-type" aria-label="Signal type">
+                        <option value="virtual">virtual</option>
+                        <option value="item">item</option>
+                        <option value="fluid">fluid</option>
+                        <option value="entity">entity</option>
+                        <option value="recipe">recipe</option>
+                        <option value="space-location">space-location</option>
+                        <option value="asteroid-chunk">asteroid-chunk</option>
+                        <option value="quality">quality</option>
+                      </select>
+                    </label>
+                    <label
+                      ><span>Signal</span
+                      ><input id="state-signal-name" value="signal-A" autocomplete="off"
+                    /></label>
+                    <label
+                      ><span>Quality (optional)</span
+                      ><input id="state-signal-quality" placeholder="normal" autocomplete="off"
+                    /></label>
+                    <label
+                      ><span>Value</span
+                      ><input id="state-signal-value" type="number" step="1" value="1"
+                    /></label>
+                    <div class="state-actions">
+                      <button type="submit">Set</button
+                      ><button id="state-remove-signal" type="button">Set zero</button>
+                      <button id="state-clear-network" type="button">Clear Network</button>
+                    </div>
+                    <output id="state-status"></output>
+                  </form>
+                </details>
+                <details class="live-circuit-details">
+                  <summary>Simulation details</summary>
+                  <p id="proof-description">
+                    A valid direct plan from the editor is elaborated and simulated here.
+                  </p>
+                  <dl class="proof-stats">
+                    <div>
+                      <dt id="proof-combinators">—</dt>
+                      <dd>combinators</dd>
+                    </div>
+                    <div>
+                      <dt id="proof-attachments">—</dt>
+                      <dd>attachments</dd>
+                    </div>
+                    <div>
+                      <dt id="proof-stages">—</dt>
+                      <dd>graph depth</dd>
+                    </div>
+                    <div>
+                      <dt id="proof-feedback">—</dt>
+                      <dd>feedback SCCs</dd>
+                    </div>
+                    <div>
+                      <dt id="proof-latency">—</dt>
+                      <dd>device latency</dd>
+                    </div>
+                    <div>
+                      <dt id="proof-folds">—</dt>
+                      <dd>folded ops</dd>
+                    </div>
+                  </dl>
+                  <div
+                    id="instance-paths"
+                    class="instance-paths"
+                    aria-label="Lowered call paths"
+                  ></div>
+                  <div
+                    id="network-colors"
+                    class="network-colors"
+                    aria-label="Resolved network colors"
+                  ></div>
+                </details>
               </div>
             </section>
-            <section class="parameter-panel" aria-labelledby="parameter-panel-title">
-              <div class="parameter-panel-header">
-                <div>
-                  <p class="section-kicker">Live workspace · parameter binding</p>
-                  <h2 id="parameter-panel-title">Circuit parameters</h2>
+            <details class="parameter-panel-details">
+              <summary>Circuit parameters</summary>
+              <section class="parameter-panel" aria-labelledby="parameter-panel-title">
+                <div class="parameter-panel-header">
+                  <div>
+                    <p class="section-kicker">Live workspace · parameter binding</p>
+                    <h2 id="parameter-panel-title">Circuit parameters</h2>
+                  </div>
+                  <div class="parameter-panel-actions">
+                    <output id="parameter-panel-status" data-state="pending" aria-live="polite"
+                      >Waiting for source compilation.</output
+                    >
+                    <button id="parameter-apply" type="button" disabled>Apply</button>
+                    <button id="parameter-reset" type="button" disabled>Reset</button>
+                    <button id="parameter-recompile" type="button">Recompile source</button>
+                  </div>
                 </div>
-                <div class="parameter-panel-actions">
-                  <output id="parameter-panel-status" data-state="pending" aria-live="polite"
-                    >Waiting for source compilation.</output
-                  >
-                  <button id="parameter-apply" type="button" disabled>Apply</button>
-                  <button id="parameter-reset" type="button" disabled>Reset</button>
-                  <button id="parameter-recompile" type="button">Recompile source</button>
-                </div>
-              </div>
-              <p id="parameter-empty" class="parameter-empty" hidden></p>
-              <div id="parameter-fields" class="parameter-fields"></div>
-            </section>
+                <p id="parameter-empty" class="parameter-empty" hidden></p>
+                <div id="parameter-fields" class="parameter-fields"></div>
+              </section>
+            </details>
           </section>
           <section id="test-inspector" role="tabpanel" aria-label="Selected test values" hidden>
             <section id="test-trace" class="test-trace" aria-labelledby="test-trace-title">
@@ -703,6 +778,48 @@
           </section>
         </div>
       </aside>
+
+      <section id="debug-workspace" class="debug-workspace" aria-label="Debug workspace">
+        <header id="debug-workspace-header" class="debug-workspace-header">
+          <h2 class="visually-hidden">Debug workspace</h2>
+          <div class="debug-workspace-context"></div>
+          <div class="debug-workspace-output-controls"></div>
+        </header>
+        <div id="debug-workspace-content" class="debug-workspace-content"></div>
+      </section>
+
+      <div
+        class="workbench-resizer workbench-resizer-vertical"
+        role="separator"
+        tabindex="0"
+        aria-label="Resize Files panel"
+        aria-orientation="vertical"
+        aria-controls="explorer-panel"
+        aria-valuemin="150"
+        aria-valuemax="380"
+        data-panel-resizer="explorer"
+      ></div>
+      <div
+        class="workbench-resizer workbench-resizer-vertical"
+        role="separator"
+        tabindex="0"
+        aria-label="Resize Properties panel"
+        aria-orientation="vertical"
+        aria-controls="inspector-panel"
+        aria-valuemin="220"
+        aria-valuemax="460"
+        data-panel-resizer="properties"
+      ></div>
+      <div
+        class="workbench-resizer workbench-resizer-horizontal"
+        role="separator"
+        tabindex="0"
+        aria-label="Resize bottom panel"
+        aria-orientation="horizontal"
+        aria-controls="debug-workspace"
+        aria-valuemin="150"
+        data-panel-resizer="debug"
+      ></div>
     </main>
     <script type="module" src="/src/main.ts"></script>
   </body>

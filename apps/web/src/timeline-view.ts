@@ -27,13 +27,20 @@ export function signalLabel(signal: NetworkTimelineSample['signals'][number]['si
   return `${signal.type}/${signal.name}${signal.quality === undefined ? '' : `@${signal.quality}`}`;
 }
 
+export function displayNetworkName(name: string): string {
+  if (name.startsWith('$local:')) return name.split(':').slice(2).join(':');
+  const combinator = /^\$combinator:(\d+):(.+)$/.exec(name);
+  if (combinator !== null) return `Combinator ${combinator[1]} · ${combinator[2]}`;
+  return name.startsWith('$') ? 'Generated network' : name;
+}
+
 export function buildOverviewTimeline(
   timeline: readonly CircuitTimelineSample[],
   lineLimit = 3,
 ): OverviewTimeline {
-  const networks = (timeline[0]?.networks ?? []).map(({ id, name, color }) => ({
+  const networks = (timeline[0]?.networks ?? []).map(({ id, name, displayName, color }) => ({
     id,
-    name,
+    name: displayName ?? name,
     color,
   }));
   return {
@@ -57,8 +64,13 @@ export function buildDetailTimeline(
   timeline: readonly CircuitTimelineSample[],
   networkId: string,
 ): DetailTimeline | undefined {
-  const network = timeline[0]?.networks.find(({ id }) => id === networkId);
-  if (network === undefined) return undefined;
+  const networkSample = timeline[0]?.networks.find(({ id }) => id === networkId);
+  if (networkSample === undefined) return undefined;
+  const network = {
+    id: networkSample.id,
+    name: networkSample.displayName ?? networkSample.name,
+    color: networkSample.color,
+  };
   const signals = new Map<string, NetworkTimelineSample['signals'][number]['signal']>();
   for (const sample of timeline) {
     for (const entry of sample.networks.find(({ id }) => id === network.id)?.signals ?? []) {

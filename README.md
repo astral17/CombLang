@@ -8,9 +8,9 @@ The current repository implements the completed Phase 0–8 foundation, from the
 - stable source file IDs and half-open source spans;
 - normalized syntax diagnostics;
 - a CLI that checks syntax, DSL semantics, executed elaboration, topology, and wire colors;
-- a responsive source editor with CodeMirror 6 on desktop and a native mobile textarea fallback;
+- a responsive source editor with CodeMirror 6 by default on desktop and mobile, plus an optional native textarea mode;
 - a reload-safe draft isolated per browser tab, a persistent compiler Worker, and production offline asset caching;
-- a responsive browser workbench with live circuit statistics, a waveform, and copyable blueprint JSON;
+- a responsive browser workbench with a compact simulation timeline, a waveform, and copyable blueprint JSON;
 - initial `SignalId`, Factorio `int32`, `SparseBus`, network aggregation, and synchronous tick-kernel primitives;
 - arithmetic and decider combinator evaluation, including wildcard and one-tick device adapters;
 - a direct elaboration runtime that builds EG/NCIR, solves red/green constraints, and materializes a synchronous simulation;
@@ -57,17 +57,17 @@ and native game acceptance remain separate from this support. See the
 
 - [ ] Phase 9 — browser workbench, interactive schematic inspection, and source-linked editing.
   - [x] Implement the responsive editor workspace with central source/test tabs, file and test lists, independent Live/Test value panels, and Factorio-inspired styling. Actual desktop/mobile visual and input acceptance remains in the browser verification item below.
-  - [ ] Replace raw-debug-first panels with searchable device/network tables, clear configurations, connector roles, source origins and a shared selected-object inspector; retain raw JSON as an optional detail view.
+  - [x] Replace raw-debug-first panels with searchable device/network tables, clear configurations, connector roles, source origins and a shared selected-object inspector; retain raw JSON as an optional detail view.
   - [x] Implement a bounded read-only device/network schematic with recorded endpoints, color-separated junctions, explicit circuit/copper wires, resolved aliases, and no duplicate Entity/Producer nodes.
-  - [x] Implement pointer/keyboard selection, scroll/zoom/Fit controls and schematic layout separate from physical blueprint coordinates. Actual browser/touch acceptance remains open below.
-  - [x] Implement searchable device/network catalogs with exact-ID reveal, paged recorded participants across device pages, and bounded selected-network Live values for the chosen tick. Explicit selection opens Values; detail refresh preserves navigation, and Return activates the Schematic document. Actual browser/touch acceptance remains open below.
+  - [x] Implement pointer/keyboard selection, continuous pan/zoom/Fit and viewport-based physical blueprint geometry. Actual browser/touch acceptance remains open below.
+  - [x] Implement searchable device/network catalogs with exact-owner reveal, all recorded Network participants, and bounded selected-network Live values for the chosen tick. Explicit selection opens Values; detail refresh preserves navigation, and Return activates the Schematic document. Actual browser/touch acceptance remains open below.
   - [x] Navigate from selected devices/networks to recorded original source spans, guarded by exact source/profile/build identity, retaining recorded instance paths and explicitly unavailable origins.
   - [x] Add source-expression navigation groups and exact instance reveal from the current editor selection. These groups are navigation-only and do not collapse schematic topology; browser/touch acceptance remains open.
   - [x] Integrate selected recorded-Network values in the Test inspector with exact run/case identity, recorded tick selection, bounded signal filtering, and explicit empty/Unknown handling; Live values stay separate. Browser/offline/native acceptance remains open.
   - [x] Offer previewed, explicit Apply, and source-guarded Undo for x/y literals in one unique direct `.at` call on the current Live artifact. Variables, expressions, missing calls, shared sites, drag editing, and broader write-back remain open; browser acceptance remains unverified.
-  - [ ] Make the main schematic follow actual exported blueprint positions, orientations and physical wires, retaining schematic device internals. One grid cell represents one Factorio tile; known device footprints use the same scale.
-  - [ ] Add continuous pan/zoom/Fit and viewport-based rendering, with short orthogonal wire routes around device bodies. Routing changes only presentation, preserving exported connectivity and placement.
-  - [ ] Move simulation controls, tick history, signal tables and state editing into a wide debugging area below the document; keep selected-object properties compact and mobile panels usable.
+  - [x] Make the main schematic follow actual exported blueprint positions, orientations and physical wires, retaining schematic device internals. One grid cell represents one Factorio tile; known device footprints use the same scale.
+  - [x] Add continuous pan/zoom/Fit and viewport-based rendering, with short orthogonal wire routes around device bodies. Routing changes only presentation, preserving exported connectivity and placement.
+  - [x] Move simulation controls, tick history, signal tables and state editing into a wide debugging area below the document; keep selected-object properties compact and mobile panels usable.
   - [ ] Preserve optional source-comment descriptions with same-line/immediately-previous-line attachment, explicit-description precedence, ambiguity handling, privacy controls and verified native export.
   - [ ] Verify blueprint import/confirmation, parameter controls, tests/preview, asynchronous clipboard, stale source/profile/Worker recovery and cached-offline use in real desktop/mobile browsers.
 - [ ] Phase 10 — physical placement, wire reach verification, relays, and placement-aware blueprint export.
@@ -156,7 +156,7 @@ The current constant-combinator form is `CC(count * SIGNAL, ...)`, where every s
 
 A Combinator may request an exact blueprint position before or after connecting an output lane: `const placed = (input + 1).at(10.5, -2, 8)` or `out += CC(5 * A).at(0.5, 2.5)`. Coordinates are finite Factorio blueprint coordinates; the optional direction accepts a numeric compile-time constant or TypeScript enum value, must resolve to an integer from 0 through 15, and defaults to `4`. Unplaced devices retain deterministic automatic preview placement.
 
-The selected-device inspector shows effective physical x/y/direction separately from schematic coordinates, with a jump to the executed `.at` source call when its span belongs to the current source snapshot. In the current Live artifact, one unique direct `.at` call with literal x/y arguments supports a textual preview, explicit Apply, and guarded Undo; only the two coordinate literals change, while direction is preserved or remains omitted. Shared, stale, inherited, variable, expression, and otherwise unavailable origins remain ineligible. This bounded editor does not provide drag placement or insert missing calls. Browser acceptance remains open; see [source-linked schematic behavior](docs/source-linked-schematic.md#source-navigation-and-bounded-placement-editing).
+The main schematic follows the accepted blueprint projection's physical positions, directions, and exported wire tuples at one grid unit per Factorio tile. Unknown footprints and exact contact anchors are marked approximate. The selected-device Properties panel shows that same effective physical x/y/direction with a jump to the executed `.at` source call when its span belongs to the current source snapshot. In the current Live artifact, one unique direct `.at` call with literal x/y arguments supports a textual preview, explicit Apply, and guarded Undo; only the two coordinate literals change, while direction is preserved or remains omitted. Shared, stale, inherited, variable, expression, and otherwise unavailable origins remain ineligible. This bounded editor does not provide drag placement or insert missing calls. Browser acceptance remains open; see [physical schematic and source-linked behavior](docs/source-linked-schematic.md#read-the-physical-schematic).
 
 Direct-plan output lanes and zero-tick Network transfers carry their own source spans into the Elaboration Graph. Physical combinator provenance remains attached to the creating expression, while source aliases and connections retain their independent declaration/operation spans.
 

@@ -1,5 +1,6 @@
-export type WorkbenchDocumentId = 'source' | 'tests' | 'blueprint' | 'schematic';
-export type WorkbenchOutputPanelId = 'tests' | 'blueprint-import';
+export type WorkbenchDocumentId = 'source' | 'tests' | 'schematic';
+export type WorkbenchOutputPanelId = 'tests' | 'blueprint-import' | 'blueprint-export';
+export type WorkbenchCollapsiblePanel = 'explorer' | 'properties' | 'debug';
 export type WorkbenchMobilePanelId = 'files' | 'editor' | 'values' | 'output';
 export type EditableDocumentId = 'source' | 'tests';
 
@@ -17,6 +18,8 @@ export interface WorkbenchViewState {
   readonly mobilePanel: WorkbenchMobilePanelId;
   readonly inspectionContext: WorkbenchInspectionContext;
   readonly selectedTest: WorkbenchTestSelection | undefined;
+  readonly bottomView: 'inspection' | 'output';
+  readonly panels: Readonly<Record<WorkbenchCollapsiblePanel, boolean>>;
 }
 
 export interface EditableDocumentSnapshot {
@@ -39,6 +42,8 @@ export const initialWorkbenchViewState: WorkbenchViewState = {
   mobilePanel: 'editor',
   inspectionContext: { kind: 'workspace' },
   selectedTest: undefined,
+  bottomView: 'inspection',
+  panels: { explorer: true, properties: true, debug: true },
 };
 
 export function activateWorkbenchDocument(
@@ -59,14 +64,32 @@ export function activateWorkbenchOutput(
   state: WorkbenchViewState,
   output: WorkbenchOutputPanelId,
 ): WorkbenchViewState {
-  return { ...state, activeOutput: output, mobilePanel: 'output' };
+  return {
+    ...state,
+    activeOutput: output,
+    bottomView: 'output',
+    panels: { ...state.panels, debug: true },
+    mobilePanel: 'output',
+  };
 }
 
 export function activateWorkbenchMobilePanel(
   state: WorkbenchViewState,
   panel: WorkbenchMobilePanelId,
 ): WorkbenchViewState {
-  return { ...state, mobilePanel: panel };
+  return {
+    ...state,
+    mobilePanel: panel,
+    ...(panel === 'output' ? { bottomView: 'output' as const } : {}),
+    ...(panel === 'values' ? { bottomView: 'inspection' as const } : {}),
+  };
+}
+
+export function toggleWorkbenchPanel(
+  state: WorkbenchViewState,
+  panel: WorkbenchCollapsiblePanel,
+): WorkbenchViewState {
+  return { ...state, panels: { ...state.panels, [panel]: !state.panels[panel] } };
 }
 
 export function selectWorkbenchTest(
@@ -85,6 +108,8 @@ export function selectWorkbenchTest(
     mobilePanel: 'values',
     inspectionContext: { kind: 'test' },
     selectedTest: { runRevision, resultIndex },
+    bottomView: 'inspection',
+    panels: { ...state.panels, debug: true },
   };
 }
 
@@ -100,6 +125,8 @@ export function activateWorkbenchTestInspection(
     ...current,
     inspectionContext: { kind: 'test' },
     selectedTest: { runRevision, resultIndex },
+    bottomView: 'inspection',
+    panels: { ...current.panels, debug: true },
   };
 }
 
@@ -135,7 +162,12 @@ export function clearWorkbenchTestSelection(state: WorkbenchViewState): Workbenc
 }
 
 export function activateWorkspaceInspection(state: WorkbenchViewState): WorkbenchViewState {
-  return { ...state, inspectionContext: { kind: 'workspace' } };
+  return {
+    ...state,
+    inspectionContext: { kind: 'workspace' },
+    bottomView: 'inspection',
+    panels: { ...state.panels, debug: true },
+  };
 }
 
 /** Applies only deliberate schematic selection to workbench navigation state. */
@@ -149,6 +181,8 @@ export function applyWorkbenchSchematicSelection(
     ...state,
     inspectionContext: { kind: 'workspace' },
     mobilePanel: 'values',
+    bottomView: 'inspection',
+    panels: { ...state.panels, properties: true, debug: true },
   };
 }
 

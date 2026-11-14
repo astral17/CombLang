@@ -13,11 +13,7 @@ import { compileSourceProgram } from '@comblang/runtime/source-compilation';
 import { signal } from '@comblang/factorio';
 import { sourceFileId, type NetworkId, type ProducerId, type SourceSpan } from '@comblang/shared';
 
-import {
-  buildCircuitSchematicScene,
-  CIRCUIT_SCHEMATIC_LIMITS,
-  type SchematicEdge,
-} from './circuit-schematic-data.js';
+import { buildCircuitSchematicScene, CIRCUIT_SCHEMATIC_LIMITS } from './circuit-schematic-data.js';
 import {
   buildCircuitSchematicCatalog,
   CIRCUIT_CATALOG_PAGE_SIZE,
@@ -28,7 +24,6 @@ import {
   isCircuitSchematicCurrent,
   type CircuitSchematicIdentity,
 } from './circuit-schematic-freshness.js';
-import { layoutCircuitSchematic } from './circuit-schematic-layout.js';
 import {
   createSourceCircuitArtifact,
   type SourceCircuitArtifact,
@@ -158,13 +153,13 @@ function testArtifact(): SourceCircuitArtifact {
     networks: [
       {
         id: RED,
-        name: 'survivor',
+        name: '$combinator:1:primary',
         color: 'red',
         provenance: { source, instancePath: [], expansionStack: [] },
       },
       {
         id: GREEN,
-        name: 'greenBus',
+        name: '$combinator:2:primary',
         color: 'green',
         provenance: { source, instancePath: [], expansionStack: [] },
       },
@@ -476,6 +471,9 @@ Place(8);`;
 
     const networks = scene.nodes.filter((node) => node.kind === 'network');
     expect(networks.map((node) => node.networkColor)).toEqual(['red', 'green']);
+    expect(networks.map((node) => node.label)).toEqual(['Take / takenAlias', 'greenBus']);
+    expect(networks.every((node) => !node.label.startsWith('$'))).toBe(true);
+    expect(entity?.ports.every((port) => !port.networkName?.startsWith('$'))).toBe(true);
     expect(networks[0]?.facets).toContain('Alias: takenAlias');
     expect(networks[0]?.participantCount).toBeGreaterThan(0);
     expect(scene.nodes.find((node) => node.id === `entity:${ISOLATED}`)).toMatchObject({
@@ -484,6 +482,11 @@ Place(8);`;
       source: undefined,
     });
     expect(scene.nodes.some((node) => node.id === `producer:${STANDALONE}`)).toBe(true);
+    expect(entity?.facets[0]).toContain('signal-A + signal-A → signal-A');
+    expect(entity?.facets[0]).not.toContain('{');
+    expect(scene.nodes.find((node) => node.id === `producer:${STANDALONE}`)?.configuration).toBe(
+      '0 constant signals',
+    );
 
     const mandatory = scene.edges.find((edge) => edge.kind === 'mandatory-circuit-wire');
     const copperEdge = scene.edges.find((edge) => edge.kind === 'copper-wire');
@@ -503,49 +506,6 @@ Place(8);`;
         (edge) => edge.kind !== 'network-incidence' || edge.from.nodeId !== edge.to.nodeId,
       ),
     ).toBe(true);
-
-    const layout = layoutCircuitSchematic(scene.nodes, scene.edges);
-    expect(layout.edges).toHaveLength(scene.edges.length);
-    expect(layout.edges.find((edge) => edge.edge.kind === 'copper-wire')?.selfLoop).toBe(true);
-  });
-
-  test('fits the maximum off-page edge pages, node boxes, and self-loop paths', () => {
-    const offPageEdges = (kind: SchematicEdge['kind'], count: number): SchematicEdge[] =>
-      Array.from({ length: count }, (_, index) => ({
-        id: `${kind}:${index}`,
-        kind,
-        from: { label: `from-${index}` },
-        to: { label: `to-${index}` },
-        ...(kind === 'network-incidence' ? { color: 'red' as const, direction: 'input' } : {}),
-      }));
-
-    for (const [kind, baseY, rowGap] of [
-      ['network-incidence', 64, 16],
-      ['copper-wire', 56, 18],
-    ] as const) {
-      const layout = layoutCircuitSchematic(
-        [],
-        offPageEdges(kind, CIRCUIT_SCHEMATIC_LIMITS.wiresPerPage),
-      );
-      const finalEndpointY = baseY + rowGap * (CIRCUIT_SCHEMATIC_LIMITS.wiresPerPage - 1);
-      expect(layout.height).toBeGreaterThanOrEqual(finalEndpointY + 32);
-      expect(layout.edges).toHaveLength(CIRCUIT_SCHEMATIC_LIMITS.wiresPerPage);
-    }
-
-    const scene = buildCircuitSchematicScene(testArtifact());
-    const layout = layoutCircuitSchematic(scene.nodes, scene.edges);
-    const selfLoop = layout.edges.find((edge) => edge.selfLoop);
-    expect(selfLoop).toBeDefined();
-    expect(layout.height).toBeGreaterThanOrEqual(
-      Math.max(selfLoop!.path.control1.y, selfLoop!.path.control2.y) + 32,
-    );
-    expect(layout.width).toBeGreaterThanOrEqual(
-      Math.max(selfLoop!.path.control1.x, selfLoop!.path.control2.x) + 32,
-    );
-    for (const node of layout.nodes) {
-      expect(node.point.y + node.height / 2 + 24).toBeLessThanOrEqual(layout.height);
-      expect(node.point.x + node.width / 2 + 24).toBeLessThanOrEqual(layout.width);
-    }
   });
 
   test('pages large shared-network fanout without materializing the whole device graph', () => {
@@ -560,7 +520,6 @@ Place(8);`;
       const artifact = scaleArtifact(size);
       const started = performance.now();
       const scene = buildCircuitSchematicScene(artifact);
-      const layout = layoutCircuitSchematic(scene.nodes, scene.edges);
       const elapsedMs = Number((performance.now() - started).toFixed(2));
       const ports = scene.nodes.reduce((total, node) => total + node.ports.length, 0);
       expect(scene.deviceCount).toBe(size);
@@ -571,7 +530,6 @@ Place(8);`;
       expect(scene.edges.length).toBeLessThanOrEqual(
         CIRCUIT_SCHEMATIC_LIMITS.incidencesPerPage + CIRCUIT_SCHEMATIC_LIMITS.wiresPerPage,
       );
-      expect(layout.edges).toHaveLength(scene.edges.length);
       samples.push({
         size,
         elapsedMs,

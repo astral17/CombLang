@@ -11,10 +11,15 @@ import {
   createSourceCircuitArtifact,
   type SourceCircuitArtifact,
 } from './source-circuit-artifact.js';
+import {
+  sourceFacingNetworkAliases,
+  sourceFacingNetworkNames,
+} from './source-facing-network-names.js';
 
 export interface NetworkTimelineSample {
   readonly id: NetworkId;
   readonly name: string;
+  readonly displayName?: string;
   readonly color: 'red' | 'green';
   readonly signals: readonly { readonly signal: SignalId; readonly value: number }[];
 }
@@ -40,12 +45,16 @@ export function captureTimeline(
     readonly color: 'red' | 'green';
   }[],
   tick = snapshot.tick,
+  displayNames?: ReadonlyMap<NetworkId, string>,
 ): CircuitTimelineSample {
   return {
     tick,
     networks: networks.map((network) => ({
       id: network.id,
       name: network.name ?? network.id,
+      ...(displayNames?.get(network.id) === undefined
+        ? {}
+        : { displayName: displayNames.get(network.id)! }),
       color: network.color,
       signals: snapshot
         .read(network.id)
@@ -62,18 +71,9 @@ function sourceFacingColors(
   plan: DirectElaborationPlan,
   executed: DirectExecution,
 ): SourceCircuitSummary['colors'] {
-  const aliasesById = new Map<NetworkId, string>();
-  for (const alias of plan.networkAliases ?? []) {
-    if (alias.instancePath.length !== 0 || alias.moved) continue;
-    try {
-      const network = executed.network(alias.name);
-      if (!aliasesById.has(network.id)) aliasesById.set(network.id, alias.name);
-    } catch {
-      // Debug-only or expired aliases are deliberately absent from the source-facing preview.
-    }
-  }
+  const aliases = sourceFacingNetworkAliases(plan, executed);
   return executed.circuit.ir.networks.map((network) => ({
-    name: aliasesById.get(network.id) ?? network.name ?? network.id,
+    name: aliases.get(network.id) ?? network.name ?? network.id,
     color: network.color,
   }));
 }
@@ -94,14 +94,17 @@ export function sourceCircuitSummary(artifact: SourceCircuitArtifact): SourceCir
 /** Mutable browser-only controller over immutable captured circuit snapshots. */
 export class SourceSimulationController {
   readonly #execution: DirectExecution;
+  readonly #displayNames: ReadonlyMap<NetworkId, string>;
   #simulation!: ConcreteSimulation;
   #tickOffset = 0;
   #timeline: CircuitTimelineSample[] = [];
 
   constructor(source: DirectElaborationPlan | SourceCircuitArtifact) {
+    const plan = isSourceCircuitArtifact(source) ? source.plan : source;
     this.#execution = isSourceCircuitArtifact(source)
       ? source.execution
       : createSourceCircuitArtifact(source).execution;
+    this.#displayNames = sourceFacingNetworkNames(plan, this.#execution);
     this.reset();
   }
 
@@ -117,7 +120,12 @@ export class SourceSimulationController {
     this.#simulation = this.#execution.circuit.createSimulation();
     this.#tickOffset = 0;
     this.#timeline = [
-      captureTimeline(this.#simulation.snapshot, this.#execution.circuit.ir.networks, 0),
+      captureTimeline(
+        this.#simulation.snapshot,
+        this.#execution.circuit.ir.networks,
+        0,
+        this.#displayNames,
+      ),
     ];
   }
 
@@ -133,6 +141,7 @@ export class SourceSimulationController {
           snapshot,
           this.#execution.circuit.ir.networks,
           this.#tickOffset + snapshot.tick,
+          this.#displayNames,
         ),
       );
     }
@@ -200,7 +209,12 @@ export class SourceSimulationController {
     const retained = this.#timeline.filter((candidate) => candidate.tick < tick);
     this.#timeline = [
       ...retained,
-      captureTimeline(this.#simulation.snapshot, this.#execution.circuit.ir.networks, tick),
+      captureTimeline(
+        this.#simulation.snapshot,
+        this.#execution.circuit.ir.networks,
+        tick,
+        this.#displayNames,
+      ),
     ];
   }
 }

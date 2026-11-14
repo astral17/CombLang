@@ -1,0 +1,1141 @@
+import type { SourceFileId } from '@comblang/shared';
+import type { SourceEditorSelection } from './code-editor.js';
+import type { CircuitSchematicPage, SchematicNode } from './circuit-schematic-data.js';
+import { buildCircuitSchematicScene } from './circuit-schematic-data.js';
+import {
+  buildCircuitSchematicCatalog,
+  queryCircuitNetworkParticipants,
+  queryCircuitSchematicCatalog,
+  type CircuitCatalogCategory,
+  type CircuitCatalogEntry,
+} from './circuit-schematic-catalog.js';
+import type { CircuitSchematicIdentity } from './circuit-schematic-freshness.js';
+import {
+  querySourceSchematicOrigins,
+  type SourceSchematicOriginLookup,
+} from './source-schematic-navigation.js';
+import {
+  buildPhysicalBlueprintScene,
+  PHYSICAL_SCENE_LIMITS,
+  routePhysicalBlueprintEdge,
+  type PhysicalBlueprintEdge,
+  type PhysicalBlueprintNode,
+  type PhysicalBlueprintScene,
+  type PhysicalPoint,
+  type PhysicalRect,
+  type RoutedPhysicalEdge,
+} from './blueprint-physical-scene.js';
+import type { SourceCircuitArtifact } from './source-circuit-artifact.js';
+import type {
+  CircuitSchematicSelectionReason,
+  CircuitSchematicView,
+} from './circuit-schematic-view-contract.js';
+
+const SVG_NS = 'http://www.w3.org/2000/svg';
+const TILE_PIXELS = 64;
+const MAX_VISIBLE_NODES = 1800;
+const MAX_VISIBLE_EDGES = 4000;
+const MAX_EDGE_INDEX_CHECKS = MAX_VISIBLE_EDGES * 4;
+const MAX_CACHED_ROUTES = 4096;
+const OVERVIEW_GRID_SIDE = 36;
+const INITIAL_PAGE: CircuitSchematicPage = { devices: 0, networks: 0, incidences: 0, wires: 0 };
+
+export interface PhysicalBlueprintRenderCounters {
+  readonly visibleNodes: number;
+  readonly materializedNodes: number;
+  readonly visibleEdges: number;
+  readonly materializedEdges: number;
+  readonly routesBuilt: number;
+  readonly routeWork: number;
+  readonly nodeCandidatesChecked: number;
+  readonly edgeCandidatesChecked: number;
+  readonly unresolvedRoutes: number;
+}
+
+export interface PhysicalBlueprintSchematicView extends CircuitSchematicView {
+  renderCounters(): PhysicalBlueprintRenderCounters;
+}
+
+interface Camera {
+  x: number;
+  y: number;
+  pixelsPerTile: number;
+}
+
+function html<K extends keyof HTMLElementTagNameMap>(
+  tag: K,
+  className?: string,
+): HTMLElementTagNameMap[K] {
+  const element = document.createElement(tag);
+  if (className !== undefined) element.className = className;
+  return element;
+}
+
+function svg<K extends keyof SVGElementTagNameMap>(tag: K): SVGElementTagNameMap[K] {
+  return document.createElementNS(SVG_NS, tag);
+}
+
+function intersects(a: PhysicalRect, b: PhysicalRect): boolean {
+  return a.left <= b.right && a.right >= b.left && a.top <= b.bottom && a.bottom >= b.top;
+}
+
+function edgeBounds(
+  edge: PhysicalBlueprintEdge,
+  nodes: ReadonlyMap<number, PhysicalBlueprintNode>,
+): PhysicalRect | undefined {
+  const from = nodes.get(edge.from.entityNumber);
+  const to = nodes.get(edge.to.entityNumber);
+  if (from === undefined || to === undefined) return undefined;
+  const margin = PHYSICAL_SCENE_LIMITS.routeClearanceTiles + 3;
+  return {
+    left: Math.min(from.rect.left, to.rect.left) - margin,
+    top: Math.min(from.rect.top, to.rect.top) - margin,
+    right: Math.max(from.rect.right, to.rect.right) + margin,
+    bottom: Math.max(from.rect.bottom, to.rect.bottom) + margin,
+  };
+}
+
+function evenSample<T>(items: readonly T[], limit: number): readonly T[] {
+  if (items.length <= limit) return items;
+  if (limit <= 1) return items.slice(0, limit);
+  return Array.from(
+    { length: limit },
+    (_, index) => items[Math.floor((index * (items.length - 1)) / (limit - 1))]!,
+  );
+}
+
+class ViewportNodeIndex {
+  readonly #buckets = new Map<string, PhysicalBlueprintNode[]>();
+  readonly #overview: readonly PhysicalBlueprintNode[];
+  readonly #size = PHYSICAL_SCENE_LIMITS.gridCellTiles;
+
+  constructor(nodes: readonly PhysicalBlueprintNode[]) {
+    const bounds = nodes.reduce<PhysicalRect>(
+      (current, node) => ({
+        left: Math.min(current.left, node.rect.left),
+        top: Math.min(current.top, node.rect.top),
+        right: Math.max(current.right, node.rect.right),
+        bottom: Math.max(current.bottom, node.rect.bottom),
+      }),
+      nodes[0]?.rect ?? { left: 0, top: 0, right: 1, bottom: 1 },
+    );
+    const width = Math.max(1, bounds.right - bounds.left);
+    const height = Math.max(1, bounds.bottom - bounds.top);
+    const cells = new Map<string, PhysicalBlueprintNode>();
+    for (const node of nodes) {
+      const x = Math.min(
+        OVERVIEW_GRID_SIDE - 1,
+        Math.floor(((node.position.x - bounds.left) / width) * OVERVIEW_GRID_SIDE),
+      );
+      const y = Math.min(
+        OVERVIEW_GRID_SIDE - 1,
+        Math.floor(((node.position.y - bounds.top) / height) * OVERVIEW_GRID_SIDE),
+      );
+      const key = `${x}:${y}`;
+      if (!cells.has(key)) cells.set(key, node);
+    }
+    const extremes = [
+      nodes[0],
+      nodes.at(-1),
+      nodes.reduce<PhysicalBlueprintNode | undefined>(
+        (best, node) => (best === undefined || node.rect.left < best.rect.left ? node : best),
+        undefined,
+      ),
+      nodes.reduce<PhysicalBlueprintNode | undefined>(
+        (best, node) => (best === undefined || node.rect.right > best.rect.right ? node : best),
+        undefined,
+      ),
+      nodes.reduce<PhysicalBlueprintNode | undefined>(
+        (best, node) => (best === undefined || node.rect.top < best.rect.top ? node : best),
+        undefined,
+      ),
+      nodes.reduce<PhysicalBlueprintNode | undefined>(
+        (best, node) => (best === undefined || node.rect.bottom > best.rect.bottom ? node : best),
+        undefined,
+      ),
+    ];
+    for (const node of extremes) if (node !== undefined) cells.set(`extreme:${node.id}`, node);
+    this.#overview = [...cells.values()].slice(0, MAX_VISIBLE_NODES);
+    for (const node of nodes) {
+      const minX = Math.floor(node.rect.left / this.#size);
+      const maxX = Math.floor(node.rect.right / this.#size);
+      const minY = Math.floor(node.rect.top / this.#size);
+      const maxY = Math.floor(node.rect.bottom / this.#size);
+      for (let x = minX; x <= maxX; x += 1) {
+        for (let y = minY; y <= maxY; y += 1) {
+          const key = `${x}:${y}`;
+          const bucket = this.#buckets.get(key) ?? [];
+          bucket.push(node);
+          this.#buckets.set(key, bucket);
+        }
+      }
+    }
+  }
+
+  query(bounds: PhysicalRect): {
+    readonly nodes: readonly PhysicalBlueprintNode[];
+    readonly truncated: boolean;
+    readonly examined: number;
+  } {
+    const minX = Math.floor(bounds.left / this.#size);
+    const maxX = Math.floor(bounds.right / this.#size);
+    const minY = Math.floor(bounds.top / this.#size);
+    const maxY = Math.floor(bounds.bottom / this.#size);
+    const cells = (maxX - minX + 1) * (maxY - minY + 1);
+    if (cells > PHYSICAL_SCENE_LIMITS.localCells) return this.queryOverview(bounds);
+    const found = new Map<number, PhysicalBlueprintNode>();
+    let examined = 0;
+    for (let x = minX; x <= maxX; x += 1) {
+      for (let y = minY; y <= maxY; y += 1) {
+        for (const node of this.#buckets.get(`${x}:${y}`) ?? []) {
+          examined += 1;
+          if (!intersects(node.rect, bounds)) continue;
+          found.set(node.entityNumber, node);
+          if (found.size > MAX_VISIBLE_NODES) return this.queryOverview(bounds);
+        }
+      }
+    }
+    return { nodes: [...found.values()], truncated: false, examined };
+  }
+
+  private queryOverview(bounds: PhysicalRect) {
+    return {
+      nodes: this.#overview.filter((node) => intersects(node.rect, bounds)),
+      truncated: true,
+      examined: this.#overview.length,
+    };
+  }
+}
+
+class ViewportEdgeIndex {
+  readonly #buckets = new Map<string, PhysicalBlueprintEdge[]>();
+  readonly #longEdges: PhysicalBlueprintEdge[] = [];
+  readonly #boundsById = new Map<string, PhysicalRect>();
+  readonly #overview: readonly PhysicalBlueprintEdge[];
+  readonly #size = PHYSICAL_SCENE_LIMITS.gridCellTiles;
+
+  constructor(
+    edges: readonly PhysicalBlueprintEdge[],
+    nodes: ReadonlyMap<number, PhysicalBlueprintNode>,
+  ) {
+    const rows = edges.flatMap((edge) => {
+      const bounds = edgeBounds(edge, nodes);
+      if (bounds === undefined) return [];
+      this.#boundsById.set(edge.id, bounds);
+      return [{ edge, bounds }];
+    });
+    const extremes = [
+      rows.reduce<(typeof rows)[number] | undefined>(
+        (best, row) => (best === undefined || row.bounds.left < best.bounds.left ? row : best),
+        undefined,
+      ),
+      rows.reduce<(typeof rows)[number] | undefined>(
+        (best, row) => (best === undefined || row.bounds.right > best.bounds.right ? row : best),
+        undefined,
+      ),
+      rows.reduce<(typeof rows)[number] | undefined>(
+        (best, row) => (best === undefined || row.bounds.top < best.bounds.top ? row : best),
+        undefined,
+      ),
+      rows.reduce<(typeof rows)[number] | undefined>(
+        (best, row) => (best === undefined || row.bounds.bottom > best.bounds.bottom ? row : best),
+        undefined,
+      ),
+    ].filter((row): row is (typeof rows)[number] => row !== undefined);
+    const overview = new Map(extremes.map((row) => [row.edge.id, row.edge]));
+    const sampleLimit = Math.max(0, MAX_VISIBLE_EDGES - overview.size);
+    for (const edge of evenSample(
+      rows.map(({ edge }) => edge),
+      sampleLimit,
+    ))
+      if (overview.size < MAX_VISIBLE_EDGES) overview.set(edge.id, edge);
+    this.#overview = [...overview.values()];
+
+    for (const { edge, bounds } of rows) {
+      const minX = Math.floor(bounds.left / this.#size);
+      const maxX = Math.floor(bounds.right / this.#size);
+      const minY = Math.floor(bounds.top / this.#size);
+      const maxY = Math.floor(bounds.bottom / this.#size);
+      const cells = (maxX - minX + 1) * (maxY - minY + 1);
+      if (cells > PHYSICAL_SCENE_LIMITS.localCells) {
+        this.#longEdges.push(edge);
+        continue;
+      }
+      for (let x = minX; x <= maxX; x += 1) {
+        for (let y = minY; y <= maxY; y += 1) {
+          const key = `${x}:${y}`;
+          const bucket = this.#buckets.get(key) ?? [];
+          bucket.push(edge);
+          this.#buckets.set(key, bucket);
+        }
+      }
+    }
+  }
+
+  query(bounds: PhysicalRect): {
+    readonly edges: readonly PhysicalBlueprintEdge[];
+    readonly checked: number;
+    readonly truncated: boolean;
+  } {
+    const minX = Math.floor(bounds.left / this.#size);
+    const maxX = Math.floor(bounds.right / this.#size);
+    const minY = Math.floor(bounds.top / this.#size);
+    const maxY = Math.floor(bounds.bottom / this.#size);
+    const cells = (maxX - minX + 1) * (maxY - minY + 1);
+    if (cells > PHYSICAL_SCENE_LIMITS.localCells) return this.queryOverview(bounds);
+    const found = new Map<string, PhysicalBlueprintEdge>();
+    let checked = 0;
+    const consider = (edge: PhysicalBlueprintEdge): boolean => {
+      checked += 1;
+      if (checked > MAX_EDGE_INDEX_CHECKS) return false;
+      const edgeBounds = this.#boundsById.get(edge.id);
+      if (edgeBounds !== undefined && intersects(edgeBounds, bounds)) found.set(edge.id, edge);
+      return found.size <= MAX_VISIBLE_EDGES;
+    };
+    for (let x = minX; x <= maxX; x += 1) {
+      for (let y = minY; y <= maxY; y += 1) {
+        for (const edge of this.#buckets.get(`${x}:${y}`) ?? [])
+          if (!consider(edge)) return this.queryOverview(bounds, checked);
+      }
+    }
+    for (const edge of this.#longEdges)
+      if (!consider(edge)) return this.queryOverview(bounds, checked);
+    return { edges: [...found.values()], checked, truncated: false };
+  }
+
+  candidateBounds(edgeId: string): PhysicalRect | undefined {
+    return this.#boundsById.get(edgeId);
+  }
+
+  private queryOverview(bounds: PhysicalRect, previousChecks = 0) {
+    const edges = this.#overview.filter((edge) => {
+      const candidateBounds = this.#boundsById.get(edge.id);
+      return candidateBounds !== undefined && intersects(candidateBounds, bounds);
+    });
+    return {
+      edges,
+      checked: previousChecks + this.#overview.length,
+      truncated: true,
+    };
+  }
+}
+
+function physicalPath(points: readonly PhysicalPoint[]): string {
+  return points.map((point, index) => `${index === 0 ? 'M' : 'L'} ${point.x} ${point.y}`).join(' ');
+}
+
+function pathBounds(points: readonly PhysicalPoint[]): PhysicalRect {
+  const first = points[0] ?? { x: 0, y: 0 };
+  return points.reduce<PhysicalRect>(
+    (bounds, point) => ({
+      left: Math.min(bounds.left, point.x),
+      top: Math.min(bounds.top, point.y),
+      right: Math.max(bounds.right, point.x),
+      bottom: Math.max(bounds.bottom, point.y),
+    }),
+    { left: first.x, top: first.y, right: first.x, bottom: first.y },
+  );
+}
+
+function visibleWorld(camera: Camera, width: number, height: number): PhysicalRect {
+  const worldWidth = width / camera.pixelsPerTile;
+  const worldHeight = height / camera.pixelsPerTile;
+  return {
+    left: camera.x - worldWidth / 2,
+    top: camera.y - worldHeight / 2,
+    right: camera.x + worldWidth / 2,
+    bottom: camera.y + worldHeight / 2,
+  };
+}
+
+function isCameraControlTarget(target: EventTarget | null): boolean {
+  const element = target as Element | null;
+  return (
+    element?.closest?.(
+      'button, input, textarea, select, summary, a, [contenteditable="true"], .physical-schematic-popover, .physical-schematic-toolbar',
+    ) != null
+  );
+}
+
+function resolveSemanticNode(
+  artifact: SourceCircuitArtifact,
+  entry: CircuitCatalogEntry,
+): SchematicNode | undefined {
+  if (entry.category === 'device') {
+    const scene = buildCircuitSchematicScene(artifact, {
+      ...INITIAL_PAGE,
+      focusDeviceId: entry.nodeId,
+    });
+    return scene.nodes.find((node) => node.id === entry.nodeId);
+  }
+  const page: CircuitSchematicPage = {
+    ...INITIAL_PAGE,
+    networks: Math.floor(entry.ordinal / 24),
+  };
+  return buildCircuitSchematicScene(artifact, page).nodes.find((node) => node.id === entry.nodeId);
+}
+
+function objectValue(value: unknown): Record<string, unknown> | undefined {
+  return value !== null && typeof value === 'object' && !Array.isArray(value)
+    ? (value as Record<string, unknown>)
+    : undefined;
+}
+
+function signalLabel(value: unknown): string | undefined {
+  const signal = objectValue(value);
+  return typeof signal?.name === 'string' ? signal.name : undefined;
+}
+
+function operandLabel(
+  source: Record<string, unknown>,
+  signalKey: string,
+  constantKey: string,
+): string | undefined {
+  const signal = signalLabel(source[signalKey]);
+  if (signal !== undefined) return signal;
+  const constant = source[constantKey];
+  return typeof constant === 'number' && Number.isFinite(constant) ? String(constant) : undefined;
+}
+
+function controlBehaviorSummary(entityName: string, value: unknown): string | undefined {
+  const behavior = objectValue(value);
+  if (behavior === undefined) return undefined;
+  const arithmetic = objectValue(behavior.arithmetic_conditions);
+  if (arithmetic !== undefined) {
+    const first = operandLabel(arithmetic, 'first_signal', 'first_constant');
+    const second = operandLabel(arithmetic, 'second_signal', 'second_constant');
+    const operation = typeof arithmetic.operation === 'string' ? arithmetic.operation : undefined;
+    const output = signalLabel(arithmetic.output_signal);
+    if (first !== undefined && second !== undefined && operation !== undefined)
+      return `${first} ${operation} ${second}${output === undefined ? '' : ` → ${output}`}`;
+    return 'Arithmetic configured';
+  }
+  const decider = objectValue(behavior.decider_conditions);
+  if (decider !== undefined) {
+    const conditions = Array.isArray(decider.conditions) ? decider.conditions : [];
+    const outputs = Array.isArray(decider.outputs) ? decider.outputs : [];
+    const first = objectValue(conditions[0]);
+    if (first !== undefined) {
+      const left = operandLabel(first, 'first_signal', 'constant');
+      const right = operandLabel(first, 'second_signal', 'constant');
+      const comparator =
+        typeof first.comparator === 'string'
+          ? first.comparator
+          : typeof first.compare_type === 'string'
+            ? first.compare_type
+            : undefined;
+      const output = objectValue(outputs[0]);
+      const outputName = signalLabel(output?.signal);
+      if (left !== undefined && right !== undefined && comparator !== undefined)
+        return `if ${left} ${comparator} ${right}${outputName === undefined ? '' : ` → ${outputName}`}`;
+    }
+    return `${conditions.length} condition${conditions.length === 1 ? '' : 's'} · ${outputs.length} output${outputs.length === 1 ? '' : 's'}`;
+  }
+  const sections = objectValue(behavior.sections);
+  if (sections !== undefined) {
+    const rows = Array.isArray(sections.sections) ? sections.sections : [];
+    const count = rows.reduce((total, row) => {
+      const section = objectValue(row);
+      return total + (Array.isArray(section?.filters) ? section.filters.length : 0);
+    }, 0);
+    return `${count} signal${count === 1 ? '' : 's'}`;
+  }
+  const selector = objectValue(behavior.selector_conditions);
+  if (selector !== undefined || entityName === 'selector-combinator') {
+    const operation = selector?.operation;
+    return typeof operation === 'string' ? `Select ${operation}` : 'Selector configured';
+  }
+  return Object.keys(behavior).length === 0 ? undefined : 'Configured behavior';
+}
+
+function deviceDisplayName(node: PhysicalBlueprintNode): string {
+  const known: Readonly<Record<string, string>> = {
+    'arithmetic-combinator': 'Arithmetic',
+    'constant-combinator': 'Constant',
+    'decider-combinator': 'Decider',
+    'selector-combinator': 'Selector',
+  };
+  return known[node.name] ?? node.name.replaceAll('-', ' ');
+}
+
+function clippedLabel(value: string, width: number, averageGlyphWidth: number): string {
+  const maxCharacters = Math.max(4, Math.floor((width - 0.16) / averageGlyphWidth));
+  return value.length <= maxCharacters ? value : `${value.slice(0, maxCharacters - 1)}…`;
+}
+
+function setTextBounds(text: SVGTextElement, node: PhysicalBlueprintNode): void {
+  text.setAttribute('clip-path', `url(#physical-device-clip-${node.entityNumber})`);
+}
+
+/** Physical native-blueprint view with continuous camera and detached owner selection. */
+export function createPhysicalBlueprintSchematicView(
+  host: HTMLElement,
+  onSelection: (node: SchematicNode | undefined, reason: CircuitSchematicSelectionReason) => void,
+): PhysicalBlueprintSchematicView {
+  const root = html('section', 'physical-schematic');
+  const header = html('header', 'physical-schematic-header');
+  const toolbar = html('div', 'physical-schematic-toolbar');
+  const fit = html('button');
+  fit.type = 'button';
+  fit.textContent = 'Fit';
+  fit.title = 'Fit blueprint to viewport';
+  fit.dataset.physicalAction = 'fit';
+  const zoomOut = html('button');
+  zoomOut.className = 'physical-schematic-icon-button';
+  zoomOut.type = 'button';
+  zoomOut.textContent = '−';
+  zoomOut.setAttribute('aria-label', 'Zoom out');
+  const zoomIn = html('button');
+  zoomIn.className = 'physical-schematic-icon-button';
+  zoomIn.type = 'button';
+  zoomIn.textContent = '+';
+  zoomIn.setAttribute('aria-label', 'Zoom in');
+  const counter = html('output', 'physical-schematic-counter');
+  toolbar.append(fit, zoomOut, zoomIn);
+
+  const searchPanel = html('section', 'physical-schematic-search');
+  searchPanel.setAttribute('aria-label', 'Find physical devices and networks');
+  const categories = html('div', 'physical-schematic-categories');
+  const categoryButtons = new Map<CircuitCatalogCategory, HTMLButtonElement>();
+  for (const [category, labelText] of [
+    ['device', 'Devices'],
+    ['network', 'Networks'],
+  ] as const) {
+    const button = html('button');
+    button.type = 'button';
+    button.textContent = labelText;
+    button.setAttribute('aria-pressed', String(category === 'device'));
+    categoryButtons.set(category, button);
+    categories.append(button);
+  }
+  const searchLabel = html('label');
+  searchLabel.textContent = 'Find';
+  const search = html('input');
+  search.type = 'search';
+  search.name = 'physical-schematic-search';
+  search.autocomplete = 'off';
+  search.setAttribute('aria-label', 'Search devices and networks');
+  searchLabel.append(search);
+  const catalogStatus = html('output', 'schematic-catalog-status');
+  const catalogRows = html('ul', 'physical-schematic-results');
+  const catalogPager = html('div', 'schematic-catalog-paging');
+  const previous = html('button');
+  previous.type = 'button';
+  previous.textContent = 'Previous';
+  const pageStatus = html('output');
+  const next = html('button');
+  next.type = 'button';
+  next.textContent = 'Next';
+  catalogPager.append(previous, pageStatus, next);
+  searchPanel.append(categories, searchLabel, catalogStatus, catalogRows, catalogPager);
+  const searchDetails = html('details', 'physical-schematic-popover');
+  const searchSummary = html('summary');
+  searchSummary.textContent = 'Find';
+  searchDetails.append(searchSummary, searchPanel);
+  header.append(searchDetails);
+
+  const status = html('output', 'schematic-status');
+  status.setAttribute('aria-live', 'polite');
+  const viewport = html('div', 'physical-schematic-viewport');
+  viewport.tabIndex = 0;
+  viewport.setAttribute('role', 'region');
+  viewport.setAttribute('aria-label', 'Physical blueprint viewport; use wheel or drag to navigate');
+  const canvas = svg('svg');
+  canvas.setAttribute('role', 'group');
+  canvas.setAttribute('aria-label', 'Physical blueprint entities and exported wires');
+  canvas.setAttribute('preserveAspectRatio', 'none');
+  viewport.append(canvas);
+  const edgeDetails = html('details', 'physical-wire-list');
+  const edgeSummary = html('summary');
+  edgeSummary.textContent = 'Exported connections';
+  const edgeList = html('ul');
+  edgeDetails.append(edgeSummary, edgeList);
+  const diagnostics = html('details', 'physical-schematic-popover physical-schematic-diagnostics');
+  const diagnosticsSummary = html('summary');
+  diagnosticsSummary.textContent = 'Details';
+  const diagnosticsBody = html('div', 'physical-schematic-diagnostics-body');
+  diagnosticsBody.append(status, edgeDetails);
+  diagnostics.append(diagnosticsSummary, diagnosticsBody);
+  header.append(diagnostics);
+  viewport.append(header, toolbar, counter);
+  root.append(viewport);
+  host.replaceChildren(root);
+
+  let artifact: SourceCircuitArtifact | undefined;
+  let identity: CircuitSchematicIdentity | undefined;
+  let physicalScene: PhysicalBlueprintScene | undefined;
+  let nodeIndex: ViewportNodeIndex | undefined;
+  let catalog: readonly CircuitCatalogEntry[] = [];
+  let category: CircuitCatalogCategory = 'device';
+  let catalogPage = 0;
+  let selected: SchematicNode | undefined;
+  let selectedId: string | undefined;
+  let selectedPhysicalIds = new Set<string>();
+  let camera: Camera = { x: 0, y: 0, pixelsPerTile: TILE_PIXELS };
+  let fitWhenVisible = false;
+  let drag: { x: number; y: number; cameraX: number; cameraY: number; moved: boolean } | undefined;
+  const routeCache = new Map<string, RoutedPhysicalEdge>();
+  const routeBoundsCache = new Map<string, PhysicalRect>();
+  let counters: PhysicalBlueprintRenderCounters = {
+    visibleNodes: 0,
+    materializedNodes: 0,
+    visibleEdges: 0,
+    materializedEdges: 0,
+    routesBuilt: 0,
+    routeWork: 0,
+    nodeCandidatesChecked: 0,
+    edgeCandidatesChecked: 0,
+    unresolvedRoutes: 0,
+  };
+  let physicalNodesByNumber = new Map<number, PhysicalBlueprintNode>();
+  let physicalEdgesById = new Map<string, PhysicalBlueprintEdge>();
+  let edgeIndex: ViewportEdgeIndex | undefined;
+
+  const viewportSize = (): { readonly width: number; readonly height: number } | undefined => {
+    const width = viewport.clientWidth;
+    const height = viewport.clientHeight;
+    return width > 0 && height > 0 ? { width, height } : undefined;
+  };
+
+  const categoryEntries = (): readonly CircuitCatalogEntry[] =>
+    catalog.filter((entry) => entry.category === category);
+
+  const selectionFor = (
+    entry: CircuitCatalogEntry,
+    reason: CircuitSchematicSelectionReason,
+  ): void => {
+    if (artifact === undefined) return;
+    const semantic = resolveSemanticNode(artifact, entry);
+    if (semantic === undefined) return;
+    selected = semantic;
+    selectedId = semantic.id;
+    if (entry.category === 'network') {
+      const network = catalog.find((candidate) => candidate.nodeId === entry.nodeId);
+      selectedPhysicalIds = new Set(
+        network?.participants?.map((participant) => participant.nodeId) ?? [],
+      );
+    } else {
+      selectedPhysicalIds = new Set([entry.nodeId]);
+    }
+    const matches = physicalScene?.nodes.filter((node) => selectedPhysicalIds.has(node.id)) ?? [];
+    if (matches.length > 0) {
+      const bounds = matches.reduce<PhysicalRect>(
+        (current, node) => ({
+          left: Math.min(current.left, node.rect.left),
+          top: Math.min(current.top, node.rect.top),
+          right: Math.max(current.right, node.rect.right),
+          bottom: Math.max(current.bottom, node.rect.bottom),
+        }),
+        { ...matches[0]!.rect },
+      );
+      camera.x = (bounds.left + bounds.right) / 2;
+      camera.y = (bounds.top + bounds.bottom) / 2;
+      const size = viewportSize();
+      if (size === undefined) {
+        paint();
+        onSelection(semantic, reason);
+        return;
+      }
+      const { width, height } = size;
+      const fittingZoom = Math.min(
+        width / (Math.max(1, bounds.right - bounds.left) * 1.2),
+        height / (Math.max(1, bounds.bottom - bounds.top) * 1.2),
+      );
+      camera.pixelsPerTile = Math.max(0.0001, Math.min(camera.pixelsPerTile, fittingZoom));
+    }
+    paint();
+    onSelection(semantic, reason);
+  };
+
+  const renderCatalog = (): void => {
+    const model = queryCircuitSchematicCatalog(catalog, {
+      category,
+      text: search.value,
+      kind: 'all',
+      color: 'all',
+      page: catalogPage,
+    });
+    catalogPage = model.page;
+    catalogStatus.textContent =
+      artifact === undefined
+        ? 'Search is available after a successful compilation.'
+        : `${model.matching} matching of ${model.total} ${category === 'device' ? 'devices' : 'networks'}.`;
+    pageStatus.textContent =
+      model.pageCount === 0 ? '0 of 0' : `${model.page + 1} of ${model.pageCount}`;
+    previous.disabled = model.page <= 0;
+    next.disabled = model.page + 1 >= model.pageCount;
+    catalogRows.replaceChildren();
+    for (const entry of model.entries) {
+      const item = html('li');
+      const button = html('button');
+      button.type = 'button';
+      button.textContent = entry.label;
+      button.title = `${entry.kind}: ${entry.id}`;
+      button.setAttribute('aria-label', `Reveal ${entry.kind}: ${entry.label}`);
+      button.dataset.catalogNodeId = entry.nodeId;
+      button.addEventListener('click', () => selectionFor(entry, 'explicit'));
+      item.append(button);
+      catalogRows.append(item);
+    }
+    if (model.entries.length === 0) {
+      const empty = html('li');
+      empty.textContent = artifact === undefined ? 'No compiled topology.' : 'No matches.';
+      catalogRows.append(empty);
+    }
+  };
+
+  const fitScene = (): void => {
+    if (physicalScene === undefined) return;
+    const size = viewportSize();
+    if (size === undefined) {
+      fitWhenVisible = true;
+      return;
+    }
+    fitWhenVisible = false;
+    camera.x = (physicalScene.bounds.left + physicalScene.bounds.right) / 2;
+    camera.y = (physicalScene.bounds.top + physicalScene.bounds.bottom) / 2;
+    const { width, height } = size;
+    const sceneWidth = Math.max(1, physicalScene.bounds.right - physicalScene.bounds.left);
+    const sceneHeight = Math.max(1, physicalScene.bounds.bottom - physicalScene.bounds.top);
+    camera.pixelsPerTile = Math.max(
+      0.0001,
+      Math.min(256, width / (sceneWidth * 1.08), height / (sceneHeight * 1.08)),
+    );
+  };
+
+  const paint = (): void => {
+    if (physicalScene === undefined) {
+      canvas.replaceChildren();
+      counters = {
+        visibleNodes: 0,
+        materializedNodes: 0,
+        visibleEdges: 0,
+        materializedEdges: 0,
+        routesBuilt: 0,
+        routeWork: 0,
+        nodeCandidatesChecked: 0,
+        edgeCandidatesChecked: 0,
+        unresolvedRoutes: 0,
+      };
+      return;
+    }
+    const size = viewportSize();
+    if (size === undefined) return;
+    const { width, height } = size;
+    const world = visibleWorld(camera, width, height);
+    canvas.setAttribute(
+      'viewBox',
+      `${world.left} ${world.top} ${world.right - world.left} ${world.bottom - world.top}`,
+    );
+    const defs = svg('defs');
+    const queried = nodeIndex!.query(world);
+    const visibleNodes = queried.nodes;
+    const nodeLayer = svg('g');
+    nodeLayer.setAttribute('class', 'physical-blueprint-entities');
+    for (const node of visibleNodes) {
+      const group = svg('g');
+      group.setAttribute(
+        'class',
+        `physical-blueprint-node${selectedPhysicalIds.has(node.id) ? ' is-selected' : ''}`,
+      );
+      group.setAttribute('role', 'button');
+      group.setAttribute('tabindex', '0');
+      group.setAttribute('aria-pressed', String(selectedPhysicalIds.has(node.id)));
+      group.setAttribute(
+        'aria-label',
+        `${node.name}, entity ${node.entityNumber}, at ${node.position.x}, ${node.position.y}`,
+      );
+      group.dataset.nodeId = node.id;
+      const clip = svg('clipPath');
+      clip.setAttribute('id', `physical-device-clip-${node.entityNumber}`);
+      clip.setAttribute('clipPathUnits', 'userSpaceOnUse');
+      const clipRect = svg('rect');
+      clipRect.setAttribute('x', String(node.rect.left));
+      clipRect.setAttribute('y', String(node.rect.top));
+      clipRect.setAttribute('width', String(node.footprint.width));
+      clipRect.setAttribute('height', String(node.footprint.height));
+      clip.append(clipRect);
+      defs.append(clip);
+      const body = svg('rect');
+      body.setAttribute('x', String(node.rect.left));
+      body.setAttribute('y', String(node.rect.top));
+      body.setAttribute('width', String(node.footprint.width));
+      body.setAttribute('height', String(node.footprint.height));
+      body.setAttribute(
+        'class',
+        node.footprint.approximate ? 'physical-device-body is-approximate' : 'physical-device-body',
+      );
+      group.append(body);
+      if (!queried.truncated && camera.pixelsPerTile >= 24) {
+        const label = svg('text');
+        label.setAttribute('x', String(node.position.x));
+        label.setAttribute('y', String(node.position.y + 0.04));
+        label.setAttribute('text-anchor', 'middle');
+        label.setAttribute('class', 'physical-device-label');
+        setTextBounds(label, node);
+        label.textContent = clippedLabel(deviceDisplayName(node), node.footprint.width, 0.105);
+        group.append(label);
+      } else if (queried.truncated) {
+        const glyph = svg('rect');
+        const glyphSize = 4 / camera.pixelsPerTile;
+        glyph.setAttribute('x', String(node.position.x - glyphSize / 2));
+        glyph.setAttribute('y', String(node.position.y - glyphSize / 2));
+        glyph.setAttribute('width', String(glyphSize));
+        glyph.setAttribute('height', String(glyphSize));
+        glyph.setAttribute('class', 'physical-device-glyph');
+        group.append(glyph);
+      }
+      const detail = node.native.control_behavior;
+      const summary = controlBehaviorSummary(node.name, detail);
+      if (camera.pixelsPerTile >= 38 && summary !== undefined) {
+        const subtitle = svg('text');
+        subtitle.setAttribute('x', String(node.position.x));
+        subtitle.setAttribute('y', String(node.position.y + 0.25));
+        subtitle.setAttribute('text-anchor', 'middle');
+        subtitle.setAttribute('class', 'physical-device-detail');
+        setTextBounds(subtitle, node);
+        subtitle.textContent = clippedLabel(summary, node.footprint.width, 0.09);
+        group.append(subtitle);
+      }
+      if (camera.pixelsPerTile >= 18) {
+        const normalizedDirection = ((node.direction % 16) + 16) % 16;
+        const angle = (normalizedDirection * Math.PI) / 8 - Math.PI / 2;
+        const center = { x: node.rect.right - 0.2, y: node.rect.top + 0.2 };
+        const ux = Math.cos(angle);
+        const uy = Math.sin(angle);
+        const tipPoint = { x: center.x + ux * 0.1, y: center.y + uy * 0.1 };
+        const basePoint = { x: center.x - ux * 0.08, y: center.y - uy * 0.08 };
+        const wingA = {
+          x: tipPoint.x - ux * 0.055 - uy * 0.045,
+          y: tipPoint.y - uy * 0.055 + ux * 0.045,
+        };
+        const wingB = {
+          x: tipPoint.x - ux * 0.055 + uy * 0.045,
+          y: tipPoint.y - uy * 0.055 - ux * 0.045,
+        };
+        const marker = svg('path');
+        marker.setAttribute(
+          'd',
+          `M ${basePoint.x} ${basePoint.y} L ${tipPoint.x} ${tipPoint.y} M ${wingA.x} ${wingA.y} L ${tipPoint.x} ${tipPoint.y} L ${wingB.x} ${wingB.y}`,
+        );
+        marker.setAttribute('class', 'physical-device-direction');
+        group.append(marker);
+      }
+      const tip = svg('title');
+      tip.textContent = `${node.name} · entity ${node.entityNumber} · ${node.position.x}, ${node.position.y} tiles${node.footprint.approximate ? ' · approximate footprint' : ''}${summary === undefined ? '' : ` · ${summary}`}`;
+      group.append(tip);
+      group.addEventListener('click', () => {
+        if (drag?.moved) return;
+        const entry = catalog.find((candidate) => candidate.nodeId === node.id);
+        if (entry !== undefined) selectionFor(entry, 'explicit');
+      });
+      group.addEventListener('keydown', (event) => {
+        if (event.key !== 'Enter' && event.key !== ' ') return;
+        event.preventDefault();
+        const entry = catalog.find((candidate) => candidate.nodeId === node.id);
+        if (entry !== undefined) selectionFor(entry, 'explicit');
+      });
+      nodeLayer.append(group);
+    }
+
+    const nodeByNumber = physicalNodesByNumber;
+    const viewBounds = world;
+    const edgeQuery = edgeIndex?.query(viewBounds) ?? {
+      edges: [],
+      checked: 0,
+      truncated: false,
+    };
+    const candidateEdges = new Map(edgeQuery.edges.map((edge) => [edge.id, edge]));
+    let cachedBoundsChecked = 0;
+    for (const [edgeId, bounds] of routeBoundsCache) {
+      cachedBoundsChecked += 1;
+      if (!intersects(bounds, viewBounds)) continue;
+      const edge = physicalEdgesById.get(edgeId);
+      if (edge !== undefined) candidateEdges.set(edgeId, edge);
+    }
+    const visibleEdges = [...candidateEdges.values()].slice(0, MAX_VISIBLE_EDGES);
+    const edgeLayer = svg('g');
+    edgeLayer.setAttribute('class', 'physical-blueprint-wires');
+    let routeWork = 0;
+    let unresolvedRoutes = 0;
+    let routesBuilt = 0;
+    let visibleEdgeCount = 0;
+    let materializedEdgeCount = 0;
+    const edgeNames: string[] = [];
+    for (const edge of visibleEdges) {
+      let route = routeCache.get(edge.id);
+      if (route === undefined) {
+        route = routePhysicalBlueprintEdge(physicalScene, edge);
+        routeCache.set(edge.id, route);
+        if (route.bounds !== undefined) routeBoundsCache.set(edge.id, route.bounds);
+        if (routeCache.size > MAX_CACHED_ROUTES) {
+          const oldest = routeCache.keys().next().value as string | undefined;
+          if (oldest !== undefined) {
+            routeCache.delete(oldest);
+            routeBoundsCache.delete(oldest);
+          }
+        }
+        routesBuilt += 1;
+      }
+      routeWork += route.work;
+      const fromNode = nodeByNumber.get(edge.from.entityNumber)!;
+      if (route.points === undefined) {
+        const candidateBounds = edgeIndex?.candidateBounds(edge.id);
+        if (candidateBounds === undefined || !intersects(candidateBounds, viewBounds)) continue;
+        unresolvedRoutes += 1;
+        visibleEdgeCount += 1;
+        materializedEdgeCount += 1;
+        const warning = svg('text');
+        warning.setAttribute('x', String(fromNode.position.x));
+        warning.setAttribute('y', String(fromNode.position.y - 0.28));
+        warning.setAttribute('class', 'physical-route-warning');
+        warning.textContent = '!';
+        const tip = svg('title');
+        tip.textContent = `Display route unresolved (${route.unresolvedReason}); exported wire is unchanged.`;
+        warning.append(tip);
+        edgeLayer.append(warning);
+      } else {
+        const routedBounds = route.bounds ?? pathBounds(route.points);
+        if (!intersects(routedBounds, viewBounds)) continue;
+        visibleEdgeCount += 1;
+        materializedEdgeCount += 1;
+        const path = svg('path');
+        path.setAttribute('d', physicalPath(route.points));
+        path.setAttribute(
+          'class',
+          `physical-wire physical-wire-${edge.kind}${edge.color === undefined ? '' : ` physical-wire-${edge.color}`}`,
+        );
+        path.dataset.edgeId = edge.id;
+        const tip = svg('title');
+        tip.textContent = `${edge.kind} · ${edge.id} · entity ${edge.from.entityNumber} connector ${edge.from.connector} to entity ${edge.to.entityNumber} connector ${edge.to.connector}${edge.networkIds.length === 0 ? '' : ` · ${edge.networkIds.join(', ')}`} · approximate contact anchors`;
+        path.append(tip);
+        edgeLayer.append(path);
+      }
+      edgeNames.push(
+        `${edge.kind}: ${edge.from.entityNumber}/${edge.from.connector} → ${edge.to.entityNumber}/${edge.to.connector}${edge.networkIds.length === 0 ? '' : ` · ${edge.networkIds.join(', ')}`}`,
+      );
+    }
+    const pattern = svg('pattern');
+    pattern.setAttribute('id', 'physical-tile-pattern');
+    const gridStep = 2 ** Math.ceil(Math.log2(Math.max(1, 12 / camera.pixelsPerTile)));
+    pattern.setAttribute('width', String(gridStep));
+    pattern.setAttribute('height', String(gridStep));
+    pattern.setAttribute('patternUnits', 'userSpaceOnUse');
+    const tile = svg('path');
+    tile.setAttribute('d', `M ${gridStep} 0 L 0 0 0 ${gridStep}`);
+    tile.setAttribute('class', 'physical-tile-line');
+    pattern.append(tile);
+    defs.append(pattern);
+    const grid = svg('rect');
+    grid.setAttribute('x', String(world.left));
+    grid.setAttribute('y', String(world.top));
+    grid.setAttribute('width', String(world.right - world.left));
+    grid.setAttribute('height', String(world.bottom - world.top));
+    grid.setAttribute('class', 'physical-tile-grid');
+    grid.setAttribute('fill', 'url(#physical-tile-pattern)');
+    canvas.replaceChildren(defs, grid, edgeLayer, nodeLayer);
+    edgeList.replaceChildren();
+    for (const label of edgeNames.slice(0, 200)) {
+      const item = html('li');
+      item.textContent = label;
+      edgeList.append(item);
+    }
+    if (edgeNames.length > 200) {
+      const item = html('li');
+      item.textContent = `${edgeNames.length - 200} more exported wire tuples are available in the blueprint.`;
+      edgeList.append(item);
+    }
+    edgeSummary.textContent = `Exported connections (${physicalScene.edges.length}) · ${unresolvedRoutes} unresolved display routes`;
+    counters = {
+      visibleNodes: queried.nodes.length,
+      materializedNodes: visibleNodes.length,
+      visibleEdges: visibleEdgeCount,
+      materializedEdges: materializedEdgeCount,
+      routesBuilt,
+      routeWork,
+      nodeCandidatesChecked: queried.examined,
+      edgeCandidatesChecked: edgeQuery.checked + cachedBoundsChecked,
+      unresolvedRoutes,
+    };
+    const approximate = physicalScene.approximateFootprints;
+    status.textContent = `${physicalScene.nodes.length} exported entities · ${physicalScene.edges.length} exported wires · ${approximate} approximate footprints · ${queried.truncated || edgeQuery.truncated ? `coarse overview · detail limit` : `${visibleNodes.length} entities in view`} · ${unresolvedRoutes} unresolved display routes.`;
+    counter.textContent = `${Math.round(camera.pixelsPerTile)} px/tile`;
+    canvas.setAttribute(
+      'aria-label',
+      `Physical blueprint, ${physicalScene.nodes.length} entities, ${physicalScene.edges.length} wires; ${visibleNodes.length} entities rendered in viewport`,
+    );
+  };
+
+  const revealNode = (nodeId: string): boolean => {
+    const entry = catalog.find((candidate) => candidate.nodeId === nodeId);
+    if (entry === undefined || physicalScene === undefined) return false;
+    selectionFor(entry, 'explicit');
+    return selectedId === entry.nodeId;
+  };
+
+  const fitButtonClick = (): void => {
+    fitScene();
+    paint();
+  };
+  fit.addEventListener('click', fitButtonClick);
+  zoomOut.addEventListener('click', () => {
+    camera.pixelsPerTile = Math.max(0.0001, camera.pixelsPerTile / 1.2);
+    paint();
+  });
+  zoomIn.addEventListener('click', () => {
+    camera.pixelsPerTile = Math.min(512, camera.pixelsPerTile * 1.2);
+    paint();
+  });
+  for (const [candidate, button] of categoryButtons) {
+    button.addEventListener('click', () => {
+      category = candidate;
+      catalogPage = 0;
+      for (const [key, tab] of categoryButtons)
+        tab.setAttribute('aria-pressed', String(key === category));
+      renderCatalog();
+    });
+  }
+  search.addEventListener('input', () => {
+    catalogPage = 0;
+    renderCatalog();
+  });
+  previous.addEventListener('click', () => {
+    catalogPage = Math.max(0, catalogPage - 1);
+    renderCatalog();
+  });
+  next.addEventListener('click', () => {
+    catalogPage += 1;
+    renderCatalog();
+  });
+  viewport.addEventListener(
+    'wheel',
+    (event) => {
+      if (isCameraControlTarget(event.target)) return;
+      event.preventDefault();
+      const bounds = viewport.getBoundingClientRect();
+      const size = viewportSize();
+      if (size === undefined) return;
+      const { width, height } = size;
+      const oldWorld = visibleWorld(camera, width, height);
+      const anchorX = oldWorld.left + (event.clientX - bounds.left) / camera.pixelsPerTile;
+      const anchorY = oldWorld.top + (event.clientY - bounds.top) / camera.pixelsPerTile;
+      camera.pixelsPerTile = Math.max(
+        0.0001,
+        Math.min(512, camera.pixelsPerTile * Math.exp(-event.deltaY * 0.001)),
+      );
+      const newWidth = width / camera.pixelsPerTile;
+      const newHeight = height / camera.pixelsPerTile;
+      camera.x = anchorX - (event.clientX - bounds.left) / camera.pixelsPerTile + newWidth / 2;
+      camera.y = anchorY - (event.clientY - bounds.top) / camera.pixelsPerTile + newHeight / 2;
+      paint();
+    },
+    { passive: false },
+  );
+  viewport.addEventListener('pointerdown', (event) => {
+    const target = event.target as Element | null;
+    const buttonTarget = target?.closest?.('[role="button"]');
+    if (event.button !== 0 || buttonTarget != null || isCameraControlTarget(target)) return;
+    drag = {
+      x: event.clientX,
+      y: event.clientY,
+      cameraX: camera.x,
+      cameraY: camera.y,
+      moved: false,
+    };
+    viewport.setPointerCapture(event.pointerId);
+  });
+  viewport.addEventListener('pointermove', (event) => {
+    if (drag === undefined) return;
+    const dx = event.clientX - drag.x;
+    const dy = event.clientY - drag.y;
+    if (Math.abs(dx) + Math.abs(dy) > 3) drag.moved = true;
+    camera.x = drag.cameraX - dx / camera.pixelsPerTile;
+    camera.y = drag.cameraY - dy / camera.pixelsPerTile;
+    paint();
+  });
+  const endDrag = (): void => {
+    drag = undefined;
+  };
+  viewport.addEventListener('pointerup', endDrag);
+  viewport.addEventListener('pointercancel', endDrag);
+  viewport.addEventListener('keydown', (event) => {
+    if (isCameraControlTarget(event.target)) return;
+    const step = 40 / camera.pixelsPerTile;
+    if (event.key === 'ArrowLeft') camera.x -= step;
+    else if (event.key === 'ArrowRight') camera.x += step;
+    else if (event.key === 'ArrowUp') camera.y -= step;
+    else if (event.key === 'ArrowDown') camera.y += step;
+    else if (event.key === '+' || event.key === '=')
+      camera.pixelsPerTile = Math.min(512, camera.pixelsPerTile * 1.2);
+    else if (event.key === '-') camera.pixelsPerTile = Math.max(0.0001, camera.pixelsPerTile / 1.2);
+    else return;
+    event.preventDefault();
+    paint();
+  });
+
+  if (typeof ResizeObserver !== 'undefined') {
+    const observer = new ResizeObserver(() => {
+      if (viewportSize() === undefined) return;
+      if (fitWhenVisible) fitScene();
+      paint();
+    });
+    observer.observe(viewport);
+    if (typeof window !== 'undefined')
+      window.addEventListener('pagehide', () => observer.disconnect(), { once: true });
+  }
+
+  return {
+    setArtifact(nextArtifact, nextIdentity) {
+      artifact = nextArtifact;
+      identity = { ...nextIdentity };
+      physicalScene = buildPhysicalBlueprintScene(nextArtifact);
+      nodeIndex = new ViewportNodeIndex(physicalScene.nodes);
+      physicalNodesByNumber = new Map(physicalScene.nodes.map((node) => [node.entityNumber, node]));
+      physicalEdgesById = new Map(physicalScene.edges.map((edge) => [edge.id, edge]));
+      edgeIndex = new ViewportEdgeIndex(physicalScene.edges, physicalNodesByNumber);
+      catalog = buildCircuitSchematicCatalog(nextArtifact);
+      catalogPage = 0;
+      selected = undefined;
+      selectedId = undefined;
+      selectedPhysicalIds = new Set();
+      routeCache.clear();
+      routeBoundsCache.clear();
+      onSelection(undefined, 'clear');
+      renderCatalog();
+      fitScene();
+      paint();
+    },
+    clear(message) {
+      artifact = undefined;
+      identity = undefined;
+      physicalScene = undefined;
+      nodeIndex = undefined;
+      edgeIndex = undefined;
+      catalog = [];
+      catalogPage = 0;
+      selected = undefined;
+      selectedId = undefined;
+      selectedPhysicalIds = new Set();
+      physicalNodesByNumber.clear();
+      physicalEdgesById.clear();
+      routeCache.clear();
+      routeBoundsCache.clear();
+      renderCatalog();
+      status.textContent = message;
+      counter.textContent = '—';
+      edgeList.replaceChildren();
+      edgeSummary.textContent = 'Exported connections (0)';
+      canvas.replaceChildren();
+      onSelection(undefined, 'clear');
+    },
+    revealNode,
+    networkParticipants: (networkNodeId, page) =>
+      queryCircuitNetworkParticipants(catalog, networkNodeId, page),
+    sourceOrigins: (text, fileId, selection): SourceSchematicOriginLookup =>
+      querySourceSchematicOrigins(catalog, text, fileId, selection),
+    currentIdentity: () => identity,
+    currentPage: () => ({ ...INITIAL_PAGE }),
+    selectedNode: () => selected,
+    renderCounters: () => ({ ...counters }),
+  };
+}

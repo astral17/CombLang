@@ -1,3 +1,4 @@
+import { sha256Utf8Hex } from '@comblang/shared';
 import type { PrototypeDatabaseV1 } from './schema.js';
 import { compareCanonicalString } from './canonical.js';
 
@@ -40,10 +41,5 @@ function identityPayload(database: PrototypeDatabaseV1): unknown {
 
 /** Stable cache/project identity; informational generatedAt provenance is excluded. */
 export async function prototypeDatabaseIdentity(database: PrototypeDatabaseV1): Promise<string> {
-  const bytes = new TextEncoder().encode(canonicalJson(identityPayload(database)));
-  const digest = await globalThis.crypto.subtle.digest('SHA-256', bytes);
-  const hex = [...new Uint8Array(digest)]
-    .map((value) => value.toString(16).padStart(2, '0'))
-    .join('');
-  return `comblang-prototypes-v1-sha256:${hex}`;
+  return `comblang-prototypes-v1-sha256:${sha256Utf8Hex(canonicalJson(identityPayload(database)))}`;
 }

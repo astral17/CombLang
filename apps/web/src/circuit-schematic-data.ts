@@ -1,12 +1,20 @@
 import type {
+  ArithmeticOperation,
   CircuitProducerNode,
+  LogicalConditionLeft,
+  LogicalConditionRight,
   LogicalDeciderCondition,
+  LogicalDeciderOutput,
+  LogicalArithmeticOperand,
+  LogicalArithmeticOutput,
   LogicalNetworkRef,
   PlacementOrigin,
 } from '@comblang/compiler/ir';
-import type { EntityPhysicalRecord } from '@comblang/compiler/entity';
+import type { EntityPhysicalConfiguration, EntityPhysicalRecord } from '@comblang/compiler/entity';
+import type { ConstantConfiguration } from '@comblang/factorio';
 import type { SourceSpan } from '@comblang/shared';
 import type { SourceCircuitArtifact } from './source-circuit-artifact.js';
+import { sourceFacingNetworkNames } from './source-facing-network-names.js';
 
 export const CIRCUIT_SCHEMATIC_LIMITS = Object.freeze({
   devicesPerPage: 16,
@@ -176,7 +184,141 @@ function shortText(value: string, limit: number = CIRCUIT_SCHEMATIC_LIMITS.label
 }
 
 function shortPath(path: readonly string[]): readonly string[] {
-  return path.slice(0, 16).map((part) => shortText(part, 64));
+  return path.slice(0, 16).map((part) => shortText(part.replace(/^function\s+/, ''), 64));
+}
+
+function signalSummary(signal: { readonly name: string; readonly quality?: string }): string {
+  return signal.quality === undefined ? signal.name : `${signal.name} (${signal.quality})`;
+}
+
+function arithmeticOperator(operation: ArithmeticOperation): string {
+  switch (operation) {
+    case 'add':
+      return '+';
+    case 'subtract':
+      return '−';
+    case 'multiply':
+      return '×';
+    case 'divide':
+      return '÷';
+    case 'modulo':
+      return 'mod';
+    case 'power':
+      return '^';
+    case 'left-shift':
+      return '<<';
+    case 'right-shift':
+      return '>>';
+    case 'bit-and':
+      return '&';
+    case 'bit-or':
+      return '|';
+    case 'bit-xor':
+      return 'xor';
+  }
+}
+
+function arithmeticOperandSummary(operand: LogicalArithmeticOperand): string {
+  switch (operand.kind) {
+    case 'constant':
+      return String(operand.value);
+    case 'each':
+      return 'each';
+    case 'signal':
+      return signalSummary(operand.signal);
+  }
+}
+
+function arithmeticOutputSummary(output: LogicalArithmeticOutput): string {
+  return output.kind === 'each' ? 'each' : signalSummary(output.signal);
+}
+
+function arithmeticConfigurationSummary(config: {
+  readonly left: LogicalArithmeticOperand;
+  readonly operation: ArithmeticOperation;
+  readonly right: LogicalArithmeticOperand;
+  readonly output: LogicalArithmeticOutput;
+}): string {
+  return `${arithmeticOperandSummary(config.left)} ${arithmeticOperator(config.operation)} ${arithmeticOperandSummary(config.right)} → ${arithmeticOutputSummary(config.output)}`;
+}
+
+function deciderConditionSummary(condition: LogicalDeciderCondition, depth = 0): string {
+  if (condition.kind === 'compare') {
+    const operand = (value: LogicalConditionLeft | LogicalConditionRight): string => {
+      if (value.kind === 'wildcard') return value.value;
+      if (value.kind === 'constant') return String(value.value);
+      return signalSummary(value.signal);
+    };
+    return `${operand(condition.left)} ${condition.comparator} ${operand(condition.right)}`;
+  }
+  if (depth >= 2) return 'combined condition';
+  const parts = condition.conditions
+    .slice(0, 2)
+    .map((part) => deciderConditionSummary(part, depth + 1));
+  if (condition.conditions.length > 2) parts.push('…');
+  return parts.join(condition.kind === 'and' ? ' and ' : ' or ');
+}
+
+function deciderOutputsSummary(outputs: readonly LogicalDeciderOutput[]): string {
+  if (outputs.length === 0) return 'no outputs';
+  const visible = outputs.slice(0, 2).map((output) => {
+    const signal =
+      output.signal.kind === 'wildcard' ? output.signal.value : signalSummary(output.signal.signal);
+    return output.mode === 'copy' ? `${signal} copied` : `${signal} = ${String(output.value)}`;
+  });
+  if (outputs.length > visible.length) visible.push('…');
+  return visible.join(', ');
+}
+
+function constantConfigurationSummary(configuration: ConstantConfiguration): string {
+  if (!configuration.isOn) return 'disabled';
+  const activeSections = configuration.sections.filter((section) => section.active);
+  const signals = activeSections.reduce((count, section) => count + section.filters.length, 0);
+  return `${signals} constant signal${signals === 1 ? '' : 's'} across ${activeSections.length} section${activeSections.length === 1 ? '' : 's'}`;
+}
+
+function producerConfigurationSummary(producer: CircuitProducerNode): string {
+  switch (producer.kind) {
+    case 'arithmetic':
+      return arithmeticConfigurationSummary(producer.config);
+    case 'constant':
+      if ('configuration' in producer.config)
+        return constantConfigurationSummary(producer.config.configuration);
+      if (producer.config.outputs.length === 0) return '0 constant signals';
+      return producer.config.outputs
+        .slice(0, 2)
+        .map(({ signal, value }) => `${signalSummary(signal)} = ${String(value)}`)
+        .join(', ');
+    case 'decider':
+      return `${deciderConditionSummary(producer.config.condition)} → ${deciderOutputsSummary(producer.config.outputs)}`;
+    case 'selector':
+      return producer.config.operation === 'count'
+        ? `count signals → ${signalSummary(producer.config.output)}`
+        : `select ${producer.config.selectMax ? 'maximum' : 'minimum'} at ${typeof producer.config.index === 'number' ? String(producer.config.index) : signalSummary(producer.config.index)}`;
+  }
+}
+
+function entityConfigurationSummary(configuration: EntityPhysicalConfiguration): string {
+  switch (configuration.mode) {
+    case 'raw': {
+      const fields = Object.keys(configuration.payload).slice(0, 5);
+      return fields.length === 0 ? 'Raw configuration' : `Raw settings: ${fields.join(', ')}`;
+    }
+    case 'typed': {
+      const { condition } = configuration;
+      return `${configuration.rule} · ${configuration.lanes.join('/')} · ${signalSummary(condition.signal)} ${condition.comparator} ${String(condition.constant)}`;
+    }
+    case 'constant':
+      return constantConfigurationSummary(configuration.value);
+    case 'arithmetic':
+      return arithmeticConfigurationSummary(configuration);
+    case 'decider':
+      return `${deciderConditionSummary(configuration.condition)} → ${deciderOutputsSummary(configuration.outputs)}`;
+    case 'selector':
+      return configuration.operation === 'count'
+        ? `count signals → ${signalSummary(configuration.output)}`
+        : `select ${configuration.selectMax ? 'maximum' : 'minimum'} at ${typeof configuration.index === 'number' ? String(configuration.index) : signalSummary(configuration.index)}`;
+  }
 }
 
 /** Iterative bounded JSON summary for real configuration, including raw provider payloads. */
@@ -390,7 +532,7 @@ function entityNode(
     instancePath: shortPath(entity.provenance.instancePath),
     ...(entity.configuration === undefined
       ? {}
-      : { configuration: boundedConfigurationText(entity.configuration) }),
+      : { configuration: entityConfigurationSummary(entity.configuration) }),
     ...(entity.placement === undefined ? {} : { placement: entity.placement }),
     ...(entity.placementOrigin === undefined ? {} : { placementOrigin: entity.placementOrigin }),
     ...(placementOriginInstanceCount === undefined ? {} : { placementOriginInstanceCount }),
@@ -465,7 +607,7 @@ function producerNode(
     subtitle: ordinal === undefined ? 'Standalone producer' : `Standalone producer ${ordinal + 1}`,
     ...(producer.provenance.source === undefined ? {} : { source: producer.provenance.source }),
     instancePath: shortPath(producer.provenance.instancePath),
-    configuration: boundedConfigurationText(producer.config),
+    configuration: producerConfigurationSummary(producer),
     ...(producer.placement === undefined ? {} : { placement: producer.placement }),
     ...(producer.placementOrigin === undefined
       ? {}
@@ -937,7 +1079,7 @@ export function buildCircuitSchematicScene(
       if (target === undefined) continue;
       if (target.facets.length < CIRCUIT_SCHEMATIC_LIMITS.facetsPerEntity) {
         target.facets.push(
-          `${producerLabel(producer.kind)} · ${boundedConfigurationText(producer.config, 240)}`,
+          `${producerLabel(producer.kind)} · ${producerConfigurationSummary(producer)}`,
         );
       } else {
         target.omittedFacets += 1;
@@ -973,6 +1115,7 @@ export function buildCircuitSchematicScene(
     ir.networks.length,
     networkStart + CIRCUIT_SCHEMATIC_LIMITS.networksPerPage,
   );
+  const sourceNetworkNames = sourceFacingNetworkNames(artifact.plan, artifact.execution);
   const networkNodes: MutableNode[] = [];
   const networkById = new Map<string, MutableNode>();
   for (let index = networkStart; index < networkEnd; index += 1) {
@@ -980,7 +1123,7 @@ export function buildCircuitSchematicScene(
     if (resolved === undefined) continue;
     const node = networkNode(
       String(resolved.id),
-      resolved.name,
+      sourceNetworkNames.get(resolved.id) ?? resolved.name,
       resolved.color,
       index,
       resolved.provenance,
@@ -1025,10 +1168,11 @@ export function buildCircuitSchematicScene(
   for (const resolved of ir.networks) {
     const id = String(resolved.id);
     if (neededNetworks.has(id)) {
+      const name = sourceNetworkNames.get(resolved.id);
       networkDetails.set(id, {
-        label: resolved.name === undefined ? 'Resolved network' : shortText(resolved.name),
+        label: name === undefined ? 'Resolved network' : shortText(name),
         color: resolved.color,
-        ...(resolved.name === undefined ? {} : { name: resolved.name }),
+        ...(name === undefined ? {} : { name }),
       });
     }
   }

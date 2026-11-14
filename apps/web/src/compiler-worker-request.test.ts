@@ -189,7 +189,10 @@ function exactSelectorHostContext() {
   };
 }
 
-afterEach(() => vi.restoreAllMocks());
+afterEach(() => {
+  vi.restoreAllMocks();
+  vi.unstubAllGlobals();
+});
 
 describe('Worker blueprint export ingress', () => {
   test.each([
@@ -604,6 +607,73 @@ const doubled = output * 2;`,
     expect(blueprint.entities.filter(({ name }) => name === 'small-lamp')).toHaveLength(1);
     expect(blueprint.entities.filter(({ name }) => name === 'constant-combinator')).toHaveLength(1);
     expect(blueprint.wires).toHaveLength(1);
+  });
+
+  test.each([
+    ['crypto object without subtle', {} as Crypto],
+    ['crypto absent', undefined],
+  ] as const)('loads and reuses the shipped Lamp profile with %s', async (_label, cryptoValue) => {
+    vi.stubGlobal('crypto', cryptoValue);
+    const source = [
+      "const signal = Signal('virtual', 'signal-A');",
+      'const state = new Network<G>();',
+      'state += CC(1 * signal);',
+      "const lamp = Lamp('small-lamp', {",
+      '  control_behavior: {',
+      '    circuit_enabled: true,',
+      "    circuit_condition: { first_signal: signal, comparator: '>', constant: 0 },",
+      '  },',
+      '}).at(4, 5, 8);',
+      'lamp(state);',
+    ].join('\n');
+    const runtime = new CompilerWorkerRuntime();
+    const sendProfile = (target: CompilerWorkerRuntime, revision: number, includeSource: boolean) =>
+      target.handle({
+        kind: 'parse',
+        revision,
+        file: { path: `worker-portable-profile-${revision}.factorio.ts`, text: source },
+        prototypeProfile: includeSource
+          ? {
+              kind: 'builtin',
+              source: builtinPrototypeDatabaseSource,
+              assetManifest: JSON.stringify(builtinPrototypeManifest),
+              expectedIdentity: builtinPrototypeManifest.databaseIdentity,
+            }
+          : { kind: 'builtin', identity: builtinPrototypeManifest.databaseIdentity },
+      });
+
+    const first = await sendProfile(runtime, 900, true);
+    expect(first.prototypeEnvironment).toMatchObject({
+      identity: builtinPrototypeManifest.databaseIdentity,
+      format: 'normalized',
+      factorioVersion: '2.1.17',
+    });
+    expect(first.result.compilerDiagnostics).toEqual([]);
+    expect(first.result.plan?.entities).toContainEqual(
+      expect.objectContaining({
+        profile: expect.objectContaining({ prototypeKey: 'entity:small-lamp' }),
+      }),
+    );
+
+    const reused = await sendProfile(runtime, 901, false);
+    expect(reused.prototypeEnvironment?.identity).toBe(builtinPrototypeManifest.databaseIdentity);
+    expect(reused.result.compilerDiagnostics).toEqual([]);
+    expect(reused.result.plan?.entities).toContainEqual(
+      expect.objectContaining({
+        profile: expect.objectContaining({ prototypeKey: 'entity:small-lamp' }),
+      }),
+    );
+
+    const restarted = await sendProfile(new CompilerWorkerRuntime(), 902, true);
+    expect(restarted.prototypeEnvironment?.identity).toBe(
+      builtinPrototypeManifest.databaseIdentity,
+    );
+    expect(restarted.result.compilerDiagnostics).toEqual([]);
+    expect(restarted.result.plan?.entities).toContainEqual(
+      expect.objectContaining({
+        profile: expect.objectContaining({ prototypeKey: 'entity:small-lamp' }),
+      }),
+    );
   });
 
   test('normalizes raw input in the Worker and reports warnings without source-side parsing', async () => {

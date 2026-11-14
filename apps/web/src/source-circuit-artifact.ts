@@ -1,4 +1,8 @@
-import { generateBlueprintJson } from '@comblang/compiler/blueprint-json';
+import { generateBlueprintJsonProjection } from '@comblang/compiler/blueprint-json';
+import type {
+  BlueprintJsonProjection,
+  FactorioBlueprintJson,
+} from '@comblang/compiler/blueprint-json';
 import type { DirectElaborationPlan } from '@comblang/compiler/direct-plan-schema';
 import type { ElaborationGraph, NativeCircuitIr } from '@comblang/compiler/ir';
 import type { ResolvedCircuit } from '@comblang/compiler/resolved-circuit';
@@ -36,7 +40,8 @@ export interface SourceCircuitArtifact {
   readonly plan: DirectElaborationPlan;
   readonly resolvedCircuit: ResolvedCircuit;
   readonly execution: SourceExecution;
-  readonly blueprint: ReturnType<typeof generateBlueprintJson>;
+  readonly blueprintProjection: BlueprintJsonProjection;
+  readonly blueprint: FactorioBlueprintJson;
 }
 
 export function createSourceCircuitArtifact(
@@ -54,11 +59,13 @@ export function createSourceCircuitArtifact(
     // exposes source-name handles, so build the existing adapter only after validation.
     const runtime = hydrateResolvedCircuit({ ...resolvedCircuit, ir: validated.circuit.ir });
     const execution = canonicalResolvedExecution(plan, runtime, validated.circuit.graph);
+    const blueprintProjection = generateBlueprintJsonProjection(runtime.ir);
     return Object.freeze({
       plan,
       resolvedCircuit: runtime.artifact,
       execution,
-      blueprint: generateBlueprintJson(runtime.ir),
+      blueprintProjection,
+      blueprint: blueprintProjection.blueprint,
     });
   }
 
@@ -68,11 +75,13 @@ export function createSourceCircuitArtifact(
     plan,
     execution.circuit.ir,
   ) as ResolvedCircuit;
+  const blueprintProjection = generateBlueprintJsonProjection(execution.circuit.ir);
   return Object.freeze({
     plan,
     resolvedCircuit: canonicalArtifact,
     execution,
-    blueprint: generateBlueprintJson(execution.circuit.ir),
+    blueprintProjection,
+    blueprint: blueprintProjection.blueprint,
   });
 }
 

@@ -9,6 +9,7 @@ import {
 import { canonicalizeEntityRawObject, EntityRawJsonError } from './entity-raw.js';
 import type {
   EntityCopperWire,
+  EntityId,
   EntityBehaviorKey,
   EntityConnectorKey,
   EntityFeatureKey,
@@ -44,6 +45,42 @@ const FACTORIO_2_0_VERSION = 562_949_953_421_312;
 export interface NativeBlueprintProjectionOptions {
   readonly label: string;
   readonly maxDeciderConditionRows: number;
+}
+
+export type BlueprintPresentationOwner =
+  | { readonly kind: 'entity'; readonly entityId: EntityId }
+  | { readonly kind: 'producer'; readonly producerId: ProducerId };
+
+export interface BlueprintPresentationEntity {
+  readonly entityNumber: number;
+  readonly owners: readonly BlueprintPresentationOwner[];
+}
+
+export interface BlueprintPresentationContact {
+  readonly entityNumber: number;
+  readonly connector: number;
+  /** Empty when the native contact has no resolved circuit Network association. */
+  readonly networkIds: readonly NetworkId[];
+  /** True only when this exact contact appears in an emitted copper wire. */
+  readonly copper: boolean;
+}
+
+export interface BlueprintPresentationWire {
+  readonly index: number;
+  readonly kind: 'circuit' | 'mandatory-circuit' | 'copper';
+  readonly networkIds: readonly NetworkId[];
+}
+
+/** Detached presentation identity captured from one native export projection. */
+export interface BlueprintPresentationSidecar {
+  readonly entities: readonly BlueprintPresentationEntity[];
+  readonly contacts: readonly BlueprintPresentationContact[];
+  readonly wires: readonly BlueprintPresentationWire[];
+}
+
+export interface NativeBlueprintProjection {
+  readonly fcir: NativeBlueprintFcir;
+  readonly presentation: BlueprintPresentationSidecar;
 }
 
 type BlueprintFail = (message: string) => never;
@@ -217,11 +254,11 @@ function deepFreeze<T>(value: T): T {
   return value;
 }
 
-/** Projects resolved NCIR into an immutable, validated native blueprint document. */
-export function buildNativeBlueprintFcir(
+/** Projects resolved NCIR into one immutable native document and detached identity sidecar. */
+export function buildNativeBlueprintProjection(
   ir: NativeCircuitIr,
   options: NativeBlueprintProjectionOptions,
-): NativeBlueprintFcir {
+): NativeBlueprintProjection {
   const maxRows = options.maxDeciderConditionRows;
   if (!Number.isSafeInteger(maxRows) || maxRows < 1) {
     throw new RangeError('maxDeciderConditionRows must be a positive safe integer.');
@@ -246,6 +283,19 @@ export function buildNativeBlueprintFcir(
   const numbers = new Map<ProducerId, number>(
     ir.producers.map((producer, index) => [producer.id, index + 1]),
   );
+  const ownersByEntityNumber = new Map<number, Map<string, BlueprintPresentationOwner>>();
+  const addOwner = (entityNumber: number, owner: BlueprintPresentationOwner): void => {
+    const owners = ownersByEntityNumber.get(entityNumber) ?? new Map();
+    owners.set(
+      `${owner.kind}:${owner.kind === 'entity' ? owner.entityId : owner.producerId}`,
+      owner,
+    );
+    ownersByEntityNumber.set(entityNumber, owners);
+  };
+  for (const producer of ir.producers) {
+    const entityNumber = numbers.get(producer.id)!;
+    addOwner(entityNumber, { kind: 'producer', producerId: producer.id });
+  }
   const sortedEntities = [...physicalEntities].sort((a, b) => a.ordinal - b.ordinal);
   const physicalIds = new Set<string>();
   const physicalOrdinals = new Set<number>();
@@ -440,6 +490,7 @@ export function buildNativeBlueprintFcir(
         ? ir.producers.length + index + 1
         : numbers.get(linkedProducer.id)!;
     entityNumbers.set(entity.id, entityNumber);
+    addOwner(entityNumber, { kind: 'entity', entityId: entity.id });
     for (const binding of entity.connectorBindings) {
       if (binding.network === undefined) continue;
       const nativeWireConnectorId = binding.nativeWireConnectorId;
@@ -458,6 +509,8 @@ export function buildNativeBlueprintFcir(
   }
 
   const wires: NativeBlueprintFcir['wires'][number][] = [];
+  const presentationWires: Omit<BlueprintPresentationWire, 'index'>[] = [];
+  const copperContactKeys = new Set<string>();
   const mandatoryByNetwork = new Map<NetworkId, { from: string; to: string }[]>();
   const mandatorySources = new Map<string, SourceSpan>();
   const mandatoryEndpointId = (endpoint: MandatoryCircuitWire['from']): string => {
@@ -513,6 +566,10 @@ export function buildNativeBlueprintFcir(
         from: { entityNumber: left.entityNumber, connector: left.connector },
         to: { entityNumber: right.entityNumber, connector: right.connector },
         ...(source === undefined ? {} : { source }),
+      });
+      presentationWires.push({
+        kind: edge.kind === 'mandatory' ? 'mandatory-circuit' : 'circuit',
+        networkIds: [network],
       });
     }
   }
@@ -580,11 +637,14 @@ export function buildNativeBlueprintFcir(
     previousCopperWireKey = key;
     const fromEntityNumber = endpointNumber(wire.from);
     const toEntityNumber = endpointNumber(wire.to);
+    copperContactKeys.add(`${fromEntityNumber}:${wire.from.nativeWireConnectorId}`);
+    copperContactKeys.add(`${toEntityNumber}:${wire.to.nativeWireConnectorId}`);
     wires.push({
       from: { entityNumber: fromEntityNumber, connector: wire.from.nativeWireConnectorId },
       to: { entityNumber: toEntityNumber, connector: wire.to.nativeWireConnectorId },
       source: immutableSource(wire.provenance.source)!,
     });
+    presentationWires.push({ kind: 'copper', networkIds: [] });
   }
 
   const entities: NativeBlueprintEntity[] = lowered.combinators.map(
@@ -667,5 +727,77 @@ export function buildNativeBlueprintFcir(
     wires,
   });
   validateNativeBlueprintFcir(fcir);
-  return fcir;
+  const presentationEntities: BlueprintPresentationEntity[] = fcir.entities.map(
+    ({ entityNumber }) => {
+      const owners = ownersByEntityNumber.get(entityNumber);
+      if (owners === undefined || owners.size === 0)
+        throw new BlueprintJsonError(
+          `Native entity ${entityNumber} has no physical or producer owner.`,
+        );
+      return {
+        entityNumber,
+        owners: [...owners.values()].sort((left, right) => {
+          const leftKey =
+            left.kind === 'entity' ? `entity:${left.entityId}` : `producer:${left.producerId}`;
+          const rightKey =
+            right.kind === 'entity' ? `entity:${right.entityId}` : `producer:${right.producerId}`;
+          return leftKey.localeCompare(rightKey);
+        }),
+      };
+    },
+  );
+  if (presentationEntities.length !== ownersByEntityNumber.size)
+    throw new BlueprintJsonError('Presentation identity contains a non-emitted native entity.');
+
+  const contactsByKey = new Map<
+    string,
+    { entityNumber: number; connector: number; networks: Set<NetworkId> }
+  >();
+  const addPresentationContact = (
+    entityNumber: number,
+    nativeConnector: number,
+    network?: NetworkId,
+  ): void => {
+    const key = `${entityNumber}:${nativeConnector}`;
+    const contact = contactsByKey.get(key) ?? {
+      entityNumber,
+      connector: nativeConnector,
+      networks: new Set<NetworkId>(),
+    };
+    if (network !== undefined) contact.networks.add(network);
+    contactsByKey.set(key, contact);
+  };
+  for (const [network, list] of endpoints) {
+    for (const endpoint of list)
+      addPresentationContact(endpoint.entityNumber, endpoint.connector, network);
+  }
+  for (const wire of fcir.wires) {
+    addPresentationContact(wire.from.entityNumber, wire.from.connector);
+    addPresentationContact(wire.to.entityNumber, wire.to.connector);
+  }
+  const presentation: BlueprintPresentationSidecar = deepFreeze({
+    entities: presentationEntities,
+    contacts: [...contactsByKey.values()]
+      .sort(
+        (left, right) => left.entityNumber - right.entityNumber || left.connector - right.connector,
+      )
+      .map(({ entityNumber, connector: nativeConnector, networks }) => ({
+        entityNumber,
+        connector: nativeConnector,
+        networkIds: [...networks].sort(),
+        copper: copperContactKeys.has(`${entityNumber}:${nativeConnector}`),
+      })),
+    wires: presentationWires.map((wire, index) => ({ index, ...wire })),
+  });
+  if (presentation.wires.length !== fcir.wires.length)
+    throw new TypeError('Blueprint presentation wires must align with the exported wire tuples.');
+  return Object.freeze({ fcir, presentation });
+}
+
+/** Compatibility accessor for callers that need only the native document. */
+export function buildNativeBlueprintFcir(
+  ir: NativeCircuitIr,
+  options: NativeBlueprintProjectionOptions,
+): NativeBlueprintFcir {
+  return buildNativeBlueprintProjection(ir, options).fcir;
 }

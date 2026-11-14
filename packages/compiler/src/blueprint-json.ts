@@ -1,7 +1,19 @@
 import type { NativeCircuitIr } from './ir.js';
 import type { NativeBlueprintParameter } from './native-blueprint-ir.js';
 import { emitNativeBlueprintJson } from './native-blueprint-emitter.js';
-import { buildNativeBlueprintFcir } from './native-blueprint-projector.js';
+import {
+  buildNativeBlueprintProjection,
+  type BlueprintPresentationSidecar,
+} from './native-blueprint-projector.js';
+
+export type {
+  BlueprintPresentationContact,
+  BlueprintPresentationEntity,
+  BlueprintPresentationOwner,
+  BlueprintPresentationSidecar,
+  BlueprintPresentationWire,
+  NativeBlueprintProjection,
+} from './native-blueprint-projector.js';
 
 export { BlueprintJsonError } from './blueprint-native-config.js';
 
@@ -26,15 +38,30 @@ export interface BlueprintJsonOptions {
   readonly maxDeciderConditionRows?: number;
 }
 
+export interface BlueprintJsonProjection {
+  readonly blueprint: FactorioBlueprintJson;
+  readonly presentation: BlueprintPresentationSidecar;
+}
+
 /** Generates readable, uncompressed Factorio 2.x blueprint JSON from resolved circuit IR. */
 export function generateBlueprintJson(
   ir: NativeCircuitIr,
   options: BlueprintJsonOptions = {},
 ): FactorioBlueprintJson {
-  return emitNativeBlueprintJson(
-    buildNativeBlueprintFcir(ir, {
-      label: options.label ?? 'CombLang generated circuit',
-      maxDeciderConditionRows: options.maxDeciderConditionRows ?? 1024,
-    }),
-  );
+  return generateBlueprintJsonProjection(ir, options).blueprint;
+}
+
+/** Generates the native document and its detached display identity in one projection. */
+export function generateBlueprintJsonProjection(
+  ir: NativeCircuitIr,
+  options: BlueprintJsonOptions = {},
+): BlueprintJsonProjection {
+  const projection = buildNativeBlueprintProjection(ir, {
+    label: options.label ?? 'CombLang generated circuit',
+    maxDeciderConditionRows: options.maxDeciderConditionRows ?? 1024,
+  });
+  return Object.freeze({
+    blueprint: emitNativeBlueprintJson(projection.fcir),
+    presentation: projection.presentation,
+  });
 }

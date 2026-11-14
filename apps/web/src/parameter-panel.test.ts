@@ -1,14 +1,69 @@
-import { describe, expect, test } from 'vitest';
+import { afterEach, describe, expect, test, vi } from 'vitest';
 import type { SourceParameterDescriptor } from '@comblang/runtime/source-parameter-binding';
 import type { SourceSpan } from '@comblang/shared';
 
 import {
   createParameterDrafts,
   parameterDraftOverrides,
+  ParameterPanel,
   type ParameterDraft,
 } from './parameter-panel.js';
 
 const source: SourceSpan = { fileId: 'panel.test.ts' as SourceSpan['fileId'], start: 0, end: 1 };
+
+class FakeElement {
+  readonly children: FakeElement[] = [];
+  readonly listeners = new Map<string, (() => void)[]>();
+  readonly dataset: Record<string, string> = {};
+  id = '';
+  type = '';
+  step = '';
+  autocomplete = '';
+  spellcheck = true;
+  value = '';
+  disabled = false;
+  hidden = false;
+  textContent = '';
+  parent: FakeElement | undefined;
+
+  constructor(readonly tagName: string) {}
+
+  append(...children: FakeElement[]): void {
+    for (const child of children) child.parent = this;
+    this.children.push(...children);
+  }
+
+  replaceChildren(...children: FakeElement[]): void {
+    this.children.length = 0;
+    this.append(...children);
+  }
+
+  addEventListener(type: string, listener: () => void): void {
+    const listeners = this.listeners.get(type) ?? [];
+    listeners.push(listener);
+    this.listeners.set(type, listeners);
+  }
+
+  dispatch(type: string): void {
+    for (const listener of this.listeners.get(type) ?? []) listener();
+  }
+
+  click(): void {
+    this.dispatch('click');
+  }
+}
+
+class FakeDocument {
+  createElement(tagName: string): FakeElement {
+    return new FakeElement(tagName);
+  }
+}
+
+function descendants(root: FakeElement): FakeElement[] {
+  return root.children.flatMap((child) => [child, ...descendants(child)]);
+}
+
+afterEach(() => vi.unstubAllGlobals());
 
 function numericDraft(drafts: readonly ParameterDraft[], index: number) {
   const draft = drafts[index];
@@ -39,6 +94,52 @@ function signalParameter(
 }
 
 describe('parameter panel value drafts', () => {
+  test('renders uniquely identified parameter controls and keeps their input callbacks live', () => {
+    vi.stubGlobal('document', new FakeDocument());
+    const fields = new FakeElement('div');
+    const apply = new FakeElement('button');
+    const applied = vi.fn();
+    const panel = new ParameterPanel(
+      {
+        fields: fields as unknown as HTMLElement,
+        empty: new FakeElement('p') as unknown as HTMLElement,
+        status: new FakeElement('output') as unknown as HTMLOutputElement,
+        apply: apply as unknown as HTMLButtonElement,
+        reset: new FakeElement('button') as unknown as HTMLButtonElement,
+        recompile: new FakeElement('button') as unknown as HTMLButtonElement,
+      },
+      applied,
+      () => undefined,
+      () => undefined,
+    );
+    panel.setParameters([
+      numberParameter(4, 'Amount', 2.5),
+      signalParameter(9, 'Channel', { type: 'virtual', name: 'signal-A' }),
+    ]);
+
+    const controls = descendants(fields).filter(
+      (element) => element.tagName === 'input' || element.tagName === 'select',
+    );
+    expect(controls.map(({ id }) => id)).toEqual([
+      'source-parameter-4-number',
+      'source-parameter-9-type',
+      'source-parameter-9-name',
+      'source-parameter-9-quality',
+    ]);
+    expect(new Set(controls.map(({ id }) => id)).size).toBe(controls.length);
+    expect(
+      controls.filter(({ tagName }) => tagName === 'input').map(({ autocomplete }) => autocomplete),
+    ).toEqual(['off', 'off', 'off']);
+    expect(controls.every(({ parent }) => parent?.tagName === 'label')).toBe(true);
+
+    const amount = controls[0]!;
+    amount.value = '4';
+    amount.dispatch('input');
+    panel.setAvailability(true, 'Ready', 'valid');
+    apply.click();
+    expect(applied).toHaveBeenCalledWith([{ id: 4, value: 4 }]);
+  });
+
   test('creates detached editable strings from immutable descriptors', () => {
     const parameters = [
       numberParameter(4, 'Amount', 2.5),

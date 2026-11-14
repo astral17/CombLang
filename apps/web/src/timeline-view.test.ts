@@ -2,7 +2,7 @@ import type { NetworkId } from '@comblang/shared';
 import { describe, expect, it } from 'vitest';
 
 import type { CircuitTimelineSample } from './source-demo.js';
-import { buildDetailTimeline, buildOverviewTimeline } from './timeline-view.js';
+import { buildDetailTimeline, buildOverviewTimeline, displayNetworkName } from './timeline-view.js';
 
 const timeline: CircuitTimelineSample[] = [
   {
@@ -79,5 +79,25 @@ describe('timeline table models', () => {
     expect(buildOverviewTimeline(qualityTimeline).rows[0]?.cells[0]?.lines).toEqual([
       'item/iron-plate@legendary: 1',
     ]);
+  });
+
+  it('uses source-facing Network names in overview and detail headings', () => {
+    const namedTimeline = timeline.map((sample) => ({
+      ...sample,
+      networks: sample.networks.map((network) => ({
+        ...network,
+        name: '$combinator:1:primary',
+        displayName: 'input',
+      })),
+    }));
+
+    expect(buildOverviewTimeline(namedTimeline).networks[0]?.name).toBe('input');
+    expect(buildDetailTimeline(namedTimeline, 'network:1')?.network.name).toBe('input');
+  });
+
+  it('hides internal compiler labels while naming their combinator endpoint', () => {
+    expect(displayNetworkName('$combinator:2:primary')).toBe('Combinator 2 · primary');
+    expect(displayNetworkName('$local:source:input')).toBe('input');
+    expect(displayNetworkName('$generated:42')).toBe('Generated network');
   });
 });

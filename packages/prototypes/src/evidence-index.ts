@@ -1,3 +1,4 @@
+import { sha256Utf8Hex } from '@comblang/shared';
 import { compareCanonicalString } from './canonical.js';
 import {
   parsePrototypeEvidenceManifest,
@@ -75,12 +76,7 @@ function normalizedIdentityPayload(manifest: PrototypeEvidenceManifestV1): unkno
 export async function prototypeEvidenceIdentity(
   manifest: PrototypeEvidenceManifestV1,
 ): Promise<string> {
-  const bytes = new TextEncoder().encode(canonicalJson(normalizedIdentityPayload(manifest)));
-  const digest = await globalThis.crypto.subtle.digest('SHA-256', bytes);
-  const hex = [...new Uint8Array(digest)]
-    .map((value) => value.toString(16).padStart(2, '0'))
-    .join('');
-  return `comblang-prototype-evidence-v1-sha256:${hex}`;
+  return `comblang-prototype-evidence-v1-sha256:${sha256Utf8Hex(canonicalJson(normalizedIdentityPayload(manifest)))}`;
 }
 
 function queryResult<T extends PrototypeCircuitEvidenceQuery>(value: T): T {
