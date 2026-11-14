@@ -638,6 +638,26 @@
                 <button id="trace-previous" type="button">Previous</button>
                 <button id="trace-next" type="button">Next</button>
               </div>
+              <section
+                id="test-network-inspector"
+                class="selected-network-live test-network-inspector"
+                aria-labelledby="test-network-title"
+                hidden
+              >
+                <h3 id="test-network-title">Selected recorded Network values</h3>
+                <p id="test-network-context" class="selected-network-context"></p>
+                <label class="selected-network-search">
+                  <span>Filter recorded signals</span>
+                  <input id="test-network-filter" type="search" autocomplete="off" />
+                </label>
+                <output id="test-network-status" aria-live="polite"></output>
+                <ul id="test-network-signals" class="selected-network-signals"></ul>
+                <div class="selected-network-pagination">
+                  <button id="test-network-prev" type="button">Previous signals</button>
+                  <output id="test-network-page"></output>
+                  <button id="test-network-next" type="button">Next signals</button>
+                </div>
+              </section>
               <div
                 id="test-trace-table"
                 class="waveform"

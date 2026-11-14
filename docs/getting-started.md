@@ -80,6 +80,12 @@ Run the test with the workbench's test controls. Each test gets a fresh
 circuit/session. The test file is ordinary synchronous JavaScript, not the
 operator-transformed circuit DSL. Use the test API to read/write signals;
 do not paste circuit expressions such as `5 * A` into test drives.
+For saved values, select a case and open the **Test snapshot** tab in **Values**.
+Choose a recorded **Network**, then select a `Tn` button in its trace table.
+The inspector reads that case's saved trace without rerunning the test. An empty
+known bus means zero signals; **Unknown** shows its recorded origins. Live values
+remain in the separate **Live** tab, and Signal/object traces keep their own view.
+Missing traces or ticks outside the recorded range are unavailable, never zero.
 Continue with the [testbench reference](testbench.md#executable-files) for
 external inputs, assertions, traces and failures.
 

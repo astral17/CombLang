@@ -689,6 +689,20 @@ code {
 #test-trace-table td {
   white-space: pre-line;
 }
+#test-trace-table th button {
+  min-width: 42px;
+  min-height: 32px;
+  border: 1px solid #47594f;
+  border-radius: 4px;
+  color: #d0dbd4;
+  background: #202b24;
+  font: inherit;
+  cursor: pointer;
+}
+#test-trace-table th button[aria-pressed='true'] {
+  border-color: #e0aa54;
+  color: #ffe1a5;
+}
 #test-trace-table .trace-unknown {
   color: #e3bd86;
   white-space: normal;
@@ -714,6 +728,9 @@ code {
     grid-template-columns: repeat(2, minmax(0, 1fr));
   }
   .trace-controls button {
+    min-height: 44px;
+  }
+  .inspector-views #test-trace-table th button {
     min-height: 44px;
   }
   .test-trace .test-panel-header {
@@ -3226,6 +3243,39 @@ main.workbench-shell {
   display: none;
 }
 
+.test-network-inspector {
+  margin: 0 8px 8px;
+  border: 1px solid #34443a;
+  border-radius: 8px;
+}
+
+.test-network-inspector > h3 {
+  margin: 0;
+  font-size: 0.86rem;
+}
+
+.selected-network-pagination {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.selected-network-pagination button {
+  min-height: 32px;
+  padding: 5px 8px;
+  border: 1px solid #47594f;
+  border-radius: 4px;
+  color: #d0dbd4;
+  background: #202b24;
+  font: inherit;
+  font-size: 0.72rem;
+}
+
+.selected-network-pagination button:disabled {
+  opacity: 0.5;
+}
+
 .selected-network-signals {
   max-height: 260px;
   overflow-wrap: anywhere;
@@ -3234,6 +3284,11 @@ main.workbench-shell {
 .selected-network-signals li {
   padding: 2px 0;
   font-size: 0.72rem;
+}
+
+.test-network-inspector .trace-unknown {
+  color: #e3bd86;
+  overflow-wrap: anywhere;
 }
 
 @media (max-width: 860px) {

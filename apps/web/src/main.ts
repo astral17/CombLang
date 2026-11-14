@@ -841,6 +841,7 @@ function revealCurrentSourceSpan(span: Parameters<typeof sourceNavigationRange>[
 function clearTestExplorer(message: string, state: 'pending' | 'invalid' = 'pending'): void {
   currentTestRun = undefined;
   currentTestRunSnapshot = undefined;
+  testTracePanel.clear(message);
   workbenchViewState = clearWorkbenchTestSelection(workbenchViewState);
   testExplorerList.replaceChildren();
   testExplorerEmpty.hidden = false;
@@ -1807,10 +1808,10 @@ function setTestsWaiting(message: string): void {
   if (testResults.childElementCount > 0) testResults.dataset.state = 'stale';
   testStatus.textContent = message;
   testStatus.dataset.state = 'pending';
+  renderWorkbenchView();
 }
 
 function renderTestsBlocked(message: string): void {
-  testTracePanel.clear(message);
   clearTestExplorer(message, 'invalid');
   testEditor.setDiagnostics([]);
   testStatus.textContent = 'Tests not run';
@@ -1912,7 +1913,7 @@ function renderTestRun(run: TestWorkerTestedResponse['run']): void {
     testResults.replaceChildren(...items);
   }
   renderTestExplorer(run);
-  testTracePanel.setRun(run);
+  testTracePanel.setRun(run, runSnapshot.runRevision);
   renderWorkbenchView();
 }
 
@@ -1993,6 +1994,7 @@ function runTests(): void {
     capture.workerId === parserWorkerId;
   const needsPerCaseBinding = plan === undefined || currentSourceParameterCount > 0;
   if (needsPerCaseBinding && !hasCurrentCapture) {
+    clearTestExplorer('Waiting for the current source parameter capture…');
     setTestsWaiting('Waiting for the current source parameter capture…');
     return;
   }
@@ -2383,6 +2385,7 @@ function submitParameterBinding(overrides: readonly SourceParameterOverride[]): 
   }
   if (testRenderTimer !== undefined) clearTimeout(testRenderTimer);
   testRenderTimer = undefined;
+  clearTestExplorer('Test results are stale after parameter binding changed.');
   renderProofPending();
   setTestsWaiting('Binding parameters; tests will rerun on the resulting circuit.');
   parameterPanel.setPending();
