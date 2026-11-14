@@ -153,6 +153,8 @@ The current constant-combinator form is `CC(count * SIGNAL, ...)`, where every s
 
 A Combinator may request an exact blueprint position before or after connecting an output lane: `const placed = (input + 1).at(10.5, -2, 8)` or `out += CC(5 * A).at(0.5, 2.5)`. Coordinates are finite Factorio blueprint coordinates; the optional direction accepts a numeric compile-time constant or TypeScript enum value, must resolve to an integer from 0 through 15, and defaults to `4`. Unplaced devices retain deterministic automatic preview placement.
 
+The selected-device inspector shows effective physical x/y/direction separately from schematic coordinates, with a read-only jump to the executed `.at` source call when its span belongs to the current source snapshot. Shared, stale, inherited, or unavailable origins are identified explicitly; literal-coordinate eligibility is advisory and does not edit source.
+
 Direct-plan output lanes and zero-tick Network transfers carry their own source spans into the Elaboration Graph. Physical combinator provenance remains attached to the creating expression, while source aliases and connections retain their independent declaration/operation spans.
 
 `tryElaborateDirectPlan()` exposes runtime plan-validation failures as stable diagnostics with source spans. `RT1xxx` covers descriptor/schema failures, while `RT2xxx` covers runtime ownership, topology, condition, attachment, and wire-color failures. The strict `elaborateDirectPlan()` convenience API throws the same structured diagnostic through `RuntimeDiagnosticError` when exception-style control flow is preferable.

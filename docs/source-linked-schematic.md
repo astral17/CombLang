@@ -105,9 +105,23 @@ source comments are not unknowingly included in shared blueprints.
 ## Source navigation and future editing
 
 The current schematic navigates Entity and Producer-facet selections through
-their recorded source spans and shows the retained instance path. It does not
-infer an origin for missing provenance or redirect a stale span. A separate
-placement origin is not currently shown.
+their recorded creation spans and shows the retained instance path. The selected
+device inspector separately shows effective physical x/y/direction and any
+captured placement origin. **Go to source** uses creation origin; **Go to
+placement** uses the executed `.at` call span. Placement navigation is available
+only for the current source/profile/build and a span accepted by
+`sourceNavigationRange`. Missing, foreign, stale, or inherited origins do not
+redirect to a nearby creation span. This inspection is read-only and never
+changes semantic schematic coordinates or source text.
+
+When one executed source site places several physical instances, the inspector
+shows that count and the instance path. It gives an advisory explanation from
+the retained argument spans: direct unique sites with readable literal x/y are
+distinguished from shared sites, variables/expressions, spread arguments, and
+unavailable origins. Runtime numeric values are not treated as proof that source
+arguments are literals. A direction expression remains its original expression.
+The advisory is not an edit authorization and must be revalidated before any
+future source edit.
 
 In the Source editor, **Find in schematic** reads the current CodeMirror or
 native-editor selection without changing it or compiling. A caret matches a

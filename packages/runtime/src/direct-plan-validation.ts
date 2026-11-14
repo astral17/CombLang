@@ -27,6 +27,7 @@ import {
   type SourceSpan,
 } from '@comblang/shared';
 import type { EntityId } from '@comblang/compiler/entity';
+import type { PlacementOrigin } from '@comblang/compiler/ir';
 
 export interface ValidatedDirectPlanEnvelope {
   readonly plan: DirectElaborationPlan;
@@ -628,6 +629,7 @@ function validateSelectorProducer(
     'source',
     'instancePath',
     'placement',
+    'placementOrigin',
     ...(producer.operation === 'select' ? ['selectMax', 'index'] : ['output']),
   ]);
   for (const key of Object.keys(producer)) {
@@ -699,6 +701,70 @@ function validateProducerMetadata(
     )
       return payloadFailure(`${path}.placement`, 'invalid entity placement.', span);
   }
+  const originError = validatePlacementOrigin(producer.placementOrigin, `${path}.placementOrigin`);
+  if (originError !== undefined) return originError;
+  return undefined;
+}
+
+function validatePlacementOrigin(
+  value: unknown,
+  path: string,
+): DirectPlanEnvelopeValidationResult | undefined {
+  if (value === undefined) return undefined;
+  const recordError = dataRecordError(value, path);
+  if (recordError !== undefined) return failure('RT1001', recordError);
+  if (!isRecord(value)) return payloadFailure(path, 'expected a placement-origin record.');
+  const allowed = new Set(['kind', 'source', 'receiver', 'arguments', 'instancePath', 'reason']);
+  for (const key of Reflect.ownKeys(value)) {
+    if (typeof key !== 'string' || !allowed.has(key))
+      return payloadFailure(path, 'placement origin contains an unknown field.');
+  }
+  if (value.kind !== 'direct' && value.kind !== 'inherited' && value.kind !== 'unavailable')
+    return payloadFailure(`${path}.kind`, 'unknown placement-origin kind.');
+  if (!isInstancePath(value.instancePath))
+    return payloadFailure(`${path}.instancePath`, 'invalid placement-origin instance path.');
+  for (const key of ['source', 'receiver'] as const) {
+    if (value[key] === undefined) continue;
+    const source = descriptorSpan({ source: value[key] }, 'source');
+    if (source === undefined || source.start === source.end)
+      return payloadFailure(`${path}.${key}`, 'expected a non-empty source span.');
+  }
+  if (value.kind === 'direct' && descriptorSpan({ source: value.source }, 'source') === undefined)
+    return payloadFailure(`${path}.source`, 'a direct placement origin requires a call span.');
+  if (value.kind === 'direct' && descriptorSpan({ source: value.receiver }, 'source') === undefined)
+    return payloadFailure(
+      `${path}.receiver`,
+      'a direct placement origin requires a receiver span.',
+    );
+  if (value.arguments !== undefined) {
+    if (!Array.isArray(value.arguments) || value.arguments.length < 2 || value.arguments.length > 3)
+      return payloadFailure(`${path}.arguments`, 'expected two or three argument spans.');
+    for (const [index, argument] of value.arguments.entries()) {
+      const source = descriptorSpan({ source: argument }, 'source');
+      if (source === undefined || source.start === source.end)
+        return payloadFailure(`${path}.arguments[${index}]`, 'expected a non-empty source span.');
+    }
+  }
+  if (
+    value.reason !== undefined &&
+    value.reason !== 'spread-arguments' &&
+    value.reason !== 'method-extraction' &&
+    value.reason !== 'dynamic-member' &&
+    value.reason !== 'inherited'
+  )
+    return payloadFailure(`${path}.reason`, 'unknown placement-origin reason.');
+  if (value.kind === 'unavailable' && value.reason === undefined)
+    return payloadFailure(`${path}.reason`, 'an unavailable origin requires a reason.');
+  if (value.reason === 'spread-arguments' && value.arguments !== undefined)
+    return payloadFailure(
+      `${path}.arguments`,
+      'spread arguments cannot have individual source spans.',
+    );
+  if (
+    (value.reason === 'method-extraction' || value.reason === 'dynamic-member') &&
+    (value.kind !== 'unavailable' || value.receiver !== undefined || value.arguments !== undefined)
+  )
+    return payloadFailure(path, `${value.reason} origin cannot claim receiver or argument spans.`);
   return undefined;
 }
 
@@ -842,6 +908,22 @@ function canonicalSpan(value: unknown): SourceSpan {
     fileId: span.fileId as SourceSpan['fileId'],
     start: span.start as number,
     end: span.end as number,
+  });
+}
+
+function canonicalPlacementOrigin(value: unknown): PlacementOrigin {
+  const origin = value as Record<string, unknown>;
+  return Object.freeze({
+    kind: origin.kind as PlacementOrigin['kind'],
+    ...(origin.source === undefined ? {} : { source: canonicalSpan(origin.source) }),
+    ...(origin.receiver === undefined ? {} : { receiver: canonicalSpan(origin.receiver) }),
+    ...(origin.arguments === undefined
+      ? {}
+      : { arguments: Object.freeze((origin.arguments as unknown[]).map(canonicalSpan)) }),
+    instancePath: canonicalPath(origin.instancePath),
+    ...(origin.reason === undefined
+      ? {}
+      : { reason: origin.reason as NonNullable<PlacementOrigin['reason']> }),
   });
 }
 
@@ -999,6 +1081,9 @@ function canonicalProducer(value: unknown): DirectPlanProducer {
                 }),
           }),
         }),
+    ...(producer.placementOrigin === undefined
+      ? {}
+      : { placementOrigin: canonicalPlacementOrigin(producer.placementOrigin) }),
   };
   if (producer.kind === 'arithmetic')
     return Object.freeze({

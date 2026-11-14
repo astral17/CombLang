@@ -7,7 +7,7 @@ import type {
   EntityPlanRecord,
   EntityPlanSharedConnectorAttachment,
 } from '@comblang/compiler/entity';
-import type { EntityPlacement } from '@comblang/compiler/ir';
+import type { EntityPlacement, PlacementOrigin } from '@comblang/compiler/ir';
 import {
   canonicalizeEntityConfiguration,
   EntityConfigurationError,
@@ -39,6 +39,7 @@ export interface EntityConstructionRequest {
   readonly profile: EntityProfileRef;
   readonly configuration?: EntityConfiguration;
   readonly placement?: EntityPlacement;
+  readonly placementOrigin?: PlacementOrigin;
   readonly source: SourceSpan;
   readonly instancePath: readonly string[];
   readonly expansionStack?: readonly string[];
@@ -101,6 +102,81 @@ function pathSnapshot(path: readonly string[], label: string): readonly string[]
     invalid('EN1000', `$.${label}`, 'expected a string path.');
   }
   return Object.freeze([...path]);
+}
+
+function placementOriginSnapshot(value: PlacementOrigin): PlacementOrigin {
+  if (
+    typeof value !== 'object' ||
+    value === null ||
+    (value.kind !== 'direct' && value.kind !== 'inherited' && value.kind !== 'unavailable')
+  ) {
+    invalid('EN1000', '$.placementOrigin', 'expected a placement-origin record.');
+  }
+  const reason = value.reason;
+  if (
+    reason !== undefined &&
+    reason !== 'spread-arguments' &&
+    reason !== 'method-extraction' &&
+    reason !== 'dynamic-member' &&
+    reason !== 'inherited'
+  ) {
+    invalid('EN1000', '$.placementOrigin.reason', 'unknown placement-origin reason.');
+  }
+  if (value.kind === 'direct' && value.source === undefined) {
+    invalid(
+      'EN1000',
+      '$.placementOrigin.source',
+      'a direct placement origin requires a call span.',
+    );
+  }
+  if (value.kind === 'direct' && value.receiver === undefined) {
+    invalid(
+      'EN1000',
+      '$.placementOrigin.receiver',
+      'a direct placement origin requires a receiver span.',
+    );
+  }
+  if (value.kind === 'unavailable' && reason === undefined)
+    invalid('EN1000', '$.placementOrigin.reason', 'an unavailable origin requires a reason.');
+  if (
+    value.arguments !== undefined &&
+    (!Array.isArray(value.arguments) || value.arguments.length < 2 || value.arguments.length > 3)
+  )
+    invalid('EN1000', '$.placementOrigin.arguments', 'expected two or three argument spans.');
+  if (reason === 'spread-arguments' && value.arguments !== undefined)
+    invalid(
+      'EN1000',
+      '$.placementOrigin.arguments',
+      'spread arguments cannot have individual source spans.',
+    );
+  if (
+    (reason === 'method-extraction' || reason === 'dynamic-member') &&
+    (value.kind !== 'unavailable' || value.receiver !== undefined || value.arguments !== undefined)
+  )
+    invalid(
+      'EN1000',
+      '$.placementOrigin',
+      `${reason} origin cannot claim receiver or argument spans.`,
+    );
+  const source = value.source === undefined ? undefined : sourceSnapshot(value.source);
+  const receiver = value.receiver === undefined ? undefined : sourceSnapshot(value.receiver);
+  const arguments_ = value.arguments?.map((span) => sourceSnapshot(span));
+  if (source !== undefined && source.start === source.end)
+    invalid('EN1000', '$.placementOrigin.source', 'source span must be non-empty.');
+  if (receiver !== undefined && receiver.start === receiver.end)
+    invalid('EN1000', '$.placementOrigin.receiver', 'source span must be non-empty.');
+  arguments_?.forEach((span, index) => {
+    if (span.start === span.end)
+      invalid('EN1000', `$.placementOrigin.arguments[${index}]`, 'source span must be non-empty.');
+  });
+  return Object.freeze({
+    kind: value.kind,
+    ...(source === undefined ? {} : { source }),
+    ...(receiver === undefined ? {} : { receiver }),
+    ...(arguments_ === undefined ? {} : { arguments: Object.freeze(arguments_) }),
+    instancePath: pathSnapshot(value.instancePath, 'placementOrigin.instancePath'),
+    ...(reason === undefined ? {} : { reason }),
+  });
 }
 
 function revision(value: number): number {
@@ -220,6 +296,10 @@ export class EntityRegistry {
         : configurationSnapshot(request.configuration, profile);
     const placement =
       request.placement === undefined ? undefined : placementSnapshot(request.placement);
+    const placementOrigin =
+      request.placementOrigin === undefined
+        ? undefined
+        : placementOriginSnapshot(request.placementOrigin);
     const provenance: EntityProvenance = Object.freeze({
       source,
       instancePath,
@@ -233,6 +313,7 @@ export class EntityRegistry {
       ...(configuration === undefined ? {} : { configuration }),
       connectorBindings: Object.freeze([]),
       ...(placement === undefined ? {} : { placement }),
+      ...(placementOrigin === undefined ? {} : { placementOrigin }),
       provenance,
       ordinal: this.#allRecords.length + 1,
     });
@@ -365,11 +446,22 @@ export class EntityRegistry {
   }
 
   /** Replaces placement without changing any other part of the physical Entity record. */
-  replacePlacement(value: unknown, placement: EntityPlacement): void {
+  replacePlacement(
+    value: unknown,
+    placement: EntityPlacement,
+    placementOrigin?: PlacementOrigin,
+  ): void {
     const entity = this.alias(value);
     const updatedPlacement = placementSnapshot(placement);
     const current = this.record(entity);
-    const updated = Object.freeze({ ...current, placement: updatedPlacement });
+    const { placementOrigin: _previousOrigin, ...base } = current;
+    const updated = Object.freeze({
+      ...base,
+      placement: updatedPlacement,
+      ...(placementOrigin === undefined
+        ? {}
+        : { placementOrigin: placementOriginSnapshot(placementOrigin) }),
+    });
     this.#canonicalRecords.set(entity.id, updated);
     this.#allRecords[current.ordinal - 1] = updated;
   }

@@ -16,6 +16,7 @@ import type {
   Provenance,
   SelectorProducerConfig,
   EntityPlacement,
+  PlacementOrigin,
 } from '@comblang/compiler/ir';
 import { constantConfigurationFromOutputs, SparseBus, type SignalId } from '@comblang/factorio';
 import {
@@ -122,6 +123,7 @@ export interface RuntimeProducerOptions {
   readonly instancePath?: readonly string[];
   readonly expansionStack?: readonly string[];
   readonly placement?: EntityPlacement;
+  readonly placementOrigin?: PlacementOrigin;
 }
 
 export interface RuntimeAttachmentTarget {
@@ -519,6 +521,9 @@ export class DslRuntime {
       destinations: Object.freeze([]),
       provenance: makeProvenance(options),
       ...(options.placement === undefined ? {} : { placement: options.placement }),
+      ...(options.placementOrigin === undefined
+        ? {}
+        : { placementOrigin: options.placementOrigin }),
     });
     this.#producers.set(id, node);
     return this.#makeProducerHandle(id);
@@ -539,6 +544,9 @@ export class DslRuntime {
       destinations: Object.freeze([]),
       provenance: makeProvenance(options),
       ...(options.placement === undefined ? {} : { placement: options.placement }),
+      ...(options.placementOrigin === undefined
+        ? {}
+        : { placementOrigin: options.placementOrigin }),
     });
     this.#producers.set(id, node);
     return this.#makeProducerHandle(id);
@@ -565,6 +573,9 @@ export class DslRuntime {
       destinations: Object.freeze([]),
       provenance: makeProvenance(options),
       ...(options.placement === undefined ? {} : { placement: options.placement }),
+      ...(options.placementOrigin === undefined
+        ? {}
+        : { placementOrigin: options.placementOrigin }),
     });
     this.#producers.set(id, node);
     return this.#makeProducerHandle(id);
@@ -592,6 +603,9 @@ export class DslRuntime {
       destinations: Object.freeze([]),
       provenance: makeProvenance(options),
       ...(options.placement === undefined ? {} : { placement: options.placement }),
+      ...(options.placementOrigin === undefined
+        ? {}
+        : { placementOrigin: options.placementOrigin }),
     });
     this.#producers.set(id, node);
     return this.#makeProducerHandle(id);

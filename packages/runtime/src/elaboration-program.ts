@@ -39,6 +39,7 @@ import type {
   EntityProfileRef,
   EntitySelectorConfiguration,
 } from '@comblang/compiler';
+import type { PlacementOrigin } from '@comblang/compiler/ir';
 import { entityFamilyDslNames, type DslParameterContract } from '@comblang/language';
 import type {
   DirectElaborationPlan,
@@ -272,6 +273,18 @@ import {
 interface RawSpan {
   readonly start: number;
   readonly end: number;
+}
+
+interface RawPlacementSite {
+  readonly receiver?: RawSpan;
+  readonly arguments?: readonly RawSpan[];
+  readonly instancePath?: readonly string[];
+  readonly reason?: 'spread-arguments' | 'method-extraction' | 'dynamic-member' | 'inherited';
+  readonly sourceAvailable?: boolean;
+}
+
+interface PlacementMethodAlias {
+  readonly receiver: unknown;
 }
 
 interface CallArgument {
@@ -825,6 +838,30 @@ function isRawSpan(value: unknown): value is RawSpan {
   );
 }
 
+function isRawPlacementSite(value: unknown): value is RawPlacementSite {
+  if (typeof value !== 'object' || value === null || Array.isArray(value)) return false;
+  const record = value as Record<string, unknown>;
+  return (
+    ('receiver' in record ||
+      'arguments' in record ||
+      'instancePath' in record ||
+      'reason' in record ||
+      'sourceAvailable' in record) &&
+    (record.receiver === undefined || isRawSpan(record.receiver)) &&
+    (record.arguments === undefined ||
+      (Array.isArray(record.arguments) && record.arguments.every(isRawSpan))) &&
+    (record.instancePath === undefined ||
+      (Array.isArray(record.instancePath) &&
+        record.instancePath.every((part) => typeof part === 'string'))) &&
+    (record.reason === undefined ||
+      record.reason === 'spread-arguments' ||
+      record.reason === 'method-extraction' ||
+      record.reason === 'dynamic-member' ||
+      record.reason === 'inherited') &&
+    (record.sourceAvailable === undefined || typeof record.sourceAvailable === 'boolean')
+  );
+}
+
 function isPlainDataRecord(value: unknown): value is Record<string, unknown> {
   if (value === null || typeof value !== 'object' || Array.isArray(value)) return false;
   const prototype = Object.getPrototypeOf(value);
@@ -875,6 +912,7 @@ class ElaborationRecorder {
   readonly #recipeIngredientMethods = new WeakMap<Function, BlueprintParameterHandle>();
   readonly #signalParameterQualityMethods = new WeakMap<Function, unknown>();
   readonly #arithmeticOutputParameterMethods = new WeakMap<Function, CombinatorValue>();
+  readonly #placementMethodAliases = new WeakMap<Function, PlacementMethodAlias>();
   readonly #ownership = createElaborationOwnershipPolicy((network) => this.#networkState(network));
   readonly #colors = new ElaborationColorConstraints();
   readonly #executionApiFrames: ExecutionApiFrame[] = [];
@@ -983,7 +1021,12 @@ class ElaborationRecorder {
     invoke: (callable: unknown, args: readonly CallArgument[], rawSpan: RawSpan): unknown => {
       return this.#invoke(callable, undefined, args, rawSpan);
     },
-    prepareMember: (receiver: unknown, key: PropertyKey, rawSpan: RawSpan): PreparedInvocation => {
+    prepareMember: (
+      receiver: unknown,
+      key: PropertyKey,
+      rawSpan: RawSpan,
+      rawPlacementSite?: RawPlacementSite,
+    ): PreparedInvocation => {
       // Resolve the member before evaluating arguments, but leave those arguments in
       // their original lexical environment (not a thunk: eval and yield depend on it).
       if (key === 'withQuality') {
@@ -1023,10 +1066,17 @@ class ElaborationRecorder {
         ) {
           this.#arithmeticOutputParameterMethods.set(bindOutput, receiver);
         }
+        const placementSite =
+          property === 'at'
+            ? {
+                ...(rawPlacementSite ?? { reason: 'dynamic-member' as const }),
+                instancePath: this.#path(),
+              }
+            : undefined;
         const operations: Record<string, ((...values: unknown[]) => unknown) | undefined> = {
           to: (...values) => this.api.attachTo(receiver, ...values, rawSpan),
           take: (...values) => this.api.take(receiver, ...values, rawSpan),
-          at: (...values) => this.api.place(receiver, ...values, rawSpan),
+          at: (...values) => this.api.place(receiver, ...values, rawSpan, placementSite),
           as: bindOutput,
           then: (...values) => this.api.appendDecider(receiver, 'then', values, rawSpan),
           else: (...values) => this.api.appendDecider(receiver, 'else', values, rawSpan),
@@ -3106,11 +3156,14 @@ class ElaborationRecorder {
       return (producer as { as: (...args: readonly unknown[]) => unknown }).as(...values);
     },
     place: (...args: unknown[]): unknown => {
-      const rawSpan = args.at(-1);
+      const hasPlacementSite = isRawPlacementSite(args.at(-1));
+      const placementSite = hasPlacementSite ? (args.at(-1) as RawPlacementSite) : undefined;
+      const rawSpan = args.at(hasPlacementSite ? -2 : -1);
       const producer = args[0];
       const x = args[1];
       const y = args[2];
-      const direction = args.length === 5 ? args[3] : undefined;
+      const placementArgumentCount = args.length - (hasPlacementSite ? 3 : 2);
+      const direction = placementArgumentCount === 3 ? args[3] : undefined;
       if (!isRawSpan(rawSpan)) {
         throw new Error('.at(...) is missing provenance.');
       }
@@ -3124,7 +3177,7 @@ class ElaborationRecorder {
         this.#recordDslCall();
         const source = this.#span(rawSpan);
         const authority = this.#entityAuthority(producer, source);
-        if (args.length !== 4 && args.length !== 5) {
+        if (placementArgumentCount !== 2 && placementArgumentCount !== 3) {
           throw new ElaborationExecutionError(
             'Entity.at(x, y, direction?) requires two or three arguments.',
             source,
@@ -3170,7 +3223,15 @@ class ElaborationRecorder {
           );
         }
         try {
-          registry.replacePlacement(authority.entity, placement);
+          const placementOrigin = this.#placementOrigin(rawSpan, placementSite, this.#path());
+          registry.replacePlacement(authority.entity, placement, placementOrigin);
+          const linked = this.#linkedProducers.find(
+            ({ association }) => association.entity.id === authority.entity.id,
+          );
+          if (linked !== undefined) {
+            const state = this.#combinators.stateFor(linked.producer);
+            this.#combinators.update(linked.producer, { ...state.descriptor, placementOrigin });
+          }
         } catch (error) {
           throw new ElaborationExecutionError(
             error instanceof Error ? error.message : 'Entity placement failed.',
@@ -3195,7 +3256,7 @@ class ElaborationRecorder {
       const linked = this.#linkedProducerByIdentity.get(producer.identity);
       if (linked !== undefined) {
         this.#recordDslCall();
-        if (args.length !== 4 && args.length !== 5) {
+        if (placementArgumentCount !== 2 && placementArgumentCount !== 3) {
           throw new ElaborationExecutionError(
             '.at(x, y, direction?) requires two or three arguments.',
             this.#span(rawSpan),
@@ -3236,10 +3297,20 @@ class ElaborationRecorder {
           );
         }
         try {
-          registry.replacePlacement(linked.entity, {
-            x,
-            y,
-            ...(direction === undefined ? {} : { direction }),
+          const state = this.#combinators.stateFor(producer);
+          const placementOrigin = this.#placementOrigin(rawSpan, placementSite, this.#path());
+          registry.replacePlacement(
+            linked.entity,
+            {
+              x,
+              y,
+              ...(direction === undefined ? {} : { direction }),
+            },
+            placementOrigin,
+          );
+          this.#combinators.update(producer, {
+            ...state.descriptor,
+            placementOrigin,
           });
         } catch (error) {
           throw new ElaborationExecutionError(
@@ -3253,7 +3324,7 @@ class ElaborationRecorder {
         return producer;
       }
       this.#recordDslCall();
-      if (args.length !== 4 && args.length !== 5) {
+      if (placementArgumentCount !== 2 && placementArgumentCount !== 3) {
         throw new Error('.at(x, y, direction?) requires two or three arguments.');
       }
       if (
@@ -3279,7 +3350,8 @@ class ElaborationRecorder {
         ...(direction === undefined ? {} : { direction }),
       };
       const state = this.#combinators.stateFor(producer);
-      this.#combinators.update(producer, { ...state.descriptor, placement });
+      const placementOrigin = this.#placementOrigin(rawSpan, placementSite, this.#path());
+      this.#combinators.update(producer, { ...state.descriptor, placement, placementOrigin });
       return producer;
     },
     attachTo: (...args: unknown[]): unknown => {
@@ -4544,6 +4616,39 @@ class ElaborationRecorder {
     return { fileId: this.#fileId, start: raw.start, end: raw.end };
   }
 
+  #placementOrigin(
+    rawSpan: RawSpan,
+    site: RawPlacementSite | undefined,
+    instancePath: readonly string[],
+  ): PlacementOrigin {
+    const path = Object.freeze([...(site?.instancePath ?? instancePath)]);
+    if (site?.sourceAvailable === false) {
+      return Object.freeze({
+        kind: 'unavailable',
+        instancePath: path,
+        reason: site.reason ?? 'method-extraction',
+      });
+    }
+    if (site?.receiver === undefined) {
+      return Object.freeze({
+        kind: 'unavailable',
+        source: this.#span(rawSpan),
+        instancePath: path,
+        reason: site?.reason ?? 'dynamic-member',
+      });
+    }
+    return Object.freeze({
+      kind: 'direct',
+      source: this.#span(rawSpan),
+      receiver: this.#span(site.receiver),
+      ...(site.arguments === undefined
+        ? {}
+        : { arguments: Object.freeze(site.arguments.map((argument) => this.#span(argument))) }),
+      instancePath: path,
+      ...(site.reason === undefined ? {} : { reason: site.reason }),
+    });
+  }
+
   #sourceSpan(source: RawSpan | SourceSpan): SourceSpan {
     return isRawSpan(source) ? this.#span(source) : source;
   }
@@ -4559,6 +4664,13 @@ class ElaborationRecorder {
     rawSpan: RawSpan,
   ): unknown {
     if (typeof callable === 'function') {
+      const placementAlias = this.#placementMethodAliases.get(callable);
+      if (placementAlias !== undefined) {
+        return this.api.place(placementAlias.receiver, ...args.map(({ value }) => value), rawSpan, {
+          reason: 'method-extraction',
+          instancePath: this.#path(),
+        });
+      }
       const qualityReceiver = this.#signalParameterQualityMethods.get(callable);
       if (qualityReceiver !== undefined) {
         this.#recordDslCall();
@@ -4762,6 +4874,16 @@ class ElaborationRecorder {
   }
 
   #member(receiver: unknown, key: PropertyKey, rawSpan: RawSpan): unknown {
+    if (key === 'at' && (this.#isEntity(receiver) || this.#isCombinator(receiver))) {
+      const callable = ((...values: unknown[]) =>
+        this.api.place(receiver, ...values, rawSpan, {
+          reason: 'method-extraction',
+          sourceAvailable: false,
+          instancePath: this.#path(),
+        })) as Function;
+      this.#placementMethodAliases.set(callable, { receiver });
+      return callable;
+    }
     if (this.#isCombinator(receiver) && (key === 'then' || key === 'else')) {
       const callable = (() => undefined) as Function;
       this.#deciderMemberAliases.set(callable, { receiver, branch: key });
@@ -6003,6 +6125,7 @@ class ElaborationRecorder {
         undefined,
         descriptor.placement,
         rawSpan,
+        descriptor.placementOrigin,
       );
       linkedSelectorEntity = entity;
       if (descriptor.placement !== undefined) {
@@ -6118,7 +6241,13 @@ class ElaborationRecorder {
         if (condition === undefined) {
           throw new Error('Pending Decider lost its validated concrete condition before linking.');
         }
-        entity = this.#allocateEntity(profile.ref, undefined, descriptor.placement, rawSpan);
+        entity = this.#allocateEntity(
+          profile.ref,
+          undefined,
+          descriptor.placement,
+          rawSpan,
+          descriptor.placementOrigin,
+        );
         if (descriptor.placement !== undefined) {
           const { placement: _placement, ...withoutPlacement } = descriptor;
           this.#combinators.update(producer, withoutPlacement);
@@ -6180,7 +6309,13 @@ class ElaborationRecorder {
       return;
     }
     if (existing !== undefined) return;
-    const entity = this.#allocateEntity(profile.ref, undefined, descriptor.placement, rawSpan);
+    const entity = this.#allocateEntity(
+      profile.ref,
+      undefined,
+      descriptor.placement,
+      rawSpan,
+      descriptor.placementOrigin,
+    );
     if (descriptor.placement !== undefined) {
       const { placement: _placement, ...withoutPlacement } = descriptor;
       this.#combinators.update(producer, withoutPlacement);
@@ -8798,6 +8933,7 @@ class ElaborationRecorder {
     configuration: unknown,
     placement: unknown,
     rawSpan: RawSpan,
+    placementOrigin?: PlacementOrigin,
   ): EntityValue {
     if (!isRawSpan(rawSpan)) throw new Error('t.entity(...) is missing provenance.');
     const registry = this.#entityRegistry;
@@ -8816,6 +8952,7 @@ class ElaborationRecorder {
           ? {}
           : { configuration: configuration as EntityConfiguration }),
         ...(placement === undefined ? {} : { placement: placement as EntityPlacement }),
+        ...(placementOrigin === undefined ? {} : { placementOrigin }),
         source: this.#span(rawSpan),
         instancePath: this.#path(),
         expansionStack: [],

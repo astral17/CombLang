@@ -9,7 +9,12 @@ import type {
 } from './entity.js';
 import type { ConstantConfiguration } from '@comblang/factorio';
 
-import type { ArithmeticOperation, CircuitColor, LogicalArithmeticOutput } from './ir.js';
+import type {
+  ArithmeticOperation,
+  CircuitColor,
+  LogicalArithmeticOutput,
+  PlacementOrigin,
+} from './ir.js';
 
 /** Stable, transport-neutral schema emitted by elaboration and consumed by the runtime. */
 export type PlanNetworkRef =
@@ -134,6 +139,7 @@ export interface DirectPlanArithmetic {
   readonly source: SourceSpan;
   readonly instancePath: readonly string[];
   readonly placement?: PlanEntityPlacement;
+  readonly placementOrigin?: PlacementOrigin;
 }
 
 export interface DirectPlanDecider {
@@ -166,6 +172,7 @@ export interface DirectPlanDecider {
   readonly source: SourceSpan;
   readonly instancePath: readonly string[];
   readonly placement?: PlanEntityPlacement;
+  readonly placementOrigin?: PlacementOrigin;
   readonly outputOrigins?: readonly DeciderOutputOrigin[];
   readonly elseOutputOrigins?: readonly DeciderOutputOrigin[];
 }
@@ -196,6 +203,7 @@ interface DirectPlanConstantBase {
   readonly source: SourceSpan;
   readonly instancePath: readonly string[];
   readonly placement?: PlanEntityPlacement;
+  readonly placementOrigin?: PlacementOrigin;
 }
 
 /** Legacy CC transport: its ordered output rows are the authoritative data. */
@@ -220,6 +228,7 @@ interface DirectPlanSelectorBase {
   readonly source: SourceSpan;
   readonly instancePath: readonly string[];
   readonly placement?: PlanEntityPlacement;
+  readonly placementOrigin?: PlacementOrigin;
   /** Explicit source Producer binding retained for debug queries. */
   readonly bindingName?: string;
   readonly debugCaptureIds?: readonly string[];

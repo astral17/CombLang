@@ -54,6 +54,7 @@ import type {
   Provenance,
   ResolvedCircuitNetworkNode,
   CircuitColor,
+  PlacementOrigin,
   SelectorProducerConfig,
 } from './ir.js';
 import type { DeciderOutputOrigin, DeciderOutputSyntaxIntent } from './direct-plan-schema.js';
@@ -314,6 +315,60 @@ function sourceSpan(value: unknown, path: string): SourceSpan {
     fileId: text(record.fileId, `${path}.fileId`) as SourceSpan['fileId'],
     start,
     end,
+  });
+}
+
+function placementOrigin(value: unknown, path: string): PlacementOrigin {
+  const record = dataRecord(value, path);
+  exactKeys(record, ['kind', 'source', 'receiver', 'arguments', 'instancePath', 'reason'], path);
+  if (record.kind !== 'direct' && record.kind !== 'inherited' && record.kind !== 'unavailable') {
+    invalid(`${path}.kind`, 'expected direct, inherited, or unavailable.');
+  }
+  const reasons = ['spread-arguments', 'method-extraction', 'dynamic-member', 'inherited'] as const;
+  if (record.reason !== undefined && !reasons.includes(record.reason as (typeof reasons)[number])) {
+    invalid(`${path}.reason`, 'unknown placement-origin reason.');
+  }
+  const source =
+    record.source === undefined ? undefined : sourceSpan(record.source, `${path}.source`);
+  const receiver =
+    record.receiver === undefined ? undefined : sourceSpan(record.receiver, `${path}.receiver`);
+  const argumentSpans =
+    record.arguments === undefined
+      ? undefined
+      : dataArray(record.arguments, `${path}.arguments`).map((entry, index) =>
+          sourceSpan(entry, `${path}.arguments[${index}]`),
+        );
+  if (source !== undefined && source.start === source.end)
+    invalid(`${path}.source`, 'placement call span must be non-empty.');
+  if (receiver !== undefined && receiver.start === receiver.end)
+    invalid(`${path}.receiver`, 'receiver span must be non-empty.');
+  if (argumentSpans !== undefined) {
+    if (argumentSpans.length < 2 || argumentSpans.length > 3)
+      invalid(`${path}.arguments`, 'expected two or three argument spans.');
+    argumentSpans.forEach((span, index) => {
+      if (span.start === span.end)
+        invalid(`${path}.arguments[${index}]`, 'argument span must be non-empty.');
+    });
+  }
+  const reason = record.reason as PlacementOrigin['reason'];
+  if (record.kind === 'direct' && (source === undefined || receiver === undefined))
+    invalid(path, 'a direct placement origin requires call and receiver spans.');
+  if (record.kind === 'unavailable' && reason === undefined)
+    invalid(`${path}.reason`, 'an unavailable origin requires a reason.');
+  if (reason === 'spread-arguments' && argumentSpans !== undefined)
+    invalid(`${path}.arguments`, 'spread arguments must not be reported as individual spans.');
+  if (
+    (reason === 'method-extraction' || reason === 'dynamic-member') &&
+    (record.kind !== 'unavailable' || receiver !== undefined || argumentSpans !== undefined)
+  )
+    invalid(path, `${reason} placement origins must not claim receiver or argument spans.`);
+  return Object.freeze({
+    kind: record.kind,
+    ...(source === undefined ? {} : { source }),
+    ...(receiver === undefined ? {} : { receiver }),
+    ...(argumentSpans === undefined ? {} : { arguments: Object.freeze(argumentSpans) }),
+    instancePath: stringArray(record.instancePath, `${path}.instancePath`),
+    ...(reason === undefined ? {} : { reason: reason as NonNullable<PlacementOrigin['reason']> }),
   });
 }
 
@@ -861,6 +916,7 @@ function entity(
       'connectorBindings',
       'copperWireConnectorIds',
       'placement',
+      'placementOrigin',
       'provenance',
       'ordinal',
     ],
@@ -961,6 +1017,9 @@ function entity(
     ...(record.placement === undefined
       ? {}
       : { placement: placement(record.placement, `${path}.placement`) }),
+    ...(record.placementOrigin === undefined
+      ? {}
+      : { placementOrigin: placementOrigin(record.placementOrigin, `${path}.placementOrigin`) }),
     provenance: (() => {
       const parsed = dataRecord(record.provenance, `${path}.provenance`);
       exactKeys(
@@ -1243,6 +1302,7 @@ function producer(
     'destinations',
     'provenance',
     'placement',
+    'placementOrigin',
     'entityId',
   ];
   exactKeys(
@@ -1271,6 +1331,9 @@ function producer(
     ...(record.placement === undefined
       ? {}
       : { placement: placement(record.placement, `${path}.placement`) }),
+    ...(record.placementOrigin === undefined
+      ? {}
+      : { placementOrigin: placementOrigin(record.placementOrigin, `${path}.placementOrigin`) }),
   };
   if (record.kind === 'arithmetic') {
     const config = dataRecord(record.config, `${path}.config`);
@@ -1568,6 +1631,11 @@ function validateResolvedEntityAssociations(ir: NativeCircuitIr): void {
       invalid(
         `${entityPath}.configuration`,
         'linked Entity configuration must exactly equal its physical Producer configuration.',
+      );
+    if (stableJson(entity.placementOrigin) !== stableJson(producer.placementOrigin))
+      invalid(
+        `${entityPath}.placementOrigin`,
+        'linked Entity placement origin must exactly equal its physical Producer placement origin.',
       );
     linked.set(producer.entityId, producerIndex);
   });

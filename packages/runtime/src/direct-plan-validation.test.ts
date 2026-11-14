@@ -533,6 +533,13 @@ describe('direct plan envelope validation', () => {
           source: span,
           instancePath: [],
           placement: { x: 1.5, y: -2, direction: 12 },
+          placementOrigin: {
+            kind: 'direct',
+            source: span,
+            receiver: span,
+            arguments: [span, span],
+            instancePath: ['Call 1'],
+          },
           debugCaptureIds: ['gate'],
         },
         {
@@ -549,6 +556,11 @@ describe('direct plan envelope validation', () => {
     expect(validated.diagnostics).toEqual([]);
     const validatedProducer = validated.value?.plan.producers[0];
     if (validatedProducer?.kind !== 'decider') throw new Error('Expected a Decider producer.');
+    expect(validatedProducer.placementOrigin).toMatchObject({
+      kind: 'direct',
+      instancePath: ['Call 1'],
+      arguments: [span, span],
+    });
     expect(validatedProducer.outputs?.slice(0, 3)).toEqual([
       { kind: 'each', refKind: 'single', network: 'input' },
       { kind: 'wildcard-constant', wildcard: 'everything', value: -3 },
@@ -679,6 +691,18 @@ describe('direct plan envelope validation', () => {
         producer.placement = { x: 1, y: 2, direction: 16 };
       },
       path: '$.producers[0].placement',
+      code: 'RT1001',
+    },
+    {
+      name: 'malformed placement origin reason',
+      mutate: (producer: Record<string, unknown>) => {
+        producer.placementOrigin = {
+          kind: 'unavailable',
+          reason: 'guessed',
+          instancePath: [],
+        };
+      },
+      path: '$.producers[0].placementOrigin.reason',
       code: 'RT1001',
     },
     {

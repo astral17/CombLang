@@ -104,6 +104,44 @@ describe('resolved-circuit concrete Signal boundary', () => {
     });
   });
 
+  test('retains validated placement origin through the resolved-circuit boundary', () => {
+    const origin = {
+      kind: 'direct',
+      source: { fileId: 'file:main', start: 10, end: 30 },
+      receiver: { fileId: 'file:main', start: 10, end: 18 },
+      arguments: [
+        { fileId: 'file:main', start: 23, end: 24 },
+        { fileId: 'file:main', start: 26, end: 27 },
+      ],
+      instancePath: ['main', 'Make#1'],
+    };
+    const base = resolvedCircuit('signal-custom');
+    const withOrigin = {
+      ...base,
+      ir: {
+        ...base.ir,
+        producers: base.ir.producers.map((entry) => ({ ...entry, placementOrigin: origin })),
+      },
+    };
+
+    expect(parseResolvedCircuit(withOrigin).ir.producers[0]?.placementOrigin).toEqual(origin);
+    expect(() =>
+      parseResolvedCircuit({
+        ...withOrigin,
+        ir: {
+          ...withOrigin.ir,
+          producers: withOrigin.ir.producers.map((entry) => ({
+            ...entry,
+            placementOrigin: {
+              ...origin,
+              source: { fileId: 'file:main', start: 30, end: 10 },
+            },
+          })),
+        },
+      }),
+    ).toThrow(/source span/i);
+  });
+
   test('accepts right Each and rejects right Anything or Everything', () => {
     const parsed = parseResolvedCircuit(resolvedComparisonCircuit('each'));
     expect(parsed.ir.producers[0]).toMatchObject({

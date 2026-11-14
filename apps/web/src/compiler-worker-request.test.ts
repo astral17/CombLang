@@ -314,6 +314,29 @@ describe('Worker blueprint export ingress', () => {
 });
 
 describe('browser compiler Worker prototype profile', () => {
+  test('transports effective placement provenance in the cloneable resolved circuit', async () => {
+    const call = "CC(1 * Signal('virtual', 'signal-A')).at(-2, 3, Direction.North)";
+    const text = `enum Direction { North = 4 }
+const output = new Network();
+output += ${call};`;
+    const response = await handleCompilerWorkerRequest({
+      kind: 'parse',
+      revision: 9,
+      file: { path: 'main.factorio.ts', text },
+    });
+
+    expect(response.result.pipelineDiagnostics).toEqual([]);
+    const origin = response.result.resolvedCircuit?.ir.producers[0]?.placementOrigin;
+    expect(origin).toMatchObject({ kind: 'direct' });
+    expect(text.slice(origin!.source!.start, origin!.source!.end)).toBe(call);
+    expect(origin!.arguments!.map(({ start, end }) => text.slice(start, end))).toEqual([
+      '-2',
+      '3',
+      'Direction.North',
+    ]);
+    expect(structuredClone(response)).toEqual(response);
+  });
+
   test('compiles the generated lookup fixture through the Worker boundary', async () => {
     const response = await handleCompilerWorkerRequest({
       kind: 'parse',

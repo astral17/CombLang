@@ -27,6 +27,16 @@ export interface EntityPlacement {
   readonly direction?: number;
 }
 
+/** Detached source evidence for the effective physical placement of one instance. */
+export interface PlacementOrigin {
+  readonly kind: 'direct' | 'inherited' | 'unavailable';
+  readonly source?: SourceSpan;
+  readonly receiver?: SourceSpan;
+  readonly arguments?: readonly SourceSpan[];
+  readonly instancePath: readonly string[];
+  readonly reason?: 'spread-arguments' | 'method-extraction' | 'dynamic-member' | 'inherited';
+}
+
 export interface CircuitNetworkNode {
   readonly id: NetworkId;
   readonly name?: string;
@@ -157,6 +167,7 @@ export type CircuitProducerNode =
       readonly destinations: readonly NetworkId[];
       readonly provenance: Provenance;
       readonly placement?: EntityPlacement;
+      readonly placementOrigin?: PlacementOrigin;
     }
   | {
       readonly id: ProducerId;
@@ -166,6 +177,7 @@ export type CircuitProducerNode =
       readonly destinations: readonly NetworkId[];
       readonly provenance: Provenance;
       readonly placement?: EntityPlacement;
+      readonly placementOrigin?: PlacementOrigin;
     }
   | {
       readonly id: ProducerId;
@@ -177,6 +189,7 @@ export type CircuitProducerNode =
       readonly destinations: readonly NetworkId[];
       readonly provenance: Provenance;
       readonly placement?: EntityPlacement;
+      readonly placementOrigin?: PlacementOrigin;
     }
   | {
       readonly id: ProducerId;
@@ -186,6 +199,7 @@ export type CircuitProducerNode =
       readonly destinations: readonly NetworkId[];
       readonly provenance: Provenance;
       readonly placement?: EntityPlacement;
+      readonly placementOrigin?: PlacementOrigin;
     };
 
 export interface CircuitAttachment {

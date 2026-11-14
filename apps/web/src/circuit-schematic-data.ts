@@ -2,6 +2,7 @@ import type {
   CircuitProducerNode,
   LogicalDeciderCondition,
   LogicalNetworkRef,
+  PlacementOrigin,
 } from '@comblang/compiler/ir';
 import type { EntityPhysicalRecord } from '@comblang/compiler/entity';
 import type { SourceSpan } from '@comblang/shared';
@@ -55,7 +56,9 @@ export interface SchematicNode {
   readonly source?: SourceSpan;
   readonly instancePath: readonly string[];
   readonly configuration?: string;
-  readonly placement?: { readonly x: number; readonly y: number };
+  readonly placement?: { readonly x: number; readonly y: number; readonly direction?: number };
+  readonly placementOrigin?: PlacementOrigin;
+  readonly placementOriginInstanceCount?: number;
   readonly ports: readonly SchematicPort[];
   readonly facets: readonly string[];
   readonly aliasCount?: number;
@@ -127,7 +130,9 @@ interface MutableNode {
   source?: SourceSpan;
   instancePath: readonly string[];
   configuration?: string;
-  placement?: { readonly x: number; readonly y: number };
+  placement?: { readonly x: number; readonly y: number; readonly direction?: number };
+  placementOrigin?: PlacementOrigin;
+  placementOriginInstanceCount?: number;
   ports: MutablePort[];
   facets: string[];
   aliasCount?: number;
@@ -374,6 +379,7 @@ function entityNode(
   entity: EntityPhysicalRecord,
   budget: PortBudget,
   focusPorts?: FocusPortCollector,
+  placementOriginInstanceCount?: number,
 ): MutableNode {
   const node: MutableNode = {
     id: `entity:${entity.id}`,
@@ -386,6 +392,8 @@ function entityNode(
       ? {}
       : { configuration: boundedConfigurationText(entity.configuration) }),
     ...(entity.placement === undefined ? {} : { placement: entity.placement }),
+    ...(entity.placementOrigin === undefined ? {} : { placementOrigin: entity.placementOrigin }),
+    ...(placementOriginInstanceCount === undefined ? {} : { placementOriginInstanceCount }),
     ports: [],
     facets: [],
     omittedPorts: 0,
@@ -445,7 +453,11 @@ function producerLabel(kind: CircuitProducerNode['kind']): string {
   }
 }
 
-function producerNode(producer: CircuitProducerNode, ordinal?: number): MutableNode {
+function producerNode(
+  producer: CircuitProducerNode,
+  ordinal?: number,
+  placementOriginInstanceCount?: number,
+): MutableNode {
   return {
     id: `producer:${producer.id}`,
     kind: 'producer',
@@ -455,6 +467,10 @@ function producerNode(producer: CircuitProducerNode, ordinal?: number): MutableN
     instancePath: shortPath(producer.provenance.instancePath),
     configuration: boundedConfigurationText(producer.config),
     ...(producer.placement === undefined ? {} : { placement: producer.placement }),
+    ...(producer.placementOrigin === undefined
+      ? {}
+      : { placementOrigin: producer.placementOrigin }),
+    ...(placementOriginInstanceCount === undefined ? {} : { placementOriginInstanceCount }),
     ports: [],
     facets: [],
     omittedPorts: 0,
@@ -798,6 +814,24 @@ export function buildCircuitSchematicScene(
   page: CircuitSchematicPage = { devices: 0, networks: 0, incidences: 0, wires: 0 },
 ): CircuitSchematicScene {
   const ir = artifact.execution.circuit.ir;
+  const placementOriginCounts = new Map<string, number>();
+  const countPlacementOrigin = (origin: PlacementOrigin | undefined): number | undefined => {
+    if (origin?.source === undefined) return undefined;
+    const key = JSON.stringify([origin.source.fileId, origin.source.start, origin.source.end]);
+    const count = (placementOriginCounts.get(key) ?? 0) + 1;
+    placementOriginCounts.set(key, count);
+    return count;
+  };
+  for (const entity of ir.entities) countPlacementOrigin(entity.placementOrigin);
+  for (const producer of ir.producers) {
+    if (producer.entityId === undefined) countPlacementOrigin(producer.placementOrigin);
+  }
+  const placementOriginInstanceCount = (origin: PlacementOrigin | undefined): number | undefined =>
+    origin?.source === undefined
+      ? undefined
+      : placementOriginCounts.get(
+          JSON.stringify([origin.source.fileId, origin.source.start, origin.source.end]),
+        );
   const deviceStart = networkOffset(page.devices, CIRCUIT_SCHEMATIC_LIMITS.devicesPerPage);
   const deviceEnd = deviceStart + CIRCUIT_SCHEMATIC_LIMITS.devicesPerPage;
   let standaloneCount = 0;
@@ -820,7 +854,12 @@ export function buildCircuitSchematicScene(
     const entity = ir.entities.find((candidate) => String(candidate.id) === wantedEntityId);
     if (entity !== undefined) {
       const budget = createPortBudget(focusedPortBudget);
-      const node = entityNode(entity, budget, focusPorts);
+      const node = entityNode(
+        entity,
+        budget,
+        focusPorts,
+        placementOriginInstanceCount(entity.placementOrigin),
+      );
       nodes.push(node);
       deviceByEntity.set(String(entity.id), node);
       portBudgets.set(node, budget);
@@ -829,7 +868,11 @@ export function buildCircuitSchematicScene(
     const wantedProducerId = focused.slice('producer:'.length);
     const producer = ir.producers.find((candidate) => String(candidate.id) === wantedProducerId);
     if (producer !== undefined && producer.entityId === undefined) {
-      const node = producerNode(producer);
+      const node = producerNode(
+        producer,
+        undefined,
+        placementOriginInstanceCount(producer.placementOrigin),
+      );
       nodes.push(node);
       deviceByProducer.set(String(producer.id), node);
       portBudgets.set(node, createPortBudget(focusedPortBudget));
@@ -837,7 +880,12 @@ export function buildCircuitSchematicScene(
       const entity = ir.entities.find((candidate) => candidate.id === producer.entityId);
       if (entity !== undefined) {
         const budget = createPortBudget(focusedPortBudget);
-        const node = entityNode(entity, budget, focusPorts);
+        const node = entityNode(
+          entity,
+          budget,
+          focusPorts,
+          placementOriginInstanceCount(entity.placementOrigin),
+        );
         nodes.push(node);
         deviceByEntity.set(String(entity.id), node);
         portBudgets.set(node, budget);
@@ -850,7 +898,12 @@ export function buildCircuitSchematicScene(
         const entity = ir.entities[index];
         if (entity === undefined) continue;
         const budget = createPortBudget(PORTS_PER_DEVICE_WINDOW);
-        const node = entityNode(entity, budget);
+        const node = entityNode(
+          entity,
+          budget,
+          undefined,
+          placementOriginInstanceCount(entity.placementOrigin),
+        );
         nodes.push(node);
         deviceByEntity.set(String(entity.id), node);
         portBudgets.set(node, budget);
@@ -863,7 +916,11 @@ export function buildCircuitSchematicScene(
       for (const producer of ir.producers) {
         if (producer.entityId !== undefined) continue;
         if (ordinal >= producerStart && ordinal < producerEnd) {
-          const node = producerNode(producer, ordinal);
+          const node = producerNode(
+            producer,
+            ordinal,
+            placementOriginInstanceCount(producer.placementOrigin),
+          );
           nodes.push(node);
           deviceByProducer.set(String(producer.id), node);
           portBudgets.set(node, createPortBudget(PORTS_PER_DEVICE_WINDOW));

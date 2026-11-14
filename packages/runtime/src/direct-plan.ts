@@ -563,6 +563,9 @@ function executeDirectPlan(
       source: descriptor.source,
       instancePath: descriptor.instancePath,
       ...(descriptor.placement === undefined ? {} : { placement: descriptor.placement }),
+      ...(descriptor.placementOrigin === undefined
+        ? {}
+        : { placementOrigin: descriptor.placementOrigin }),
     };
     const producer =
       descriptor.kind === 'arithmetic'
@@ -1321,9 +1324,16 @@ function preserveEntityProducerMetadata(
   return producers.map((producer, index) => {
     const planned = plan.producers[index];
     if (planned === undefined) return producer;
+    assertResolvedMapping(
+      stableData(planned.placementOrigin) === stableData(producer.placementOrigin),
+      `Producer ${producer.id} placement origin differs.`,
+    );
     return {
       ...producer,
       ...(planned.entityId === undefined ? {} : { entityId: planned.entityId }),
+      ...(planned.placementOrigin === undefined
+        ? {}
+        : { placementOrigin: planned.placementOrigin }),
       ...(planned.kind === 'decider'
         ? {
             outputOrigins: planned.outputOrigins,
@@ -1423,7 +1433,8 @@ function validateResolvedEntityMapping(
       planned.ordinal === physical.ordinal &&
         stableData(planned.profile) === stableData(physical.profile) &&
         stableData(planned.provenance) === stableData(physical.provenance) &&
-        stableData(planned.placement) === stableData(physical.placement),
+        stableData(planned.placement) === stableData(physical.placement) &&
+        stableData(planned.placementOrigin) === stableData(physical.placementOrigin),
       `Entity ${id} identity or provenance differs.`,
     );
     assertResolvedMapping(

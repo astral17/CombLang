@@ -324,6 +324,19 @@ export function transformCallOrElementNode(
 
   if (
     ts.isPropertyAccessExpression(node) &&
+    node.name.text === 'at' &&
+    !(ts.isCallExpression(node.parent) && node.parent.expression === node) &&
+    !isPropertyWriteTarget(node)
+  ) {
+    return context.dslCall('member', [
+      ts.visitNode(node.expression, visit) as ts.Expression,
+      factory.createStringLiteral(node.name.text),
+      context.spanLiteral(node),
+    ]);
+  }
+
+  if (
+    ts.isPropertyAccessExpression(node) &&
     (node.name.text === 'signal' ||
       node.name.text === 'amount' ||
       node.name.text === 'value' ||
@@ -350,6 +363,31 @@ export function transformCallOrElementNode(
       ts.isPropertyAccessExpression(node.expression) && ts.isPrivateIdentifier(node.expression.name)
     )
   ) {
+    const placementSite =
+      ts.isPropertyAccessExpression(node.expression) && node.expression.name.text === 'at'
+        ? factory.createObjectLiteralExpression([
+            factory.createPropertyAssignment(
+              'receiver',
+              context.spanLiteral(node.expression.expression),
+            ),
+            factory.createPropertyAssignment(
+              'arguments',
+              node.arguments.some(ts.isSpreadElement)
+                ? factory.createVoidExpression(factory.createNumericLiteral(0))
+                : factory.createArrayLiteralExpression(
+                    node.arguments.map((argument) => context.spanLiteral(argument)),
+                  ),
+            ),
+            ...(node.arguments.some(ts.isSpreadElement)
+              ? [
+                  factory.createPropertyAssignment(
+                    'reason',
+                    factory.createStringLiteral('spread-arguments'),
+                  ),
+                ]
+              : []),
+          ])
+        : undefined;
     return context.dslCall('invokePrepared', [
       context.dslCall('prepareMember', [
         ts.visitNode(node.expression.expression, visit) as ts.Expression,
@@ -357,6 +395,7 @@ export function transformCallOrElementNode(
           ? factory.createStringLiteral(node.expression.name.text)
           : (ts.visitNode(node.expression.argumentExpression, visit) as ts.Expression),
         context.spanLiteral(node),
+        ...(placementSite === undefined ? [] : [placementSite]),
       ]),
       callArguments(node.arguments),
       context.spanLiteral(node),

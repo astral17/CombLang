@@ -724,7 +724,13 @@ if (keyReads !== 1) throw new Error('key evaluated repeatedly');`,
       kind: 'arithmetic',
       placement: { x: 10.5, y: -2, direction: 8 },
       destinations: [{}, {}],
+      placementOrigin: { kind: 'unavailable', reason: 'dynamic-member' },
     });
+    expect(plan.producers[1]?.placementOrigin).toMatchObject({
+      kind: 'direct',
+      reason: 'spread-arguments',
+    });
+    expect(plan.producers[1]?.placementOrigin).not.toHaveProperty('arguments');
     expect(plan.networkTransfers).toHaveLength(4);
     expect(() => elaborateDirectPlan(plan)).not.toThrow();
   });
@@ -4043,18 +4049,146 @@ const input = CC(5 * A);`,
   });
 
   test('carries explicit .at placement into blueprint JSON', () => {
+    const placementCall = '(input + 1).at(10.5, -2, 8)';
     const parsed = parseFile({
       path: 'placement.factorio.ts',
       text: `const A = Signal("virtual", "signal-A");
 const input = CC(5 * A);
-const output = (input + 1).at(10.5, -2, 8);`,
+const output = ${placementCall};`,
     });
     const plan = executeElaborationProgram(transformElaborationModule(parsed));
     const execution = elaborateDirectPlan(plan);
     const entities = generateBlueprintJson(execution.circuit.ir).blueprint.entities;
 
     expect(plan.producers[1]).toMatchObject({ placement: { x: 10.5, y: -2, direction: 8 } });
+    const origin = plan.producers[1]!.placementOrigin!;
+    expect(parsed.text.slice(origin.source!.start, origin.source!.end)).toBe(placementCall);
+    expect(parsed.text.slice(origin.receiver!.start, origin.receiver!.end)).toBe('(input + 1)');
+    expect(origin.arguments!.map(({ start, end }) => parsed.text.slice(start, end))).toEqual([
+      '10.5',
+      '-2',
+      '8',
+    ]);
+    expect(origin).toMatchObject({ kind: 'direct', instancePath: [] });
+    expect(execution.circuit.ir.producers[1]?.placementOrigin).toEqual(origin);
+    expect(tryElaborateDirectPlan(plan).resolvedCircuit?.ir.producers[1]?.placementOrigin).toEqual(
+      origin,
+    );
     expect(entities[1]).toMatchObject({ position: { x: 10.5, y: -2 }, direction: 8 });
+    expect(entities[1]).not.toHaveProperty('placementOrigin');
+  });
+
+  test('retains placement origin on Entity and linked Producer physical records', () => {
+    const entityContext = syntheticEntityExecutionContext();
+    const entityCall = 'entity.at(-2, 3)';
+    const entitySource =
+      "const entity = Entity('entity:synthetic-zero-port');\n" + `${entityCall};`;
+    const entityParsed = parseFile({
+      path: 'entity-placement-origin.factorio.ts',
+      text: entitySource,
+    });
+    const entityPlan = executeElaborationProgram(transformElaborationModule(entityParsed), {
+      trustedEntityReplayContext: entityContext,
+      entityPrototypeResolver: syntheticEntityResolver(),
+    });
+    const entityOrigin = entityPlan.entities[0]!.placementOrigin!;
+    expect(entityPlan.entities[0]).toMatchObject({
+      placement: { x: -2, y: 3 },
+      placementOrigin: { kind: 'direct', instancePath: [] },
+    });
+    expect(entitySource.slice(entityOrigin.source!.start, entityOrigin.source!.end)).toBe(
+      entityCall,
+    );
+    expect(
+      elaborateDirectPlan(entityPlan, entityContext).circuit.ir.entities[0]?.placementOrigin,
+    ).toEqual(entityOrigin);
+    expect(
+      tryElaborateDirectPlan(entityPlan, entityContext).resolvedCircuit?.ir.entities[0]
+        ?.placementOrigin,
+    ).toEqual(entityOrigin);
+
+    const { context, entityPrototypeResolver } = syntheticCombinatorExecutionEnvironment();
+    const linkedCall = 'producer.at(7, 8, 4)';
+    const linkedSource =
+      "const producer = CC(1 * Signal('virtual', 'signal-A'));\n" + `${linkedCall};`;
+    const linkedParsed = parseFile({
+      path: 'linked-placement-origin.factorio.ts',
+      text: linkedSource,
+    });
+    const linkedPlan = executeElaborationProgram(transformElaborationModule(linkedParsed), {
+      trustedEntityReplayContext: context,
+      entityPrototypeResolver,
+    });
+    expect(linkedPlan.producers[0]?.placementOrigin).toMatchObject({ kind: 'direct' });
+    expect(linkedPlan.entities[0]?.placementOrigin).toEqual(
+      linkedPlan.producers[0]?.placementOrigin,
+    );
+    const linkedCircuit = elaborateDirectPlan(linkedPlan, context).circuit.ir;
+    expect(linkedCircuit.entities[0]?.placementOrigin).toEqual(
+      linkedCircuit.producers[0]?.placementOrigin,
+    );
+    const linkedResolved = tryElaborateDirectPlan(linkedPlan, context).resolvedCircuit?.ir;
+    expect(linkedResolved?.entities[0]?.placementOrigin).toEqual(
+      linkedResolved?.producers[0]?.placementOrigin,
+    );
+  });
+
+  test('uses the last executed placement origin for aliases and separates helper instances', () => {
+    const firstLastCall = 'alias.at(3, 4)';
+    const helperCall = 'return CC(value * A).at(5, 6);';
+    const parsed = parseFile({
+      path: 'placement-last-origin.factorio.ts',
+      text: `const A = Signal('virtual', 'signal-A');
+const input = new Network();
+const producer = input + 1;
+const alias = producer;
+producer.at(1, 2);
+${firstLastCall};
+function Make(value: number) { ${helperCall} }
+const first = Make(7);
+const second = Make(8);`,
+    });
+    const plan = executeElaborationProgram(transformElaborationModule(parsed));
+    const repeated = plan.producers.find(({ placement }) => placement?.x === 3);
+    const helperProducers = plan.producers.filter(({ placement }) => placement?.x === 5);
+
+    expect(
+      parsed.text.slice(
+        repeated!.placementOrigin!.source!.start,
+        repeated!.placementOrigin!.source!.end,
+      ),
+    ).toBe(firstLastCall);
+    expect(helperProducers).toHaveLength(2);
+    expect(helperProducers[0]!.placementOrigin!.source).toEqual(
+      helperProducers[1]!.placementOrigin!.source,
+    );
+    expect(helperProducers[0]!.placementOrigin!.instancePath).not.toEqual(
+      helperProducers[1]!.placementOrigin!.instancePath,
+    );
+  });
+
+  test('keeps extracted placement methods valid without inventing source arguments', () => {
+    const call = 'place(-4, 6)';
+    const parsed = parseFile({
+      path: 'placement-method-extraction.factorio.ts',
+      text:
+        `const input = CC(1 * Signal('virtual', 'signal-A'));\n` +
+        `const place = input.at;\n${call};`,
+    });
+    const plan = executeElaborationProgram(transformElaborationModule(parsed));
+    const placed = plan.producers[0]!;
+    const origin = placed.placementOrigin!;
+
+    expect(placed.placement).toEqual({ x: -4, y: 6 });
+    expect(origin).toMatchObject({ kind: 'unavailable', reason: 'method-extraction' });
+    expect(origin.source).toEqual({
+      fileId: sourceFileId('placement-method-extraction.factorio.ts'),
+      start: parsed.text.indexOf(call),
+      end: parsed.text.indexOf(call) + call.length,
+    });
+    expect(origin).not.toHaveProperty('receiver');
+    expect(origin).not.toHaveProperty('arguments');
+    expect(() => elaborateDirectPlan(plan)).not.toThrow();
   });
 
   test('preserves an ordinary JavaScript .at call with extra arguments', () => {
@@ -4063,12 +4197,14 @@ const output = (input + 1).at(10.5, -2, 8);`,
       text: `const A = Signal("virtual", "signal-A");
 const values = [2];
 const chosen = values.at(0, "ignored");
+const firstCharacter = "xy".at(0);
 const input = CC(5 * A);
-const output = input * chosen;`,
+const output = input * chosen;
+const alsoOutput = input * firstCharacter.length;`,
     });
     const plan = executeElaborationProgram(transformElaborationModule(parsed));
 
-    expect(plan.producers).toHaveLength(2);
+    expect(plan.producers).toHaveLength(3);
     expect(plan.producers[1]).toMatchObject({
       kind: 'arithmetic',
       right: { kind: 'constant', value: 2 },

@@ -430,6 +430,28 @@ output += input[A] + 1;`;
     });
   });
 
+  test('surfaces effective placement values and shared direct source sites', () => {
+    const sourceText = `const A = Signal('virtual', 'signal-A');
+const output = new Network();
+function Place(value: number) { output += CC(value * A).at(5, 6); }
+Place(7);
+Place(8);`;
+    const compiled = compileSourceProgram({ path: 'main.factorio.ts', text: sourceText });
+    expect(compiled.pipelineDiagnostics).toEqual([]);
+    if (compiled.plan === undefined || compiled.resolvedCircuit === undefined)
+      throw new Error('Expected the compiled placement-origin fixture.');
+    const artifact = createSourceCircuitArtifact(compiled.plan, compiled.resolvedCircuit);
+    const scene = buildCircuitSchematicScene(artifact);
+    const placed = scene.nodes.filter((node) => node.placement?.x === 5);
+
+    expect(placed).toHaveLength(2);
+    expect(placed.map((node) => node.placementOriginInstanceCount)).toEqual([2, 2]);
+    expect(placed[0]?.placement).toEqual({ x: 5, y: 6 });
+    expect(placed[0]?.placementOrigin?.kind).toBe('direct');
+    expect(placed[0]?.placementOrigin?.source).toEqual(placed[1]?.placementOrigin?.source);
+    expect(placed[0]?.instancePath).not.toEqual(placed[1]?.instancePath);
+  });
+
   test('deduplicates Entity facets and shared endpoints while retaining aliases, feedback roles and physical wire kinds', () => {
     const scene = buildCircuitSchematicScene(testArtifact());
     const entity = scene.nodes.find((node) => node.id === `entity:${ENTITY}`);

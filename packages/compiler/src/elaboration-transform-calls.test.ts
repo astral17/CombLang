@@ -179,6 +179,21 @@ Param.signal('S', channel, metadata());`);
     expect(code).toContain('__dsl.invokePrepared(__dsl.prepareMember(object, "method"');
   });
 
+  test('carries direct placement call spans without treating method access as a call', () => {
+    const code = transformCalls(
+      `entity.at(-2, y, Direction.North); entity.at(...coordinates); array.at(index); string.at(index); const place = entity.at; place(1, 2); entity[key](1, 2);`,
+    );
+
+    expect(code).toContain('__dsl.prepareMember(entity, "at"');
+    expect(code).toContain('receiver: { start:');
+    expect(code).toContain('arguments: [{ start:');
+    expect(code).toContain('reason: "spread-arguments"');
+    expect(code).toContain('__dsl.prepareMember(array, "at"');
+    expect(code).toContain('__dsl.prepareMember(string, "at"');
+    expect(code).toContain('__dsl.prepareMember(entity, key');
+    expect(code).toContain('__dsl.member(entity, "at"');
+  });
+
   test('instruments element reads but leaves write targets to assignment lowering', () => {
     const code = transformCalls(
       `const read = items[key]; items[key] = value; items[key]++; --items[key]; delete items[key];`,

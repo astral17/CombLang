@@ -45,6 +45,7 @@ import {
 import { loadSourceDraft, saveSourceDraft, type SourceDraftStorage } from './source-draft.js';
 import { formatSourceDiagnostic, sourcePreviewDiagnostic } from './source-diagnostics.js';
 import { sourceNavigationRange, testFailureRange } from './source-navigation.js';
+import { inspectPlacementOrigin } from './circuit-schematic-placement.js';
 import {
   sourceCircuitSummary,
   SourceSimulationController,
@@ -279,6 +280,8 @@ const schematicNetworkParticipantPageStatus = requiredElement<HTMLOutputElement>
 const schematicSelectionConfig = requiredElement<HTMLPreElement>('#schematic-selection-config');
 const schematicSourceJump = requiredElement<HTMLButtonElement>('#schematic-source-jump');
 const schematicSourceReason = requiredElement<HTMLOutputElement>('#schematic-source-reason');
+const schematicPlacementJump = requiredElement<HTMLButtonElement>('#schematic-placement-jump');
+const schematicPlacementReason = requiredElement<HTMLOutputElement>('#schematic-placement-reason');
 const selectedNetworkPanel = requiredElement<HTMLElement>('#selected-network-live');
 const selectedNetworkTitle = requiredElement<HTMLHeadingElement>('#selected-network-title');
 const selectedNetworkContext = requiredElement<HTMLElement>('#selected-network-context');
@@ -660,6 +663,8 @@ function renderSchematicSelection(): void {
   schematicSelectionConfig.hidden = true;
   schematicSourceJump.disabled = true;
   schematicSourceReason.textContent = '';
+  schematicPlacementJump.disabled = true;
+  schematicPlacementReason.textContent = '';
   if (node === undefined) return;
 
   schematicSelectionTitle.textContent = node.label;
@@ -694,6 +699,52 @@ function renderSchematicSelection(): void {
   } else {
     appendSchematicDetail('Source origin', 'Not recorded');
   }
+  const identity = circuitSchematic.currentIdentity();
+  const fresh =
+    identity !== undefined && isCircuitSchematicCurrent(identity, currentSchematicIdentity());
+  const placement = node.placement;
+  if (placement !== undefined) {
+    appendSchematicDetail(
+      'Effective physical placement',
+      `x ${placement.x}, y ${placement.y}, direction ${placement.direction ?? 'not explicitly specified'}`,
+    );
+  }
+  if (node.placementOrigin !== undefined) {
+    const origin = node.placementOrigin;
+    if (origin.source !== undefined) {
+      appendSchematicDetail(
+        'Placement origin',
+        `${origin.kind} · ${displaySchematicValue(origin.source.fileId)} · offsets ${origin.source.start}–${origin.source.end}`,
+      );
+    } else {
+      appendSchematicDetail('Placement origin', `${origin.kind} · source span not recorded`);
+    }
+    if ((node.placementOriginInstanceCount ?? 0) > 1)
+      appendSchematicDetail(
+        'Instances at this placement site',
+        String(node.placementOriginInstanceCount),
+      );
+    const text = sourceEditor.getValue();
+    const expectedFileId = sourceFileId('main.factorio.ts');
+    const inspection = inspectPlacementOrigin(
+      origin,
+      node.placementOriginInstanceCount,
+      text,
+      expectedFileId,
+      fresh,
+    );
+    schematicPlacementReason.textContent = inspection.reason;
+    if (inspection.sourceRange !== undefined) {
+      schematicPlacementJump.disabled = false;
+    }
+  } else if (placement !== undefined) {
+    appendSchematicDetail(
+      'Placement origin',
+      'Not recorded; constructor placement is not inferred.',
+    );
+    schematicPlacementReason.textContent =
+      'No effective .at source call was captured, so placement-source navigation is unavailable.';
+  }
 
   const hasPortDetails =
     node.kind === 'network' ||
@@ -717,9 +768,6 @@ function renderSchematicSelection(): void {
     schematicSelectionConfig.hidden = false;
   }
 
-  const identity = circuitSchematic.currentIdentity();
-  const fresh =
-    identity !== undefined && isCircuitSchematicCurrent(identity, currentSchematicIdentity());
   if (!fresh) {
     schematicSourceReason.textContent =
       'This schematic is stale; navigation is disabled until the current workspace finishes compiling.';
@@ -1099,6 +1147,29 @@ schematicSourceJump.addEventListener('click', () => {
     sourceEditor.getValue(),
     sourceFileId('main.factorio.ts'),
     node.source,
+  );
+  if (range === undefined) {
+    renderSchematicSelection();
+    return;
+  }
+  activateDocument('source');
+  sourceEditor.revealRange(range.start, range.end);
+});
+
+schematicPlacementJump.addEventListener('click', () => {
+  const origin = selectedSchematicNode?.placementOrigin;
+  const captured = circuitSchematic.currentIdentity();
+  if (origin?.source === undefined || captured === undefined || origin.kind === 'inherited') return;
+  if (!isCircuitSchematicCurrent(captured, currentSchematicIdentity())) {
+    clearCircuitSchematic(
+      'Source or profile changed; waiting for a current workspace compilation.',
+    );
+    return;
+  }
+  const range = sourceNavigationRange(
+    sourceEditor.getValue(),
+    sourceFileId('main.factorio.ts'),
+    origin.source,
   );
   if (range === undefined) {
     renderSchematicSelection();

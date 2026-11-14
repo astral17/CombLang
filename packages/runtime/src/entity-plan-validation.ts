@@ -23,7 +23,7 @@ import {
   canonicalizeEntityConfiguration,
   EntityConfigurationError,
 } from '@comblang/compiler/entity-configuration';
-import type { EntityPlacement } from '@comblang/compiler/ir';
+import type { EntityPlacement, PlacementOrigin } from '@comblang/compiler/ir';
 import type { Diagnostic, SourceSpan } from '@comblang/shared';
 
 import type { DirectElaborationPlan } from '@comblang/compiler/direct-plan-schema';
@@ -197,6 +197,64 @@ function parsePlacement(value: unknown, path: string): EntityPlacement {
     x: finite(record.x, `${path}.x`),
     y: finite(record.y, `${path}.y`),
     ...('direction' in record ? { direction: finite(record.direction, `${path}.direction`) } : {}),
+  });
+}
+
+function parsePlacementOrigin(value: unknown, path: string): PlacementOrigin {
+  const record = dataRecord(value, path);
+  exactKeys(record, ['kind', 'source', 'receiver', 'arguments', 'instancePath', 'reason'], path);
+  if (record.kind !== 'direct' && record.kind !== 'inherited' && record.kind !== 'unavailable')
+    invalid('RT3000', `${path}.kind`, 'unknown placement-origin kind.');
+  const source = 'source' in record ? parseSource(record.source, `${path}.source`) : undefined;
+  const receiver =
+    'receiver' in record ? parseSource(record.receiver, `${path}.receiver`) : undefined;
+  const arguments_ =
+    'arguments' in record
+      ? dataArray(record.arguments, `${path}.arguments`).map((argument, index) =>
+          parseSource(argument, `${path}.arguments[${index}]`),
+        )
+      : undefined;
+  if (source !== undefined && source.start === source.end)
+    invalid('RT3000', `${path}.source`, 'placement call span must be non-empty.');
+  if (receiver !== undefined && receiver.start === receiver.end)
+    invalid('RT3000', `${path}.receiver`, 'receiver span must be non-empty.');
+  if (arguments_ !== undefined) {
+    if (arguments_.length < 2 || arguments_.length > 3)
+      invalid('RT3000', `${path}.arguments`, 'expected two or three argument spans.');
+    arguments_.forEach((argument, index) => {
+      if (argument.start === argument.end)
+        invalid('RT3000', `${path}.arguments[${index}]`, 'argument span must be non-empty.');
+    });
+  }
+  if (record.kind === 'direct' && source === undefined)
+    invalid('RT3000', `${path}.source`, 'a direct placement origin requires a call span.');
+  if (record.kind === 'direct' && receiver === undefined)
+    invalid('RT3000', `${path}.receiver`, 'a direct placement origin requires a receiver span.');
+  const reason = record.reason;
+  if (
+    reason !== undefined &&
+    reason !== 'spread-arguments' &&
+    reason !== 'method-extraction' &&
+    reason !== 'dynamic-member' &&
+    reason !== 'inherited'
+  )
+    invalid('RT3000', `${path}.reason`, 'unknown placement-origin reason.');
+  if (record.kind === 'unavailable' && reason === undefined)
+    invalid('RT3000', `${path}.reason`, 'an unavailable origin requires a reason.');
+  if (reason === 'spread-arguments' && arguments_ !== undefined)
+    invalid('RT3000', `${path}.arguments`, 'spread arguments cannot have individual source spans.');
+  if (
+    (reason === 'method-extraction' || reason === 'dynamic-member') &&
+    (record.kind !== 'unavailable' || receiver !== undefined || arguments_ !== undefined)
+  )
+    invalid('RT3000', path, `${reason} origin cannot claim receiver or argument spans.`);
+  return Object.freeze({
+    kind: record.kind,
+    ...(source === undefined ? {} : { source }),
+    ...(receiver === undefined ? {} : { receiver }),
+    ...(arguments_ === undefined ? {} : { arguments: Object.freeze(arguments_) }),
+    instancePath: stringArray(record.instancePath, `${path}.instancePath`),
+    ...(reason === undefined ? {} : { reason }),
   });
 }
 
@@ -868,6 +926,7 @@ function parseEntity(
       'connectorBindings',
       'sharedConnectorAttachments',
       'placement',
+      'placementOrigin',
       'provenance',
       'ordinal',
     ],
@@ -905,6 +964,10 @@ function parseEntity(
       : undefined;
   const placement =
     'placement' in record ? parsePlacement(record.placement, `${path}.placement`) : undefined;
+  const placementOrigin =
+    'placementOrigin' in record
+      ? parsePlacementOrigin(record.placementOrigin, `${path}.placementOrigin`)
+      : undefined;
   const connectorBindings = parseBindings(
     record.connectorBindings,
     `${path}.connectorBindings`,
@@ -930,6 +993,7 @@ function parseEntity(
     connectorBindings,
     ...(sharedConnectorAttachments === undefined ? {} : { sharedConnectorAttachments }),
     ...(placement === undefined ? {} : { placement }),
+    ...(placementOrigin === undefined ? {} : { placementOrigin }),
     provenance,
     ordinal: positive(record.ordinal, `${path}.ordinal`),
   });

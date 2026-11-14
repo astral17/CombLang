@@ -6,7 +6,7 @@ import type {
 } from '@comblang/factorio';
 import type { Brand, NetworkId, ProducerId, SourceSpan } from '@comblang/shared';
 
-import type { EntityPlacement } from './ir.js';
+import type { EntityPlacement, PlacementOrigin } from './ir.js';
 import type {
   DirectPlanDecider,
   DirectPlanSelector,
@@ -270,6 +270,7 @@ interface EntityRecordBase {
   readonly id: EntityId;
   readonly profile: EntityProfileRef;
   readonly placement?: EntityPlacement;
+  readonly placementOrigin?: PlacementOrigin;
   readonly provenance: EntityProvenance;
   readonly ordinal: number;
 }
