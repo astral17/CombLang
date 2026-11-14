@@ -1337,6 +1337,48 @@ pre {
   font: inherit;
   cursor: pointer;
 }
+.editor-input-diagnostics {
+  display: block;
+  max-height: 120px;
+  overflow: auto;
+  margin: 0 0 8px;
+  padding: 7px 9px;
+  border: 1px solid #34443a;
+  border-radius: 6px;
+  color: #aebbb1;
+  background: #141c17;
+  font-size: 0.68rem;
+}
+.editor-input-diagnostics:not([open]) > :not(summary) {
+  display: none !important;
+}
+.editor-input-diagnostics summary {
+  color: #d5ded7;
+  cursor: pointer;
+  font-weight: 600;
+}
+.editor-input-diagnostics p {
+  max-width: 72ch;
+  margin: 0;
+}
+.editor-input-diagnostics output {
+  min-height: 1em;
+  color: #c7ad76;
+}
+.editor-input-diagnostics-controls {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+.editor-input-diagnostics-controls button {
+  border: 1px solid #3a4b42;
+  border-radius: 5px;
+  padding: 4px 7px;
+  color: #cbd9d0;
+  background: #162019;
+  font: inherit;
+  cursor: pointer;
+}
 #find-in-schematic-status {
   display: block;
   min-height: 0;
@@ -1862,7 +1904,7 @@ main.workbench-shell {
 
 .editor-column {
   display: grid;
-  grid-template-rows: 38px minmax(0, 1fr) minmax(190px, 27vh);
+  grid-template-rows: 38px auto minmax(0, 1fr) minmax(190px, 27vh);
   gap: 7px;
   overflow: hidden;
   border: 0;
@@ -2492,7 +2534,7 @@ main.workbench-shell {
   }
 
   .editor-column {
-    grid-template-rows: 38px minmax(0, 1fr) 0;
+    grid-template-rows: 38px auto minmax(0, 1fr) 0;
   }
 
   .workbench-shell[data-mobile-panel='editor'] .output-dock {
@@ -2505,6 +2547,10 @@ main.workbench-shell {
 
   .workbench-shell[data-mobile-panel='output'] .document-tabs,
   .workbench-shell[data-mobile-panel='output'] .document-views {
+    display: none;
+  }
+
+  .workbench-shell[data-mobile-panel='output'] .editor-input-diagnostics {
     display: none;
   }
 

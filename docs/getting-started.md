@@ -98,6 +98,15 @@ These measures address known input failure paths; they do not establish that all
 phone/browser/keyboard combinations are reliable. Use **Native editor** if moving
 the cursor still duplicates or replaces text.
 
+For an optional local trace, open the collapsed **Editor input diagnostics**
+controls above the document tabs, switch Source to CodeMirror if needed, start
+capture, then focus a word and tap elsewhere a few times. Stop capture and choose **Copy trace** if the issue
+reproduces; the JSON identifies source/test editor modes, compatibility policy,
+user agent, selection offsets and change lengths, but excludes source and
+clipboard text. The trace is kept in this page until you explicitly copy it.
+Compare **Native editor** if useful. This host-side trace helps describe an event
+sequence; it does not verify behavior on a particular phone.
+
 A production web build caches the application for offline use after a
 successful initial load. Development mode does not install that production
 cache; an already open development page can recompile offline while its

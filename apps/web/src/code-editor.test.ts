@@ -1,5 +1,5 @@
 import { sourceFileId, type Diagnostic } from '@comblang/shared';
-import { describe, expect, test } from 'vitest';
+import { afterEach, describe, expect, test, vi } from 'vitest';
 import { CompletionContext } from '@codemirror/autocomplete';
 import { EditorState } from '@codemirror/state';
 import { EditorView } from '@codemirror/view';
@@ -7,11 +7,41 @@ import { EditorView } from '@codemirror/view';
 import {
   chooseSourceEditorKind,
   codeMirrorInputPolicy,
+  createSourceEditor,
   dslCompletionSource,
   sourceSelectionFromCodeMirror,
   sourceSelectionFromNative,
   toEditorDiagnostics,
 } from './code-editor.js';
+import { EditorInputDiagnosticRecorder } from './editor-input-diagnostics.js';
+
+class FakeTextarea extends EventTarget {
+  value = '';
+  selectionStart = 0;
+  selectionEnd = 0;
+  selectionDirection: 'forward' | 'backward' | 'none' = 'none';
+  className = '';
+  autocapitalize = '';
+  autocomplete = '';
+  spellcheck = true;
+  wrap = '';
+  removed = false;
+
+  setAttribute(): void {}
+  remove(): void {
+    this.removed = true;
+  }
+}
+
+class FakeEditorHost {
+  readonly children: FakeTextarea[] = [];
+
+  append(child: FakeTextarea): void {
+    this.children.push(child);
+  }
+}
+
+afterEach(() => vi.unstubAllGlobals());
 
 describe('CodeMirror diagnostic adapter', () => {
   test('DSL completions insert identifiers without templates or assumed arguments', () => {
@@ -28,9 +58,26 @@ describe('CodeMirror diagnostic adapter', () => {
     }
   });
 
+  test('Network and Signal suggestions replace only their matched identifier', () => {
+    for (const [text, label, expected] of [
+      ['new Net', 'Network', 'new Network'],
+      ['Sig', 'Signal', 'Signal'],
+    ] as const) {
+      const context = new CompletionContext(EditorState.create({ doc: text }), text.length, true);
+      const result = dslCompletionSource(context);
+      const completion = result?.options.find((option) => option.label === label);
+      expect(completion).toBeDefined();
+      expect(completion?.apply).toBeUndefined();
+      const inserted = `${text.slice(0, result!.from)}${completion!.label}${text.slice(text.length)}`;
+      expect(inserted).toBe(expected);
+      expect(completion?.label).not.toMatch(/<|>|\(|\)/);
+    }
+  });
+
   test('Android input compatibility uses a local view constructor and explicit completion', () => {
     const android = codeMirrorInputPolicy('Mozilla/5.0 (Linux; Android 15) Chrome/131.0');
     expect(android.activateOnTyping).toBe(false);
+    expect(android.compatibilityPolicy).toBe('android-edit-context-disabled');
     expect(android.view.prototype).toBeInstanceOf(EditorView);
     expect((android.view as typeof EditorView & { EDIT_CONTEXT?: boolean }).EDIT_CONTEXT).toBe(
       false,
@@ -38,6 +85,7 @@ describe('CodeMirror diagnostic adapter', () => {
     const desktop = codeMirrorInputPolicy('Mozilla/5.0 (Windows NT 10.0) Chrome/131.0');
     expect(desktop.view).toBe(EditorView);
     expect(desktop.activateOnTyping).toBe(true);
+    expect(desktop.compatibilityPolicy).toBe('default-codemirror');
     expect(Object.hasOwn(EditorView, 'EDIT_CONTEXT')).toBe(false);
   });
 
@@ -66,6 +114,68 @@ describe('CodeMirror diagnostic adapter', () => {
       start: 2,
       end: 8,
     });
+  });
+
+  test('native source and test adapters capture separately and clean up without changing input callbacks', () => {
+    vi.stubGlobal('window', { matchMedia: () => ({ matches: true }) });
+    vi.stubGlobal('document', { createElement: () => new FakeTextarea() });
+    const recorder = new EditorInputDiagnosticRecorder(() => 10);
+    const sourceHost = new FakeEditorHost();
+    const testHost = new FakeEditorHost();
+    const sourceChanged = vi.fn();
+    const testsChanged = vi.fn();
+    const source = createSourceEditor(
+      sourceHost as unknown as HTMLElement,
+      'private source text',
+      sourceChanged,
+      'native',
+      'Source editor',
+      { recorder, role: 'source' },
+    );
+    const tests = createSourceEditor(
+      testHost as unknown as HTMLElement,
+      'private test text',
+      testsChanged,
+      'native',
+      'Test editor',
+      { recorder, role: 'tests' },
+    );
+    const sourceTextarea = sourceHost.children[0]!;
+    const testTextarea = testHost.children[0]!;
+    sourceTextarea.selectionStart = 1;
+    sourceTextarea.selectionEnd = 4;
+    sourceTextarea.selectionDirection = 'backward';
+    expect(source.getSelection()).toEqual({ anchor: 4, head: 1, start: 1, end: 4 });
+
+    recorder.start();
+    sourceTextarea.dispatchEvent(new Event('compositionstart'));
+    sourceTextarea.dispatchEvent(new Event('beforeinput'));
+    sourceTextarea.dispatchEvent(new Event('input'));
+    testTextarea.dispatchEvent(new Event('input'));
+    recorder.stop();
+    sourceTextarea.dispatchEvent(new Event('input'));
+
+    expect(sourceChanged).toHaveBeenCalledTimes(2);
+    expect(testsChanged).toHaveBeenCalledTimes(1);
+    expect(
+      recorder.read().records.map(({ role, mode, eventType }) => [role, mode, eventType]),
+    ).toEqual([
+      ['source', 'native', 'compositionstart'],
+      ['source', 'native', 'beforeinput'],
+      ['source', 'native', 'input'],
+      ['tests', 'native', 'input'],
+    ]);
+    const beforeDestroy = recorder.read().records.length;
+    source.destroy();
+    tests.destroy();
+    sourceTextarea.dispatchEvent(new Event('pointerup'));
+    testTextarea.dispatchEvent(new Event('selectionchange'));
+    expect(recorder.read().records).toHaveLength(beforeDestroy);
+    expect(sourceTextarea.removed).toBe(true);
+    expect(testTextarea.removed).toBe(true);
+    expect(source.getValue()).toBe('private source text');
+    expect(tests.getValue()).toBe('private test text');
+    expect(JSON.stringify(recorder.read())).not.toContain('private');
   });
 
   test('uses the native editor automatically only for narrow coarse-pointer devices', () => {

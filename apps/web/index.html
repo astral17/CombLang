@@ -147,6 +147,20 @@
           </button>
         </nav>
 
+        <details id="editor-input-diagnostics" class="editor-input-diagnostics">
+          <summary>Editor input diagnostics</summary>
+          <p>
+            Optional local capture. The trace contains editor events and ranges, never source or
+            clipboard text; nothing is sent automatically.
+          </p>
+          <output id="editor-input-diagnostics-status" aria-live="polite">Capture off.</output>
+          <div class="editor-input-diagnostics-controls">
+            <button id="editor-input-diagnostics-toggle" type="button">Start capture</button>
+            <button id="editor-input-diagnostics-clear" type="button">Clear</button>
+            <button id="editor-input-diagnostics-copy" type="button">Copy trace</button>
+          </div>
+        </details>
+
         <section class="document-views" aria-label="Active document">
           <section
             id="source-document"

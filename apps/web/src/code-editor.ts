@@ -38,6 +38,12 @@ import {
 } from '@codemirror/view';
 import type { Diagnostic } from '@comblang/shared';
 import { tags } from '@lezer/highlight';
+import {
+  EditorInputDiagnosticRecorder,
+  observeEditorInputEvents,
+  recordCodeMirrorTransaction,
+  type EditorInputDiagnosticRole,
+} from './editor-input-diagnostics.js';
 
 const combLangHighlightStyle = HighlightStyle.define([
   { tag: tags.keyword, color: '#c59770' },
@@ -138,6 +144,11 @@ export interface SourceEditor {
   destroy(): void;
 }
 
+export interface SourceEditorDiagnostics {
+  readonly recorder: EditorInputDiagnosticRecorder;
+  readonly role: EditorInputDiagnosticRole;
+}
+
 /** UTF-16 editor offsets; anchor/head retain orientation while start/end are normalized. */
 export interface SourceEditorSelection {
   readonly anchor: number;
@@ -176,9 +187,14 @@ class AndroidEditorView extends EditorView {
 export function codeMirrorInputPolicy(userAgent: string): {
   readonly view: typeof EditorView;
   readonly activateOnTyping: boolean;
+  readonly compatibilityPolicy: 'android-edit-context-disabled' | 'default-codemirror';
 } {
   const android = /\bAndroid\b/.test(userAgent);
-  return { view: android ? AndroidEditorView : EditorView, activateOnTyping: !android };
+  return {
+    view: android ? AndroidEditorView : EditorView,
+    activateOnTyping: !android,
+    compatibilityPolicy: android ? 'android-edit-context-disabled' : 'default-codemirror',
+  };
 }
 
 export function chooseSourceEditorKind(
@@ -194,6 +210,7 @@ export function createSourceEditor(
   onChange: () => void,
   mode: SourceEditorMode = 'auto',
   ariaLabel = 'CombLang source editor, main.factorio.ts',
+  diagnostics?: SourceEditorDiagnostics,
 ): SourceEditor {
   const kind = chooseSourceEditorKind(
     mode,
@@ -211,6 +228,21 @@ export function createSourceEditor(
     textarea.wrap = 'off';
     textarea.addEventListener('input', onChange);
     parent.append(textarea);
+    const diagnosticObserver =
+      diagnostics === undefined
+        ? undefined
+        : observeEditorInputEvents(textarea, diagnostics.recorder, {
+            role: diagnostics.role,
+            mode: 'native',
+            sample: () => ({
+              selection: sourceSelectionFromNative(
+                textarea.selectionStart,
+                textarea.selectionEnd,
+                textarea.selectionDirection,
+              ),
+              documentLength: textarea.value.length,
+            }),
+          });
     return {
       kind,
       getValue: () => textarea.value,
@@ -260,11 +292,15 @@ export function createSourceEditor(
         textarea.setAttribute('aria-invalid', String(errors > 0));
         textarea.title = diagnostics.map(diagnosticMessage).join('\n');
       },
-      destroy: () => textarea.remove(),
+      destroy: () => {
+        diagnosticObserver?.destroy();
+        textarea.remove();
+      },
     };
   }
 
   const inputPolicy = codeMirrorInputPolicy(navigator.userAgent);
+  let readCompositionState = (): boolean => false;
   const state = EditorState.create({
     doc: initialValue,
     extensions: [
@@ -295,6 +331,14 @@ export function createSourceEditor(
       }),
       EditorView.updateListener.of((update) => {
         if (update.docChanged) onChange();
+        if (diagnostics !== undefined)
+          for (const transaction of update.transactions)
+            recordCodeMirrorTransaction(
+              diagnostics.recorder,
+              diagnostics.role,
+              transaction,
+              readCompositionState(),
+            );
       }),
       keymap.of([
         ...closeBracketsKeymap,
@@ -309,6 +353,26 @@ export function createSourceEditor(
     ],
   });
   const view = new inputPolicy.view({ state, parent });
+  const diagnosticObserver =
+    diagnostics === undefined
+      ? undefined
+      : observeEditorInputEvents(view.dom, diagnostics.recorder, {
+          role: diagnostics.role,
+          mode: 'codemirror',
+          sample: () => {
+            const main = view.state.selection.main;
+            return {
+              selection: {
+                anchor: main.anchor,
+                head: main.head,
+                start: Math.min(main.anchor, main.head),
+                end: Math.max(main.anchor, main.head),
+              },
+              documentLength: view.state.doc.length,
+            };
+          },
+        });
+  if (diagnosticObserver !== undefined) readCompositionState = diagnosticObserver.isComposing;
   return {
     kind,
     getValue: () => view.state.doc.toString(),
@@ -344,6 +408,9 @@ export function createSourceEditor(
         setDiagnostics(view.state, toEditorDiagnostics(view.state.doc.length, diagnostics)),
       );
     },
-    destroy: () => view.destroy(),
+    destroy: () => {
+      diagnosticObserver?.destroy();
+      view.destroy();
+    },
   };
 }

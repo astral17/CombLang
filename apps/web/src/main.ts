@@ -14,7 +14,18 @@ import {
 } from './blueprint-panel.js';
 import './blueprint-schema-catalog.js';
 import { builtinPrototypeAsset, fetchBuiltinPrototypeAsset } from './builtin-prototype-asset.js';
-import { createSourceEditor, type SourceEditorKind } from './code-editor.js';
+import {
+  codeMirrorInputPolicy,
+  createSourceEditor,
+  type SourceEditor,
+  type SourceEditorKind,
+} from './code-editor.js';
+import {
+  EditorInputDiagnosticRecorder,
+  serializeEditorInputDiagnosticTrace,
+  type EditorInputDiagnosticEditorInfo,
+  type EditorInputDiagnosticRole,
+} from './editor-input-diagnostics.js';
 import { CompilerWorkerProgressTracker } from './compiler-worker-progress.js';
 import {
   COMPILER_WORKER_BOOTSTRAP_TIMEOUT_MS,
@@ -193,6 +204,18 @@ const testExplorerEmpty = requiredElement<HTMLParagraphElement>('#test-explorer-
 const testExplorerList = requiredElement<HTMLElement>('#test-explorer-list');
 const editorMode = requiredElement<HTMLButtonElement>('#editor-mode');
 const editorLabel = requiredElement<HTMLElement>('#editor-label');
+const editorInputDiagnosticsToggle = requiredElement<HTMLButtonElement>(
+  '#editor-input-diagnostics-toggle',
+);
+const editorInputDiagnosticsClear = requiredElement<HTMLButtonElement>(
+  '#editor-input-diagnostics-clear',
+);
+const editorInputDiagnosticsCopy = requiredElement<HTMLButtonElement>(
+  '#editor-input-diagnostics-copy',
+);
+const editorInputDiagnosticsStatus = requiredElement<HTMLOutputElement>(
+  '#editor-input-diagnostics-status',
+);
 const findInSchematic = requiredElement<HTMLButtonElement>('#find-in-schematic');
 const findInSchematicStatus = requiredElement<HTMLOutputElement>('#find-in-schematic-status');
 const status = requiredElement<HTMLOutputElement>('#status');
@@ -387,6 +410,12 @@ let currentFoldedOperations = 0;
 let renderTimer: ReturnType<typeof setTimeout> | undefined;
 let copyResetTimer: ReturnType<typeof setTimeout> | undefined;
 let currentBlueprintJson: string | undefined;
+const editorInputDiagnosticRecorder = new EditorInputDiagnosticRecorder();
+const sourceEditorDiagnostics = {
+  recorder: editorInputDiagnosticRecorder,
+  role: 'source' as const,
+};
+const testEditorDiagnostics = { recorder: editorInputDiagnosticRecorder, role: 'tests' as const };
 let currentPlan: DirectElaborationPlan | undefined;
 let currentResolvedCircuit: ResolvedCircuit | undefined;
 let currentSourceParameterCount = 0;
@@ -954,25 +983,97 @@ function closeSourceOriginChooser(): void {
   findInSchematic.focus();
 }
 
-let sourceEditor = createSourceEditor(sourceHost, initialSource, onSourceChanged);
+let sourceEditor = createSourceEditor(
+  sourceHost,
+  initialSource,
+  onSourceChanged,
+  'auto',
+  undefined,
+  sourceEditorDiagnostics,
+);
 let testEditor = createSourceEditor(
   testHost,
   initialTests,
   scheduleTestRender,
   'auto',
   'CombLang test editor, circuit.test.js',
+  testEditorDiagnostics,
 );
+
+function editorInputDiagnosticInfo(
+  role: EditorInputDiagnosticRole,
+  editor: SourceEditor,
+): EditorInputDiagnosticEditorInfo {
+  if (editor.kind === 'native')
+    return { role, mode: 'native', compatibilityPolicy: 'native textarea fallback' };
+  const policy = codeMirrorInputPolicy(navigator.userAgent);
+  return {
+    role,
+    mode: 'codemirror',
+    compatibilityPolicy:
+      policy.compatibilityPolicy === 'android-edit-context-disabled'
+        ? 'Android EditContext disabled; automatic completion off'
+        : 'CodeMirror default; automatic completion on',
+  };
+}
+
+function refreshEditorInputDiagnosticsStatus(message?: string): void {
+  const snapshot = editorInputDiagnosticRecorder.read();
+  editorInputDiagnosticsToggle.textContent = snapshot.recording ? 'Stop capture' : 'Start capture';
+  editorInputDiagnosticsStatus.textContent =
+    message ??
+    (snapshot.recording
+      ? 'Capture is on and remains local. Stop or copy to review record and drop counts.'
+      : `Capture off · ${snapshot.records.length} records · ${snapshot.droppedRecordCount} dropped`);
+}
+
+editorInputDiagnosticsToggle.addEventListener('click', () => {
+  if (editorInputDiagnosticRecorder.isRecording) editorInputDiagnosticRecorder.stop();
+  else editorInputDiagnosticRecorder.start();
+  refreshEditorInputDiagnosticsStatus();
+});
+editorInputDiagnosticsClear.addEventListener('click', () => {
+  editorInputDiagnosticRecorder.clear();
+  refreshEditorInputDiagnosticsStatus('Trace cleared.');
+});
+editorInputDiagnosticsCopy.addEventListener('click', async () => {
+  const snapshot = editorInputDiagnosticRecorder.read();
+  const trace = serializeEditorInputDiagnosticTrace(
+    navigator.userAgent,
+    [
+      editorInputDiagnosticInfo('source', sourceEditor),
+      editorInputDiagnosticInfo('tests', testEditor),
+    ],
+    snapshot,
+  );
+  try {
+    await navigator.clipboard.writeText(trace);
+    refreshEditorInputDiagnosticsStatus(
+      `Copied ${snapshot.records.length} records · ${snapshot.droppedRecordCount} dropped.`,
+    );
+  } catch {
+    refreshEditorInputDiagnosticsStatus('Clipboard copy failed; the trace remains local.');
+  }
+});
 
 function updateEditorModeUi(): void {
   const native = sourceEditor.kind === 'native';
   editorLabel.textContent = `main.factorio.ts · ${native ? 'native mobile editor' : 'CodeMirror 6'}`;
   editorMode.textContent = native ? 'CodeMirror' : 'Native editor';
+  refreshEditorInputDiagnosticsStatus();
 }
 
 function replaceSourceEditor(kind: SourceEditorKind): void {
   const value = sourceEditor.getValue();
   sourceEditor.destroy();
-  sourceEditor = createSourceEditor(sourceHost, value, onSourceChanged, kind);
+  sourceEditor = createSourceEditor(
+    sourceHost,
+    value,
+    onSourceChanged,
+    kind,
+    undefined,
+    sourceEditorDiagnostics,
+  );
   updateEditorModeUi();
   scheduleRender();
 }
@@ -1021,6 +1122,7 @@ function replaceTestEditor(kind: SourceEditorKind): void {
     scheduleTestRender,
     kind,
     'CombLang test editor, circuit.test.js',
+    testEditorDiagnostics,
   );
   updateTestEditorModeUi();
   scheduleTestRender();
@@ -2208,7 +2310,14 @@ function applyBlueprintImport(): void {
   }
   const editorKind = sourceEditor.kind;
   sourceEditor.destroy();
-  sourceEditor = createSourceEditor(sourceHost, generated.source.text, onSourceChanged, editorKind);
+  sourceEditor = createSourceEditor(
+    sourceHost,
+    generated.source.text,
+    onSourceChanged,
+    editorKind,
+    undefined,
+    sourceEditorDiagnostics,
+  );
   updateEditorModeUi();
   blueprintImportProfileWarnings = [];
   refreshBlueprintImportPanel();
