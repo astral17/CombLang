@@ -7,7 +7,13 @@ import {
   type CompletionContext,
   type CompletionResult,
 } from '@codemirror/autocomplete';
-import { defaultKeymap, history, historyKeymap, indentWithTab } from '@codemirror/commands';
+import {
+  defaultKeymap,
+  history,
+  historyKeymap,
+  indentWithTab,
+  isolateHistory,
+} from '@codemirror/commands';
 import { javascript, typescriptLanguage } from '@codemirror/lang-javascript';
 import {
   bracketMatching,
@@ -139,9 +145,16 @@ export interface SourceEditor {
   getSelection(): SourceEditorSelection;
   requestMeasure(): void;
   insertText(text: string): void;
+  replaceRanges(ranges: readonly SourceEditorRangeEdit[]): void;
   revealRange(start: number, end: number): void;
   setDiagnostics(diagnostics: readonly Diagnostic[]): void;
   destroy(): void;
+}
+
+export interface SourceEditorRangeEdit {
+  readonly from: number;
+  readonly to: number;
+  readonly insert: string;
 }
 
 export interface SourceEditorDiagnostics {
@@ -159,6 +172,27 @@ export interface SourceEditorSelection {
 
 function normalizedSelection(anchor: number, head: number): SourceEditorSelection {
   return { anchor, head, start: Math.min(anchor, head), end: Math.max(anchor, head) };
+}
+
+function validatedRanges(
+  text: string,
+  ranges: readonly SourceEditorRangeEdit[],
+): readonly SourceEditorRangeEdit[] {
+  const ordered = [...ranges].sort((left, right) => left.from - right.from);
+  let previousEnd = -1;
+  for (const range of ordered) {
+    if (
+      !Number.isSafeInteger(range.from) ||
+      !Number.isSafeInteger(range.to) ||
+      range.from < 0 ||
+      range.to < range.from ||
+      range.to > text.length ||
+      range.from < previousEnd
+    )
+      throw new RangeError('Source editor ranges must be ordered, non-overlapping UTF-16 offsets.');
+    previousEnd = range.to;
+  }
+  return ordered;
 }
 
 export function sourceSelectionFromCodeMirror(anchor: number, head: number): SourceEditorSelection {
@@ -287,6 +321,13 @@ export function createSourceEditor(
         textarea.focus();
         onChange();
       },
+      replaceRanges: (ranges) => {
+        const ordered = validatedRanges(textarea.value, ranges);
+        if (ordered.length === 0) return;
+        for (const range of [...ordered].reverse())
+          textarea.setRangeText(range.insert, range.from, range.to, 'preserve');
+        onChange();
+      },
       setDiagnostics: (diagnostics) => {
         const errors = diagnostics.filter(({ severity }) => severity === 'error').length;
         textarea.setAttribute('aria-invalid', String(errors > 0));
@@ -402,6 +443,14 @@ export function createSourceEditor(
         scrollIntoView: true,
       });
       view.focus();
+    },
+    replaceRanges: (ranges) => {
+      const ordered = validatedRanges(view.state.doc.toString(), ranges);
+      if (ordered.length === 0) return;
+      view.dispatch({
+        changes: ordered.map(({ from, to, insert }) => ({ from, to, insert })),
+        annotations: isolateHistory.of('full'),
+      });
     },
     setDiagnostics: (diagnostics) => {
       view.dispatch(

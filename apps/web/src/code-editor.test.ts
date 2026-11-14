@@ -1,7 +1,8 @@
 import { sourceFileId, type Diagnostic } from '@comblang/shared';
 import { afterEach, describe, expect, test, vi } from 'vitest';
 import { CompletionContext } from '@codemirror/autocomplete';
-import { EditorState } from '@codemirror/state';
+import { history, isolateHistory, undo } from '@codemirror/commands';
+import { EditorState, type Transaction } from '@codemirror/state';
 import { EditorView } from '@codemirror/view';
 
 import {
@@ -26,8 +27,13 @@ class FakeTextarea extends EventTarget {
   spellcheck = true;
   wrap = '';
   removed = false;
+  readonly rangeCalls: { replacement: string; start: number; end: number; mode: string }[] = [];
 
   setAttribute(): void {}
+  setRangeText(replacement: string, start: number, end: number, mode = 'preserve'): void {
+    this.rangeCalls.push({ replacement, start, end, mode });
+    this.value = `${this.value.slice(0, start)}${replacement}${this.value.slice(end)}`;
+  }
   remove(): void {
     this.removed = true;
   }
@@ -176,6 +182,69 @@ describe('CodeMirror diagnostic adapter', () => {
     expect(source.getValue()).toBe('private source text');
     expect(tests.getValue()).toBe('private test text');
     expect(JSON.stringify(recorder.read())).not.toContain('private');
+  });
+
+  test('native range replacement applies one batch and reports one source change', () => {
+    vi.stubGlobal('window', { matchMedia: () => ({ matches: true }) });
+    vi.stubGlobal('document', { createElement: () => new FakeTextarea() });
+    const host = new FakeEditorHost();
+    const changed = vi.fn();
+    const editor = createSourceEditor(
+      host as unknown as HTMLElement,
+      'input.at(1, 2, Direction.North)',
+      changed,
+      'native',
+    );
+
+    editor.replaceRanges([
+      { from: 9, to: 10, insert: '7.5' },
+      { from: 12, to: 13, insert: '-3' },
+    ]);
+
+    expect(editor.getValue()).toBe('input.at(7.5, -3, Direction.North)');
+    expect(host.children[0]?.rangeCalls.map(({ start, end, mode }) => [start, end, mode])).toEqual([
+      [12, 13, 'preserve'],
+      [9, 10, 'preserve'],
+    ]);
+    expect(changed).toHaveBeenCalledTimes(1);
+  });
+
+  test('CodeMirror isolates a placement range batch as one ordinary history step', () => {
+    let state = EditorState.create({
+      doc: 'const output = input.at(1, 2, Direction.North);',
+      extensions: [history()],
+    });
+    const original = state.doc.toString();
+    state = state.update({ changes: { from: 0, to: 5, insert: 'let' } }).state;
+    const beforePlacement = state.doc.toString();
+    state = state.update({
+      changes: [
+        {
+          from: beforePlacement.indexOf('(1') + 1,
+          to: beforePlacement.indexOf('(1') + 2,
+          insert: '7.5',
+        },
+        {
+          from: beforePlacement.indexOf(', 2') + 2,
+          to: beforePlacement.indexOf(', 2') + 3,
+          insert: '-3',
+        },
+      ],
+      annotations: isolateHistory.of('full'),
+    }).state;
+
+    const target = {
+      get state() {
+        return state;
+      },
+      dispatch(transaction: Transaction) {
+        state = state.update(transaction).state;
+      },
+    };
+    expect(undo(target)).toBe(true);
+    expect(state.doc.toString()).toBe(beforePlacement);
+    expect(undo(target)).toBe(true);
+    expect(state.doc.toString()).toBe(original);
   });
 
   test('uses the native editor automatically only for narrow coarse-pointer devices', () => {

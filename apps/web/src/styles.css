@@ -328,7 +328,8 @@ code {
 }
 .state-editor {
   display: grid;
-  grid-template-columns: minmax(110px, 1.2fr) repeat(4, minmax(74px, 1fr));
+  min-width: 0;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 110px), 1fr));
   gap: 8px;
   align-items: end;
   margin-bottom: 12px;
@@ -352,6 +353,9 @@ code {
   width: 100%;
   box-sizing: border-box;
   padding: 0 7px;
+}
+.state-editor label {
+  min-width: 0;
 }
 .state-editor output {
   min-height: 1em;
@@ -1342,6 +1346,7 @@ pre {
 }
 .editor-meta {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   gap: 10px;
 }
@@ -1404,6 +1409,81 @@ pre {
 }
 #find-in-schematic-status:empty {
   display: none;
+}
+#placement-edit-global-status:not(:empty) {
+  display: block;
+  padding: 4px 8px;
+  color: #c7ad76;
+  font-size: 0.68rem;
+}
+.placement-edit-controls {
+  margin-top: 8px;
+  padding: 8px;
+  border-top: 1px solid #34443a;
+  font-size: 0.7rem;
+}
+.placement-edit-controls h4 {
+  margin: 0 0 6px;
+  font-size: 0.72rem;
+}
+.placement-edit-inputs,
+.placement-edit-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+}
+.placement-edit-inputs label {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+}
+.placement-edit-inputs input {
+  width: 92px;
+  min-width: 0;
+  padding: 4px 6px;
+  border: 1px solid #3a4b42;
+  border-radius: 4px;
+  color: #dfe9e2;
+  background: #101612;
+  font: inherit;
+}
+.placement-edit-actions {
+  margin-top: 6px;
+}
+.placement-edit-actions button {
+  padding: 4px 7px;
+  font-size: inherit;
+}
+.placement-edit-controls output {
+  display: block;
+  margin-top: 5px;
+  color: #c7ad76;
+  overflow-wrap: anywhere;
+}
+.placement-edit-preview {
+  display: grid;
+  gap: 5px;
+  max-height: 180px;
+  margin-top: 6px;
+  overflow: auto;
+}
+.placement-edit-preview p,
+.placement-edit-preview span {
+  margin: 0;
+  color: #93a196;
+  font-size: 0.66rem;
+}
+.placement-edit-preview pre {
+  max-height: 66px;
+  min-height: 0;
+  margin: 2px 0 0;
+  padding: 5px;
+  overflow: auto;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  background: #121a15;
+  font-size: 0.66rem;
 }
 .source-editor .cm-line {
   padding: 0 18px 0 8px;

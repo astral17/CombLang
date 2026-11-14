@@ -102,7 +102,7 @@ blueprint round trips before claiming Factorio export compatibility. Treat text 
 plain text in the UI. Automatic export also needs a visible opt-out so private
 source comments are not unknowingly included in shared blueprints.
 
-## Source navigation and future editing
+## Source navigation and bounded placement editing
 
 The current schematic navigates Entity and Producer-facet selections through
 their recorded creation spans and shows the retained instance path. The selected
@@ -111,17 +111,44 @@ captured placement origin. **Go to source** uses creation origin; **Go to
 placement** uses the executed `.at` call span. Placement navigation is available
 only for the current source/profile/build and a span accepted by
 `sourceNavigationRange`. Missing, foreign, stale, or inherited origins do not
-redirect to a nearby creation span. This inspection is read-only and never
-changes semantic schematic coordinates or source text.
+redirect to a nearby creation span. Source navigation never changes semantic
+schematic coordinates or source text.
 
 When one executed source site places several physical instances, the inspector
-shows that count and the instance path. It gives an advisory explanation from
-the retained argument spans: direct unique sites with readable literal x/y are
-distinguished from shared sites, variables/expressions, spread arguments, and
-unavailable origins. Runtime numeric values are not treated as proof that source
-arguments are literals. A direction expression remains its original expression.
-The advisory is not an edit authorization and must be revalidated before any
-future source edit.
+shows that count and the instance path. For a current Live workspace selection
+with a physical placement, the inspector also offers compact x/y fields and
+**Preview**, **Cancel**, and **Apply**. Preview is available only when the exact
+recorded source site is one direct, non-optional `.at(...)` call in the current
+file, its receiver and all argument spans match the parsed TypeScript AST, and
+the site creates exactly one physical instance. The two coordinate arguments
+must be numeric literals or unary signed numeric literals whose values match the
+selected physical placement. A value obtained at runtime is not evidence that
+its source expression is a literal.
+
+Preview shows the current physical coordinates, requested coordinates, and a
+bounded before/after call. Apply rechecks source text and revision, profile,
+build, selection, instance count, origin, and literal slices immediately before
+replacing only the x/y literal ranges. It preserves the direction expression or
+an omitted direction, as well as all source outside those literal nodes. It does
+not infer Factorio reach, round coordinates, or alter semantic schematic layout.
+An omitted direction remains omitted; the editor does not insert a default `4`.
+If a comment lies inside a signed literal expression and replacing it would
+remove that comment, the form is declined.
+
+Variables and parameters, arithmetic or wrapped expressions, spread arguments,
+optional/computed/extracted calls, missing `.at` calls, stale or foreign origins,
+unknown site counts, and sites shared by loops or helper invocations are
+unavailable. They leave the source unchanged. Editing a missing call, shared
+generator, or expression is outside this slice.
+
+Apply goes through the normal source-change and compile pipeline once. The
+schematic remains stale until that compilation completes; a compile error does
+not roll source back. **Undo placement edit** is available after Apply in both
+editor modes and remains reachable from the Source toolbar if the selection
+inspector closes. It applies the exact inverse only while the complete resulting
+source and source-edit identity still match; any later source edit or import
+clears it. CodeMirror also records the range batch as one isolated ordinary
+history step. No claim is made about browser-native textarea undo.
 
 In the Source editor, **Find in schematic** reads the current CodeMirror or
 native-editor selection without changing it or compiling. A caret matches a
@@ -145,53 +172,25 @@ the editor selection or undo history.
 One expression may create intermediate combinators, loop iterations, or repeated
 function instances. Multiple diagram objects may therefore highlight the same
 source expression while remaining separately selectable. Navigation always
-uses the current source snapshot; no edit or placement is applied.
+uses the current source snapshot. Placement editing remains disabled for shared
+sites.
 
-## Dragging and `.at` write-back
+## Out of scope
 
-Distinguish schematic-only arrangement from physical Factorio coordinates. A
-diagram-layout drag must not silently become `.at` or change blueprint positions.
-Physical placement mode may offer a source edit on drop, after coordinate-system,
-grid, footprint, and direction validation.
-
-Start with the safe subset:
-
-- One editable producer site generates exactly one physical entity, and there
-  is a unique placement call with literal coordinates: replace only the coordinate
-  AST ranges, retaining direction, comments, and surrounding formatting.
-- No placement call: offer inserting `.at(x, y, direction?)` only where the
-  receiver is demonstrably a Combinator/Entity handle. An inferred arithmetic,
-  `CC`, `IF`, or `when` binding is a Combinator and is safe; an explicitly
-  Network-narrowed variable is not a safe target for a placement method.
-- Variables, arithmetic expressions, spread arguments, shared helpers, several
-  `.at` calls, loop/repeated-call sites, multiple physical outputs from one source
-  expression, or unresolved provenance: disable automatic write-back and explain
-  why. Do not replace a variable reference with a literal or edit its declaration
-  because a single instance was dragged.
-
-For ambiguous cases the user may later choose to edit the generator (affecting
-all instances) or create an explicit per-instance override. Neither override
-syntax nor its stable identity scheme is decided; do not synthesize conditional
-code, clone loop bodies, or add hidden layout overrides automatically.
-
-Apply an accepted edit as one revision-checked, undoable editor transaction.
-Preview the textual change and its instance impact. Recompile through the normal
-pipeline and reconcile the new diagram; compilation failure must remain visible
-and the edit reversible. Pointer movement should only preview placement, not
-repeatedly rewrite/re-execute source. A rejected/stale edit leaves the source
-unchanged. Undo/redo must restore both source and derived diagram, and touch input
-must support the same selection/navigation without requiring hover.
+Schematic drag, physical drop editing, `.at` insertion, variable or expression
+editing, shared-generator edits, per-instance overrides, layout algorithms, and
+wire-reach checks are not implemented here. A schematic-only arrangement must
+not silently change source or blueprint positions.
 
 ## Acceptance cases
 
-- Unique literal `.at`, absent `.at`, explicit direction enum, and negative coordinates.
-- Computed positions, mutable coordinate variables, helper-owned placement,
-  chained placement, and two entities on one line.
-- Loops, repeated function calls, nested expressions, aliases, and moved Networks.
-- Preceding/trailing comment blocks, unattached comments, multiple producers,
-  explicit-description precedence, and comment export disabled.
-- Changed source during drag, changed active tab, failed recompile, undo/redo,
-  and touch navigation; none may silently edit the wrong source or instance.
-
-Each case must check physical identity and circuit topology as well as source
-text. A visually successful drag alone does not prove safe reverse editing.
+- Unique direct literal `.at` calls, explicit direction expressions, omitted
+  direction, and negative coordinates are covered by the source-edit tests.
+- Variable/parameter/expression coordinates, helper sites producing multiple
+  instances, spread and optional calls, stale identity, and foreign origins are
+  rejected without source edits.
+- Recompiled standalone Producer and linked Entity artifacts retain topology,
+  receive the requested physical coordinates, and export no placement-origin
+  metadata.
+- Browser, touch, editor visual layout, and native Factorio acceptance remain
+  separate checks; they are not established by these source and adapter tests.

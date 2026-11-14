@@ -174,10 +174,12 @@
                 <div class="editor-meta">
                   <small id="editor-label">main.factorio.ts · CodeMirror 6</small>
                   <button id="find-in-schematic" type="button">Find in schematic</button>
+                  <button id="placement-edit-undo" type="button" hidden>Undo placement edit</button>
                   <button id="editor-mode" type="button">Native editor</button>
                 </div>
               </div>
               <output id="find-in-schematic-status" aria-live="polite"></output>
+              <output id="placement-edit-global-status" aria-live="polite"></output>
               <div id="source-editor" class="source-editor"></div>
             </div>
           </section>
@@ -445,6 +447,34 @@
               <pre id="schematic-selection-config" class="schematic-selection-config" hidden></pre>
               <output id="schematic-source-reason" aria-live="polite"></output>
               <output id="schematic-placement-reason" aria-live="polite"></output>
+              <section id="placement-edit-controls" class="placement-edit-controls" hidden>
+                <h4>Edit physical placement</h4>
+                <div class="placement-edit-inputs">
+                  <label for="placement-edit-x"
+                    >x <input id="placement-edit-x" type="number" step="any"
+                  /></label>
+                  <label for="placement-edit-y"
+                    >y <input id="placement-edit-y" type="number" step="any"
+                  /></label>
+                </div>
+                <div class="placement-edit-actions">
+                  <button id="placement-edit-preview" type="button">Preview</button>
+                  <button id="placement-edit-cancel" type="button" disabled>Cancel</button>
+                  <button id="placement-edit-apply" type="button" disabled>Apply</button>
+                </div>
+                <output id="placement-edit-status" aria-live="polite"></output>
+                <section id="placement-edit-preview-details" class="placement-edit-preview" hidden>
+                  <p id="placement-edit-values"></p>
+                  <div>
+                    <span>Before</span>
+                    <pre id="placement-edit-before"></pre>
+                  </div>
+                  <div>
+                    <span>After</span>
+                    <pre id="placement-edit-after"></pre>
+                  </div>
+                </section>
+              </section>
             </section>
             <section id="selected-network-live" class="selected-network-live" hidden>
               <div class="schematic-inspector-heading">

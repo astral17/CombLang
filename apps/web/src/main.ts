@@ -47,6 +47,12 @@ import { formatSourceDiagnostic, sourcePreviewDiagnostic } from './source-diagno
 import { sourceNavigationRange, testFailureRange } from './source-navigation.js';
 import { inspectPlacementOrigin } from './circuit-schematic-placement.js';
 import {
+  bindPlacementEditControls,
+  createPlacementEditController,
+  type PlacementEditController,
+  type PlacementEditControllerState,
+} from './placement-edit.js';
+import {
   sourceCircuitSummary,
   SourceSimulationController,
   type CircuitTimelineSample,
@@ -282,6 +288,21 @@ const schematicSourceJump = requiredElement<HTMLButtonElement>('#schematic-sourc
 const schematicSourceReason = requiredElement<HTMLOutputElement>('#schematic-source-reason');
 const schematicPlacementJump = requiredElement<HTMLButtonElement>('#schematic-placement-jump');
 const schematicPlacementReason = requiredElement<HTMLOutputElement>('#schematic-placement-reason');
+const placementEditControlsSection = requiredElement<HTMLElement>('#placement-edit-controls');
+const placementEditX = requiredElement<HTMLInputElement>('#placement-edit-x');
+const placementEditY = requiredElement<HTMLInputElement>('#placement-edit-y');
+const placementEditPreviewButton = requiredElement<HTMLButtonElement>('#placement-edit-preview');
+const placementEditCancelButton = requiredElement<HTMLButtonElement>('#placement-edit-cancel');
+const placementEditApplyButton = requiredElement<HTMLButtonElement>('#placement-edit-apply');
+const placementEditUndoButton = requiredElement<HTMLButtonElement>('#placement-edit-undo');
+const placementEditStatus = requiredElement<HTMLOutputElement>('#placement-edit-status');
+const placementEditGlobalStatus = requiredElement<HTMLOutputElement>(
+  '#placement-edit-global-status',
+);
+const placementEditPreviewDetails = requiredElement<HTMLElement>('#placement-edit-preview-details');
+const placementEditValues = requiredElement<HTMLElement>('#placement-edit-values');
+const placementEditBefore = requiredElement<HTMLPreElement>('#placement-edit-before');
+const placementEditAfter = requiredElement<HTMLPreElement>('#placement-edit-after');
 const selectedNetworkPanel = requiredElement<HTMLElement>('#selected-network-live');
 const selectedNetworkTitle = requiredElement<HTMLHeadingElement>('#selected-network-title');
 const selectedNetworkContext = requiredElement<HTMLElement>('#selected-network-context');
@@ -352,6 +373,8 @@ const testStatus = requiredElement<HTMLOutputElement>('#test-status');
 const testResults = requiredElement<HTMLElement>('#test-results');
 let workbenchViewState = initialWorkbenchViewState;
 let selectedSchematicNode: SchematicNode | undefined;
+let placementEditController: PlacementEditController | undefined;
+let placementEditInputIdentity = '';
 let selectedNetworkParticipantNodeId: string | undefined;
 let selectedNetworkParticipantPage = 0;
 let sourceOriginQueryIdentity: CircuitSchematicIdentity | undefined;
@@ -359,6 +382,8 @@ let schematicBuildIdentity = 0;
 const circuitSchematic: CircuitSchematicView = createCircuitSchematicView(
   requiredElement<HTMLElement>('#circuit-schematic'),
   (node, reason) => {
+    if (selectedSchematicNode?.id !== node?.id)
+      placementEditController?.invalidateProposal('Preview cleared because the selection changed.');
     workbenchViewState = applyWorkbenchSchematicSelection(
       workbenchViewState,
       reason,
@@ -407,6 +432,7 @@ let parserWorkerId: number | undefined;
 let workerBootstrapTimeout: ReturnType<typeof setTimeout> | undefined;
 let operationCounter = 0;
 let currentRevision = 0;
+let sourceEditIdentity = 0;
 let parameterSourceRevision: number | undefined;
 let sourcePipelineDiagnostics: readonly Diagnostic[] = [];
 let currentFoldedOperations = 0;
@@ -571,6 +597,7 @@ function renderWorkbenchView(): void {
     inspectorContext.dataset.context = 'test';
   }
   clearStaleSourceOriginQuery();
+  placementEditController?.refresh();
   renderSelectedNetworkValues();
 }
 
@@ -589,6 +616,30 @@ function appendSchematicDetail(label: string, value: string): void {
   const description = document.createElement('dd');
   description.textContent = value;
   schematicSelectionFields.append(term, description);
+}
+
+function placementNumberText(value: number): string {
+  return Object.is(value, -0) ? '-0' : String(value);
+}
+
+function renderPlacementEditState(state: PlacementEditControllerState): void {
+  placementEditStatus.textContent = state.status;
+  placementEditGlobalStatus.textContent = state.undoAvailable ? state.status : '';
+  placementEditUndoButton.hidden = !state.undoAvailable;
+  placementEditUndoButton.disabled = !state.undoAvailable;
+  placementEditApplyButton.disabled = state.proposal === undefined;
+  placementEditCancelButton.disabled = state.proposal === undefined;
+  placementEditPreviewDetails.hidden = state.proposal === undefined;
+  if (state.proposal === undefined) {
+    placementEditValues.textContent = '';
+    placementEditBefore.textContent = '';
+    placementEditAfter.textContent = '';
+    return;
+  }
+  const { current, requested } = state.proposal.values;
+  placementEditValues.textContent = `Physical x/y: ${placementNumberText(current.x)}, ${placementNumberText(current.y)} · requested: ${placementNumberText(requested.x)}, ${placementNumberText(requested.y)}`;
+  placementEditBefore.textContent = state.proposal.before;
+  placementEditAfter.textContent = state.proposal.after;
 }
 
 function displaySchematicValue(value: string, limit = 96): string {
@@ -655,6 +706,7 @@ function renderSelectedNetworkValues(): void {
 }
 
 function renderSchematicSelection(): void {
+  placementEditController?.refresh();
   const node = selectedSchematicNode;
   renderSchematicNetworkParticipants(node);
   schematicSelectionPanel.hidden = node === undefined;
@@ -665,7 +717,14 @@ function renderSchematicSelection(): void {
   schematicSourceReason.textContent = '';
   schematicPlacementJump.disabled = true;
   schematicPlacementReason.textContent = '';
-  if (node === undefined) return;
+  if (node === undefined) {
+    placementEditControlsSection.hidden = true;
+    placementEditX.disabled = true;
+    placementEditY.disabled = true;
+    placementEditPreviewButton.disabled = true;
+    placementEditInputIdentity = '';
+    return;
+  }
 
   schematicSelectionTitle.textContent = node.label;
   appendSchematicDetail('Kind', node.subtitle);
@@ -703,6 +762,32 @@ function renderSchematicSelection(): void {
   const fresh =
     identity !== undefined && isCircuitSchematicCurrent(identity, currentSchematicIdentity());
   const placement = node.placement;
+  const liveWorkspace = workbenchViewState.inspectionContext.kind === 'workspace';
+  placementEditControlsSection.hidden = placement === undefined;
+  const editInputIdentity =
+    placement === undefined || identity === undefined
+      ? ''
+      : [
+          node.id,
+          identity.sourceRevision,
+          identity.profileSelectionRevision,
+          identity.buildIdentity,
+          placementNumberText(placement.x),
+          placementNumberText(placement.y),
+          placement.direction === undefined
+            ? 'direction-unspecified'
+            : placementNumberText(placement.direction),
+        ].join('|');
+  if (editInputIdentity !== '' && editInputIdentity !== placementEditInputIdentity) {
+    placementEditX.value = placementNumberText(placement!.x);
+    placementEditY.value = placementNumberText(placement!.y);
+    placementEditInputIdentity = editInputIdentity;
+  } else if (editInputIdentity === '') {
+    placementEditInputIdentity = '';
+  }
+  placementEditX.disabled = !fresh || !liveWorkspace || placement === undefined;
+  placementEditY.disabled = placementEditX.disabled;
+  placementEditPreviewButton.disabled = placementEditX.disabled;
   if (placement !== undefined) {
     appendSchematicDetail(
       'Effective physical placement',
@@ -964,6 +1049,8 @@ function bindTabList(
 }
 
 function onSourceChanged(): void {
+  sourceEditIdentity += 1;
+  placementEditController?.sourceChanged();
   clearSourceOriginQuery(SOURCE_ORIGIN_STALE_MESSAGE);
   scheduleRender();
 }
@@ -1049,6 +1136,43 @@ let testEditor = createSourceEditor(
   testEditorDiagnostics,
 );
 
+placementEditController = createPlacementEditController(
+  () => {
+    const node = selectedSchematicNode;
+    const artifactIdentity = circuitSchematic.currentIdentity();
+    return {
+      workspace: workbenchViewState.inspectionContext.kind === 'workspace',
+      sourceFileId: sourceFileId('main.factorio.ts'),
+      currentIdentity: currentSchematicIdentity(),
+      ...(artifactIdentity === undefined ? {} : { artifactIdentity }),
+      sourceEditIdentity,
+      ...(node === undefined ? {} : { selectedNodeId: node.id }),
+      ...(node?.placement === undefined ? {} : { placement: node.placement }),
+      ...(node?.placementOrigin === undefined ? {} : { placementOrigin: node.placementOrigin }),
+      ...(node?.placementOriginInstanceCount === undefined
+        ? {}
+        : { instanceCount: node.placementOriginInstanceCount }),
+    };
+  },
+  {
+    getValue: () => sourceEditor.getValue(),
+    replaceRanges: (ranges) => sourceEditor.replaceRanges(ranges),
+  },
+  renderPlacementEditState,
+);
+bindPlacementEditControls(
+  {
+    x: placementEditX,
+    y: placementEditY,
+    preview: placementEditPreviewButton,
+    cancel: placementEditCancelButton,
+    apply: placementEditApplyButton,
+    undo: placementEditUndoButton,
+  },
+  placementEditController,
+);
+renderPlacementEditState(placementEditController.state());
+
 function editorInputDiagnosticInfo(
   role: EditorInputDiagnosticRole,
   editor: SourceEditor,
@@ -1113,6 +1237,7 @@ function updateEditorModeUi(): void {
 }
 
 function replaceSourceEditor(kind: SourceEditorKind): void {
+  placementEditController?.invalidateProposal('Preview cleared because the editor mode changed.');
   const value = sourceEditor.getValue();
   sourceEditor.destroy();
   sourceEditor = createSourceEditor(
@@ -2190,6 +2315,9 @@ function render(): void {
 }
 
 function scheduleRender(saveDraft = true): void {
+  placementEditController?.invalidateProposal(
+    'Preview cleared because the source or profile changed.',
+  );
   if (saveDraft) saveSourceDraft(draftStorage, sourceEditor.getValue());
   invalidateBlueprintImportPreview('Source or profile changed; convert again.');
   currentRevision = ++operationCounter;

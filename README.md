@@ -64,7 +64,10 @@ and native game acceptance remain separate from this support. See the
   - [x] Navigate from selected devices/networks to recorded original source spans, guarded by exact source/profile/build identity, retaining recorded instance paths and explicitly unavailable origins.
   - [x] Add source-expression navigation groups and exact instance reveal from the current editor selection. These groups are navigation-only and do not collapse schematic topology; browser/touch acceptance remains open.
   - [x] Integrate selected recorded-Network values in the Test inspector with exact run/case identity, recorded tick selection, bounded signal filtering, and explicit empty/Unknown handling; Live values stay separate. Browser/offline/native acceptance remains open.
-  - [ ] Capture effective placement-call provenance, then offer previewed, undoable, revision-checked literal `.at` edits only for unambiguous sites. Add absent-placement insertion only on proven Combinator/Entity receivers; require explicit decisions for variables, loops and shared helpers.
+  - [x] Offer previewed, explicit Apply, and source-guarded Undo for x/y literals in one unique direct `.at` call on the current Live artifact. Variables, expressions, missing calls, shared sites, drag editing, and broader write-back remain open; browser acceptance remains unverified.
+  - [ ] Make the main schematic follow actual exported blueprint positions, orientations and physical wires, retaining schematic device internals. One grid cell represents one Factorio tile; known device footprints use the same scale.
+  - [ ] Add continuous pan/zoom/Fit and viewport-based rendering, with short orthogonal wire routes around device bodies. Routing changes only presentation, preserving exported connectivity and placement.
+  - [ ] Move simulation controls, tick history, signal tables and state editing into a wide debugging area below the document; keep selected-object properties compact and mobile panels usable.
   - [ ] Preserve optional source-comment descriptions with same-line/immediately-previous-line attachment, explicit-description precedence, ambiguity handling, privacy controls and verified native export.
   - [ ] Verify blueprint import/confirmation, parameter controls, tests/preview, asynchronous clipboard, stale source/profile/Worker recovery and cached-offline use in real desktop/mobile browsers.
 - [ ] Phase 10 — physical placement, wire reach verification, relays, and placement-aware blueprint export.
@@ -77,7 +80,7 @@ and native game acceptance remain separate from this support. See the
   - [ ] Decide whether the provisional `input.into(A)` spelling is valid only in final Each-mode after conformance evidence; keep it Decider-output-specific and leave raw `input[A]` legal.
   - [ ] Enable `decider.each-concrete-copy` as a note/hint only after its legal native behavior, explicit-intent spelling, and fixture evidence are complete.
 
-Remaining work covers additional reviewed prototype capabilities, fixture-backed native parameter/formula semantics, interactive schematic editing and safe write-back, physical placement validation, multi-file project linking and language services, reproducible builds, and a fully hardened sandbox.
+Remaining work covers additional reviewed prototype capabilities, fixture-backed native parameter/formula semantics, broader interactive schematic editing and safe write-back, physical placement validation, multi-file project linking and language services, reproducible builds, and a fully hardened sandbox.
 
 ## Documentation
 
@@ -153,7 +156,7 @@ The current constant-combinator form is `CC(count * SIGNAL, ...)`, where every s
 
 A Combinator may request an exact blueprint position before or after connecting an output lane: `const placed = (input + 1).at(10.5, -2, 8)` or `out += CC(5 * A).at(0.5, 2.5)`. Coordinates are finite Factorio blueprint coordinates; the optional direction accepts a numeric compile-time constant or TypeScript enum value, must resolve to an integer from 0 through 15, and defaults to `4`. Unplaced devices retain deterministic automatic preview placement.
 
-The selected-device inspector shows effective physical x/y/direction separately from schematic coordinates, with a read-only jump to the executed `.at` source call when its span belongs to the current source snapshot. Shared, stale, inherited, or unavailable origins are identified explicitly; literal-coordinate eligibility is advisory and does not edit source.
+The selected-device inspector shows effective physical x/y/direction separately from schematic coordinates, with a jump to the executed `.at` source call when its span belongs to the current source snapshot. In the current Live artifact, one unique direct `.at` call with literal x/y arguments supports a textual preview, explicit Apply, and guarded Undo; only the two coordinate literals change, while direction is preserved or remains omitted. Shared, stale, inherited, variable, expression, and otherwise unavailable origins remain ineligible. This bounded editor does not provide drag placement or insert missing calls. Browser acceptance remains open; see [source-linked schematic behavior](docs/source-linked-schematic.md#source-navigation-and-bounded-placement-editing).
 
 Direct-plan output lanes and zero-tick Network transfers carry their own source spans into the Elaboration Graph. Physical combinator provenance remains attached to the creating expression, while source aliases and connections retain their independent declaration/operation spans.
 
