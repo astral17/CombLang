@@ -148,6 +148,29 @@ function waitForEvent(
   return pending!;
 }
 
+async function installBuild(
+  scope: string,
+  storage: CacheStorageHarness,
+  manifest: ShellManifest,
+  network: ReadonlyMap<string, unknown>,
+): Promise<WorkerHarness> {
+  const harness = workerHarness(scope, storage, { manifest, network });
+  await waitForEvent(harness.listeners.get('install'));
+  return harness;
+}
+
+function dispatchNavigation(harness: WorkerHarness, url: string): Promise<unknown> {
+  let response: Promise<unknown> | undefined;
+  harness.listeners.get('fetch')?.({
+    request: { method: 'GET', mode: 'navigate', url },
+    respondWith(value: Promise<unknown>) {
+      response = value;
+    },
+  });
+  expect(response).toBeDefined();
+  return response!;
+}
+
 describe('service worker cache isolation', () => {
   test('sequential activation deletes only obsolete caches from each app scope', async () => {
     const aCurrent = cacheName('https://example.test/a/', 'v1');
@@ -253,6 +276,109 @@ describe('service worker cache isolation', () => {
     expect(await response).toBe(aShell);
     expect(storage.opened).toEqual([aCache]);
     expect(storage.matched).toEqual([{ cacheName: aCache, url: shell }]);
+  });
+
+  test('interrupted online navigation keeps the active build shell and assets', async () => {
+    const scope = 'https://example.test/CombLang/';
+    const pageUrl = `${scope}editor`;
+    const oldManifest: ShellManifest = {
+      ...defaultManifest,
+      identity: 'old-build',
+      resources: ['./index.html', './assets/app-old.a1.js'],
+    };
+    const oldScriptUrl = new URL('./assets/app-old.a1.js', scope).href;
+    const newScriptUrl = new URL('./assets/app-new.b2.js', scope).href;
+    const oldHtml = { html: 'old build shell', scriptUrl: oldScriptUrl };
+    const oldScript = { asset: 'old build script' };
+    const oldNetwork = new Map<string, unknown>([
+      [new URL('./index.html', scope).href, oldHtml],
+      [oldScriptUrl, oldScript],
+    ]);
+    const storage = cacheStorageHarness([]);
+    await installBuild(scope, storage, oldManifest, oldNetwork);
+
+    const newHtml = { html: 'new build shell', scriptUrl: newScriptUrl };
+    const onlineWorker = workerHarness(scope, storage, {
+      manifest: oldManifest,
+      network: new Map([[pageUrl, newHtml]]),
+    });
+    const onlineResponse = (await dispatchNavigation(onlineWorker, pageUrl)) as {
+      readonly ok: boolean;
+      clone: () => unknown;
+    };
+
+    expect(onlineResponse.ok).toBe(true);
+    expect(onlineResponse.clone()).toEqual(newHtml);
+
+    const oldCache = cacheName(scope, oldManifest.identity);
+    expect(storage.cacheNames).toEqual(new Set([oldCache]));
+    expect(storage.responses.get(oldCache)?.has(newScriptUrl)).toBe(false);
+
+    const offlineWorker = workerHarness(scope, storage, {
+      manifest: oldManifest,
+      failures: new Set([pageUrl]),
+    });
+    expect(await dispatchNavigation(offlineWorker, pageUrl)).toBe(oldHtml);
+    expect(storage.responses.get(oldCache)?.get(oldScriptUrl)).toBe(oldScript);
+  });
+
+  test('failed candidate install after online navigation preserves the complete active shell', async () => {
+    const scope = 'https://example.test/CombLang/';
+    const pageUrl = `${scope}editor`;
+    const oldManifest: ShellManifest = {
+      ...defaultManifest,
+      identity: 'old-build',
+      resources: ['./index.html', './assets/app-old.a1.js'],
+    };
+    const newManifest: ShellManifest = {
+      ...defaultManifest,
+      identity: 'new-build',
+      resources: ['./index.html', './assets/app-new.b2.js'],
+    };
+    const oldScriptUrl = new URL('./assets/app-old.a1.js', scope).href;
+    const newScriptUrl = new URL('./assets/app-new.b2.js', scope).href;
+    const oldHtml = { html: 'old build shell', scriptUrl: oldScriptUrl };
+    const oldScript = { asset: 'old build script' };
+    const oldNetwork = new Map<string, unknown>([
+      [new URL('./index.html', scope).href, oldHtml],
+      [oldScriptUrl, oldScript],
+    ]);
+    const storage = cacheStorageHarness([]);
+    await installBuild(scope, storage, oldManifest, oldNetwork);
+
+    const newHtml = { html: 'new build shell', scriptUrl: newScriptUrl };
+    const onlineWorker = workerHarness(scope, storage, {
+      manifest: oldManifest,
+      network: new Map([[pageUrl, newHtml]]),
+    });
+    const onlineResponse = (await dispatchNavigation(onlineWorker, pageUrl)) as {
+      readonly ok: boolean;
+      clone: () => unknown;
+    };
+    expect(onlineResponse.clone()).toEqual(newHtml);
+
+    const newNetwork = new Map<string, unknown>([
+      [new URL('./index.html', scope).href, newHtml],
+      [newScriptUrl, { asset: 'new build script' }],
+    ]);
+    const candidateWorker = workerHarness(scope, storage, {
+      manifest: newManifest,
+      failures: new Set([newScriptUrl]),
+      network: newNetwork,
+    });
+    await expect(waitForEvent(candidateWorker.listeners.get('install'))).rejects.toThrow(
+      'Network failure',
+    );
+
+    const oldCache = cacheName(scope, oldManifest.identity);
+    expect(storage.cacheNames).toEqual(new Set([oldCache]));
+    const offlineWorker = workerHarness(scope, storage, {
+      manifest: oldManifest,
+      failures: new Set([pageUrl]),
+    });
+    expect(await dispatchNavigation(offlineWorker, pageUrl)).toBe(oldHtml);
+    expect(storage.responses.get(oldCache)?.get(oldScriptUrl)).toBe(oldScript);
+    expect(storage.responses.get(oldCache)?.has(newScriptUrl)).toBe(false);
   });
 
   test('installs the exact shell only after every resource succeeds', async () => {

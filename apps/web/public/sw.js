@@ -98,21 +98,12 @@ self.addEventListener('fetch', (event) => {
 
   if (request.mode === 'navigate') {
     event.respondWith(
-      fetch(request)
-        .then((response) => {
-          if (!response.ok) return response;
-          const cachedResponse = response.clone();
-          return caches
-            .open(cacheName())
-            .then((cache) => cache.put(APP_SHELL_URL, cachedResponse))
-            .then(() => response);
-        })
-        .catch(() =>
-          caches
-            .open(cacheName())
-            .then((cache) => cache.match(APP_SHELL_URL))
-            .then((response) => response ?? Response.error()),
-        ),
+      fetch(request).catch(() =>
+        caches
+          .open(cacheName())
+          .then((cache) => cache.match(APP_SHELL_URL))
+          .then((response) => response ?? Response.error()),
+      ),
     );
     return;
   }

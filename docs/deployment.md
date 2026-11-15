@@ -24,6 +24,11 @@ sync: keep source backups outside the browser, since drafts are local to a
 browser tab. The schematic's wire drawing does not verify native Factorio wire
 reach or prove that a blueprint loads and behaves correctly in the game.
 
+Offline use is available only after the first Service Worker install finishes
+caching the complete application shell. An updated worker waits for existing
+tabs to close; CombLang does not forcibly reload them, so an open tab can keep
+running its previous build until it is closed.
+
 ## After the first deployment
 
 Use one grouped check in a fresh browser profile:
