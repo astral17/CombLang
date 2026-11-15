@@ -1,8 +1,19 @@
 import { describe, expect, test } from 'vitest';
+import { nativeCircuitWireConnectorColor } from '@comblang/factorio';
+import { compileSourceProgram } from '@comblang/runtime/source-compilation';
 import type { SourceCircuitArtifact } from './source-circuit-artifact.js';
+import { createSourceCircuitArtifact } from './source-circuit-artifact.js';
+import { sampleSource } from './sample-source.js';
 import {
   buildPhysicalBlueprintScene,
+  createPhysicalBlueprintRouteJob,
+  derivePhysicalBlueprintJunctions,
+  PHYSICAL_DISPLAY_GEOMETRY,
+  PHYSICAL_SCENE_LIMITS,
+  RouteReservationIndex,
+  routePhysicalBlueprintScene,
   routePhysicalBlueprintEdge,
+  solvePhysicalTrackPacking,
 } from './blueprint-physical-scene.js';
 
 function physicalArtifact(
@@ -11,7 +22,12 @@ function physicalArtifact(
   wires: readonly (readonly [number, number, number, number])[] = [[1, 1, 2, 1]],
   copperContacts: readonly string[] = [],
   names: readonly string[] = [],
+  sharedProducerId?: string,
 ): SourceCircuitArtifact {
+  const networkId = (connector: number): string | undefined =>
+    connector >= 1 && connector <= 4
+      ? `network:${nativeCircuitWireConnectorColor(connector as 1 | 2 | 3 | 4)}`
+      : undefined;
   const entities = positions.map((position, index) => ({
     entity_number: index + 1,
     name:
@@ -40,7 +56,9 @@ function physicalArtifact(
         entities: entities.map((entity) => ({
           entityNumber: entity.entity_number,
           owners: [
-            { kind: 'entity' as const, entityId: `entity:${entity.entity_number}` as never },
+            sharedProducerId === undefined
+              ? { kind: 'entity' as const, entityId: `entity:${entity.entity_number}` as never }
+              : { kind: 'producer' as const, producerId: sharedProducerId as never },
           ],
         })),
         contacts: [
@@ -57,19 +75,497 @@ function physicalArtifact(
           return {
             entityNumber,
             connector,
-            networkIds: ['network:red'] as never[],
+            networkIds: [networkId(connector)].filter(
+              (id): id is string => id !== undefined,
+            ) as never[],
             copper: copperContacts.includes(contact),
           };
         }),
         wires: wires.map((_, index) => ({
           index,
           kind: 'circuit' as const,
-          networkIds: ['network:red'] as never[],
+          networkIds: [
+            ...new Set(
+              [networkId(wires[index]![1]), networkId(wires[index]![3])].filter(
+                (id): id is string => id !== undefined,
+              ),
+            ),
+          ] as never[],
         })),
       },
     },
-    execution: { circuit: { ir: { networks: [{ id: 'network:red', color: 'red' }] } } },
+    execution: {
+      circuit: {
+        ir: {
+          networks: [
+            { id: 'network:red', color: 'red' },
+            { id: 'network:green', color: 'green' },
+          ],
+        },
+      },
+    },
   } as unknown as SourceCircuitArtifact;
+}
+
+function clockTopologyArtifact(): SourceCircuitArtifact {
+  const combinatorPositions = [
+    { x: 9, y: 23.5 },
+    { x: 11.5, y: 23.5 },
+    { x: 5, y: 23.5 },
+    { x: 1, y: 23.5 },
+    { x: 4.5, y: 18.5 },
+    { x: 1, y: 18.5 },
+    { x: 1, y: 14.5 },
+    { x: 9, y: 18.5 },
+    { x: 9, y: 14.5 },
+    { x: 17, y: 18.5 },
+    { x: 17, y: 14.5 },
+    { x: 25, y: 18.5 },
+    { x: 25, y: 14.5 },
+    { x: 15.5, y: 12.5 },
+  ];
+  const nativeEntityNumbers = [
+    ...Array.from({ length: 14 }, (_, index) => index + 1),
+    ...[22, 39, 56, 73].flatMap((first) => Array.from({ length: 15 }, (_, index) => first + index)),
+    89,
+    90,
+  ];
+  const positions = [
+    ...combinatorPositions,
+    ...[0, 8, 16, 24].flatMap((x) =>
+      Array.from({ length: 15 }, (_, index) => {
+        const pixel = 14 - index;
+        return { x: x + 1 + 2 * (pixel % 3), y: 1 + 2 * Math.floor(pixel / 3) };
+      }),
+    ),
+    { x: 15, y: 7 },
+    { x: 15, y: 3 },
+  ];
+  const names = [
+    'decider-combinator',
+    'constant-combinator',
+    'arithmetic-combinator',
+    'arithmetic-combinator',
+    'constant-combinator',
+    'arithmetic-combinator',
+    'arithmetic-combinator',
+    'arithmetic-combinator',
+    'arithmetic-combinator',
+    'arithmetic-combinator',
+    'arithmetic-combinator',
+    'arithmetic-combinator',
+    'arithmetic-combinator',
+    'constant-combinator',
+    ...Array(62).fill('power-switch'),
+  ];
+  const nativeWires = [
+    [1, 1, 1, 3],
+    [1, 1, 3, 1],
+    [2, 2, 3, 2],
+    [3, 3, 4, 1],
+    [8, 1, 10, 1],
+    [8, 1, 6, 1],
+    [10, 1, 12, 1],
+    [4, 3, 6, 1],
+    [9, 1, 11, 1],
+    [9, 1, 5, 1],
+    [11, 1, 13, 1],
+    [5, 1, 7, 1],
+    [6, 4, 7, 2],
+    [24, 1, 27, 1],
+    [24, 1, 7, 3],
+    [24, 1, 23, 1],
+    [25, 1, 26, 1],
+    [25, 1, 28, 1],
+    [26, 1, 27, 1],
+    [28, 1, 29, 1],
+    [28, 1, 31, 1],
+    [29, 1, 30, 1],
+    [31, 1, 32, 1],
+    [31, 1, 34, 1],
+    [32, 1, 33, 1],
+    [34, 1, 35, 1],
+    [35, 1, 36, 1],
+    [22, 1, 23, 1],
+    [8, 4, 9, 2],
+    [9, 3, 41, 1],
+    [39, 1, 40, 1],
+    [39, 1, 42, 1],
+    [40, 1, 41, 1],
+    [42, 1, 43, 1],
+    [42, 1, 45, 1],
+    [43, 1, 44, 1],
+    [45, 1, 46, 1],
+    [45, 1, 48, 1],
+    [46, 1, 47, 1],
+    [48, 1, 49, 1],
+    [48, 1, 51, 1],
+    [49, 1, 50, 1],
+    [51, 1, 52, 1],
+    [52, 1, 53, 1],
+    [10, 4, 11, 2],
+    [11, 3, 58, 1],
+    [56, 1, 57, 1],
+    [56, 1, 59, 1],
+    [57, 1, 58, 1],
+    [59, 1, 60, 1],
+    [59, 1, 62, 1],
+    [60, 1, 61, 1],
+    [62, 1, 63, 1],
+    [62, 1, 65, 1],
+    [63, 1, 64, 1],
+    [65, 1, 66, 1],
+    [65, 1, 68, 1],
+    [66, 1, 67, 1],
+    [68, 1, 69, 1],
+    [69, 1, 70, 1],
+    [12, 4, 13, 2],
+    [13, 3, 75, 1],
+    [73, 1, 74, 1],
+    [73, 1, 76, 1],
+    [74, 1, 75, 1],
+    [76, 1, 77, 1],
+    [76, 1, 79, 1],
+    [77, 1, 78, 1],
+    [79, 1, 80, 1],
+    [79, 1, 82, 1],
+    [80, 1, 81, 1],
+    [82, 1, 83, 1],
+    [82, 1, 85, 1],
+    [83, 1, 84, 1],
+    [85, 1, 86, 1],
+    [86, 1, 87, 1],
+    [14, 1, 89, 1],
+    [89, 1, 90, 1],
+  ] as const;
+  const indexByEntityNumber = new Map(
+    nativeEntityNumbers.map((entityNumber, index) => [entityNumber, index + 1]),
+  );
+  const wires = nativeWires.map(
+    ([from, fromConnector, to, toConnector]) =>
+      [
+        indexByEntityNumber.get(from)!,
+        fromConnector,
+        indexByEntityNumber.get(to)!,
+        toConnector,
+      ] as const,
+  );
+  return physicalArtifact(positions, Array(76).fill(4), wires, [], names);
+}
+
+function assertIndependentOrthogonalClearance(
+  route: NonNullable<ReturnType<typeof routePhysicalBlueprintEdge>>,
+  scene: ReturnType<typeof buildPhysicalBlueprintScene>,
+): void {
+  if (route.points === undefined) throw new Error('Expected a resolved route.');
+  const edge = scene.edges.find((candidate) => candidate.id === route.edgeId);
+  if (edge === undefined) throw new Error('Expected the routed native edge.');
+  const clearance = 0.0625;
+  const samePoint = (left: { x: number; y: number }, right: { x: number; y: number }) =>
+    Math.abs(left.x - right.x) <= 1e-8 && Math.abs(left.y - right.y) <= 1e-8;
+  const rootAtTo = route.rootPortKey === `${edge.to.entityNumber}:${edge.to.connector}`;
+  const sourceEndpoint = rootAtTo ? edge.to : edge.from;
+  const targetEndpoint = rootAtTo ? edge.from : edge.to;
+  const sourcePort = scene.ports.find(
+    (port) => port.key === `${sourceEndpoint.entityNumber}:${sourceEndpoint.connector}`,
+  );
+  const targetPort = scene.ports.find(
+    (port) => port.key === `${targetEndpoint.entityNumber}:${targetEndpoint.connector}`,
+  );
+  if (sourcePort === undefined || targetPort === undefined)
+    throw new Error('Expected both native endpoint ports.');
+  const targetStubParameter = (point: { x: number; y: number }): number | undefined => {
+    const dx = targetPort.anchor.x - targetPort.escape.x;
+    const dy = targetPort.anchor.y - targetPort.escape.y;
+    const lengthSquared = dx * dx + dy * dy;
+    if (lengthSquared <= 1e-16) return undefined;
+    const px = point.x - targetPort.escape.x;
+    const py = point.y - targetPort.escape.y;
+    const parameter = (px * dx + py * dy) / lengthSquared;
+    if (Math.abs(px * dy - py * dx) > 1e-8 || parameter < -1e-8 || parameter > 1 + 1e-8)
+      return undefined;
+    return parameter;
+  };
+  let targetEscapeIndex = -1;
+  for (let index = 1; index < route.points.length - 1; index += 1)
+    if (samePoint(route.points[index]!, targetPort.escape)) targetEscapeIndex = index;
+  expect(targetEscapeIndex).toBeGreaterThan(0);
+  let priorStubParameter = 0;
+  for (let index = targetEscapeIndex + 1; index < route.points.length; index += 1) {
+    const parameter = targetStubParameter(route.points[index]!);
+    expect(parameter).toBeDefined();
+    expect(parameter).toBeGreaterThan(priorStubParameter + 1e-8);
+    priorStubParameter = parameter!;
+  }
+  expect(priorStubParameter).toBeCloseTo(1, 8);
+  for (let index = 1; index < route.points.length; index += 1) {
+    const a = route.points[index - 1]!;
+    const b = route.points[index]!;
+    expect(a.x === b.x || a.y === b.y).toBe(true);
+    const exactSourceStub =
+      index === 1 &&
+      samePoint(route.points[0]!, sourcePort.anchor) &&
+      samePoint(b, sourcePort.escape);
+    const startStubParameter = targetStubParameter(a);
+    const endStubParameter = targetStubParameter(b);
+    const exactTargetStub =
+      index > targetEscapeIndex &&
+      startStubParameter !== undefined &&
+      endStubParameter !== undefined &&
+      endStubParameter > startStubParameter + 1e-8;
+    for (const node of scene.nodes) {
+      if (
+        (exactSourceStub && node.entityNumber === sourceEndpoint.entityNumber) ||
+        (exactTargetStub && node.entityNumber === targetEndpoint.entityNumber)
+      )
+        continue;
+      const rect = node.displayRect;
+      const left = rect.left - clearance;
+      const right = rect.right + clearance;
+      const top = rect.top - clearance;
+      const bottom = rect.bottom + clearance;
+      const crosses =
+        (a.x === b.x &&
+          a.x > left &&
+          a.x < right &&
+          Math.max(a.y, b.y) > top &&
+          Math.min(a.y, b.y) < bottom) ||
+        (a.y === b.y &&
+          a.y > top &&
+          a.y < bottom &&
+          Math.max(a.x, b.x) > left &&
+          Math.min(a.x, b.x) < right);
+      expect(crosses).toBe(false);
+    }
+
+    for (let prior = 1; prior < index; prior += 1) {
+      const c = route.points[prior - 1]!;
+      const d = route.points[prior]!;
+      const overlap =
+        (a.y === b.y && c.y === d.y && a.y === c.y
+          ? Math.min(Math.max(a.x, b.x), Math.max(c.x, d.x)) -
+            Math.max(Math.min(a.x, b.x), Math.min(c.x, d.x))
+          : 0) ||
+        (a.x === b.x && c.x === d.x && a.x === c.x
+          ? Math.min(Math.max(a.y, b.y), Math.max(c.y, d.y)) -
+            Math.max(Math.min(a.y, b.y), Math.min(c.y, d.y))
+          : 0);
+      expect(overlap).toBeLessThanOrEqual(1e-8);
+    }
+  }
+}
+
+function assertIndependentRouteSeparation(
+  routes: ReturnType<typeof routePhysicalBlueprintScene>['routes'],
+  scene: ReturnType<typeof buildPhysicalBlueprintScene>,
+): void {
+  const spacing = 0.09375;
+  const epsilon = 1e-8;
+  const samePoint = (a: { x: number; y: number }, b: { x: number; y: number }) =>
+    Math.abs(a.x - b.x) <= epsilon && Math.abs(a.y - b.y) <= epsilon;
+  const edgesById = new Map(scene.edges.map((edge) => [edge.id, edge]));
+  const sharesNativePortStub = (
+    left: (typeof routes)[number],
+    right: (typeof routes)[number],
+    a: { x: number; y: number },
+    b: { x: number; y: number },
+    c: { x: number; y: number },
+    d: { x: number; y: number },
+  ) => {
+    if (!(samePoint(a, c) && samePoint(b, d)) && !(samePoint(a, d) && samePoint(b, c)))
+      return false;
+    const port = scene.ports.find(
+      (candidate) =>
+        (samePoint(a, candidate.anchor) && samePoint(b, candidate.escape)) ||
+        (samePoint(b, candidate.anchor) && samePoint(a, candidate.escape)),
+    );
+    const endpoints = (edgeId: string) => {
+      const edge = edgesById.get(edgeId);
+      return edge === undefined
+        ? []
+        : [
+            `${edge.from.entityNumber}:${edge.from.connector}`,
+            `${edge.to.entityNumber}:${edge.to.connector}`,
+          ];
+    };
+    return (
+      port !== undefined &&
+      endpoints(left.edgeId).includes(port.key) &&
+      endpoints(right.edgeId).includes(port.key)
+    );
+  };
+  for (let leftRouteIndex = 0; leftRouteIndex < routes.length; leftRouteIndex += 1) {
+    const leftRoute = routes[leftRouteIndex]!;
+    if (leftRoute.points === undefined) continue;
+    for (
+      let rightRouteIndex = leftRouteIndex + 1;
+      rightRouteIndex < routes.length;
+      rightRouteIndex += 1
+    ) {
+      const rightRoute = routes[rightRouteIndex]!;
+      if (rightRoute.points === undefined) continue;
+      let commonPrefixSegments = 0;
+      if (leftRoute.rootPortKey === rightRoute.rootPortKey) {
+        const sharedLimit = Math.min(leftRoute.points.length, rightRoute.points.length) - 1;
+        for (let index = 1; index < sharedLimit; index += 1) {
+          if (
+            !samePoint(leftRoute.points[index - 1]!, rightRoute.points[index - 1]!) ||
+            !samePoint(leftRoute.points[index]!, rightRoute.points[index]!)
+          )
+            break;
+          commonPrefixSegments = index;
+        }
+      }
+      for (
+        let leftSegmentIndex = 1;
+        leftSegmentIndex < leftRoute.points.length;
+        leftSegmentIndex += 1
+      ) {
+        const a = leftRoute.points[leftSegmentIndex - 1]!;
+        const b = leftRoute.points[leftSegmentIndex]!;
+        const leftHorizontal = Math.abs(a.y - b.y) <= epsilon;
+        const leftVertical = Math.abs(a.x - b.x) <= epsilon;
+        if (!leftHorizontal && !leftVertical)
+          throw new Error('Expected orthogonal route segments.');
+        for (
+          let rightSegmentIndex = 1;
+          rightSegmentIndex < rightRoute.points.length;
+          rightSegmentIndex += 1
+        ) {
+          const c = rightRoute.points[rightSegmentIndex - 1]!;
+          const d = rightRoute.points[rightSegmentIndex]!;
+          const rightHorizontal = Math.abs(c.y - d.y) <= epsilon;
+          const rightVertical = Math.abs(c.x - d.x) <= epsilon;
+          if (!rightHorizontal && !rightVertical)
+            throw new Error('Expected orthogonal route segments.');
+          if (leftHorizontal && rightHorizontal) {
+            const overlap =
+              Math.min(Math.max(a.x, b.x), Math.max(c.x, d.x)) -
+              Math.max(Math.min(a.x, b.x), Math.min(c.x, d.x));
+            if (overlap <= epsilon) continue;
+            const rootedPrefix =
+              leftSegmentIndex <= commonPrefixSegments &&
+              rightSegmentIndex <= commonPrefixSegments &&
+              samePoint(a, c) &&
+              samePoint(b, d);
+            const commonNativePortStub = sharesNativePortStub(leftRoute, rightRoute, a, b, c, d);
+            if (rootedPrefix || commonNativePortStub) continue;
+            expect(
+              Math.abs(a.y - c.y),
+              `${leftRoute.edgeId}[${leftSegmentIndex}] ${JSON.stringify(leftRoute.points)} overlaps ${rightRoute.edgeId}[${rightSegmentIndex}] ${JSON.stringify(rightRoute.points)}; roots ${leftRoute.rootPortKey} / ${rightRoute.rootPortKey}`,
+            ).toBeGreaterThanOrEqual(spacing - epsilon);
+          } else if (leftVertical && rightVertical) {
+            const overlap =
+              Math.min(Math.max(a.y, b.y), Math.max(c.y, d.y)) -
+              Math.max(Math.min(a.y, b.y), Math.min(c.y, d.y));
+            if (overlap <= epsilon) continue;
+            const rootedPrefix =
+              leftSegmentIndex <= commonPrefixSegments &&
+              rightSegmentIndex <= commonPrefixSegments &&
+              samePoint(a, c) &&
+              samePoint(b, d);
+            const commonNativePortStub = sharesNativePortStub(leftRoute, rightRoute, a, b, c, d);
+            if (rootedPrefix || commonNativePortStub) continue;
+            expect(
+              Math.abs(a.x - c.x),
+              `${leftRoute.edgeId}[${leftSegmentIndex}] ${JSON.stringify(leftRoute.points)} overlaps ${rightRoute.edgeId}[${rightSegmentIndex}] ${JSON.stringify(rightRoute.points)}; roots ${leftRoute.rootPortKey} / ${rightRoute.rootPortKey}`,
+            ).toBeGreaterThanOrEqual(spacing - epsilon);
+          }
+        }
+      }
+    }
+  }
+}
+
+function assertNoAmbiguousForeignTouches(
+  routes: ReturnType<typeof routePhysicalBlueprintScene>['routes'],
+  scene: ReturnType<typeof buildPhysicalBlueprintScene>,
+): void {
+  type Segment = {
+    readonly edgeId: string;
+    readonly groupId: string;
+    readonly a: { readonly x: number; readonly y: number };
+    readonly b: { readonly x: number; readonly y: number };
+  };
+  const edgeById = new Map(scene.edges.map((edge) => [edge.id, edge]));
+  const segments: Segment[] = [];
+  for (const route of routes) {
+    const edge = edgeById.get(route.edgeId);
+    if (edge?.electricalGroupId === undefined || route.points === undefined) continue;
+    for (let index = 1; index < route.points.length; index += 1)
+      segments.push({
+        edgeId: route.edgeId,
+        groupId: edge.electricalGroupId,
+        a: route.points[index - 1]!,
+        b: route.points[index]!,
+      });
+  }
+  const samePoint = (a: Segment['a'], b: Segment['a']) =>
+    Math.abs(a.x - b.x) <= 1e-8 && Math.abs(a.y - b.y) <= 1e-8;
+  const on = (point: Segment['a'], segment: Segment) =>
+    (Math.abs(segment.a.y - segment.b.y) <= 1e-8 &&
+      Math.abs(point.y - segment.a.y) <= 1e-8 &&
+      point.x >= Math.min(segment.a.x, segment.b.x) - 1e-8 &&
+      point.x <= Math.max(segment.a.x, segment.b.x) + 1e-8) ||
+    (Math.abs(segment.a.x - segment.b.x) <= 1e-8 &&
+      Math.abs(point.x - segment.a.x) <= 1e-8 &&
+      point.y >= Math.min(segment.a.y, segment.b.y) - 1e-8 &&
+      point.y <= Math.max(segment.a.y, segment.b.y) + 1e-8);
+  const contacts = new Map<string, Segment['a']>();
+  for (let left = 0; left < segments.length; left += 1) {
+    const a = segments[left]!;
+    for (let right = left + 1; right < segments.length; right += 1) {
+      const b = segments[right]!;
+      if (a.edgeId === b.edgeId || a.groupId === b.groupId) continue;
+      const aHorizontal = Math.abs(a.a.y - a.b.y) <= 1e-8;
+      const bHorizontal = Math.abs(b.a.y - b.b.y) <= 1e-8;
+      let point: Segment['a'] | undefined;
+      if (aHorizontal !== bHorizontal) {
+        const horizontal = aHorizontal ? a : b;
+        const vertical = aHorizontal ? b : a;
+        const crossing = { x: vertical.a.x, y: horizontal.a.y };
+        if (on(crossing, horizontal) && on(crossing, vertical)) point = crossing;
+      } else if (aHorizontal && Math.abs(a.a.y - b.a.y) <= 1e-8) {
+        const x = Math.max(Math.min(a.a.x, a.b.x), Math.min(b.a.x, b.b.x));
+        const high = Math.min(Math.max(a.a.x, a.b.x), Math.max(b.a.x, b.b.x));
+        if (high >= x - 1e-8) point = { x, y: a.a.y };
+      } else if (!aHorizontal && Math.abs(a.a.x - b.a.x) <= 1e-8) {
+        const y = Math.max(Math.min(a.a.y, a.b.y), Math.min(b.a.y, b.b.y));
+        const high = Math.min(Math.max(a.a.y, a.b.y), Math.max(b.a.y, b.b.y));
+        if (high >= y - 1e-8) point = { x: a.a.x, y };
+      }
+      if (point !== undefined) contacts.set(`${point.x}:${point.y}`, point);
+    }
+  }
+  const ambiguous = [];
+  for (const point of contacts.values()) {
+    const raysByGroup = new Map<string, Set<'N' | 'E' | 'S' | 'W'>>();
+    for (const segment of segments) {
+      if (!on(point, segment)) continue;
+      const rays = raysByGroup.get(segment.groupId) ?? new Set<'N' | 'E' | 'S' | 'W'>();
+      for (const endpoint of [segment.a, segment.b]) {
+        if (samePoint(endpoint, point)) continue;
+        rays.add(
+          Math.abs(endpoint.x - point.x) <= 1e-8
+            ? endpoint.y < point.y
+              ? 'N'
+              : 'S'
+            : endpoint.x < point.x
+              ? 'W'
+              : 'E',
+        );
+      }
+      raysByGroup.set(segment.groupId, rays);
+    }
+    if (raysByGroup.size < 2) continue;
+    for (const [group, rays] of raysByGroup) {
+      const straight =
+        (rays.size === 2 && rays.has('N') && rays.has('S')) ||
+        (rays.size === 2 && rays.has('E') && rays.has('W'));
+      if (!straight) ambiguous.push({ point, group, rays: [...rays].sort() });
+    }
+  }
+  expect(ambiguous).toEqual([]);
 }
 
 describe('physical blueprint scene', () => {
@@ -101,8 +597,243 @@ describe('physical blueprint scene', () => {
       }),
     ]);
     expect(scene.approximateFootprints).toBe(1);
-    expect(scene.bounds.left).toBeLessThan(-1.25);
-    expect(scene.bounds.right).toBeGreaterThan(10.75);
+    expect(scene.bounds.left).toBeLessThanOrEqual(0.4375);
+    expect(scene.bounds.right).toBeGreaterThan(15.9375);
+    expect(scene.nodes[0]?.position).toEqual({ x: -1.25, y: 2.5 });
+    expect(scene.nodes[0]?.rect).toEqual({ left: -1.75, top: 2, right: -0.75, bottom: 3 });
+    expect(scene.nodes[0]?.displayPosition).toEqual({ x: 0.9375, y: 0.625 });
+    expect(scene.nodes[0]?.displayRect).toEqual({
+      left: 0.4375,
+      top: 0.125,
+      right: 1.4375,
+      bottom: 1.125,
+    });
+    expect(scene.nodes[1]?.displayFootprint).toEqual({ width: 1, height: 2.25 });
+  });
+
+  test('builds known ports once with stable roles, color lanes, and direction-relative anchors', () => {
+    const first = buildPhysicalBlueprintScene(
+      physicalArtifact(
+        [
+          { x: 0, y: 0 },
+          { x: 2, y: 0 },
+          { x: 4, y: 0 },
+          { x: 6, y: 0 },
+          { x: 8, y: 0 },
+        ],
+        [4, 4, 4, 4, 4],
+        [[1, 1, 2, 1]],
+      ),
+    );
+    const expanded = buildPhysicalBlueprintScene(
+      physicalArtifact(
+        [
+          { x: 0, y: 0 },
+          { x: 2, y: 0 },
+          { x: 4, y: 0 },
+          { x: 6, y: 0 },
+          { x: 8, y: 0 },
+        ],
+        [4, 4, 4, 4, 4],
+        [
+          [1, 1, 2, 1],
+          [1, 1, 3, 1],
+          [1, 1, 4, 1],
+          [1, 1, 5, 1],
+        ],
+      ),
+    );
+    const initial = new Map(first.ports.map((port) => [port.key, port]));
+    const later = new Map(expanded.ports.map((port) => [port.key, port]));
+    expect(first.metrics.contactIndexBuilds).toBe(1);
+    expect(expanded.metrics.contactIndexBuilds).toBe(1);
+    expect(expanded.metrics.contactEndpointsScanned).toBe(expanded.edges.length * 2);
+    expect(initial.get('1:1')).toMatchObject({
+      role: 'output',
+      color: 'red',
+      normal: { x: 1, y: 0 },
+    });
+    expect(initial.get('1:1')?.anchor).toEqual(later.get('1:1')?.anchor);
+    expect(initial.get('1:2')?.anchor).toEqual(later.get('1:2')?.anchor);
+    expect(initial.get('2:1')).toMatchObject({ role: 'input', normal: { x: -1, y: 0 } });
+    expect(initial.get('2:3')).toMatchObject({ role: 'output', normal: { x: 1, y: 0 } });
+    expect(initial.has('2:2')).toBe(true);
+    expect(initial.has('2:4')).toBe(true);
+    expect(initial.get('2:1')?.anchor).not.toEqual(initial.get('2:2')?.anchor);
+    expect(PHYSICAL_DISPLAY_GEOMETRY.contactSpacing).toBeGreaterThan(
+      PHYSICAL_DISPLAY_GEOMETRY.trackSpacing,
+    );
+    expect(Math.abs(initial.get('1:1')!.anchor.y - initial.get('1:2')!.anchor.y)).toBeCloseTo(
+      PHYSICAL_DISPLAY_GEOMETRY.contactSpacing,
+      8,
+    );
+    expect(Math.abs(initial.get('2:1')!.anchor.y - initial.get('2:2')!.anchor.y)).toBeCloseTo(
+      PHYSICAL_DISPLAY_GEOMETRY.contactSpacing,
+      8,
+    );
+  });
+
+  test('keeps disconnected components separate and uses concrete connector colors', () => {
+    const scene = buildPhysicalBlueprintScene(
+      physicalArtifact(
+        [
+          { x: 0, y: 0 },
+          { x: 3, y: 0 },
+          { x: 0, y: 3 },
+          { x: 3, y: 3 },
+        ],
+        [4, 4, 4, 4],
+        [
+          [1, 1, 2, 3],
+          [3, 2, 4, 4],
+        ],
+      ),
+    );
+    expect(scene.edges[0]?.electricalGroupId).toBeDefined();
+    expect(scene.edges[1]?.electricalGroupId).toBeDefined();
+    expect(scene.edges[0]?.electricalGroupId).not.toBe(scene.edges[1]?.electricalGroupId);
+    expect(scene.ports.find((port) => port.key === '1:1')?.color).toBe('red');
+    expect(scene.ports.find((port) => port.key === '3:2')?.color).toBe('green');
+
+    const fanout = buildPhysicalBlueprintScene(
+      physicalArtifact(
+        [
+          { x: 0, y: 0 },
+          { x: 3, y: 0 },
+          { x: 0, y: 3 },
+        ],
+        [4, 4, 4],
+        [
+          [1, 1, 2, 1],
+          [1, 1, 3, 1],
+        ],
+      ),
+    );
+    expect(fanout.edges[0]?.electricalGroupId).toBe(fanout.edges[1]?.electricalGroupId);
+  });
+
+  test('keeps red and green wires separate between the same pair of entities', () => {
+    const scene = buildPhysicalBlueprintScene(
+      physicalArtifact(
+        [
+          { x: 0, y: 0 },
+          { x: 4, y: 0 },
+        ],
+        [4, 4],
+        [
+          [1, 1, 2, 1],
+          [1, 2, 2, 2],
+        ],
+        [],
+        ['constant-combinator', 'constant-combinator'],
+      ),
+    );
+    const layout = routePhysicalBlueprintScene(scene);
+    expect(scene.edges.map((edge) => edge.color)).toEqual(['red', 'green']);
+    expect(scene.edges[0]?.electricalGroupId).not.toBe(scene.edges[1]?.electricalGroupId);
+    expect(scene.ports.find((port) => port.key === '1:1')?.color).toBe('red');
+    expect(scene.ports.find((port) => port.key === '1:2')?.color).toBe('green');
+    expect(layout.routes.every((route) => route.points !== undefined)).toBe(true);
+    expect(layout.metrics.foreignOverlaps).toBe(0);
+    assertIndependentRouteSeparation(layout.routes, scene);
+  });
+
+  test('routes red and green wires from separate ports on the same left side', () => {
+    const scene = buildPhysicalBlueprintScene(
+      physicalArtifact(
+        [
+          { x: 0, y: 0 },
+          { x: -4, y: -2 },
+          { x: -4, y: 2 },
+        ],
+        [12, 4, 4],
+        [
+          [1, 1, 2, 1],
+          [1, 2, 3, 1],
+        ],
+        [],
+        Array(3).fill('constant-combinator'),
+      ),
+    );
+    const layout = routePhysicalBlueprintScene(scene);
+    expect(layout.metrics.routedEdges).toBe(2);
+    expect(layout.metrics.unresolvedEdges).toBe(0);
+    expect(layout.metrics.foreignOverlaps).toBe(0);
+    expect(layout.routes.map((route) => route.rootPortKey)).toEqual(['1:1', '1:2']);
+    expect(layout.junctions).toHaveLength(0);
+    for (const route of layout.routes) assertIndependentOrthogonalClearance(route, scene);
+    assertIndependentRouteSeparation(layout.routes, scene);
+    assertNoAmbiguousForeignTouches(layout.routes, scene);
+  });
+
+  test('keeps a three-target port fanout stable when a fourth wire is added', () => {
+    const positions = [
+      { x: 0, y: 0 },
+      { x: 4, y: -2 },
+      { x: 4, y: 0 },
+      { x: 4, y: 2 },
+      { x: 4, y: 4 },
+    ];
+    const directions = [4, 0, 0, 0, 0];
+    const firstThree = buildPhysicalBlueprintScene(
+      physicalArtifact(positions.slice(0, 4), directions.slice(0, 4), [
+        [1, 1, 2, 1],
+        [1, 1, 3, 1],
+        [1, 1, 4, 1],
+      ]),
+    );
+    const withFourth = buildPhysicalBlueprintScene(
+      physicalArtifact(positions, directions, [
+        [1, 1, 2, 1],
+        [1, 1, 3, 1],
+        [1, 1, 4, 1],
+        [1, 1, 5, 1],
+      ]),
+    );
+    const firstLayout = routePhysicalBlueprintScene(firstThree);
+    const expandedLayout = routePhysicalBlueprintScene(withFourth);
+    expect(withFourth.ports.find((port) => port.key === '1:1')?.anchor).toEqual(
+      firstThree.ports.find((port) => port.key === '1:1')?.anchor,
+    );
+    expect(firstLayout.routes.every((route) => route.points !== undefined)).toBe(true);
+    expect(expandedLayout.routes).toHaveLength(4);
+    expect(expandedLayout.routes.every((route) => route.points !== undefined)).toBe(true);
+    for (const route of expandedLayout.routes) expect(route.work).toBeLessThanOrEqual(500_000);
+    expect(expandedLayout.metrics.routeWork).toBeLessThanOrEqual(500_000);
+  });
+
+  test('routes four targets through a rooted shared prefix and exposes only its real fork', () => {
+    const scene = buildPhysicalBlueprintScene(
+      physicalArtifact(
+        [
+          { x: 0, y: 0 },
+          { x: 4, y: -2 },
+          { x: 4, y: 0 },
+          { x: 4, y: 2 },
+          { x: 4, y: 4 },
+        ],
+        [4, 4, 4, 4, 4],
+        [
+          [1, 1, 2, 1],
+          [1, 1, 3, 1],
+          [1, 1, 4, 1],
+          [1, 1, 5, 1],
+        ],
+        [],
+        Array(5).fill('constant-combinator'),
+      ),
+    );
+    const originalEdges = structuredClone(scene.edges);
+    const layout = routePhysicalBlueprintScene(scene);
+    expect(layout.routes.map((route) => route.edgeId)).toEqual(scene.edges.map((edge) => edge.id));
+    expect(layout.routes.every((route) => route.points !== undefined)).toBe(true);
+    expect(layout.routes.every((route) => route.rootPortKey === '1:1')).toBe(true);
+    for (const route of layout.routes) assertIndependentOrthogonalClearance(route, scene);
+    expect(layout.metrics.foreignOverlaps).toBe(0);
+    expect(layout.junctions.length).toBeGreaterThan(0);
+    expect(layout.junctions.every((junction) => junction.rootPortKey === '1:1')).toBe(true);
+    assertIndependentRouteSeparation(layout.routes, scene);
+    expect(scene.edges).toEqual(originalEdges);
   });
 
   test('rotates the built-in rectangular footprint using normalized blueprint directions', () => {
@@ -137,6 +868,100 @@ describe('physical blueprint scene', () => {
     ).nodes[1]?.footprint;
     expect(diagonal?.approximate).toBe(true);
     expect(diagonal?.width).toBeCloseTo(diagonal?.height ?? 0);
+
+    const rotatedPorts = buildPhysicalBlueprintScene(
+      physicalArtifact([{ x: 0, y: 0 }], [0], [], [], ['arithmetic-combinator']),
+    );
+    expect(rotatedPorts.ports.find((port) => port.key === '1:3')?.normal).toEqual({ x: 0, y: -1 });
+  });
+
+  test('returns a display limitation for an unrepresentable coordinate span without rejecting the artifact', () => {
+    const scene = buildPhysicalBlueprintScene(
+      physicalArtifact([
+        { x: -1e308, y: 0 },
+        { x: 1e308, y: 0 },
+      ]),
+    );
+    expect(scene.displayGeometrySupported).toBe(false);
+    expect(scene.nodes).toHaveLength(2);
+    const layout = routePhysicalBlueprintScene(scene);
+    expect(layout.routes[0]?.unresolvedReason).toBe('unsupported-display-geometry');
+  });
+
+  test('reports a blocked port escape instead of routing through an overlapping body', () => {
+    const scene = buildPhysicalBlueprintScene(
+      physicalArtifact(
+        [
+          { x: 0, y: 0 },
+          { x: 8, y: 0 },
+          { x: 0.5, y: 0 },
+        ],
+        [4, 0, 0],
+      ),
+    );
+    expect(routePhysicalBlueprintEdge(scene, scene.edges[0]!).unresolvedReason).toBe(
+      'blocked-escape',
+    );
+  });
+
+  test.each([
+    {
+      label: 'source',
+      positions: [
+        { x: 0, y: 0 },
+        { x: 4, y: 0 },
+        { x: 0.024, y: 0 },
+      ],
+      wires: [[1, 1, 2, 1]] as const,
+    },
+    {
+      label: 'target',
+      positions: [
+        { x: 0, y: 0 },
+        { x: 4, y: 0 },
+        { x: 3.976, y: 0 },
+      ],
+      wires: [[1, 1, 2, 1]] as const,
+    },
+  ])('checks the complete $label escape stub against every other body', ({ positions, wires }) => {
+    const scene = buildPhysicalBlueprintScene(
+      physicalArtifact(
+        positions,
+        [4, 4, 4],
+        wires,
+        [],
+        ['constant-combinator', 'constant-combinator', 'constant-combinator'],
+      ),
+    );
+    const route = routePhysicalBlueprintEdge(scene, scene.edges[0]!);
+    expect(route.points).toBeUndefined();
+    expect(route.unresolvedReason).toBe('blocked-escape');
+  });
+
+  test('keeps every physical body as an obstacle when one producer owns several bodies', () => {
+    const scene = buildPhysicalBlueprintScene(
+      physicalArtifact(
+        [
+          { x: 0, y: 0 },
+          { x: 12, y: 0 },
+          { x: 6, y: 0 },
+        ],
+        [4, 4, 4],
+        [[1, 1, 2, 1]],
+        [],
+        ['constant-combinator', 'constant-combinator', 'constant-combinator'],
+        'producer:many-bodies',
+      ),
+    );
+    const route = routePhysicalBlueprintEdge(scene, scene.edges[0]!);
+    expect(scene.nodes.map((node) => node.id)).toEqual([
+      'producer:producer:many-bodies',
+      'producer:producer:many-bodies',
+      'producer:producer:many-bodies',
+    ]);
+    expect(scene.nodes.map((node) => node.entityNumber)).toEqual([1, 2, 3]);
+    expect(route.points).toBeDefined();
+    assertIndependentOrthogonalClearance(route, scene);
   });
 
   test('keeps geometrically crossing exported edges independent without adding a junction', () => {
@@ -159,6 +984,167 @@ describe('physical blueprint scene', () => {
     expect(scene.edges.map((edge) => edge.id)).toEqual(['wire:0:1:1:2:1', 'wire:1:3:1:4:1']);
   });
 
+  test('derives a same-component X junction outside the rooted shared prefix', () => {
+    const scene = buildPhysicalBlueprintScene(
+      physicalArtifact(
+        [
+          { x: 0, y: 0 },
+          { x: 6, y: 0 },
+          { x: 0, y: -6 },
+        ],
+        [4, 4, 4],
+        [
+          [1, 1, 2, 1],
+          [1, 1, 3, 1],
+        ],
+      ),
+    );
+    const root = scene.ports.find((port) => port.key === '1:1')!;
+    const crossing = { x: root.escape.x + 3, y: root.escape.y };
+    const routes = [
+      {
+        edgeId: scene.edges[0]!.id,
+        rootPortKey: '1:1',
+        approximateAnchors: true as const,
+        work: 0,
+        points: [root.anchor, root.escape, { x: root.escape.x + 6, y: root.escape.y }],
+      },
+      {
+        edgeId: scene.edges[1]!.id,
+        rootPortKey: '1:1',
+        approximateAnchors: true as const,
+        work: 0,
+        points: [
+          root.anchor,
+          root.escape,
+          { x: root.escape.x, y: root.escape.y - 2 },
+          { x: crossing.x, y: root.escape.y - 2 },
+          { x: crossing.x, y: root.escape.y + 2 },
+        ],
+      },
+    ];
+
+    expect(derivePhysicalBlueprintJunctions(scene, routes)).toEqual([
+      {
+        point: root.escape,
+        edgeIds: scene.edges.map((edge) => edge.id).sort(),
+      },
+      {
+        point: crossing,
+        edgeIds: scene.edges.map((edge) => edge.id).sort(),
+      },
+    ]);
+  });
+
+  test('marks T forks and retains every wire through subdivision and reversal', () => {
+    const scene = buildPhysicalBlueprintScene(
+      physicalArtifact(
+        [
+          { x: 0, y: 0 },
+          { x: 6, y: 0 },
+          { x: 0, y: -6 },
+          { x: 0, y: 6 },
+        ],
+        [4, 4, 4, 4],
+        [
+          [1, 1, 2, 1],
+          [1, 1, 3, 1],
+          [1, 1, 4, 1],
+        ],
+      ),
+    );
+    const root = scene.ports.find((port) => port.key === '1:1')!;
+    const branch = { x: root.escape.x + 2, y: root.escape.y };
+    const routes = [
+      {
+        edgeId: scene.edges[0]!.id,
+        rootPortKey: root.key,
+        approximateAnchors: true as const,
+        work: 0,
+        points: [root.anchor, root.escape, branch, { x: branch.x + 2, y: branch.y }],
+      },
+      {
+        edgeId: scene.edges[1]!.id,
+        rootPortKey: root.key,
+        approximateAnchors: true as const,
+        work: 0,
+        points: [root.anchor, root.escape, branch, { x: branch.x, y: branch.y - 2 }],
+      },
+      {
+        edgeId: scene.edges[2]!.id,
+        rootPortKey: root.key,
+        approximateAnchors: true as const,
+        work: 0,
+        points: [root.anchor, root.escape, branch, { x: branch.x, y: branch.y + 2 }],
+      },
+    ];
+    const topology = (items: typeof routes) =>
+      derivePhysicalBlueprintJunctions(scene, items).map(({ point, edgeIds }) => ({
+        point,
+        edgeIds,
+      }));
+    const expectedEdges = scene.edges.map((edge) => edge.id).sort();
+    expect(topology(routes)).toContainEqual({ point: branch, edgeIds: expectedEdges });
+
+    const tFork = topology(routes.slice(0, 2));
+    expect(tFork).toContainEqual({
+      point: branch,
+      edgeIds: scene.edges
+        .slice(0, 2)
+        .map((edge) => edge.id)
+        .sort(),
+    });
+
+    const subdividedAndReversed = routes.map((route) => ({
+      ...route,
+      points: [...route.points]
+        .flatMap((point, index, points) => {
+          if (index === points.length - 1) return [point];
+          const next = points[index + 1]!;
+          return [point, { x: (point.x + next.x) / 2, y: (point.y + next.y) / 2 }];
+        })
+        .reverse(),
+    }));
+    expect(topology(subdividedAndReversed)).toEqual(topology(routes));
+  });
+
+  test('does not add a junction to a foreign-component X crossing', () => {
+    const scene = buildPhysicalBlueprintScene(
+      physicalArtifact(
+        [
+          { x: -5, y: 0 },
+          { x: 5, y: 0 },
+          { x: 0, y: -5 },
+          { x: 0, y: 5 },
+        ],
+        [4, 4, 4, 4],
+        [
+          [1, 1, 2, 1],
+          [3, 1, 4, 1],
+        ],
+      ),
+    );
+    const routes = scene.edges.map((edge, index) => ({
+      edgeId: edge.id,
+      rootPortKey: `${edge.from.entityNumber}:${edge.from.connector}`,
+      approximateAnchors: true as const,
+      work: 0,
+      points:
+        index === 0
+          ? [
+              { x: -3, y: 0 },
+              { x: 3, y: 0 },
+            ]
+          : [
+              { x: 0, y: -3 },
+              { x: 0, y: 3 },
+            ],
+    }));
+
+    expect(scene.edges[0]?.electricalGroupId).not.toBe(scene.edges[1]?.electricalGroupId);
+    expect(derivePhysicalBlueprintJunctions(scene, routes)).toEqual([]);
+  });
+
   test('routes around body rectangles with orthogonal bends and keeps edge identity', () => {
     const scene = buildPhysicalBlueprintScene(
       physicalArtifact([
@@ -178,7 +1164,7 @@ describe('physical blueprint scene', () => {
       const current = route.points![index]!;
       expect(previous.x === current.x || previous.y === current.y).toBe(true);
     }
-    const blocker = scene.nodes[2]!.rect;
+    const blocker = scene.nodes[2]!.displayRect;
     for (let index = 1; index < route.points!.length; index += 1) {
       const a = route.points![index - 1]!;
       const b = route.points![index]!;
@@ -196,20 +1182,21 @@ describe('physical blueprint scene', () => {
       expect(crossesBlocker).toBe(false);
     }
     for (const endpoint of scene.nodes.slice(0, 2)) {
+      const endpointRect = endpoint.displayRect;
       for (let index = 2; index < route.points!.length - 1; index += 1) {
         const a = route.points![index - 1]!;
         const b = route.points![index]!;
         const crossesEndpointBody =
           (a.x === b.x &&
-            a.x > endpoint.rect.left &&
-            a.x < endpoint.rect.right &&
-            Math.max(a.y, b.y) > endpoint.rect.top &&
-            Math.min(a.y, b.y) < endpoint.rect.bottom) ||
+            a.x > endpointRect.left &&
+            a.x < endpointRect.right &&
+            Math.max(a.y, b.y) > endpointRect.top &&
+            Math.min(a.y, b.y) < endpointRect.bottom) ||
           (a.y === b.y &&
-            a.y > endpoint.rect.top &&
-            a.y < endpoint.rect.bottom &&
-            Math.max(a.x, b.x) > endpoint.rect.left &&
-            Math.min(a.x, b.x) < endpoint.rect.right);
+            a.y > endpointRect.top &&
+            a.y < endpointRect.bottom &&
+            Math.max(a.x, b.x) > endpointRect.left &&
+            Math.min(a.x, b.x) < endpointRect.right);
         expect(crossesEndpointBody).toBe(false);
       }
     }
@@ -226,7 +1213,11 @@ describe('physical blueprint scene', () => {
     expect(route.points!.length).toBeGreaterThan(2);
     expect(route.bounds).toBeDefined();
     expect(route.bounds!.left).toBeLessThan(route.bounds!.right);
-    const endpointBody = scene.nodes[0]!.rect;
+    const layout = routePhysicalBlueprintScene(scene);
+    expect(layout.routes[0]?.rootPortKey).toBe('1:5');
+    expect(layout.junctions).toHaveLength(0);
+    assertIndependentOrthogonalClearance(layout.routes[0]!, scene);
+    const endpointBody = scene.nodes[0]!.displayRect;
     for (let index = 2; index < route.points!.length - 1; index += 1) {
       const a = route.points![index - 1]!;
       const b = route.points![index]!;
@@ -243,6 +1234,24 @@ describe('physical blueprint scene', () => {
           Math.min(a.x, b.x) < endpointBody.right);
       expect(crossesBody).toBe(false);
     }
+  });
+
+  test('blocks a same-Entity copper escape when another body crosses its stub', () => {
+    const scene = buildPhysicalBlueprintScene(
+      physicalArtifact(
+        [
+          { x: 0, y: 0 },
+          { x: 0.5, y: 0 },
+        ],
+        [0, 0],
+        [[1, 5, 1, 6]],
+        ['1:5', '1:6'],
+        ['power-switch', 'constant-combinator'],
+      ),
+    );
+    const route = routePhysicalBlueprintEdge(scene, scene.edges[0]!);
+    expect(route.points).toBeUndefined();
+    expect(route.unresolvedReason).toBe('blocked-escape');
   });
 
   test('routes around two body obstacles without changing the exported edge', () => {
@@ -265,15 +1274,15 @@ describe('physical blueprint scene', () => {
         const b = route.points![index]!;
         const crossesBlocker =
           (a.x === b.x &&
-            a.x > blocker.rect.left &&
-            a.x < blocker.rect.right &&
-            Math.max(a.y, b.y) > blocker.rect.top &&
-            Math.min(a.y, b.y) < blocker.rect.bottom) ||
+            a.x > blocker.displayRect.left &&
+            a.x < blocker.displayRect.right &&
+            Math.max(a.y, b.y) > blocker.displayRect.top &&
+            Math.min(a.y, b.y) < blocker.displayRect.bottom) ||
           (a.y === b.y &&
-            a.y > blocker.rect.top &&
-            a.y < blocker.rect.bottom &&
-            Math.max(a.x, b.x) > blocker.rect.left &&
-            Math.min(a.x, b.x) < blocker.rect.right);
+            a.y > blocker.displayRect.top &&
+            a.y < blocker.displayRect.bottom &&
+            Math.max(a.x, b.x) > blocker.displayRect.left &&
+            Math.min(a.x, b.x) < blocker.displayRect.right);
         expect(crossesBlocker).toBe(false);
       }
     }
@@ -289,5 +1298,412 @@ describe('physical blueprint scene', () => {
     const route = routePhysicalBlueprintEdge(scene, scene.edges[0]!);
     expect(route.points).toBeUndefined();
     expect(route.unresolvedReason).toBe('obstacle-budget');
+  });
+
+  test('routes every edge in the unchanged default sample source artifact', () => {
+    const compilation = compileSourceProgram({ path: 'main.factorio.ts', text: sampleSource });
+    if (compilation.plan === undefined || compilation.resolvedCircuit === undefined)
+      throw new Error('Expected the unchanged default source to compile.');
+    const artifact = createSourceCircuitArtifact(compilation.plan, compilation.resolvedCircuit);
+    const nativeBlueprint = structuredClone(artifact.blueprintProjection.blueprint.blueprint);
+    const scene = buildPhysicalBlueprintScene(artifact);
+    const layout = routePhysicalBlueprintScene(scene);
+    expect(scene.nodes).toHaveLength(5);
+    expect(scene.edges).toHaveLength(4);
+    expect(layout.routes).toHaveLength(4);
+    expect(layout.metrics.routedEdges).toBe(4);
+    expect(layout.metrics.unresolvedEdges).toBe(0);
+    expect(layout.metrics.foreignOverlaps).toBe(0);
+    for (const route of layout.routes) {
+      assertIndependentOrthogonalClearance(route, scene);
+      const edge = scene.edges.find((candidate) => candidate.id === route.edgeId)!;
+      const rootAtTo = route.rootPortKey === `${edge.to.entityNumber}:${edge.to.connector}`;
+      const sourceEndpoint = rootAtTo ? edge.to : edge.from;
+      const targetEndpoint = rootAtTo ? edge.from : edge.to;
+      expect(route.points?.[0]).toEqual(
+        scene.ports.find(
+          (port) => port.key === `${sourceEndpoint.entityNumber}:${sourceEndpoint.connector}`,
+        )?.anchor,
+      );
+      expect(route.points?.at(-1)).toEqual(
+        scene.ports.find(
+          (port) => port.key === `${targetEndpoint.entityNumber}:${targetEndpoint.connector}`,
+        )?.anchor,
+      );
+    }
+    assertIndependentRouteSeparation(layout.routes, scene);
+    expect(artifact.blueprintProjection.blueprint.blueprint).toEqual(nativeBlueprint);
+  });
+
+  test('routes the four-screen power-switch clock topology without losing native wires', () => {
+    const artifact = clockTopologyArtifact();
+    const nativeBlueprint = structuredClone(artifact.blueprintProjection.blueprint.blueprint);
+    const scene = buildPhysicalBlueprintScene(artifact);
+    const layout = routePhysicalBlueprintScene(scene);
+
+    expect(scene.nodes).toHaveLength(76);
+    expect(scene.edges).toHaveLength(78);
+    expect(layout.routes).toHaveLength(78);
+    expect(layout.metrics).toMatchObject({
+      routedEdges: 78,
+      unresolvedEdges: 0,
+      foreignOverlaps: 0,
+    });
+    expect(artifact.blueprintProjection.blueprint.blueprint).toEqual(nativeBlueprint);
+    for (const route of layout.routes) assertIndependentOrthogonalClearance(route, scene);
+    assertIndependentRouteSeparation(layout.routes, scene);
+    assertNoAmbiguousForeignTouches(layout.routes, scene);
+
+    const slicedJob = createPhysicalBlueprintRouteJob(scene, { workQuantum: 512 });
+    const slicedSteps: ReturnType<typeof slicedJob.step>[] = [];
+    let slicedLayout: ReturnType<typeof routePhysicalBlueprintScene> | undefined;
+    while (slicedLayout === undefined) {
+      const slice = slicedJob.step();
+      slicedSteps.push(slice);
+      if (slice.layout !== undefined) slicedLayout = slice.layout;
+    }
+    expect(
+      slicedSteps.slice(0, -1).every((slice) => slice.work <= 512),
+      JSON.stringify(
+        slicedSteps
+          .filter((slice) => slice.work > 512)
+          .map((slice) => ({ work: slice.work, completed: slice.completedEdges })),
+      ),
+    ).toBe(true);
+    expect(slicedLayout.routes).toEqual(layout.routes);
+    expect(slicedLayout.junctions).toEqual(layout.junctions);
+    expect(slicedLayout.metrics.routeWork).toBe(layout.metrics.routeWork);
+    expect(
+      slicedSteps.some(
+        (slice, index) =>
+          index > 0 &&
+          slice.completedEdges === slicedSteps[index - 1]!.completedEdges &&
+          slice.completedEdges < scene.edges.length,
+      ),
+    ).toBe(true);
+    expect(
+      slicedSteps.some((slice) => slice.completedEdges === scene.edges.length && !slice.done),
+    ).toBe(true);
+
+    const cancelledJob = createPhysicalBlueprintRouteJob(scene, { workQuantum: 256 });
+    let cancellationSlice = cancelledJob.step();
+    while (cancellationSlice.completedEdges < 3) cancellationSlice = cancelledJob.step();
+    const pendingEdge = cancelledJob.step();
+    expect(pendingEdge).toMatchObject({ done: false, completedEdges: 3, totalEdges: 78 });
+    expect(pendingEdge.work).toBeLessThanOrEqual(256);
+    cancelledJob.cancel();
+    expect(cancelledJob.step()).toMatchObject({ done: true, cancelled: true });
+
+    const finalizationCancelJob = createPhysicalBlueprintRouteJob(scene, { workQuantum: 256 });
+    let finalizationSlice = finalizationCancelJob.step();
+    while (finalizationSlice.completedEdges < scene.edges.length)
+      finalizationSlice = finalizationCancelJob.step();
+    finalizationSlice = finalizationCancelJob.step();
+    expect(finalizationSlice).toMatchObject({ done: false, completedEdges: 78, totalEdges: 78 });
+    expect(finalizationSlice.work).toBeGreaterThan(0);
+    expect(finalizationSlice.work).toBeLessThanOrEqual(256);
+    finalizationCancelJob.cancel();
+    expect(finalizationCancelJob.step()).toMatchObject({ done: true, cancelled: true });
+  });
+
+  test('indexes nested, touching, near, and negative route reservations like a brute-force query', () => {
+    const reservations = [
+      { id: 'h-wide', a: { x: -5, y: -2 }, b: { x: 5, y: -2 } },
+      { id: 'h-nested', a: { x: -2, y: -2 }, b: { x: 1, y: -2 } },
+      { id: 'h-touch-left', a: { x: -8, y: -2 }, b: { x: -5, y: -2 } },
+      { id: 'h-touch-right', a: { x: 5, y: -2 }, b: { x: 8, y: -2 } },
+      { id: 'h-near-row', a: { x: -1, y: -2.000000005 }, b: { x: 2, y: -2.000000005 } },
+      { id: 'h-near-but-outside', a: { x: -1, y: -2.00000002 }, b: { x: 2, y: -2.00000002 } },
+      { id: 'v-wide', a: { x: -3, y: -5 }, b: { x: -3, y: 5 } },
+      { id: 'v-nested', a: { x: -3, y: -1 }, b: { x: -3, y: 2 } },
+      { id: 'v-touch', a: { x: -3, y: 5 }, b: { x: -3, y: 7 } },
+      { id: 'v-near-column', a: { x: -3.000000005, y: -1 }, b: { x: -3.000000005, y: 2 } },
+    ].map(({ id, ...reservation }) => ({
+      ...reservation,
+      edgeId: id,
+      rootPortKey: `root:${id}`,
+      electricalGroupId: `group:${id}`,
+    }));
+    const index = new RouteReservationIndex(reservations.slice(0, 4));
+    index.addAll(reservations.slice(4));
+    const epsilon = 1e-8;
+    const ids = (items: readonly { edgeId: string }[]) => items.map((item) => item.edgeId).sort();
+    const bruteWithin = (bounds: { left: number; top: number; right: number; bottom: number }) =>
+      reservations
+        .filter((reservation) => {
+          const horizontal = Math.abs(reservation.a.y - reservation.b.y) <= epsilon;
+          const fixed = horizontal ? reservation.a.y : reservation.a.x;
+          const low = horizontal
+            ? Math.min(reservation.a.x, reservation.b.x)
+            : Math.min(reservation.a.y, reservation.b.y);
+          const high = horizontal
+            ? Math.max(reservation.a.x, reservation.b.x)
+            : Math.max(reservation.a.y, reservation.b.y);
+          return horizontal
+            ? fixed >= bounds.top - epsilon &&
+                fixed <= bounds.bottom + epsilon &&
+                high > bounds.left + epsilon &&
+                low < bounds.right - epsilon
+            : fixed >= bounds.left - epsilon &&
+                fixed <= bounds.right + epsilon &&
+                high > bounds.top + epsilon &&
+                low < bounds.bottom - epsilon;
+        })
+        .map((reservation) => reservation.edgeId)
+        .sort();
+    const bruteSegment = (a: { x: number; y: number }, b: { x: number; y: number }) =>
+      reservations
+        .filter((reservation) => {
+          const horizontal = Math.abs(a.y - b.y) <= epsilon;
+          const reservationHorizontal = Math.abs(reservation.a.y - reservation.b.y) <= epsilon;
+          if (horizontal !== reservationHorizontal) return false;
+          const fixed = horizontal ? a.y : a.x;
+          const reservationFixed = horizontal ? reservation.a.y : reservation.a.x;
+          const low = horizontal ? Math.min(a.x, b.x) : Math.min(a.y, b.y);
+          const high = horizontal ? Math.max(a.x, b.x) : Math.max(a.y, b.y);
+          const reservationLow = horizontal
+            ? Math.min(reservation.a.x, reservation.b.x)
+            : Math.min(reservation.a.y, reservation.b.y);
+          const reservationHigh = horizontal
+            ? Math.max(reservation.a.x, reservation.b.x)
+            : Math.max(reservation.a.y, reservation.b.y);
+          return (
+            Math.abs(fixed - reservationFixed) <= epsilon &&
+            reservationHigh > low + epsilon &&
+            reservationLow < high - epsilon
+          );
+        })
+        .map((reservation) => reservation.edgeId)
+        .sort();
+
+    const rectangles = [
+      { left: -4, top: -2.00000001, right: 2, bottom: -1.99999999 },
+      { left: -3.00000001, top: -2, right: -2.99999999, bottom: 3 },
+      { left: -7, top: -4, right: -4, bottom: -3 },
+      { left: -1, top: -2.00000004, right: 2, bottom: -2.00000001 },
+    ];
+    for (const bounds of rectangles) {
+      const actual = index.queryWithin(bounds, 10_000);
+      expect(actual.exhausted).toBe(false);
+      expect(ids(actual.reservations)).toEqual(bruteWithin(bounds));
+      expect(actual.checks).toBeGreaterThanOrEqual(actual.reservations.length);
+    }
+    for (const [a, b] of [
+      [
+        { x: -4, y: -2 },
+        { x: 1, y: -2 },
+      ],
+      [
+        { x: -3, y: -4 },
+        { x: -3, y: 2 },
+      ],
+      [
+        { x: -8, y: -2 },
+        { x: -5, y: -2 },
+      ],
+      [
+        { x: -1, y: -2.000000005 },
+        { x: 2, y: -2.000000005 },
+      ],
+    ] as const) {
+      const actual = index.query(a, b, 10_000);
+      expect(actual.exhausted).toBe(false);
+      expect(ids(actual.reservations)).toEqual(bruteSegment(a, b));
+      expect(actual.checks).toBeGreaterThanOrEqual(actual.reservations.length);
+    }
+    expect(index.query({ x: -4, y: -2 }, { x: 1, y: -2 }, 0).exhausted).toBe(true);
+  });
+
+  test('routes every edge in a dense fixture without changing its native endpoints', () => {
+    const scene = buildPhysicalBlueprintScene(
+      physicalArtifact(
+        [
+          { x: -2, y: 0 },
+          { x: 0, y: 0 },
+          { x: 2, y: 0 },
+          { x: 0, y: -2 },
+          { x: 0, y: 2 },
+        ],
+        [4, 4, 4, 0, 0],
+        [
+          [1, 1, 2, 1],
+          [2, 3, 3, 1],
+          [3, 1, 4, 1],
+          [3, 2, 5, 1],
+        ],
+        [],
+        [
+          'constant-combinator',
+          'arithmetic-combinator',
+          'decider-combinator',
+          'constant-combinator',
+          'constant-combinator',
+        ],
+      ),
+    );
+    const nativeEdges = structuredClone(scene.edges);
+    const layout = routePhysicalBlueprintScene(scene);
+    expect(scene.nodes).toHaveLength(5);
+    expect(layout.routes).toHaveLength(4);
+    expect(layout.routes.filter((route) => route.points !== undefined)).toHaveLength(4);
+    expect(layout.routes.map((route) => route.edgeId)).toEqual(scene.edges.map((edge) => edge.id));
+    expect(layout.metrics).toMatchObject({
+      routedEdges: 4,
+      unresolvedEdges: 0,
+      foreignOverlaps: 0,
+    });
+    expect(layout.metrics.repairRounds).toBeLessThanOrEqual(1);
+    expect(layout.metrics.routeWork).toBeLessThanOrEqual(PHYSICAL_SCENE_LIMITS.sceneRouteWork);
+    expect(layout.metrics.packingWork).toBeLessThanOrEqual(PHYSICAL_SCENE_LIMITS.routePackingWork);
+    expect(layout.junctions).toHaveLength(1);
+    expect(layout.junctions[0]).toMatchObject({
+      rootPortKey: '3:1',
+      edgeIds: [scene.edges[1]!.id, scene.edges[2]!.id].sort(),
+    });
+    for (const route of layout.routes) assertIndependentOrthogonalClearance(route, scene);
+    assertIndependentRouteSeparation(layout.routes, scene);
+    expect(scene.edges).toEqual(nativeEdges);
+  });
+
+  test('yields one bounded route edge per step and can cancel remaining work', () => {
+    const compilation = compileSourceProgram({ path: 'route-job.factorio.ts', text: sampleSource });
+    if (compilation.plan === undefined || compilation.resolvedCircuit === undefined)
+      throw new Error('Expected the default circuit to compile.');
+    const scene = buildPhysicalBlueprintScene(
+      createSourceCircuitArtifact(compilation.plan, compilation.resolvedCircuit),
+    );
+    const job = createPhysicalBlueprintRouteJob(scene);
+    const first = job.step();
+    expect(first).toMatchObject({
+      done: false,
+      preparedEdges: 4,
+      completedEdges: 0,
+      totalEdges: 4,
+    });
+    expect(first.work).toBeLessThanOrEqual(PHYSICAL_SCENE_LIMITS.routeEdgeWorkSlice);
+    job.cancel();
+    expect(job.step()).toMatchObject({ done: true, cancelled: true });
+
+    const completeJob = createPhysicalBlueprintRouteJob(scene);
+    const slices = [];
+    while (true) {
+      const slice = completeJob.step();
+      slices.push(slice);
+      if (slice.done) break;
+    }
+    expect(slices).toHaveLength(scene.edges.length + 2);
+    expect(
+      slices.slice(0, -1).every((slice) => slice.work <= PHYSICAL_SCENE_LIMITS.routeEdgeWorkSlice),
+    ).toBe(true);
+    expect(slices.at(-1)?.layout?.metrics.routedEdges).toBe(4);
+    expect(slices.at(-1)?.work).toBeLessThanOrEqual(PHYSICAL_SCENE_LIMITS.routePackingWork);
+
+    const preparationScene = buildPhysicalBlueprintScene(
+      physicalArtifact(
+        Array.from({ length: 130 }, (_, index) => ({ x: index * 4, y: 0 })),
+        [],
+        Array.from({ length: 129 }, (_, index) => [index + 1, 1, index + 2, 1] as const),
+      ),
+    );
+    const preparationJob = createPhysicalBlueprintRouteJob(preparationScene);
+    expect(preparationJob.step()).toMatchObject({
+      done: false,
+      preparedEdges: PHYSICAL_SCENE_LIMITS.routePreparationEdgesSlice,
+      completedEdges: 0,
+      totalEdges: 129,
+      work: PHYSICAL_SCENE_LIMITS.routePreparationEdgesSlice,
+    });
+    preparationJob.cancel();
+  });
+
+  test('routes an adjacent wire in a sparse 25-body 5-by-5 scene within the local budget', () => {
+    const positions = Array.from({ length: 25 }, (_, index) => ({
+      x: (index % 5) * 2,
+      y: Math.floor(index / 5) * 2,
+    }));
+    const scene = buildPhysicalBlueprintScene(
+      physicalArtifact(
+        positions,
+        Array(25).fill(4),
+        [[1, 1, 2, 1]],
+        [],
+        Array(25).fill('constant-combinator'),
+      ),
+    );
+    const layout = routePhysicalBlueprintScene(scene);
+    expect(scene.nodes).toHaveLength(25);
+    expect(scene.edges).toHaveLength(1);
+    expect(layout.metrics.routedEdges).toBe(1);
+    expect(layout.metrics.unresolvedEdges).toBe(0);
+    expect(layout.metrics.routeWork).toBeLessThan(PHYSICAL_SCENE_LIMITS.routeEdgeWorkSlice);
+    expect(layout.metrics.obstacleChecks + layout.metrics.candidateObstacleChecks).toBeLessThan(
+      PHYSICAL_SCENE_LIMITS.segmentChecks,
+    );
+    assertIndependentOrthogonalClearance(layout.routes[0]!, scene);
+  });
+
+  test('keeps disconnected same-color wires as separate paths without shared trunks', () => {
+    const scene = buildPhysicalBlueprintScene(
+      physicalArtifact(
+        [
+          { x: -6, y: -2 },
+          { x: -2, y: -2 },
+          { x: 2, y: 2 },
+          { x: 6, y: 2 },
+        ],
+        [4, 4, 4, 4],
+        [
+          [1, 1, 2, 1],
+          [3, 1, 4, 1],
+        ],
+        [],
+        Array(4).fill('constant-combinator'),
+      ),
+    );
+    expect(scene.edges[0]?.color).toBe('red');
+    expect(scene.edges[1]?.color).toBe('red');
+    expect(scene.edges[0]?.electricalGroupId).not.toBe(scene.edges[1]?.electricalGroupId);
+    const layout = routePhysicalBlueprintScene(scene);
+    expect(layout.metrics.routedEdges).toBe(2);
+    expect(layout.junctions).toHaveLength(0);
+    assertIndependentRouteSeparation(layout.routes, scene);
+    for (const route of layout.routes) assertIndependentOrthogonalClearance(route, scene);
+  });
+
+  test('packs exact-fit tracks and rejects infeasible bounds and cyclic order', () => {
+    const exactFit = solvePhysicalTrackPacking(
+      [
+        { id: 'left', lower: 0, upper: 0, desired: 0 },
+        { id: 'right', lower: 1, upper: 1, desired: 1 },
+      ],
+      [{ before: 'left', after: 'right', spacing: 1 }],
+    );
+    expect(exactFit.feasible).toBe(true);
+    if (exactFit.feasible)
+      expect([...exactFit.positions]).toEqual([
+        ['left', 0],
+        ['right', 1],
+      ]);
+
+    const infeasible = solvePhysicalTrackPacking(
+      [
+        { id: 'left', lower: 0, upper: 0, desired: 0 },
+        { id: 'right', lower: 0.5, upper: 0.5, desired: 0.5 },
+      ],
+      [{ before: 'left', after: 'right', spacing: 1 }],
+    );
+    expect(infeasible).toMatchObject({ feasible: false, reason: 'infeasible' });
+
+    const cycle = solvePhysicalTrackPacking(
+      [
+        { id: 'left', lower: 0, upper: 2, desired: 0 },
+        { id: 'right', lower: 0, upper: 2, desired: 1 },
+      ],
+      [
+        { before: 'left', after: 'right', spacing: 0.5 },
+        { before: 'right', after: 'left', spacing: 0.5 },
+      ],
+    );
+    expect(cycle).toMatchObject({ feasible: false, reason: 'cycle' });
   });
 });

@@ -1,7 +1,9 @@
 # Physical schematic and source-linked inspection
 
-The read-only Schematic view renders the exact entity positions, directions, and
-wire tuples from the same native blueprint projection used by Blueprint JSON. A
+The read-only Schematic view uses the same accepted native blueprint projection
+and detached presentation sidecar as Blueprint JSON. Native entity positions,
+directions, and wire tuples remain the source of truth; the drawing applies a
+separate display transform and approximate contact geometry. A
 detached sidecar keeps emitted `entity_number` values associated with their
 physical Entity and Producer owners, and records resolved Network identities at
 native contacts. The sidecar is not included in exported blueprint JSON. Creating
@@ -10,14 +12,24 @@ or navigating the view does not replay source or export another blueprint.
 ## Read the physical schematic
 
 Open **Schematic** beside the source and test-code tabs. Blueprint export is in
-the lower workspace beside test output and blueprint import. One scene unit is
-one Factorio tile; fractional and negative blueprint coordinates are preserved.
+the lower workspace beside test output and blueprint import. The display uses a
+1.25-unit center pitch for each native tile and leaves a 0.25-unit gap between
+touching native footprints. It insets each scaled native footprint by half that
+gap, so a 1×1 body remains 1×1 and a 2×1 body displays as 2.25×1. The grid keeps
+native tile alignment, including for negative and fractional coordinates. The
+transform affects only the drawing; exported positions, `.at` edits, and wires
+remain in native Factorio coordinates.
 Constant combinators use a known 1×1 footprint. Arithmetic and decider
 combinators and selector combinators use a 1×2 footprint, rotated for the
 exported cardinal orientation.
 Other prototypes currently use a visibly approximate 1×1 body until a known
-footprint is supplied. Display contact anchors are approximate: blueprint wire
-tuples identify entity and connector numbers, not exact socket coordinates.
+footprint is supplied. Pins use the concrete native connector IDs and stable
+direction-relative positions. Built-in combinators show input connectors 1/2 and
+output connectors 3/4; constant combinators show their output connectors 1/2.
+Generic device contacts are shown only when observed in the export. Copper
+connectors 5/6 remain distinct. Pin coordinates and non-cardinal orientations are
+approximate because blueprint wire tuples identify entity and connector numbers,
+not exact socket coordinates.
 For non-cardinal directions of known rectangular combinators, the body is an
 approximate axis-aligned footprint extent; the exact exported direction remains
 available in selection details.
@@ -38,16 +50,37 @@ keeps exact identity and source navigation in the compact Properties sidebar.
 
 The diagram draws only wire tuples present in the accepted export. Automatic
 Network MST edges, mandatory circuit edges, and copper edges retain their exact
-edge index, endpoint entity numbers, connector roles, and recorded colors. Their
-orthogonal routes are presentation paths around nearby body rectangles; bends do
-not create electrical junctions or modify native wires. The router uses local
-indexed obstacles, considers at most 24 nearby bodies, 14,000 segment checks,
-4,096 spatial cells, and 5,000 search expansions per route. A route beyond those
-budgets is marked unresolved instead of being drawn through unchecked bodies.
-Long edges whose endpoint bounding box crosses the viewport remain eligible for
-rendering even if both endpoint bodies are outside it. A crossing is not a
-junction. None of this establishes Factorio reach, exact sprites, or exact socket
-placement.
+edge identity, endpoint entity numbers, connector IDs, and recorded colors. The
+display routes in stable native-edge order, independent of camera movement.
+Anchor-to-escape segments are checked against every other physical body; only
+the endpoint's own exact port stub may enter its clearance area. Search rejects
+reversals and validates the complete path again before drawing.
+
+Routes use sparse orthogonal candidates around indexed display-body obstacles.
+The corridor packer assigns local track order and spacing with a bounded DAG
+lower/upper-bound solver, then makes at most one repair pass for up to three
+conflicting wires. Continuous prefixes are shared only when every wire has the
+same native root PortKey; each native wire keeps its own identity and coverage.
+After packing, junctions are recomputed from final paths and native contact
+components per domain and color. Same-component T/X and overlap events with
+three or more incident rays receive a display-only dot; ordinary bends and
+crossings between different components do not. Candidate routing rejects foreign
+tracks that touch a same-component dot, with local escape candidates for repair.
+These markers do not change native wire tuples. Mandatory red and green circuit
+lines are solid; other wire kinds retain their existing styles.
+
+Routing runs as resumable presentation work. Port-degree preparation handles at
+most 128 native edges per slice. Each following slice keeps progress for the
+active edge search or its finalization, using a default scheduling quantum of
+20,000 work units. Normalization, packing, repair, final route validation, and
+junction derivation also yield without discarding their state. The view cancels
+on artifact replacement, clear, or disposal. Pending or failed display routing
+stays local to the Schematic and does not invalidate an accepted source artifact
+or its native blueprint export. Congested, blocked, over-budget, or unsupported
+display geometry is reported as unresolved rather than drawn through unchecked
+bodies. Long routes use their complete display bounds for viewport culling even
+when both endpoint bodies are outside the visible area. These approximate routes
+do not establish Factorio wire reach, exact sprites, or exact socket placement.
 
 The lower **Debug workspace** has explicit **Live** and **Test** inspection contexts,
 plus **Test output**, **Blueprint import**, and **Blueprint export** tabs. Opening
@@ -59,10 +92,13 @@ choices share one aligned row. On narrow screens, controls wrap and the timeline
 table scrolls independently without widening the page.
 Recorded test traces remain read-only and retain their run, case, target, and tick
 identity. Selecting a recorded row still chooses its captured tick. On mobile,
-Values opens a full scrollable panel rather than a narrow desktop strip. Existing
-source/profile/build freshness guards remain in force; selecting or searching a
-diagram object does not compile source. Browser, touch, and native Factorio visual
-acceptance are separate and have not been established by unit tests.
+Values opens a full scrollable panel rather than a narrow desktop strip. When no
+schematic object is selected, the empty Properties row collapses so the Values
+workspace can use the released space; selecting an object restores Properties.
+Existing source/profile/build freshness guards remain in force; selecting or
+searching a diagram object does not compile source. Browser, touch, and native
+Factorio visual acceptance are separate and have not been established by unit
+tests.
 
 On desktop, **Files**, **Properties**, and **Debug** beside the document tabs toggle
 the surrounding panels. Drag the separators beside Files and Properties, or the

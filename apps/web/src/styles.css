@@ -3154,6 +3154,18 @@ body[data-workbench-resizing] * {
     min-height: 340px;
   }
 
+  .workbench-shell[data-mobile-panel='values'][data-schematic-selection='none'] {
+    grid-template-rows: minmax(340px, 1fr);
+  }
+
+  .workbench-shell[data-mobile-panel='values'][data-schematic-selection='none'] > .inspector-panel {
+    display: none;
+  }
+
+  .workbench-shell[data-mobile-panel='values'][data-schematic-selection='none'] > .debug-workspace {
+    grid-row: 1;
+  }
+
   .workbench-shell[data-mobile-panel='values'] .debug-workspace-header {
     min-width: 0;
     overflow: hidden;
@@ -3521,7 +3533,6 @@ body:has(.workbench-shell[data-explorer-visible='false']) {
 .physical-wire {
   fill: none;
   stroke: #9da99f;
-  stroke-width: 1.5;
   vector-effect: non-scaling-stroke;
   pointer-events: none;
 }
@@ -3532,16 +3543,38 @@ body:has(.workbench-shell[data-explorer-visible='false']) {
 
 .physical-wire-green {
   stroke: #63ad76;
-  stroke-dasharray: 4 2;
 }
 
 .physical-wire-mandatory-circuit {
   stroke-dasharray: 6 4;
 }
 
+.physical-wire-mandatory-circuit.physical-wire-red,
+.physical-wire-mandatory-circuit.physical-wire-green {
+  stroke-dasharray: none;
+}
+
 .physical-wire-copper {
   stroke: #e4b45e;
-  stroke-width: 1.7;
+}
+
+.physical-wire-junction {
+  fill: #c7d2c9;
+  stroke: #101713;
+  vector-effect: non-scaling-stroke;
+  pointer-events: none;
+}
+
+.physical-wire-junction-red {
+  fill: #d76c58;
+}
+
+.physical-wire-junction-green {
+  fill: #63ad76;
+}
+
+.physical-wire-junction-copper {
+  fill: #e4b45e;
 }
 
 .physical-device-body {
@@ -3591,6 +3624,26 @@ body:has(.workbench-shell[data-explorer-visible='false']) {
   stroke-linejoin: round;
   vector-effect: non-scaling-stroke;
   pointer-events: none;
+}
+
+.physical-port {
+  fill: #cbd6ce;
+  stroke: #111813;
+  stroke-width: 0.8px;
+  vector-effect: non-scaling-stroke;
+  pointer-events: none;
+}
+
+.physical-port-red {
+  fill: #e17a64;
+}
+
+.physical-port-green {
+  fill: #77bf88;
+}
+
+.physical-port-copper {
+  fill: #e4b45e;
 }
 
 .physical-device-glyph {

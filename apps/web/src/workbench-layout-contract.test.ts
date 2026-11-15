@@ -124,10 +124,28 @@ describe('wide debugging workspace structure', () => {
     expect(html).toContain('Find generated objects');
     expect(schematicView).toContain('function isCameraControlTarget');
     expect(schematicView).toContain('if (isCameraControlTarget(event.target)) return');
-    expect(schematicView).not.toMatch(/svg\(['"]circle['"]\)/);
+    expect(schematicView).toContain(
+      "pin.setAttribute('r', String(PHYSICAL_DISPLAY_GEOMETRY.contactRadius))",
+    );
+    expect(schematicView).toContain('physical-port');
+    expect(css).toContain('.physical-port-red');
+    expect(css).toContain('.physical-port-green');
     expect(css).toMatch(/\.physical-blueprint-node:focus\s*\{\s*outline:\s*none;/);
     expect(css).toContain('user-select: none');
     expect(css).toContain('-webkit-user-select: none');
+  });
+
+  test('uses solid colored lines for red and green circuit wires', () => {
+    const green = css.match(/\.physical-wire-green\s*\{([^}]*)\}/)?.[1] ?? '';
+    const red = css.match(/\.physical-wire-red\s*\{([^}]*)\}/)?.[1] ?? '';
+    expect(green).toContain('stroke: #63ad76');
+    expect(red).toContain('stroke: #d76c58');
+    expect(green).not.toContain('stroke-dasharray');
+    expect(red).not.toContain('stroke-dasharray');
+    expect(css).toMatch(/\.physical-wire-mandatory-circuit\s*\{[^}]*stroke-dasharray:/s);
+    expect(css).toMatch(
+      /\.physical-wire-mandatory-circuit\.physical-wire-(?:red|green)[^{]*\{[^}]*stroke-dasharray:\s*none/s,
+    );
   });
 
   test('provides bounded pointer and keyboard resizing for desktop workbench panels', () => {
@@ -227,6 +245,19 @@ describe('wide debugging workspace structure', () => {
     );
     expect(css).toMatch(
       /\.workbench-shell\[data-mobile-panel='values'\]\s*>\s*\.debug-workspace\s*\{[^}]*grid-row:\s*2;[^}]*min-height:\s*340px;/s,
+    );
+    expect(main).toContain(
+      "workbenchShell.dataset.schematicSelection = node === undefined ? 'none' : 'selected';",
+    );
+    expect(html).toContain('data-schematic-selection="none"');
+    expect(css).toMatch(
+      /\.workbench-shell\[data-mobile-panel='values'\]\[data-schematic-selection='none'\]\s*\{[^}]*grid-template-rows:\s*minmax\(340px,\s*1fr\);/s,
+    );
+    expect(css).toContain(
+      ".workbench-shell[data-mobile-panel='values'][data-schematic-selection='none'] > .inspector-panel",
+    );
+    expect(css).toContain(
+      ".workbench-shell[data-mobile-panel='values'][data-schematic-selection='none'] > .debug-workspace",
     );
     expect(css).toContain(".workbench-shell[data-mobile-panel='output'] .editor-input-diagnostics");
   });

@@ -5,7 +5,17 @@ import {
   createSourceCircuitArtifact,
   type SourceCircuitArtifact,
 } from './source-circuit-artifact.js';
-import { createPhysicalBlueprintSchematicView } from './physical-blueprint-schematic-view.js';
+import {
+  createPhysicalBlueprintSchematicView,
+  type PhysicalBlueprintRouteJobFactory,
+  type PhysicalBlueprintSchematicView,
+} from './physical-blueprint-schematic-view.js';
+import {
+  createPhysicalBlueprintRouteJob,
+  PHYSICAL_DISPLAY_GEOMETRY,
+} from './blueprint-physical-scene.js';
+
+const createdViews: PhysicalBlueprintSchematicView[] = [];
 
 class FakeElement {
   readonly children: FakeElement[] = [];
@@ -149,9 +159,25 @@ class FakeDocument {
 }
 
 afterEach(() => {
+  for (const view of createdViews.splice(0)) view.dispose();
+  vi.useRealTimers();
   FakeResizeObserver.instances = [];
   vi.unstubAllGlobals();
 });
+
+function createView(
+  host: FakeElement,
+  onSelection: (node: any) => void = () => {},
+  routeJobFactory?: PhysicalBlueprintRouteJobFactory,
+): PhysicalBlueprintSchematicView {
+  const view = createPhysicalBlueprintSchematicView(
+    host as unknown as HTMLElement,
+    onSelection,
+    routeJobFactory,
+  );
+  createdViews.push(view);
+  return view;
+}
 
 function find(
   root: FakeElement,
@@ -192,12 +218,27 @@ function largeArtifact(count: number, spacing = 1): SourceCircuitArtifact {
   } as unknown as SourceCircuitArtifact;
 }
 
-function crossingWireArtifact(): SourceCircuitArtifact {
+function crossingWireArtifact(
+  offset = 0,
+  wireKind: 'circuit' | 'mandatory-circuit' = 'circuit',
+  connector = 1,
+): SourceCircuitArtifact {
   const entities = [
-    { entity_number: 1, name: 'constant-combinator', position: { x: -60, y: 0 }, direction: 0 },
-    { entity_number: 2, name: 'constant-combinator', position: { x: 60, y: 0 }, direction: 0 },
+    {
+      entity_number: 1,
+      name: 'constant-combinator',
+      position: { x: -60 + offset, y: 0 },
+      direction: 0,
+    },
+    {
+      entity_number: 2,
+      name: 'constant-combinator',
+      position: { x: 60 + offset, y: 0 },
+      direction: 0,
+    },
   ];
-  const blueprint = { blueprint: { entities, wires: [[1, 1, 2, 1] as const] } };
+  const networkId = connector === 2 ? 'network:green' : 'network:red';
+  const blueprint = { blueprint: { entities, wires: [[1, connector, 2, connector] as const] } };
   return {
     plan: { networkAliases: [] },
     blueprint,
@@ -211,14 +252,23 @@ function crossingWireArtifact(): SourceCircuitArtifact {
           ],
         })),
         contacts: [
-          { entityNumber: 1, connector: 1, networkIds: [], copper: false },
-          { entityNumber: 2, connector: 1, networkIds: [], copper: false },
+          { entityNumber: 1, connector, networkIds: [networkId] as never, copper: false },
+          { entityNumber: 2, connector, networkIds: [networkId] as never, copper: false },
         ],
-        wires: [{ index: 0, kind: 'circuit' as const, networkIds: [] }],
+        wires: [{ index: 0, kind: wireKind, networkIds: [networkId] as never }],
       },
     },
     execution: {
-      circuit: { ir: { entities: [], producers: [], networks: [] } },
+      circuit: {
+        ir: {
+          entities: [],
+          producers: [],
+          networks: [
+            { id: 'network:red', color: 'red', provenance: { instancePath: [] } },
+            { id: 'network:green', color: 'green', provenance: { instancePath: [] } },
+          ],
+        },
+      },
       network: () => {
         throw new Error('No networks in the viewport-crossing fixture.');
       },
@@ -243,7 +293,7 @@ output += CC(3 * A).at(-2.5, 4.25);`,
     projection.mockClear();
     const selections: (string | undefined)[] = [];
     const host = new FakeElement('div');
-    const view = createPhysicalBlueprintSchematicView(host as unknown as HTMLElement, (node) => {
+    const view = createView(host, (node) => {
       selections.push(node?.id);
     });
     view.setArtifact(artifact, {
@@ -254,7 +304,15 @@ output += CC(3 * A).at(-2.5, 4.25);`,
     });
     const canvas = find(host, (element) => element.getAttribute('role') === 'group');
     if (canvas === undefined) throw new Error('Expected a rendered physical SVG canvas.');
-    expect(canvas.descendants().some((element) => element.tagName === 'circle')).toBe(false);
+    const pins = canvas
+      .descendants()
+      .filter((element) => element.className.includes('physical-port'));
+    expect(pins.length).toBeGreaterThan(0);
+    expect(
+      pins.every(
+        (pin) => Number(pin.getAttribute('r')) === PHYSICAL_DISPLAY_GEOMETRY.contactRadius,
+      ),
+    ).toBe(true);
     expect(projection).not.toHaveBeenCalled();
     const initialCatalogButton = find(
       host,
@@ -283,9 +341,16 @@ output += CC(3 * A).at(-2.5, 4.25);`,
     physicalNode.dispatch('keydown', { key: 'Enter', preventDefault() {} });
     expect(selections.at(-1)).toBe(nodeId);
     const selectedCanvas = find(host, (element) => element.getAttribute('role') === 'group');
-    expect(selectedCanvas?.descendants().some((element) => element.tagName === 'circle')).toBe(
-      false,
-    );
+    const selectedPins =
+      selectedCanvas
+        ?.descendants()
+        .filter((element) => element.className.includes('physical-port')) ?? [];
+    expect(selectedPins.length).toBeGreaterThan(0);
+    expect(
+      selectedPins.every(
+        (pin) => Number(pin.getAttribute('r')) === PHYSICAL_DISPLAY_GEOMETRY.contactRadius,
+      ),
+    ).toBe(true);
     const viewport = find(
       host,
       (element) =>
@@ -309,16 +374,18 @@ output += CC(3 * A).at(-2.5, 4.25);`,
     expect(projection).not.toHaveBeenCalled();
   });
 
-  test('fits complete physical bounds before zooming to a crossing wire without its endpoints', () => {
+  test('fits complete physical bounds before zooming to a crossing wire without its endpoints', async () => {
     vi.stubGlobal('document', new FakeDocument());
+    vi.useFakeTimers();
     const host = new FakeElement('div');
-    const view = createPhysicalBlueprintSchematicView(host as unknown as HTMLElement, () => {});
+    const view = createView(host);
     view.setArtifact(crossingWireArtifact(), {
       sourceRevision: 1,
       sourceText: 'crossing wire fixture',
       profileSelectionRevision: 1,
       buildIdentity: 3,
     });
+    await vi.runAllTimersAsync();
     expect(view.renderCounters()).toMatchObject({
       visibleNodes: 2,
       materializedNodes: 2,
@@ -327,12 +394,14 @@ output += CC(3 * A).at(-2.5, 4.25);`,
       routesBuilt: 1,
       unresolvedRoutes: 0,
     });
+    expect(view.renderCounters().routeWork).toBeGreaterThan(0);
+    expect(view.renderCounters().maxRouteSliceWork).toBeGreaterThan(0);
     expect(find(host, (element) => element.dataset.edgeId === 'wire:0:1:1:2:1')).toBeDefined();
     const canvas = find(host, (element) => element.getAttribute('role') === 'group');
     const viewBox = canvas?.getAttribute('viewBox')?.split(' ').map(Number);
     expect(viewBox).toHaveLength(4);
-    expect(viewBox?.[0]).toBeLessThan(-60);
-    expect(viewBox?.[0]! + viewBox?.[2]!).toBeGreaterThan(60);
+    expect(viewBox?.[0]).toBeLessThan(0);
+    expect(viewBox?.[0]! + viewBox?.[2]!).toBeGreaterThan(150);
     const initialViewBox = canvas?.getAttribute('viewBox');
     const viewport = find(host, (element) => element.className === 'physical-schematic-viewport');
     if (viewport === undefined) throw new Error('Expected the camera viewport.');
@@ -366,10 +435,126 @@ output += CC(3 * A).at(-2.5, 4.25);`,
     expect(canvas?.getAttribute('viewBox')).toBe(initialViewBox);
   });
 
+  test('keeps a mandatory green circuit wire identified by kind and color', async () => {
+    vi.stubGlobal('document', new FakeDocument());
+    vi.useFakeTimers();
+    const host = new FakeElement('div');
+    const view = createView(host);
+    view.setArtifact(crossingWireArtifact(0, 'mandatory-circuit', 2), {
+      sourceRevision: 4,
+      sourceText: 'mandatory green wire',
+      profileSelectionRevision: 1,
+      buildIdentity: 12,
+    });
+    await vi.runAllTimersAsync();
+    const edge = find(host, (element) => element.dataset.edgeId === 'wire:0:1:2:2:2');
+    expect(edge?.className.split(/\s+/)).toEqual(
+      expect.arrayContaining([
+        'physical-wire',
+        'physical-wire-mandatory-circuit',
+        'physical-wire-green',
+      ]),
+    );
+  });
+
+  test('scales junction dots for screen readability within the neighboring track gap', async () => {
+    vi.stubGlobal('document', new FakeDocument());
+    vi.useFakeTimers();
+    const host = new FakeElement('div');
+    const routeJobFactory: PhysicalBlueprintRouteJobFactory = (scene) => {
+      const job = createPhysicalBlueprintRouteJob(scene);
+      return {
+        step: () => {
+          const result = job.step();
+          if (result.layout === undefined) return result;
+          const edgeId = result.layout.routes[0]?.edgeId;
+          if (edgeId === undefined) return result;
+          return {
+            ...result,
+            layout: {
+              ...result.layout,
+              junctions: [
+                {
+                  point: {
+                    x: (scene.bounds.left + scene.bounds.right) / 2,
+                    y: (scene.bounds.top + scene.bounds.bottom) / 2,
+                  },
+                  edgeIds: [edgeId],
+                },
+              ],
+            },
+          };
+        },
+        cancel: () => job.cancel(),
+      };
+    };
+    const view = createView(host, () => {}, routeJobFactory);
+    view.setArtifact(crossingWireArtifact(), {
+      sourceRevision: 1,
+      sourceText: 'junction marker scale fixture',
+      profileSelectionRevision: 1,
+      buildIdentity: 13,
+    });
+    await vi.runAllTimersAsync();
+    const dot = find(host, (element) => element.className.includes('physical-wire-junction'));
+    const wire = find(host, (element) => element.dataset.edgeId !== undefined);
+    const viewport = find(host, (element) => element.className === 'physical-schematic-viewport');
+    const canvas = find(host, (element) => element.getAttribute('role') === 'group');
+    const zoomIn = find(host, (element) => element.getAttribute('aria-label') === 'Zoom in');
+    if (
+      dot === undefined ||
+      wire === undefined ||
+      viewport === undefined ||
+      canvas === undefined ||
+      zoomIn === undefined
+    )
+      throw new Error('Expected a rendered junction dot and schematic zoom controls.');
+
+    const initialViewBox = canvas.getAttribute('viewBox')?.split(' ').map(Number);
+    if (initialViewBox === undefined || initialViewBox.length !== 4)
+      throw new Error('Expected the initial schematic camera viewBox.');
+    const initialZoom = viewport.clientWidth / initialViewBox[2]!;
+    const spacingLimit = PHYSICAL_DISPLAY_GEOMETRY.trackSpacing * 0.4;
+    const overviewRadius = Number(dot.getAttribute('r'));
+    const overviewWireWidth = Number(wire.getAttribute('stroke-width'));
+    const overviewJunctionStroke = Number(dot.getAttribute('stroke-width'));
+    expect(wire.getAttribute('vector-effect')).toBe('non-scaling-stroke');
+    expect(dot.getAttribute('vector-effect')).toBe('non-scaling-stroke');
+    expect(overviewWireWidth).toBeGreaterThan(0);
+    expect(overviewWireWidth).toBeCloseTo(
+      Math.min(2.5, Math.max(1.5, PHYSICAL_DISPLAY_GEOMETRY.trackSpacing * initialZoom * 0.6)),
+      8,
+    );
+    expect(overviewRadius).toBeCloseTo(Math.min(spacingLimit, 4 / initialZoom), 8);
+    expect(overviewRadius * initialZoom).toBeGreaterThan(overviewJunctionStroke / 2);
+    expect(overviewRadius).toBeLessThanOrEqual(spacingLimit);
+
+    for (let index = 0; index < 16; index += 1) zoomIn.click();
+
+    const zoomedDot = find(host, (element) => element.className.includes('physical-wire-junction'));
+    const zoomedWire = find(host, (element) => element.dataset.edgeId !== undefined);
+    const viewBox = canvas.getAttribute('viewBox')?.split(' ').map(Number);
+    if (
+      zoomedDot === undefined ||
+      zoomedWire === undefined ||
+      viewBox === undefined ||
+      viewBox.length !== 4
+    )
+      throw new Error('Expected the zoomed schematic camera viewBox.');
+    const zoom = viewport.clientWidth / viewBox[2]!;
+    const radius = Number(zoomedDot.getAttribute('r'));
+    const wireWidth = Number(zoomedWire.getAttribute('stroke-width'));
+    const junctionStroke = Number(zoomedDot.getAttribute('stroke-width'));
+    expect(wireWidth).toBe(2.5);
+    expect(radius).toBeCloseTo(Math.min(spacingLimit, 4 / zoom), 8);
+    expect(radius).toBeLessThanOrEqual(spacingLimit);
+    expect(radius * zoom - junctionStroke / 2).toBeGreaterThanOrEqual(2);
+  });
+
   test('culls a large scene and bounds viewport DOM materialization', () => {
     vi.stubGlobal('document', new FakeDocument());
     const host = new FakeElement('div');
-    const view = createPhysicalBlueprintSchematicView(host as unknown as HTMLElement, () => {});
+    const view = createView(host);
     view.setArtifact(largeArtifact(10_000), {
       sourceRevision: 1,
       sourceText: 'large fixture',
@@ -386,7 +571,7 @@ output += CC(3 * A).at(-2.5, 4.25);`,
   test('shows bounded overview glyphs across scenes spanning more than the local cell budget', () => {
     vi.stubGlobal('document', new FakeDocument());
     const host = new FakeElement('div');
-    const view = createPhysicalBlueprintSchematicView(host as unknown as HTMLElement, () => {});
+    const view = createView(host);
     view.setArtifact(largeArtifact(10_000, 30), {
       sourceRevision: 1,
       sourceText: 'wide fixture',
@@ -407,7 +592,7 @@ output += CC(3 * A).at(-2.5, 4.25);`,
     vi.stubGlobal('document', new FakeDocument());
     vi.stubGlobal('ResizeObserver', FakeResizeObserver);
     const host = new FakeElement('div');
-    const view = createPhysicalBlueprintSchematicView(host as unknown as HTMLElement, () => {});
+    const view = createView(host);
     const viewport = find(host, (element) => element.className === 'physical-schematic-viewport');
     const canvas = find(host, (element) => element.getAttribute('role') === 'group');
     if (viewport === undefined || canvas === undefined)
@@ -426,8 +611,8 @@ output += CC(3 * A).at(-2.5, 4.25);`,
     FakeResizeObserver.instances[0]?.trigger();
     const firstViewBox = canvas.getAttribute('viewBox');
     const firstBounds = firstViewBox?.split(' ').map(Number);
-    expect(firstBounds?.[0]).toBeLessThan(-60);
-    expect(firstBounds?.[0]! + firstBounds?.[2]!).toBeGreaterThan(60);
+    expect(firstBounds?.[0]).toBeLessThan(0);
+    expect(firstBounds?.[0]! + firstBounds?.[2]!).toBeGreaterThan(150);
     viewport.clientWidth = 640;
     viewport.clientHeight = 400;
     FakeResizeObserver.instances[0]?.trigger();
@@ -441,7 +626,7 @@ output += CC(3 * A).at(-2.5, 4.25);`,
   test('keeps popup wheel, pointer and arrow interactions local while canvas controls still work', () => {
     vi.stubGlobal('document', new FakeDocument());
     const host = new FakeElement('div');
-    const view = createPhysicalBlueprintSchematicView(host as unknown as HTMLElement, () => {});
+    const view = createView(host);
     view.setArtifact(crossingWireArtifact(), {
       sourceRevision: 1,
       sourceText: 'interaction fixture',
@@ -500,5 +685,135 @@ output += CC(3 * A).at(-2.5, 4.25);`,
     });
     expect(prevented).toBe(true);
     expect(canvas.getAttribute('viewBox')).not.toBe(before);
+  });
+
+  test('cancels a stale route job when entity numbers are reused by the next artifact', async () => {
+    vi.stubGlobal('document', new FakeDocument());
+    vi.useFakeTimers();
+    let factoryCalls = 0;
+    let firstSteps = 0;
+    let secondSteps = 0;
+    let firstCancelled = false;
+    const routeJobFactory: PhysicalBlueprintRouteJobFactory = (scene) => {
+      const delegate = createPhysicalBlueprintRouteJob(scene);
+      const jobNumber = ++factoryCalls;
+      return {
+        step() {
+          if (jobNumber === 1) firstSteps += 1;
+          else secondSteps += 1;
+          return delegate.step();
+        },
+        cancel() {
+          if (jobNumber === 1) firstCancelled = true;
+          delegate.cancel();
+        },
+      };
+    };
+    const host = new FakeElement('div');
+    const view = createView(host, () => {}, routeJobFactory);
+    view.setArtifact(crossingWireArtifact(), {
+      sourceRevision: 1,
+      sourceText: 'old source',
+      profileSelectionRevision: 1,
+      buildIdentity: 7,
+    });
+    view.setArtifact(crossingWireArtifact(12), {
+      sourceRevision: 2,
+      sourceText: 'new source',
+      profileSelectionRevision: 1,
+      buildIdentity: 8,
+    });
+    expect(firstCancelled).toBe(true);
+    await vi.runAllTimersAsync();
+    expect(firstSteps).toBe(0);
+    expect(secondSteps).toBeGreaterThan(0);
+    expect(view.currentIdentity()).toMatchObject({ sourceRevision: 2, buildIdentity: 8 });
+    expect(view.renderCounters()).toMatchObject({ routesBuilt: 1, unresolvedRoutes: 0 });
+  });
+
+  test('cancels active route work on clear and dispose', async () => {
+    vi.stubGlobal('document', new FakeDocument());
+    vi.useFakeTimers();
+    let steps = 0;
+    let cancellations = 0;
+    const factory: PhysicalBlueprintRouteJobFactory = () => ({
+      step: () => {
+        steps += 1;
+        return { done: false, completedEdges: 0, totalEdges: 1, work: 3 };
+      },
+      cancel: () => {
+        cancellations += 1;
+      },
+    });
+    const first = createView(new FakeElement('div'), () => {}, factory);
+    first.setArtifact(crossingWireArtifact(), {
+      sourceRevision: 1,
+      sourceText: 'clear case',
+      profileSelectionRevision: 1,
+      buildIdentity: 9,
+    });
+    await vi.advanceTimersByTimeAsync(0);
+    expect(steps).toBe(1);
+    first.clear('cleared');
+    await vi.runAllTimersAsync();
+    expect(steps).toBe(1);
+    expect(cancellations).toBe(1);
+
+    const second = createView(new FakeElement('div'), () => {}, factory);
+    second.setArtifact(crossingWireArtifact(), {
+      sourceRevision: 2,
+      sourceText: 'dispose case',
+      profileSelectionRevision: 1,
+      buildIdentity: 10,
+    });
+    await vi.advanceTimersByTimeAsync(0);
+    expect(steps).toBe(2);
+    second.dispose();
+    await vi.runAllTimersAsync();
+    expect(steps).toBe(2);
+    expect(cancellations).toBe(2);
+  });
+
+  test('keeps the accepted artifact usable when a deferred route step throws', async () => {
+    vi.stubGlobal('document', new FakeDocument());
+    vi.useFakeTimers();
+    let cancelled = false;
+    const failingFactory: PhysicalBlueprintRouteJobFactory = () => ({
+      step: () => {
+        throw new Error('injected route failure');
+      },
+      cancel: () => {
+        cancelled = true;
+      },
+    });
+    const host = new FakeElement('div');
+    const view = createView(host, () => {}, failingFactory);
+    const compilation = compileSourceProgram({
+      path: 'route-failure.factorio.ts',
+      text: `const A = Signal('virtual', 'signal-A');
+const output = new Network();
+output += CC(3 * A).at(-2.5, 4.25);`,
+    });
+    if (compilation.plan === undefined || compilation.resolvedCircuit === undefined)
+      throw new Error('Expected an accepted source artifact for the route failure case.');
+    const artifact = createSourceCircuitArtifact(compilation.plan, compilation.resolvedCircuit);
+    expect(() =>
+      view.setArtifact(artifact, {
+        sourceRevision: 3,
+        sourceText: 'accepted source',
+        profileSelectionRevision: 1,
+        buildIdentity: 11,
+      }),
+    ).not.toThrow();
+    expect(view.currentIdentity()).toMatchObject({ buildIdentity: 11 });
+    await vi.runAllTimersAsync();
+    expect(cancelled).toBe(true);
+    expect(view.currentIdentity()).toMatchObject({ sourceRevision: 3, buildIdentity: 11 });
+    const firstCatalogNode = find(host, (element) => element.dataset.catalogNodeId !== undefined);
+    expect(firstCatalogNode).toBeDefined();
+    expect(view.revealNode(firstCatalogNode!.dataset.catalogNodeId!)).toBe(true);
+    expect(
+      find(host, (element) => element.className === 'schematic-status')?.textContent,
+    ).toContain('Schematic routes unavailable (injected route failure)');
   });
 });
