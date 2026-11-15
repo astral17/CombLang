@@ -3,7 +3,7 @@ import { fileURLToPath } from 'node:url';
 import { describe, expect, test } from 'vitest';
 import { generateBlueprintJson } from '@comblang/compiler';
 import { loadPrototypeDatabase } from '@comblang/prototypes';
-import builtinDatabase from '../../packages/prototypes/generated/space-age-2.1.17.json';
+import builtinDatabase from '../../packages/prototypes/generated/space-age-2.1.24.json';
 import {
   conservativeEntityProvisioningPolicy,
   EntityProvisioningService,

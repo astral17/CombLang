@@ -10,7 +10,7 @@ import {
   createTrustedEntityReplayContext,
   syntheticZeroPortEntityProfile,
 } from '@comblang/compiler';
-import builtinPrototypeDatabase from '../../prototypes/generated/space-age-2.1.17.json';
+import builtinPrototypeDatabase from '../../prototypes/generated/space-age-2.1.24.json';
 import type { EntityProfile } from '@comblang/compiler/entity';
 import { loadPrototypeDatabase, type PrototypeProvider } from '../../prototypes/src/provider.js';
 import { syntheticPrototypeDatabase } from '../../prototypes/src/fixtures.js';

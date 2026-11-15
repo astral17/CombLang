@@ -1,4 +1,4 @@
-import builtinPrototypeDatabase from '../generated/space-age-2.1.17.json';
+import builtinPrototypeDatabase from '../generated/space-age-2.1.24.json';
 import { describe, expect, test } from 'vitest';
 import { loadPrototypeDatabase } from './provider.js';
 import { resolveBlueprintEntitySchema } from './blueprint-schema-resolution.js';

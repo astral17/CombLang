@@ -180,7 +180,7 @@ export function nativeParameterMatrixTopology(document: any) {
 
 export async function pinnedNativeParameterMatrixHost() {
   const providerSource = await readFile(
-    new URL('../../../packages/prototypes/generated/space-age-2.1.17.json', import.meta.url),
+    new URL('../../../packages/prototypes/generated/space-age-2.1.24.json', import.meta.url),
     'utf8',
   );
   const { prototypes } = await loadPrototypeDatabase(JSON.parse(providerSource));

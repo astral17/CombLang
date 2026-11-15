@@ -99,7 +99,7 @@ quality, temperatures, fluidbox routing and other recipe/machine rules may matte
 ## Stack count example
 
 Complete source; requires a selected provider containing `iron-plate` and
-item-stack-size coverage. The bundled Space Age 2.1.17 profile meets this requirement.
+item-stack-size coverage. The bundled Space Age 2.1.24 profile meets this requirement.
 
 ```ts
 const plate = prototypes.item['iron-plate'];

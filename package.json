@@ -19,7 +19,7 @@
     "factorio-api:catalog:check": "node tools/factorio-api/generate-control-behavior-inventory.mjs --catalog --check",
     "prototype:asset": "npm run cli -- prototypes asset generate",
     "prototype:asset:check": "npm run cli -- prototypes asset generate --check",
-    "prototype:asset:verify": "npm run cli -- prototypes asset verify packages/prototypes/generated/space-age-2.1.17.json packages/prototypes/generated/space-age-2.1.17.json.manifest.json",
+    "prototype:asset:verify": "npm run cli -- prototypes asset verify packages/prototypes/generated/space-age-2.1.24.json packages/prototypes/generated/space-age-2.1.24.json.manifest.json",
     "format": "prettier --write .",
     "format:check": "prettier --check .",
     "test": "vitest run",

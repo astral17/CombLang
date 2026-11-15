@@ -1,6 +1,6 @@
 import { describe, expect, test, vi } from 'vitest';
 
-import builtinPrototypeDatabase from '../generated/space-age-2.1.17.json';
+import builtinPrototypeDatabase from '../generated/space-age-2.1.24.json';
 import { syntheticPrototypeDatabase } from './fixtures.js';
 import { loadPrototypeDatabase } from './provider.js';
 import type { RecipePrototype } from './schema.js';

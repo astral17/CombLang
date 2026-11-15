@@ -19,7 +19,7 @@ This page explains how to select and load the data behind that API.
 | Custom modpack in the CLI        | Normalize the dump first, then select the resulting JSON with `--prototypes` or `--project`. |
 | No prototype queries or Entities | An ordinary circuit can compile without a provider.                                          |
 
-The bundled profile describes Factorio 2.1.17 with `base`, `elevated-rails`,
+The bundled profile describes Factorio 2.1.24 with `base`, `elevated-rails`,
 `quality` and `space-age`. Other installations need their own data; a familiar
 prototype name does not establish that its configuration is unchanged.
 
@@ -42,13 +42,13 @@ the metadata is:
 
 ```json
 {
-  "factorioVersion": "2.1.17",
+  "factorioVersion": "2.1.24",
   "expansions": ["space-age"],
   "mods": [
-    { "name": "base", "version": "2.1.17" },
-    { "name": "elevated-rails", "version": "2.1.17" },
-    { "name": "quality", "version": "2.1.17" },
-    { "name": "space-age", "version": "2.1.17" }
+    { "name": "base", "version": "2.1.24" },
+    { "name": "elevated-rails", "version": "2.1.24" },
+    { "name": "quality", "version": "2.1.24" },
+    { "name": "space-age", "version": "2.1.24" }
   ],
   "startupSettings": []
 }
@@ -271,8 +271,8 @@ missing, stale or digest-mismatched outputs. Integrity loading does not treat
 structural facts as native behavior evidence.
 
 The shipped files under `packages/prototypes/generated/` are
-`space-age-2.1.17.metadata.json`, `space-age-2.1.17.json` and
-`space-age-2.1.17.json.manifest.json`. Consult their current content rather
+`space-age-2.1.24.metadata.json`, `space-age-2.1.24.json` and
+`space-age-2.1.24.json.manifest.json`. Consult their current content rather
 than an old extraction report. The bundled database has
 `entityCircuitCapabilities: false`; importing it does not claim native behavior.
 

@@ -1,7 +1,7 @@
 import { describe, expect, test } from 'vitest';
 
 import { loadPrototypeDatabase, syntheticPrototypeDatabase } from '@comblang/prototypes';
-import builtinPrototypeDatabase from '../../prototypes/generated/space-age-2.1.17.json';
+import builtinPrototypeDatabase from '../../prototypes/generated/space-age-2.1.24.json';
 
 import {
   EntityProvisioningService,

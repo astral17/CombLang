@@ -11,7 +11,7 @@ import { importCanonicalBlueprintSource } from './blueprint-source-import.js';
 async function bundledImportEnvironment() {
   const database = JSON.parse(
     readFileSync(
-      new URL('../../prototypes/generated/space-age-2.1.17.json', import.meta.url),
+      new URL('../../prototypes/generated/space-age-2.1.24.json', import.meta.url),
       'utf8',
     ),
   );

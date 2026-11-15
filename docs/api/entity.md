@@ -64,7 +64,7 @@ Only an explicit profile rule maps it to a native field. It adds no Decider or t
 
 ## Checked Lab example
 
-Complete source; requires the bundled Space Age 2.1.17 provider and its conservative
+Complete source; requires the bundled Space Age 2.1.24 provider and its conservative
 Entity provisioning (available through the selected workbench/CLI environment).
 This is **export-only structural configuration**: it does not simulate Lab
 research or provide a default-readable projection. The bundled provider separately
@@ -161,7 +161,7 @@ A fixed callable profile may still declare one input and one output endpoint.
 For provider prototypes whose normalized topology is `single-shared`, provisioning
 instead declares one bidirectional connector with red and green lanes and authorizes
 shared calls only when its selected provider record has the normalized
-`single-shared` fact. The bundled Space Age 2.1.17 provider derives that fact for
+`single-shared` fact. The bundled Space Age 2.1.24 provider derives that fact for
 the reviewed families below when the actual raw record contains every required
 red and green wire point. Orientation arrays describe rendering shapes, not
 additional electrical ports.
@@ -258,7 +258,7 @@ as the connector's second distinct Network.
 
 ### Callable Lamp
 
-The bundled Space Age 2.1.17 provider exposes the lamp's shared circuit connector.
+The bundled Space Age 2.1.24 provider exposes the lamp's shared circuit connector.
 Profiles without complete red and green wire-point evidence keep unknown topology
 and do not acquire a callable projection. A lamp call attaches the supplied
 Network to the physical lamp; it does not add a hidden combinator or simulate

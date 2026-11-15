@@ -15,7 +15,7 @@ import { generateCanonicalBlueprintSource } from '@comblang/compiler/blueprint-i
 import type { EntityProfile } from '@comblang/compiler/entity';
 import { createTrustedEntityReplayContext } from '@comblang/compiler/entity-replay-context';
 import { syntheticZeroPortEntityProfile } from '@comblang/compiler/entity-fixtures';
-import builtinPrototypeDatabase from '../../prototypes/generated/space-age-2.1.17.json';
+import builtinPrototypeDatabase from '../../prototypes/generated/space-age-2.1.24.json';
 
 import {
   conservativeEntityProvisioningPolicy,

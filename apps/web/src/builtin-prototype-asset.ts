@@ -1,8 +1,8 @@
-import builtinDatabaseUrl from '../../../packages/prototypes/generated/space-age-2.1.17.json?url';
-import builtinManifestUrl from '../../../packages/prototypes/generated/space-age-2.1.17.json.manifest.json?url';
+import builtinDatabaseUrl from '../../../packages/prototypes/generated/space-age-2.1.24.json?url';
+import builtinManifestUrl from '../../../packages/prototypes/generated/space-age-2.1.24.json.manifest.json?url';
 
 export const builtinPrototypeAsset = Object.freeze({
-  name: 'Space Age 2.1.17',
+  name: 'Space Age 2.1.24',
   databaseUrl: builtinDatabaseUrl,
   manifestUrl: builtinManifestUrl,
 });

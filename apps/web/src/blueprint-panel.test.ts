@@ -137,12 +137,12 @@ describe('blueprint panel revision and Worker integration', () => {
   const profile = {
     kind: 'builtin' as const,
     source: readFileSync(
-      new URL('../../../packages/prototypes/generated/space-age-2.1.17.json', import.meta.url),
+      new URL('../../../packages/prototypes/generated/space-age-2.1.24.json', import.meta.url),
       'utf8',
     ),
     assetManifest: readFileSync(
       new URL(
-        '../../../packages/prototypes/generated/space-age-2.1.17.json.manifest.json',
+        '../../../packages/prototypes/generated/space-age-2.1.24.json.manifest.json',
         import.meta.url,
       ),
       'utf8',

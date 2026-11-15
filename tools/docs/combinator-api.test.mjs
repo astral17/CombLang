@@ -148,7 +148,7 @@ describe('combinator API documentation', () => {
           ? await loadPrototypeDatabase(
               JSON.parse(
                 readFileSync(
-                  resolve(root, 'packages/prototypes/generated/space-age-2.1.17.json'),
+                  resolve(root, 'packages/prototypes/generated/space-age-2.1.24.json'),
                   'utf8',
                 ),
               ),

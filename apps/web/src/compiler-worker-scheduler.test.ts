@@ -1,8 +1,8 @@
-import { describe, expect, test } from 'vitest';
+import { afterEach, describe, expect, test, vi } from 'vitest';
 
 import {
   CompilerWorkerScheduler,
-  compilerWorkerBootstrapTimeoutReason,
+  COMPILER_WORKER_BOOTSTRAP_NOTICE_DELAY_MS,
 } from './compiler-worker-scheduler.js';
 import type {
   CompilerWorkerBindRequest,
@@ -94,6 +94,8 @@ function readyWithCapture(revision = 1, token = 'token-1') {
   );
   return { scheduler, workerId, sourceRevision: revision, token };
 }
+
+afterEach(() => vi.useRealTimers());
 
 describe('compiler Worker readiness scheduler', () => {
   test('sends no parse while booting and collapses boot-time revisions to the newest', () => {
@@ -310,11 +312,62 @@ describe('compiler Worker readiness scheduler', () => {
     expect(scheduler.takeForDispatch()?.request.revision).toBe(3);
   });
 
-  test('reports a bootstrap failure as a readiness problem', () => {
-    const bootstrapReason = compilerWorkerBootstrapTimeoutReason();
+  test('keeps the same Worker and latest request alive past the slow-start notice', () => {
+    vi.useFakeTimers();
+    const scheduler = new CompilerWorkerScheduler();
+    const workerId = scheduler.createWorker();
+    scheduler.enqueue(request(10));
+    const latest = request(11);
+    scheduler.enqueue(latest);
+    let showedNotice = false;
+    setTimeout(() => {
+      showedNotice = scheduler.isBooting(workerId);
+    }, COMPILER_WORKER_BOOTSTRAP_NOTICE_DELAY_MS);
 
-    expect(bootstrapReason).toContain('readiness');
-    expect(bootstrapReason).not.toContain('EX1002');
+    vi.advanceTimersByTime(COMPILER_WORKER_BOOTSTRAP_NOTICE_DELAY_MS);
+
+    expect(showedNotice).toBe(true);
+    expect(scheduler.phase).toBe('booting');
+    expect(scheduler.hasQueuedRequest).toBe(true);
+    expect(scheduler.markReady(workerId)).toBe(true);
+    expect(scheduler.takeForDispatch()).toMatchObject({ request: latest, isCold: true });
+    expect(scheduler.takeForDispatch()).toBeUndefined();
+  });
+
+  test('Stop before readiness suppresses the notice and rejects that Worker generation', () => {
+    vi.useFakeTimers();
+    const scheduler = new CompilerWorkerScheduler();
+    const workerId = scheduler.createWorker();
+    scheduler.enqueue(request(12));
+    let showedNotice = false;
+    setTimeout(() => {
+      showedNotice = scheduler.isBooting(workerId);
+    }, COMPILER_WORKER_BOOTSTRAP_NOTICE_DELAY_MS);
+
+    expect(scheduler.cancel(workerId)).toBe(true);
+    vi.advanceTimersByTime(COMPILER_WORKER_BOOTSTRAP_NOTICE_DELAY_MS);
+
+    expect(showedNotice).toBe(false);
+    expect(scheduler.markReady(workerId)).toBe(false);
+    expect(scheduler.takeForDispatch()).toBeUndefined();
+  });
+
+  test('a definitive Worker error can still fail after the slow-start notice', () => {
+    vi.useFakeTimers();
+    const scheduler = new CompilerWorkerScheduler();
+    const workerId = scheduler.createWorker();
+    scheduler.enqueue(request(13));
+    let showedNotice = false;
+    setTimeout(() => {
+      showedNotice = scheduler.isBooting(workerId);
+    }, COMPILER_WORKER_BOOTSTRAP_NOTICE_DELAY_MS);
+
+    vi.advanceTimersByTime(COMPILER_WORKER_BOOTSTRAP_NOTICE_DELAY_MS);
+    expect(showedNotice).toBe(true);
+    expect(scheduler.fail(workerId)).toBe(true);
+    expect(scheduler.markReady(workerId)).toBe(false);
+    expect(scheduler.phase).toBe('absent');
+    expect(scheduler.takeForDispatch()).toBeUndefined();
   });
 
   test('captures only a successful token listing and freezes generation routing metadata', () => {

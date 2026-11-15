@@ -561,12 +561,12 @@ const output = new Network(); output += Constant({ sections: [{ filters: [{ sign
 
   test('builtin asset and warm cached provider export numeric metadata without external fetch', async () => {
     const source = await readFile(
-      new URL('../../../packages/prototypes/generated/space-age-2.1.17.json', import.meta.url),
+      new URL('../../../packages/prototypes/generated/space-age-2.1.24.json', import.meta.url),
       'utf8',
     );
     const assetManifest = await readFile(
       new URL(
-        '../../../packages/prototypes/generated/space-age-2.1.17.json.manifest.json',
+        '../../../packages/prototypes/generated/space-age-2.1.24.json.manifest.json',
         import.meta.url,
       ),
       'utf8',

@@ -7,11 +7,7 @@ import type {
   CompilerWorkerRequest,
 } from './worker-protocol.js';
 
-export const COMPILER_WORKER_BOOTSTRAP_TIMEOUT_MS = 30000;
-
-export function compilerWorkerBootstrapTimeoutReason(): string {
-  return `Compiler Worker readiness exceeded the ${COMPILER_WORKER_BOOTSTRAP_TIMEOUT_MS} ms watchdog.`;
-}
+export const COMPILER_WORKER_BOOTSTRAP_NOTICE_DELAY_MS = 30000;
 
 export type CompilerWorkerSchedulerPhase = 'absent' | 'booting' | 'ready' | 'busy';
 
@@ -76,6 +72,10 @@ export class CompilerWorkerScheduler {
 
   isCurrent(workerId: number): boolean {
     return this.#currentWorkerId === workerId;
+  }
+
+  isBooting(workerId: number): boolean {
+    return this.isCurrent(workerId) && this.#phase === 'booting';
   }
 
   enqueue(request: CompilerWorkerRequest): void {

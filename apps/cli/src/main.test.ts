@@ -23,7 +23,7 @@ import {
   conservativeEntityProvisioningPolicy,
   EntityProvisioningService,
 } from '@comblang/runtime/entity-provisioning';
-import builtinPrototypeDatabase from '../../../packages/prototypes/generated/space-age-2.1.17.json';
+import builtinPrototypeDatabase from '../../../packages/prototypes/generated/space-age-2.1.24.json';
 
 import { run } from './main.js';
 

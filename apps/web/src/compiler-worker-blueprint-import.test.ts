@@ -455,12 +455,12 @@ async function canonicalHost() {
 async function pinnedCanonicalHost() {
   const [providerSource, assetManifest] = await Promise.all([
     readFile(
-      new URL('../../../packages/prototypes/generated/space-age-2.1.17.json', import.meta.url),
+      new URL('../../../packages/prototypes/generated/space-age-2.1.24.json', import.meta.url),
       'utf8',
     ),
     readFile(
       new URL(
-        '../../../packages/prototypes/generated/space-age-2.1.17.json.manifest.json',
+        '../../../packages/prototypes/generated/space-age-2.1.24.json.manifest.json',
         import.meta.url,
       ),
       'utf8',
@@ -964,12 +964,12 @@ describe('compiler Worker blueprint import endpoint', () => {
   test('uses default provisioning with the builtin asset and reuses its identity reference', async () => {
     const [source, assetManifest] = await Promise.all([
       readFile(
-        new URL('../../../packages/prototypes/generated/space-age-2.1.17.json', import.meta.url),
+        new URL('../../../packages/prototypes/generated/space-age-2.1.24.json', import.meta.url),
         'utf8',
       ),
       readFile(
         new URL(
-          '../../../packages/prototypes/generated/space-age-2.1.17.json.manifest.json',
+          '../../../packages/prototypes/generated/space-age-2.1.24.json.manifest.json',
           import.meta.url,
         ),
         'utf8',
@@ -1014,12 +1014,12 @@ describe('compiler Worker blueprint import endpoint', () => {
   test('imports canonical Decider JSON and exchange through ordinary builtin provisioning', async () => {
     const [source, assetManifest] = await Promise.all([
       readFile(
-        new URL('../../../packages/prototypes/generated/space-age-2.1.17.json', import.meta.url),
+        new URL('../../../packages/prototypes/generated/space-age-2.1.24.json', import.meta.url),
         'utf8',
       ),
       readFile(
         new URL(
-          '../../../packages/prototypes/generated/space-age-2.1.17.json.manifest.json',
+          '../../../packages/prototypes/generated/space-age-2.1.24.json.manifest.json',
           import.meta.url,
         ),
         'utf8',
@@ -1201,12 +1201,12 @@ describe('compiler Worker blueprint import endpoint', () => {
   test('imports Selector JSON and exchange through ordinary builtin provisioning', async () => {
     const [source, assetManifest] = await Promise.all([
       readFile(
-        new URL('../../../packages/prototypes/generated/space-age-2.1.17.json', import.meta.url),
+        new URL('../../../packages/prototypes/generated/space-age-2.1.24.json', import.meta.url),
         'utf8',
       ),
       readFile(
         new URL(
-          '../../../packages/prototypes/generated/space-age-2.1.17.json.manifest.json',
+          '../../../packages/prototypes/generated/space-age-2.1.24.json.manifest.json',
           import.meta.url,
         ),
         'utf8',
@@ -1323,12 +1323,12 @@ describe('compiler Worker blueprint import endpoint', () => {
   test('imports documented Selector defaults through JSON and exchange with exact source topology', async () => {
     const [source, assetManifest] = await Promise.all([
       readFile(
-        new URL('../../../packages/prototypes/generated/space-age-2.1.17.json', import.meta.url),
+        new URL('../../../packages/prototypes/generated/space-age-2.1.24.json', import.meta.url),
         'utf8',
       ),
       readFile(
         new URL(
-          '../../../packages/prototypes/generated/space-age-2.1.17.json.manifest.json',
+          '../../../packages/prototypes/generated/space-age-2.1.24.json.manifest.json',
           import.meta.url,
         ),
         'utf8',

@@ -1,0 +1,11 @@
+{
+  "factorioVersion": "2.1.24",
+  "expansions": ["space-age"],
+  "mods": [
+    { "name": "base", "version": "2.1.24" },
+    { "name": "elevated-rails", "version": "2.1.24" },
+    { "name": "quality", "version": "2.1.24" },
+    { "name": "space-age", "version": "2.1.24" }
+  ],
+  "startupSettings": []
+}

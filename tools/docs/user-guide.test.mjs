@@ -56,7 +56,7 @@ describe('runnable user documentation', () => {
     expect(metadata).toEqual(
       JSON.parse(
         readFileSync(
-          resolve(root, 'packages/prototypes/generated/space-age-2.1.17.metadata.json'),
+          resolve(root, 'packages/prototypes/generated/space-age-2.1.24.metadata.json'),
           'utf8',
         ),
       ),

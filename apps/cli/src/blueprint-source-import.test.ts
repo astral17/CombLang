@@ -375,7 +375,7 @@ async function canonicalHost() {
 
 async function pinnedCanonicalHost() {
   const providerSource = await readFile(
-    new URL('../../../packages/prototypes/generated/space-age-2.1.17.json', import.meta.url),
+    new URL('../../../packages/prototypes/generated/space-age-2.1.24.json', import.meta.url),
     'utf8',
   );
   const { prototypes } = await loadPrototypeDatabase(JSON.parse(providerSource));
@@ -604,7 +604,7 @@ describe('blueprint source import CLI', () => {
 
     const pinned = await pinnedCanonicalHost();
     const input = await temporaryFile('placed-native.json', fixture);
-    const provider = await temporaryFile('space-age-2.1.17.json', pinned.providerSource);
+    const provider = await temporaryFile('space-age-2.1.24.json', pinned.providerSource);
     const output = join(dirname(input), 'placed-native.factorio.ts');
     const { log, error } = capture();
     const compile = vi.spyOn(sourceApi, 'compileSourceProgram');
@@ -721,7 +721,7 @@ describe('blueprint source import CLI', () => {
     };
     const pinned = await pinnedCanonicalHost();
     const input = await temporaryFile('native-parameter-matrix.json', fixture);
-    const provider = await temporaryFile('space-age-2.1.17.json', pinned.providerSource);
+    const provider = await temporaryFile('space-age-2.1.24.json', pinned.providerSource);
     const output = join(dirname(input), 'native-parameter-matrix.factorio.ts');
     const { log, error } = capture();
     const compile = vi.spyOn(sourceApi, 'compileSourceProgram');
@@ -943,7 +943,7 @@ describe('blueprint source import CLI', () => {
     );
     const pinned = await pinnedCanonicalHost();
     const input = await temporaryFile('native-stack-quality.json', fixture);
-    const provider = await temporaryFile('space-age-2.1.17.json', pinned.providerSource);
+    const provider = await temporaryFile('space-age-2.1.24.json', pinned.providerSource);
     const { log, error } = capture();
     const compile = vi.spyOn(sourceApi, 'compileSourceProgram');
 
@@ -1070,7 +1070,7 @@ describe('blueprint source import CLI', () => {
     );
     const pinned = await pinnedCanonicalHost();
     const input = await temporaryFile('native-formula-retention.json', fixture);
-    const provider = await temporaryFile('space-age-2.1.17.json', pinned.providerSource);
+    const provider = await temporaryFile('space-age-2.1.24.json', pinned.providerSource);
     const { log, error } = capture();
     const compile = vi.spyOn(sourceApi, 'compileSourceProgram');
     const assertReconstruction = (report: Record<string, any>) => {

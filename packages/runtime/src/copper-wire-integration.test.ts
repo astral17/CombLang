@@ -3,7 +3,7 @@ import { transformElaborationModule } from '@comblang/compiler';
 import { generateBlueprintJson } from '@comblang/compiler/blueprint-json';
 import { validateResolvedCircuit } from '@comblang/compiler/resolved-circuit';
 import { parseFile } from '@comblang/language';
-import builtinPrototypeDatabase from '../../prototypes/generated/space-age-2.1.17.json';
+import builtinPrototypeDatabase from '../../prototypes/generated/space-age-2.1.24.json';
 import { describe, expect, test } from 'vitest';
 
 import {

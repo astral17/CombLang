@@ -2,7 +2,7 @@ import { generateBlueprintJson } from '@comblang/compiler/blueprint-json';
 import { loadPrototypeDatabase, validateBlueprintEntityFragment } from '@comblang/prototypes';
 import { describe, expect, test } from 'vitest';
 
-import builtinPrototypeDatabase from '../../prototypes/generated/space-age-2.1.17.json';
+import builtinPrototypeDatabase from '../../prototypes/generated/space-age-2.1.24.json';
 import {
   conservativeEntityProvisioningPolicy,
   EntityProvisioningService,

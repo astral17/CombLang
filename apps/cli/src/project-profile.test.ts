@@ -151,7 +151,7 @@ const output = new Network();`;
     await writeFile(join(projectSourceDirectory, 'main.factorio.ts'), configuredSource);
 
     const databasePath = fileURLToPath(
-      new URL('../../../packages/prototypes/generated/space-age-2.1.17.json', import.meta.url),
+      new URL('../../../packages/prototypes/generated/space-age-2.1.24.json', import.meta.url),
     );
     const { prototypes } = await loadPrototypeDatabase(
       JSON.parse(await readFile(databasePath, 'utf8')),
@@ -267,7 +267,7 @@ output += Constant({ sections: [{ filters: [{ signal: Signal('virtual', 'signal-
       new URL('../../../examples/prototype-stack/main.factorio.ts', import.meta.url),
     );
     const prototypesPath = fileURLToPath(
-      new URL('../../../packages/prototypes/generated/space-age-2.1.17.json', import.meta.url),
+      new URL('../../../packages/prototypes/generated/space-age-2.1.24.json', import.meta.url),
     );
     const database = await readFile(prototypesPath, 'utf8');
     const { prototypes } = await loadPrototypeDatabase(JSON.parse(database));
@@ -302,7 +302,7 @@ output += Constant({ sections: [{ filters: [{ signal: Signal('virtual', 'signal-
       prototypes: { path: 'missing-database.json' },
     });
     const databasePath = fileURLToPath(
-      new URL('../../../packages/prototypes/generated/space-age-2.1.17.json', import.meta.url),
+      new URL('../../../packages/prototypes/generated/space-age-2.1.24.json', import.meta.url),
     );
     const database = await readFile(databasePath, 'utf8');
     const loaded = await loadPrototypeDatabase(JSON.parse(database));
@@ -357,7 +357,7 @@ output += Constant({ sections: [{ filters: [{ signal: Signal('virtual', 'signal-
     await mkdir(join(directory, 'tests'));
     const projectPath = join(directory, 'comblang.json');
     const databasePath = fileURLToPath(
-      new URL('../../../packages/prototypes/generated/space-age-2.1.17.json', import.meta.url),
+      new URL('../../../packages/prototypes/generated/space-age-2.1.24.json', import.meta.url),
     );
     const database = await readFile(databasePath, 'utf8');
     const { prototypes } = await loadPrototypeDatabase(JSON.parse(database));

@@ -22,9 +22,10 @@ connection is required. See the [loading guide](prototype-environment.md) for
 user import and maintainer asset generation.
 
 The [pinned Factorio 2.1.21 API inputs](../tools/factorio-api/README.md) and the
-shipped Base + Space Age Factorio 2.1.17 asset provide distinct structural
-provenance. Hashes prove byte identity, not the truth of metadata declarations or
-native conformance. Coverage flags describe available facts, not their evidence
+shipped Base + Space Age Factorio 2.1.24 asset provide distinct structural
+provenance. The profile version and mod list are owner-declared metadata; the
+dump does not authenticate them. Hashes prove byte identity, not native
+conformance. Coverage flags describe available facts, not their evidence
 quality; updating API schemas does not update the shipped prototype data.
 
 The simulator consumes lowered devices and buses. It is not a factory simulator

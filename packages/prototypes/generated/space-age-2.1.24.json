@@ -7583,24 +7583,24 @@
     "expansions": [
       "space-age"
     ],
-    "factorioVersion": "2.1.17",
+    "factorioVersion": "2.1.24",
     "generatorVersion": "comblang-factorio-data-dump-v1.13",
     "mods": [
       {
         "name": "base",
-        "version": "2.1.17"
+        "version": "2.1.24"
       },
       {
         "name": "elevated-rails",
-        "version": "2.1.17"
+        "version": "2.1.24"
       },
       {
         "name": "quality",
-        "version": "2.1.17"
+        "version": "2.1.24"
       },
       {
         "name": "space-age",
-        "version": "2.1.17"
+        "version": "2.1.24"
       }
     ],
     "startupSettings": []
@@ -13416,7 +13416,7 @@
         "recycling"
       ],
       "enabledByDefault": false,
-      "energy": 0.375,
+      "energy": 0.09375,
       "hidden": true,
       "ingredients": [
         {
@@ -13602,7 +13602,7 @@
         "recycling"
       ],
       "enabledByDefault": false,
-      "energy": 0.625,
+      "energy": 0.125,
       "hidden": true,
       "ingredients": [
         {
@@ -15172,7 +15172,7 @@
         "recycling"
       ],
       "enabledByDefault": false,
-      "energy": 1.5,
+      "energy": 0.75,
       "hidden": true,
       "ingredients": [
         {
@@ -18069,7 +18069,7 @@
         "recycling"
       ],
       "enabledByDefault": false,
-      "energy": 0.25,
+      "energy": 0.125,
       "hidden": true,
       "ingredients": [
         {
@@ -21989,7 +21989,7 @@
         "recycling"
       ],
       "enabledByDefault": false,
-      "energy": 1.25,
+      "energy": 0.25,
       "hidden": true,
       "ingredients": [
         {
@@ -22817,7 +22817,7 @@
         "recycling"
       ],
       "enabledByDefault": false,
-      "energy": 0.625,
+      "energy": 0.3125,
       "hidden": true,
       "ingredients": [
         {
@@ -23991,7 +23991,7 @@
         "recycling"
       ],
       "enabledByDefault": false,
-      "energy": 0.9375,
+      "energy": 0.46875,
       "hidden": true,
       "ingredients": [
         {
@@ -24589,7 +24589,7 @@
         "recycling"
       ],
       "enabledByDefault": false,
-      "energy": 0.0625,
+      "energy": 0.03125,
       "hidden": true,
       "ingredients": [
         {
@@ -24985,7 +24985,7 @@
         "recycling"
       ],
       "enabledByDefault": false,
-      "energy": 1.3125,
+      "energy": 0.4375,
       "hidden": true,
       "ingredients": [
         {
@@ -25340,7 +25340,7 @@
         "recycling"
       ],
       "enabledByDefault": false,
-      "energy": 0.3125,
+      "energy": 0.03125,
       "hidden": true,
       "ingredients": [
         {
@@ -28284,7 +28284,7 @@
         "recycling"
       ],
       "enabledByDefault": false,
-      "energy": 0.9375,
+      "energy": 0.1875,
       "hidden": true,
       "ingredients": [
         {
@@ -29512,7 +29512,7 @@
         "recycling"
       ],
       "enabledByDefault": false,
-      "energy": 0.0625,
+      "energy": 0.03125,
       "hidden": true,
       "ingredients": [
         {
@@ -29737,7 +29737,7 @@
         "recycling"
       ],
       "enabledByDefault": false,
-      "energy": 0.3125,
+      "energy": 0.15625,
       "hidden": true,
       "ingredients": [
         {
@@ -31029,7 +31029,7 @@
         "recycling"
       ],
       "enabledByDefault": false,
-      "energy": 0.625,
+      "energy": 0.0625,
       "hidden": true,
       "ingredients": [
         {
@@ -31203,7 +31203,7 @@
         "recycling"
       ],
       "enabledByDefault": false,
-      "energy": 1.3125,
+      "energy": 0.4375,
       "hidden": true,
       "ingredients": [
         {

@@ -22,8 +22,8 @@ import {
 
 import { CompilerWorkerRuntime, handleCompilerWorkerRequest } from './compiler-worker-request.js';
 import type { CompilerWorkerProgressStage, CompilerWorkerRequest } from './worker-protocol.js';
-import builtinPrototypeManifest from '../../../packages/prototypes/generated/space-age-2.1.17.json.manifest.json';
-import builtinPrototypeDatabaseSource from '../../../packages/prototypes/generated/space-age-2.1.17.json?raw';
+import builtinPrototypeManifest from '../../../packages/prototypes/generated/space-age-2.1.24.json.manifest.json';
+import builtinPrototypeDatabaseSource from '../../../packages/prototypes/generated/space-age-2.1.24.json?raw';
 
 const file = {
   path: 'main.factorio.ts',
@@ -646,7 +646,7 @@ const doubled = output * 2;`,
     expect(first.prototypeEnvironment).toMatchObject({
       identity: builtinPrototypeManifest.databaseIdentity,
       format: 'normalized',
-      factorioVersion: '2.1.17',
+      factorioVersion: '2.1.24',
     });
     expect(first.result.compilerDiagnostics).toEqual([]);
     expect(first.result.plan?.entities).toContainEqual(

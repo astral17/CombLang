@@ -8,7 +8,7 @@ import { afterEach, describe, expect, test, vi } from 'vitest';
 import { run } from './main.js';
 
 const databasePath = fileURLToPath(
-  new URL('../../../packages/prototypes/generated/space-age-2.1.17.json', import.meta.url),
+  new URL('../../../packages/prototypes/generated/space-age-2.1.24.json', import.meta.url),
 );
 const manifestPath = `${databasePath}.manifest.json`;
 const temporaryDirectories: string[] = [];

@@ -3,7 +3,7 @@ import { describe, expect, test } from 'vitest';
 import { resolvePrototypeProfileSelection } from './prototype-profile-selection.js';
 
 const builtin = {
-  name: 'Space Age 2.1.17',
+  name: 'Space Age 2.1.24',
   source: 'built-in database',
   assetManifest: 'built-in manifest',
 } as const;

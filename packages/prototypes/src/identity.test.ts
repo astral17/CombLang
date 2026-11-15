@@ -8,18 +8,18 @@ import type { PrototypeEvidenceManifestV1 } from './evidence.js';
 import type { PrototypeDatabaseV1 } from './schema.js';
 
 const databaseSource = readFileSync(
-  new URL('../generated/space-age-2.1.17.json', import.meta.url),
+  new URL('../generated/space-age-2.1.24.json', import.meta.url),
   'utf8',
 );
 const manifestSource = readFileSync(
-  new URL('../generated/space-age-2.1.17.json.manifest.json', import.meta.url),
+  new URL('../generated/space-age-2.1.24.json.manifest.json', import.meta.url),
   'utf8',
 );
 const shippedManifest = JSON.parse(manifestSource) as PrototypeAssetManifestV1;
 const pinnedUnicodeIdentity =
-  'comblang-prototypes-v1-sha256:ddff5d767836bf26e79cf0bddd5df338591f949431980b281e3f15b5813e4d8f';
+  'comblang-prototypes-v1-sha256:5455d62bd953d7e704a48cc750dbdfa0a7564f796a428ea924db54e51cdf145a';
 const pinnedEmptyEvidenceIdentity =
-  'comblang-prototype-evidence-v1-sha256:67683f25449a319ef7fd24bae932293c0afd868d50df859e74582511d91a04d4';
+  'comblang-prototype-evidence-v1-sha256:777999c5ad78a1ecbdb4db1f416b291d840328ca8604e29636db14c406e9b593';
 const noWebCryptoCases: readonly (readonly [string, Crypto | undefined])[] = [
   ['crypto object without subtle', {} as Crypto],
   ['crypto absent', undefined],
@@ -49,7 +49,7 @@ describe('portable prototype identities', () => {
       const loadedAsset = await loadPrototypeAsset(databaseSource, manifestSource);
       expect(loadedAsset.prototypes.identity).toBe(shippedManifest.databaseIdentity);
       expect(loadedAsset.manifest.outputSha256).toBe(
-        'sha256:9717fca50212dc693f741da7b1c47756b55a5021ca21530e1d63e3fece88f75c',
+        'sha256:091593c05dcc59e9b7820a4aaba84d0a0f94c64ed6e8841a6a2e2bd5ab4b3bf7',
       );
 
       const tamperedManifest = {

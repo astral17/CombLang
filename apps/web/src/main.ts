@@ -28,9 +28,8 @@ import {
 } from './editor-input-diagnostics.js';
 import { CompilerWorkerProgressTracker } from './compiler-worker-progress.js';
 import {
-  COMPILER_WORKER_BOOTSTRAP_TIMEOUT_MS,
+  COMPILER_WORKER_BOOTSTRAP_NOTICE_DELAY_MS,
   CompilerWorkerScheduler,
-  compilerWorkerBootstrapTimeoutReason,
 } from './compiler-worker-scheduler.js';
 import { registerOfflineSupport, warmOfflineCache } from './offline.js';
 import {
@@ -449,7 +448,7 @@ const compilerWorkerProgress = new CompilerWorkerProgressTracker();
 const blueprintImportSession = new BlueprintImportSession();
 const testBindingController = new TestBindingController();
 let parserWorkerId: number | undefined;
-let workerBootstrapTimeout: ReturnType<typeof setTimeout> | undefined;
+let workerBootstrapNoticeTimer: ReturnType<typeof setTimeout> | undefined;
 let operationCounter = 0;
 let currentRevision = 0;
 let sourceEditIdentity = 0;
@@ -2914,8 +2913,8 @@ function handleWorkerMessage(
   if (parserWorker !== worker || !compilerWorkerScheduler.isCurrent(workerId)) return;
   if (event.data.kind === 'ready') {
     if (!compilerWorkerScheduler.markReady(workerId)) return;
-    if (workerBootstrapTimeout !== undefined) clearTimeout(workerBootstrapTimeout);
-    workerBootstrapTimeout = undefined;
+    if (workerBootstrapNoticeTimer !== undefined) clearTimeout(workerBootstrapNoticeTimer);
+    workerBootstrapNoticeTimer = undefined;
     pumpCompilerWorker();
     return;
   }
@@ -3301,36 +3300,11 @@ function handleWorkerMessage(
   pumpCompilerWorker();
 }
 
-function handleWorkerBootstrapTimeout(worker: Worker, workerId: number): void {
-  if (
-    parserWorker !== worker ||
-    !compilerWorkerScheduler.isCurrent(workerId) ||
-    compilerWorkerScheduler.phase !== 'booting'
-  ) {
-    return;
-  }
-  if (testBindingController.snapshot !== undefined || testWorker !== undefined) {
-    cancelTestsForOperation('Compiler Worker was lost while test cases were waiting for bindings.');
-  }
-  workerBootstrapTimeout = undefined;
-  compilerWorkerProgress.clear();
-  worker.terminate();
-  parserWorker = undefined;
-  parserWorkerId = undefined;
-  workerPrototypeIdentity = undefined;
-  compilerWorkerScheduler.fail(workerId);
-  testBindingController.clearCompilerRevisions();
-  invalidateBlueprintImportPreview('Compiler Worker was lost; convert again after recompilation.');
-  const bootstrapFailure = compilerWorkerBootstrapTimeoutReason();
-  const rolledBack = rollbackPendingPrototypeProfile(
-    `Worker bootstrap timeout: ${bootstrapFailure}`,
-  );
-  status.textContent = 'Compiler Worker did not become ready';
-  status.dataset.state = 'invalid';
-  renderProofError(bootstrapFailure);
-  renderTestsBlocked('The compiler Worker did not become ready.');
-  if (rolledBack) scheduleRender();
-  else pumpCompilerWorker();
+function handleWorkerBootstrapNotice(worker: Worker, workerId: number): void {
+  if (parserWorker !== worker || !compilerWorkerScheduler.isBooting(workerId)) return;
+  workerBootstrapNoticeTimer = undefined;
+  status.textContent = 'Compiler Worker is still loading; waiting for it to become ready.';
+  status.dataset.state = 'pending';
 }
 
 function handleWorkerError(event: ErrorEvent, worker: Worker, workerId: number): void {
@@ -3343,8 +3317,8 @@ function handleWorkerError(event: ErrorEvent, worker: Worker, workerId: number):
     cancelTestsForOperation('Compiler Worker was lost while test cases were waiting for bindings.');
   }
   const wasBooting = compilerWorkerScheduler.phase === 'booting';
-  if (workerBootstrapTimeout !== undefined) clearTimeout(workerBootstrapTimeout);
-  workerBootstrapTimeout = undefined;
+  if (workerBootstrapNoticeTimer !== undefined) clearTimeout(workerBootstrapNoticeTimer);
+  workerBootstrapNoticeTimer = undefined;
   compilerWorkerProgress.clear();
   worker.terminate();
   parserWorker = undefined;
@@ -3470,9 +3444,9 @@ function ensureCompilerWorker(): Worker {
     handleWorkerMessage(event, worker, workerId),
   );
   worker.addEventListener('error', (event) => handleWorkerError(event, worker, workerId));
-  workerBootstrapTimeout = setTimeout(() => {
-    handleWorkerBootstrapTimeout(worker, workerId);
-  }, COMPILER_WORKER_BOOTSTRAP_TIMEOUT_MS);
+  workerBootstrapNoticeTimer = setTimeout(() => {
+    handleWorkerBootstrapNotice(worker, workerId);
+  }, COMPILER_WORKER_BOOTSTRAP_NOTICE_DELAY_MS);
   return worker;
 }
 
@@ -3538,8 +3512,8 @@ function stopCompilation(): void {
   cancelTestsForOperation('Compilation cancelled; tests were stopped.');
   if (renderTimer !== undefined) clearTimeout(renderTimer);
   renderTimer = undefined;
-  if (workerBootstrapTimeout !== undefined) clearTimeout(workerBootstrapTimeout);
-  workerBootstrapTimeout = undefined;
+  if (workerBootstrapNoticeTimer !== undefined) clearTimeout(workerBootstrapNoticeTimer);
+  workerBootstrapNoticeTimer = undefined;
   worker?.terminate();
   parserWorker = undefined;
   parserWorkerId = undefined;

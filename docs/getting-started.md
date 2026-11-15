@@ -40,15 +40,20 @@ changes trigger compilation automatically. Diagnostics link back to the source,
 and the blueprint panel shows the exported document. **Copy blueprint** copies the
 current readable JSON, not a compressed Factorio exchange string.
 
-For supported numeric parameter declarations, enable **Include numeric
-parameters** in the blueprint panel to recompile and include their metadata in
-the displayed/copied JSON. It defaults off and is not saved across reloads.
-Unsupported Signal parameters or other export errors disable copy and appear
-in that panel; successful compilation still allows simulation and tests.
+On a cold load, the compiler Worker may need time to download its module before
+the first compilation can run. CombLang keeps that request pending while the same
+Worker finishes loading; a slow connection can make the first compile take longer.
+
+To include supported numeric and Signal parameter metadata, enable **Include
+parameters** in the blueprint panel. It defaults off and is not saved across
+reloads; changing it recompiles the source and includes supported metadata in the
+displayed/copied JSON. Unsupported slots or other export errors disable copy and
+appear in that panel; successful compilation still allows simulation and tests.
 Simulation uses concrete defaults, not native formula strings. This checkbox
 does not edit drafts or offer parameter overrides, and a mode-triggered compile
 starts a fresh simulation. See [blueprint export](blueprint-json.md#web-blueprint-panel)
-for the supported subset and native-evidence limits.
+and the [parameter export reference](api/parameters.md#formula-metadata-and-export-modes)
+for the bounded slots and native-evidence limits.
 
 In the simulation controls, advance three ticks: A on `output` should be 11.
 All Networks start empty at T0. The Constant emits 5 at T1, multiplication
