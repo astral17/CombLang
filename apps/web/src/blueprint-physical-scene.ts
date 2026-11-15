@@ -1930,7 +1930,10 @@ function* derivePhysicalBlueprintJunctionsSteps(
   routes: readonly RoutedPhysicalEdge[],
 ): Generator<
   number,
-  { readonly junctions: PhysicalBlueprintSceneLayout['junctions']; readonly work: number },
+  {
+    readonly junctions: PhysicalBlueprintSceneLayout['junctions'];
+    readonly work: number;
+  },
   void
 > {
   interface Segment {
@@ -2081,13 +2084,15 @@ function samePhysicalPoint(a: PhysicalPoint, b: PhysicalPoint): boolean {
 }
 
 /** Bounded orthogonal route around nearby bodies; endpoints are explicitly approximate. */
-function* routePhysicalBlueprintEdgeSteps(
+function* routePhysicalBlueprintEdgeDomainSteps(
   scene: PhysicalBlueprintScene,
   edge: PhysicalBlueprintEdge,
   maxExpansions = PHYSICAL_SCENE_LIMITS.searchExpansions,
   reservations: readonly RouteReservation[] | RouteReservationIndex = [],
   maxWork: number = PHYSICAL_SCENE_LIMITS.sceneRouteWork,
   rootPortKey = `${edge.from.entityNumber}:${edge.from.connector}`,
+  searchBounds?: PhysicalRect,
+  clearanceBoundaryCandidates = true,
 ): Generator<number, RoutedPhysicalEdge, void> {
   const reservationIndex =
     reservations instanceof RouteReservationIndex
@@ -2121,12 +2126,13 @@ function* routePhysicalBlueprintEdgeSteps(
     };
   const start = startContact.outside;
   const end = endContact.outside;
-  const routeBounds = {
+  const localRouteBounds = {
     left: Math.min(start.x, end.x) - PHYSICAL_SCENE_LIMITS.routeClearanceTiles - 1,
     top: Math.min(start.y, end.y) - PHYSICAL_SCENE_LIMITS.routeClearanceTiles - 1,
     right: Math.max(start.x, end.x) + PHYSICAL_SCENE_LIMITS.routeClearanceTiles + 1,
     bottom: Math.max(start.y, end.y) + PHYSICAL_SCENE_LIMITS.routeClearanceTiles + 1,
   };
+  const routeBounds = searchBounds ?? localRouteBounds;
   const queried = lookup.index.query(
     routeBounds,
     Math.min(maxWork, PHYSICAL_SCENE_LIMITS.obstacleIndexChecks),
@@ -2293,6 +2299,25 @@ function* routePhysicalBlueprintEdgeSteps(
       { x: end.x, y: bottom },
     ])
       addCandidate(point);
+    const blocksDirectRun =
+      (Math.abs(start.y - end.y) <= 1e-8 &&
+        rect.top < start.y - 1e-8 &&
+        rect.bottom > start.y + 1e-8 &&
+        rect.left < Math.max(start.x, end.x) - 1e-8 &&
+        rect.right > Math.min(start.x, end.x) + 1e-8) ||
+      (Math.abs(start.x - end.x) <= 1e-8 &&
+        rect.left < start.x - 1e-8 &&
+        rect.right > start.x + 1e-8 &&
+        rect.top < Math.max(start.y, end.y) - 1e-8 &&
+        rect.bottom > Math.min(start.y, end.y) + 1e-8);
+    if (clearanceBoundaryCandidates && blocksDirectRun) {
+      for (const x of [rect.left, rect.right]) {
+        for (const y of [rect.top, rect.bottom]) addCandidate({ x, y });
+        for (const y of [start.y, end.y]) addCandidate({ x, y });
+      }
+      for (const y of [rect.top, rect.bottom])
+        for (const x of [start.x, end.x]) addCandidate({ x, y });
+    }
     if (routeCandidates > before) yield routeCandidates - before;
     if (candidateLimitExceeded) return unresolved('route-complexity-limit');
   }
@@ -2587,6 +2612,227 @@ function* routePhysicalBlueprintEdgeSteps(
     reservationChecks,
     routeCandidates,
     searchExpansions,
+  };
+}
+
+function* routePhysicalBlueprintEdgeSteps(
+  scene: PhysicalBlueprintScene,
+  edge: PhysicalBlueprintEdge,
+  maxExpansions = PHYSICAL_SCENE_LIMITS.searchExpansions,
+  reservations: readonly RouteReservation[] | RouteReservationIndex = [],
+  maxWork: number = PHYSICAL_SCENE_LIMITS.sceneRouteWork,
+  rootPortKey = `${edge.from.entityNumber}:${edge.from.connector}`,
+  clearanceBoundaryCandidates = true,
+): Generator<number, RoutedPhysicalEdge, void> {
+  const reservationIndex =
+    reservations instanceof RouteReservationIndex
+      ? reservations
+      : new RouteReservationIndex(reservations);
+  let local = yield* routePhysicalBlueprintEdgeDomainSteps(
+    scene,
+    edge,
+    maxExpansions,
+    reservationIndex,
+    maxWork,
+    rootPortKey,
+    undefined,
+    clearanceBoundaryCandidates,
+  );
+  if (local.unresolvedReason === 'blocked' && clearanceBoundaryCandidates) {
+    const remaining = maxWork - local.work;
+    if (remaining > 0) {
+      const legacy = yield* routePhysicalBlueprintEdgeDomainSteps(
+        scene,
+        edge,
+        maxExpansions,
+        reservationIndex,
+        remaining,
+        rootPortKey,
+        undefined,
+        false,
+      );
+      local = {
+        ...legacy,
+        work: local.work + legacy.work,
+        obstacleIndexChecks: (local.obstacleIndexChecks ?? 0) + (legacy.obstacleIndexChecks ?? 0),
+        candidateObstacleChecks:
+          (local.candidateObstacleChecks ?? 0) + (legacy.candidateObstacleChecks ?? 0),
+        obstacleChecks: (local.obstacleChecks ?? 0) + (legacy.obstacleChecks ?? 0),
+        reservationChecks: (local.reservationChecks ?? 0) + (legacy.reservationChecks ?? 0),
+        routeCandidates: (local.routeCandidates ?? 0) + (legacy.routeCandidates ?? 0),
+        searchExpansions: (local.searchExpansions ?? 0) + (legacy.searchExpansions ?? 0),
+      };
+    }
+  }
+  if (local.points !== undefined || local.unresolvedReason !== 'blocked') return local;
+
+  const remainingWork = maxWork - local.work;
+  if (remainingWork <= 0) return local;
+  const lookup = sceneLookup(scene);
+  const start = contactExit(lookup, edge.from.entityNumber, edge.from.connector)?.outside;
+  const end = contactExit(lookup, edge.to.entityNumber, edge.to.connector)?.outside;
+  if (start === undefined || end === undefined) return local;
+  const localBounds = {
+    left: Math.min(start.x, end.x) - PHYSICAL_SCENE_LIMITS.routeClearanceTiles - 1,
+    top: Math.min(start.y, end.y) - PHYSICAL_SCENE_LIMITS.routeClearanceTiles - 1,
+    right: Math.max(start.x, end.x) + PHYSICAL_SCENE_LIMITS.routeClearanceTiles + 1,
+    bottom: Math.max(start.y, end.y) + PHYSICAL_SCENE_LIMITS.routeClearanceTiles + 1,
+  };
+  let planningWork = 0;
+  let planningObstacleChecks = 0;
+  let planningReservationChecks = 0;
+  let expandedBounds = { ...localBounds };
+  const includeRect = (bounds: PhysicalRect, rect: PhysicalRect): PhysicalRect => ({
+    left: Math.min(bounds.left, rect.left),
+    top: Math.min(bounds.top, rect.top),
+    right: Math.max(bounds.right, rect.right),
+    bottom: Math.max(bounds.bottom, rect.bottom),
+  });
+  const obstacleMargin =
+    PHYSICAL_SCENE_LIMITS.routeClearanceTiles + PHYSICAL_DISPLAY_GEOMETRY.trackSpacing;
+  let availablePlanningWork = maxWork - local.work - planningWork;
+  const localObstacles = lookup.index.query(localBounds, availablePlanningWork);
+  planningWork += localObstacles.examined;
+  planningObstacleChecks += localObstacles.examined;
+  if (localObstacles.examined > 0) yield localObstacles.examined;
+  const failure = (
+    reason: NonNullable<RoutedPhysicalEdge['unresolvedReason']>,
+  ): RoutedPhysicalEdge => ({
+    ...local,
+    unresolvedReason: reason,
+    work: local.work + planningWork,
+    obstacleIndexChecks: (local.obstacleIndexChecks ?? 0) + planningObstacleChecks,
+    reservationChecks: (local.reservationChecks ?? 0) + planningReservationChecks,
+  });
+  if (localObstacles.overflow)
+    return failure(
+      localObstacles.examined >= availablePlanningWork
+        ? 'route-complexity-limit'
+        : 'obstacle-budget',
+    );
+  const horizontalEscape = Math.abs(start.y - end.y) <= 1e-8;
+  const verticalEscape = Math.abs(start.x - end.x) <= 1e-8;
+  const clippedBarriers = localObstacles.obstacles.filter(({ rect }) => {
+    const obstacle = expand(rect, PHYSICAL_SCENE_LIMITS.routeClearanceTiles);
+    if (horizontalEscape)
+      return (
+        obstacle.left < Math.max(start.x, end.x) - 1e-8 &&
+        obstacle.right > Math.min(start.x, end.x) + 1e-8 &&
+        obstacle.top < start.y - 1e-8 &&
+        obstacle.bottom > start.y + 1e-8 &&
+        (obstacle.top < localBounds.top - 1e-8 || obstacle.bottom > localBounds.bottom + 1e-8)
+      );
+    if (verticalEscape)
+      return (
+        obstacle.top < Math.max(start.y, end.y) - 1e-8 &&
+        obstacle.bottom > Math.min(start.y, end.y) + 1e-8 &&
+        obstacle.left < start.x - 1e-8 &&
+        obstacle.right > start.x + 1e-8 &&
+        (obstacle.left < localBounds.left - 1e-8 || obstacle.right > localBounds.right + 1e-8)
+      );
+    return (
+      obstacle.left < Math.max(start.x, end.x) - 1e-8 &&
+      obstacle.right > Math.min(start.x, end.x) + 1e-8 &&
+      obstacle.top < Math.max(start.y, end.y) - 1e-8 &&
+      obstacle.bottom > Math.min(start.y, end.y) + 1e-8 &&
+      (obstacle.left < localBounds.left - 1e-8 ||
+        obstacle.right > localBounds.right + 1e-8 ||
+        obstacle.top < localBounds.top - 1e-8 ||
+        obstacle.bottom > localBounds.bottom + 1e-8)
+    );
+  });
+  if (clippedBarriers.length === 0) return failure('blocked');
+  for (const obstacle of clippedBarriers)
+    expandedBounds = includeRect(expandedBounds, expand(obstacle.rect, obstacleMargin));
+
+  availablePlanningWork = maxWork - local.work - planningWork;
+  const localReservations = reservationIndex.queryWithin(
+    expand(expandedBounds, PHYSICAL_DISPLAY_GEOMETRY.trackSpacing),
+    availablePlanningWork,
+  );
+  planningWork += localReservations.checks;
+  planningReservationChecks += localReservations.checks;
+  if (localReservations.checks > 0) yield localReservations.checks;
+  if (localReservations.exhausted) return failure('route-complexity-limit');
+  for (const reservation of localReservations.reservations)
+    expandedBounds = includeRect(
+      expandedBounds,
+      expand(
+        {
+          left: Math.min(reservation.a.x, reservation.b.x),
+          top: Math.min(reservation.a.y, reservation.b.y),
+          right: Math.max(reservation.a.x, reservation.b.x),
+          bottom: Math.max(reservation.a.y, reservation.b.y),
+        },
+        PHYSICAL_DISPLAY_GEOMETRY.trackSpacing,
+      ),
+    );
+
+  availablePlanningWork = maxWork - local.work - planningWork;
+  const expandedObstacles = lookup.index.query(expandedBounds, availablePlanningWork);
+  planningWork += expandedObstacles.examined;
+  planningObstacleChecks += expandedObstacles.examined;
+  if (expandedObstacles.examined > 0) yield expandedObstacles.examined;
+  if (expandedObstacles.overflow)
+    return failure(
+      expandedObstacles.examined >= availablePlanningWork
+        ? 'route-complexity-limit'
+        : 'obstacle-budget',
+    );
+  for (const obstacle of expandedObstacles.obstacles)
+    expandedBounds = includeRect(expandedBounds, expand(obstacle.rect, obstacleMargin));
+
+  availablePlanningWork = maxWork - local.work - planningWork;
+  const expandedReservations = reservationIndex.queryWithin(
+    expand(expandedBounds, PHYSICAL_DISPLAY_GEOMETRY.trackSpacing),
+    availablePlanningWork,
+  );
+  planningWork += expandedReservations.checks;
+  planningReservationChecks += expandedReservations.checks;
+  if (expandedReservations.checks > 0) yield expandedReservations.checks;
+  if (expandedReservations.exhausted) return failure('route-complexity-limit');
+  for (const reservation of expandedReservations.reservations)
+    expandedBounds = includeRect(
+      expandedBounds,
+      expand(
+        {
+          left: Math.min(reservation.a.x, reservation.b.x),
+          top: Math.min(reservation.a.y, reservation.b.y),
+          right: Math.max(reservation.a.x, reservation.b.x),
+          bottom: Math.max(reservation.a.y, reservation.b.y),
+        },
+        PHYSICAL_DISPLAY_GEOMETRY.trackSpacing,
+      ),
+    );
+
+  const routeWork = maxWork - local.work - planningWork;
+  if (routeWork <= 0) return failure('route-complexity-limit');
+  const expanded = yield* routePhysicalBlueprintEdgeDomainSteps(
+    scene,
+    edge,
+    maxExpansions,
+    reservationIndex,
+    routeWork,
+    rootPortKey,
+    expandedBounds,
+    clearanceBoundaryCandidates,
+  );
+  return {
+    ...expanded,
+    work: local.work + planningWork + expanded.work,
+    obstacleIndexChecks:
+      (local.obstacleIndexChecks ?? 0) +
+      planningObstacleChecks +
+      (expanded.obstacleIndexChecks ?? 0),
+    candidateObstacleChecks:
+      (local.candidateObstacleChecks ?? 0) + (expanded.candidateObstacleChecks ?? 0),
+    obstacleChecks: (local.obstacleChecks ?? 0) + (expanded.obstacleChecks ?? 0),
+    reservationChecks:
+      (local.reservationChecks ?? 0) +
+      planningReservationChecks +
+      (expanded.reservationChecks ?? 0),
+    routeCandidates: (local.routeCandidates ?? 0) + (expanded.routeCandidates ?? 0),
+    searchExpansions: (local.searchExpansions ?? 0) + (expanded.searchExpansions ?? 0),
   };
 }
 
@@ -3469,6 +3715,7 @@ export function createPhysicalBlueprintRouteJob(
             retryReservations,
             PHYSICAL_SCENE_LIMITS.sceneRouteWork,
             routeRootPortKey(edge, portDegree),
+            false,
           );
           retriedById.set(edge.id, retry);
           routeWork += retry.work;
@@ -3638,6 +3885,7 @@ export function createPhysicalBlueprintRouteJob(
             reservations,
             PHYSICAL_SCENE_LIMITS.sceneRouteWork,
             rootPortKey,
+            scene.edges.length === 1,
           );
         }
         let work = 0;

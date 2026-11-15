@@ -10,6 +10,8 @@ import {
   derivePhysicalBlueprintJunctions,
   PHYSICAL_DISPLAY_GEOMETRY,
   PHYSICAL_SCENE_LIMITS,
+  type PhysicalBlueprintScene,
+  type PhysicalRect,
   RouteReservationIndex,
   routePhysicalBlueprintScene,
   routePhysicalBlueprintEdge,
@@ -105,6 +107,189 @@ function physicalArtifact(
       },
     },
   } as unknown as SourceCircuitArtifact;
+}
+
+function exactDisplayScene(
+  walls: readonly PhysicalRect[] = [],
+  targetY = 0,
+  includeDisconnectedEdge = false,
+): PhysicalBlueprintScene {
+  const rects: PhysicalRect[] = [
+    { left: -1, right: 0, top: -1, bottom: 1 },
+    { left: 4, right: 5, top: targetY - 1, bottom: targetY + 1 },
+    ...(includeDisconnectedEdge
+      ? [
+          { left: -1, right: 0, top: 9, bottom: 11 },
+          { left: 4, right: 5, top: 9, bottom: 11 },
+        ]
+      : []),
+    ...walls,
+  ];
+  const nodes = rects.map((rect, index) => {
+    const position = { x: (rect.left + rect.right) / 2, y: (rect.top + rect.bottom) / 2 };
+    const footprint = { width: rect.right - rect.left, height: rect.bottom - rect.top };
+    return {
+      id: `exact-${index}`,
+      entityNumber: index + 1,
+      name: 'review-body',
+      position,
+      direction: 0,
+      rect,
+      footprint,
+      displayPosition: position,
+      displayRect: rect,
+      displayFootprint: footprint,
+      owners: [],
+      native: {},
+    };
+  });
+  const ports: PhysicalBlueprintScene['ports'] = [
+    {
+      key: '1:1',
+      entityNumber: 1,
+      connector: 1,
+      domain: 'circuit',
+      role: 'output',
+      color: 'red',
+      anchor: { x: 0, y: 0 },
+      normal: { x: 1, y: 0 },
+      escape: { x: 0.125, y: 0 },
+      approximate: false,
+      observed: true,
+    },
+    {
+      key: '2:1',
+      entityNumber: 2,
+      connector: 1,
+      domain: 'circuit',
+      role: 'input',
+      color: 'red',
+      anchor: { x: 4, y: targetY },
+      normal: { x: -1, y: 0 },
+      escape: { x: 3.875, y: targetY },
+      approximate: false,
+      observed: true,
+    },
+    ...(includeDisconnectedEdge
+      ? [
+          {
+            key: '3:1',
+            entityNumber: 3,
+            connector: 1,
+            domain: 'circuit' as const,
+            role: 'output' as const,
+            color: 'red' as const,
+            anchor: { x: 0, y: 10 },
+            normal: { x: 1, y: 0 },
+            escape: { x: 0.125, y: 10 },
+            approximate: false,
+            observed: true,
+          },
+          {
+            key: '4:1',
+            entityNumber: 4,
+            connector: 1,
+            domain: 'circuit' as const,
+            role: 'input' as const,
+            color: 'red' as const,
+            anchor: { x: 4, y: 10 },
+            normal: { x: -1, y: 0 },
+            escape: { x: 3.875, y: 10 },
+            approximate: false,
+            observed: true,
+          },
+        ]
+      : []),
+  ];
+  const edges: PhysicalBlueprintScene['edges'] = [
+    {
+      id: 'exact-edge',
+      from: { entityNumber: 1, connector: 1 },
+      to: { entityNumber: 2, connector: 1 },
+      kind: 'circuit',
+      color: 'red',
+      networkIds: [],
+      electricalGroupId: 'exact-component',
+    },
+    ...(includeDisconnectedEdge
+      ? [
+          {
+            id: 'disconnected-edge',
+            from: { entityNumber: 3, connector: 1 },
+            to: { entityNumber: 4, connector: 1 },
+            kind: 'circuit' as const,
+            color: 'red' as const,
+            networkIds: [],
+            electricalGroupId: 'disconnected-component',
+          },
+        ]
+      : []),
+  ];
+  return {
+    nodes,
+    ports,
+    edges,
+    bounds: rects.reduce<PhysicalRect>(
+      (bounds, rect) => ({
+        left: Math.min(bounds.left, rect.left),
+        top: Math.min(bounds.top, rect.top),
+        right: Math.max(bounds.right, rect.right),
+        bottom: Math.max(bounds.bottom, rect.bottom),
+      }),
+      rects[0]!,
+    ),
+    approximateFootprints: 0,
+    unresolvedEdges: 0,
+    displayGeometrySupported: true,
+    metrics: { contactIndexBuilds: 1, contactEndpointsScanned: 2 },
+  };
+}
+
+function exactRouteLength(points: readonly { x: number; y: number }[]): number {
+  return points.slice(1).reduce((length, point, index) => {
+    const previous = points[index]!;
+    return length + Math.abs(point.x - previous.x) + Math.abs(point.y - previous.y);
+  }, 0);
+}
+
+function expectExactRouteSafe(
+  route: ReturnType<typeof routePhysicalBlueprintEdge>,
+  scene: PhysicalBlueprintScene,
+): void {
+  expect(route.points).toBeDefined();
+  const points = route.points!;
+  const edge = scene.edges.find(({ id }) => id === route.edgeId);
+  const from = scene.ports.find(
+    ({ key }) => key === `${edge?.from.entityNumber}:${edge?.from.connector}`,
+  );
+  const to = scene.ports.find(
+    ({ key }) => key === `${edge?.to.entityNumber}:${edge?.to.connector}`,
+  );
+  expect(points[0]).toEqual(from?.anchor);
+  expect(points[1]).toEqual(from?.escape);
+  expect(points.at(-2)).toEqual(to?.escape);
+  expect(points.at(-1)).toEqual(to?.anchor);
+  for (let index = 2; index < points.length - 1; index += 1) {
+    const a = points[index - 1]!;
+    const b = points[index]!;
+    expect(Math.abs(a.x - b.x) < 1e-8 || Math.abs(a.y - b.y) < 1e-8).toBe(true);
+    for (const node of scene.nodes) {
+      const rect = node.displayRect;
+      const left = rect.left - PHYSICAL_DISPLAY_GEOMETRY.clearance;
+      const right = rect.right + PHYSICAL_DISPLAY_GEOMETRY.clearance;
+      const top = rect.top - PHYSICAL_DISPLAY_GEOMETRY.clearance;
+      const bottom = rect.bottom + PHYSICAL_DISPLAY_GEOMETRY.clearance;
+      const crosses =
+        Math.abs(a.x - b.x) < 1e-8
+          ? a.x > left + 1e-8 &&
+            a.x < right - 1e-8 &&
+            Math.max(Math.min(a.y, b.y), top) < Math.min(Math.max(a.y, b.y), bottom) - 1e-8
+          : a.y > top + 1e-8 &&
+            a.y < bottom - 1e-8 &&
+            Math.max(Math.min(a.x, b.x), left) < Math.min(Math.max(a.x, b.x), right) - 1e-8;
+      expect(crosses).toBe(false);
+    }
+  }
 }
 
 function clockTopologyArtifact(): SourceCircuitArtifact {
@@ -569,6 +754,75 @@ function assertNoAmbiguousForeignTouches(
 }
 
 describe('physical blueprint scene', () => {
+  test.each([
+    { label: 'empty straight', scene: exactDisplayScene(), optimum: 4 },
+    { label: 'empty diagonal', scene: exactDisplayScene([], 2), optimum: 6 },
+    {
+      label: 'short wall at exact clearance',
+      scene: exactDisplayScene([{ left: 1.5, right: 2.5, top: -0.5, bottom: 0.5 }]),
+      optimum: 5.125,
+    },
+    {
+      label: 'tall wall beyond the local search window',
+      scene: exactDisplayScene([{ left: 1.5, right: 2.5, top: -3, bottom: 3 }]),
+      optimum: 10.125,
+    },
+  ])('routes the exact-length display control: $label', ({ scene, optimum }) => {
+    const nativeEdges = structuredClone(scene.edges);
+    const route = routePhysicalBlueprintEdge(scene, scene.edges[0]!);
+
+    expect(route.unresolvedReason).toBeUndefined();
+    expectExactRouteSafe(route, scene);
+    expect(exactRouteLength(route.points!)).toBe(optimum);
+    expect(scene.edges).toEqual(nativeEdges);
+  });
+
+  test('re-queries an expanded-domain body before routing around a tall wall', () => {
+    const scene = exactDisplayScene([
+      { left: 1.5, right: 2.5, top: -3, bottom: 3 },
+      { left: 1.5, right: 2.5, top: 2.5, bottom: 4 },
+      { left: 1.5, right: 2.5, top: -4, bottom: -2.5 },
+    ]);
+    const route = routePhysicalBlueprintEdge(scene, scene.edges[0]!);
+
+    expect(route.unresolvedReason).toBeUndefined();
+    expectExactRouteSafe(route, scene);
+    expect(Math.max(...route.points!.map((point) => Math.abs(point.y)))).toBeGreaterThanOrEqual(
+      4 + PHYSICAL_DISPLAY_GEOMETRY.clearance - 1e-8,
+    );
+  });
+
+  test('re-queries foreign tracks in the expanded domain', () => {
+    const scene = exactDisplayScene([{ left: 1.5, right: 2.5, top: -3, bottom: 3 }]);
+    const foreignTracks = [-3.0625, 3.0625].map((y, index) => ({
+      a: { x: 0.125, y },
+      b: { x: 3.875, y },
+      edgeId: `expanded-foreign-${index}`,
+      rootPortKey: `expanded-foreign-root-${index}`,
+      electricalGroupId: `expanded-foreign-group-${index}`,
+    }));
+    const route = routePhysicalBlueprintEdge(
+      scene,
+      scene.edges[0]!,
+      undefined,
+      new RouteReservationIndex(foreignTracks),
+    );
+
+    expect(route.unresolvedReason).toBeUndefined();
+    expectExactRouteSafe(route, scene);
+    for (let index = 1; index < route.points!.length; index += 1) {
+      const a = route.points![index - 1]!;
+      const b = route.points![index]!;
+      for (const track of foreignTracks) {
+        const overlapsForeignTrack =
+          Math.abs(a.y - b.y) < 1e-8 &&
+          Math.abs(a.y - track.a.y) < 1e-8 &&
+          Math.max(Math.min(a.x, b.x), track.a.x) < Math.min(Math.max(a.x, b.x), track.b.x) - 1e-8;
+        expect(overlapsForeignTrack).toBe(false);
+      }
+    }
+  });
+
   test('uses exact exported positions, owners, footprints, and wire contacts', () => {
     const artifact = physicalArtifact([
       { x: -1.25, y: 2.5 },
@@ -1563,6 +1817,40 @@ describe('physical blueprint scene', () => {
     for (const route of layout.routes) assertIndependentOrthogonalClearance(route, scene);
     assertIndependentRouteSeparation(layout.routes, scene);
     expect(scene.edges).toEqual(nativeEdges);
+  });
+
+  test('routes a tall-wall edge and a disconnected edge through the scene job', () => {
+    const scene = exactDisplayScene([{ left: 1.5, right: 2.5, top: -3, bottom: 3 }], 0, true);
+    const nativeEdges = structuredClone(scene.edges);
+    const nativePositions = scene.nodes.map(({ entityNumber, position }) => ({
+      entityNumber,
+      position: structuredClone(position),
+    }));
+    const nativeContacts = scene.ports.map(({ key, anchor, escape }) => ({
+      key,
+      anchor: structuredClone(anchor),
+      escape: structuredClone(escape),
+    }));
+    const job = createPhysicalBlueprintRouteJob(scene, { workQuantum: 128 });
+    let step = job.step();
+    while (!step.done) step = job.step();
+
+    const layout = step.layout;
+    expect(layout).toBeDefined();
+    expect(layout?.routes).toHaveLength(2);
+    expect(layout?.routes.map(({ edgeId }) => edgeId).sort()).toEqual(
+      scene.edges.map(({ id }) => id).sort(),
+    );
+    expect(layout?.metrics).toMatchObject({ routedEdges: 2, unresolvedEdges: 0 });
+    for (const route of layout?.routes ?? []) expectExactRouteSafe(route, scene);
+    assertIndependentRouteSeparation(layout!.routes, scene);
+    expect(scene.edges).toEqual(nativeEdges);
+    expect(scene.nodes.map(({ entityNumber, position }) => ({ entityNumber, position }))).toEqual(
+      nativePositions,
+    );
+    expect(scene.ports.map(({ key, anchor, escape }) => ({ key, anchor, escape }))).toEqual(
+      nativeContacts,
+    );
   });
 
   test('yields one bounded route edge per step and can cancel remaining work', () => {
