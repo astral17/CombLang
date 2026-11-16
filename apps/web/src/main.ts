@@ -1,8 +1,14 @@
 import type { DirectElaborationPlan } from '@comblang/compiler/direct-plan-schema';
 import type { FactorioBlueprintJson } from '@comblang/compiler/blueprint-json';
-import { signal, type SignalId, type SignalType } from '@comblang/factorio';
+import type { SignalId } from '@comblang/factorio';
 import type { ResolvedCircuit } from '@comblang/compiler/resolved-circuit';
-import { offsetToPosition, sourceFileId, sourceSpan, type Diagnostic } from '@comblang/shared';
+import {
+  offsetToPosition,
+  sourceFileId,
+  sourceSpan,
+  type Diagnostic,
+  type NetworkId,
+} from '@comblang/shared';
 import type { SourceParameterOverride } from '@comblang/runtime/source-parameter-binding';
 
 import { blueprintJsonForArtifact } from './blueprint-demo.js';
@@ -51,19 +57,14 @@ import {
   type PlacementEditController,
   type PlacementEditControllerState,
 } from './placement-edit.js';
-import {
-  sourceCircuitSummary,
-  SourceSimulationController,
-  type CircuitTimelineSample,
-  type SourceCircuitSummary,
-} from './source-demo.js';
+import { sourceCircuitSummary, type SourceCircuitSummary } from './source-demo.js';
 import { createSourceCircuitArtifact } from './source-circuit-artifact.js';
 import { sampleSource } from './sample-source.js';
 import type { CircuitSchematicView } from './circuit-schematic-view-contract.js';
 import { createPhysicalBlueprintSchematicView } from './physical-blueprint-schematic-view.js';
 import { createCircuitSchematicLiveView } from './circuit-schematic-live-view.js';
 import { createSourceSchematicChooserView } from './source-schematic-chooser-view.js';
-import { isSourceOriginLookupCurrent } from './source-schematic-navigation.js';
+import { SourceOriginQueryState } from './source-schematic-navigation.js';
 import { renderSchematicPortWindow } from './circuit-schematic-inspector.js';
 import {
   isCircuitSchematicCurrent,
@@ -116,13 +117,29 @@ import {
   TestBindingController,
   type TestBindingRunSnapshot,
 } from './test-binding-controller.js';
+import { displayNetworkName, signalLabel } from './timeline-view.js';
+import { SimulationWorkerClient } from './simulation-worker-client.js';
+import type { SimulationWorkerResponse } from './simulation-worker-protocol.js';
 import {
-  buildDetailTimeline,
-  buildOverviewTimeline,
-  displayNetworkName,
-  signalLabel,
-} from './timeline-view.js';
-import { liveValuesSnapshot } from './live-values-view.js';
+  SimulationNetworkSelectController,
+  type SimulationNetworkOption,
+  type SimulationNetworkSelectPort,
+} from './simulation-network-select.js';
+import {
+  SimulationStateEditController,
+  runSimulationStateCallback,
+} from './simulation-state-edit.js';
+import type {
+  SimulationDetailView,
+  SimulationNetworkDescriptor,
+  SimulationNetworkPage,
+  SimulationOverviewView,
+  SimulationValuesView,
+} from './simulation-worker-views.js';
+import type {
+  CircuitSchematicLiveValuesRequest,
+  CircuitSchematicLiveValuesResult,
+} from './circuit-schematic-live-view.js';
 import {
   clampWorkbenchPanelDimension,
   workbenchPanelDimensionBounds,
@@ -173,6 +190,33 @@ function requiredElement<ElementType extends Element>(selector: string): Element
     throw new Error(`Missing required element: ${selector}`);
   }
   return element;
+}
+
+function simulationNetworkSelectPort(select: HTMLSelectElement): SimulationNetworkSelectPort {
+  return {
+    get value() {
+      return select.value;
+    },
+    set value(value: string) {
+      select.value = value;
+    },
+    options() {
+      return [...select.options].map((option) => ({
+        id: option.value,
+        label: option.textContent ?? option.value,
+      }));
+    },
+    replace(options: readonly SimulationNetworkOption[]) {
+      select.replaceChildren(
+        ...options.map((option) =>
+          Object.assign(document.createElement('option'), {
+            value: option.id,
+            textContent: option.label,
+          }),
+        ),
+      );
+    },
+  };
 }
 
 const sourceHost = requiredElement<HTMLElement>('#source-editor');
@@ -247,15 +291,30 @@ const liveValuesSnapshotElement = requiredElement<HTMLElement>('#live-values-sna
 const liveValuesStatus = requiredElement<HTMLOutputElement>('#live-values-status');
 const liveValuesTable = requiredElement<HTMLElement>('#live-values-table');
 const selectedNetworkEmpty = requiredElement<HTMLElement>('#selected-network-empty');
+const liveValuesPrevious = requiredElement<HTMLButtonElement>('#live-values-prev');
+const liveValuesNext = requiredElement<HTMLButtonElement>('#live-values-next');
+const liveValuesPageStatus = requiredElement<HTMLOutputElement>('#live-values-page');
 const simulationStatus = requiredElement<HTMLOutputElement>('#simulation-status');
 const simulationReset = requiredElement<HTMLButtonElement>('#simulation-reset');
 const simulationPlay = requiredElement<HTMLButtonElement>('#simulation-play');
+const simulationStop = requiredElement<HTMLButtonElement>('#simulation-stop');
 const simulationStep = requiredElement<HTMLButtonElement>('#simulation-step');
 const simulationTick = requiredElement<HTMLInputElement>('#simulation-tick');
 const simulationSelectTick = requiredElement<HTMLButtonElement>('#simulation-select-tick');
 const simulationStepCount = requiredElement<HTMLInputElement>('#simulation-step-count');
 const simulationRun = requiredElement<HTMLButtonElement>('#simulation-run');
 const timelineWindow = requiredElement<HTMLInputElement>('#timeline-window');
+const networkOptionsPrevious = requiredElement<HTMLButtonElement>('#network-options-prev');
+const networkOptionsNext = requiredElement<HTMLButtonElement>('#network-options-next');
+const networkOptionsPageStatus = requiredElement<HTMLOutputElement>('#network-options-page');
+const overviewNetworkPaging = requiredElement<HTMLElement>('#overview-network-paging');
+const overviewNetworkPrevious = requiredElement<HTMLButtonElement>('#overview-network-prev');
+const overviewNetworkNext = requiredElement<HTMLButtonElement>('#overview-network-next');
+const overviewNetworkPageStatus = requiredElement<HTMLOutputElement>('#overview-network-page');
+const detailSignalPaging = requiredElement<HTMLElement>('#detail-signal-paging');
+const detailSignalPrevious = requiredElement<HTMLButtonElement>('#detail-signal-prev');
+const detailSignalNext = requiredElement<HTMLButtonElement>('#detail-signal-next');
+const detailSignalPageStatus = requiredElement<HTMLOutputElement>('#detail-signal-page');
 const stateEditor = requiredElement<HTMLFormElement>('#state-editor');
 const stateEditorDetails = requiredElement<HTMLDetailsElement>('#state-editor-details');
 const stateNetwork = requiredElement<HTMLSelectElement>('#state-network');
@@ -266,6 +325,14 @@ const stateSignalValue = requiredElement<HTMLInputElement>('#state-signal-value'
 const stateRemoveSignal = requiredElement<HTMLButtonElement>('#state-remove-signal');
 const stateClearNetwork = requiredElement<HTMLButtonElement>('#state-clear-network');
 const stateStatus = requiredElement<HTMLOutputElement>('#state-status');
+const waveformNetworkTargets = new SimulationNetworkSelectController(
+  simulationNetworkSelectPort(waveformNetwork),
+  { emptyOption: { id: '', label: 'All Networks' } },
+);
+const stateNetworkTargets = new SimulationNetworkSelectController(
+  simulationNetworkSelectPort(stateNetwork),
+  { defaultToFirst: true },
+);
 const instancePaths = requiredElement<HTMLElement>('#instance-paths');
 const networkColors = requiredElement<HTMLElement>('#network-colors');
 const blueprintStatus = requiredElement<HTMLOutputElement>('#blueprint-status');
@@ -361,6 +428,7 @@ const selectedNetworkLiveView = createCircuitSchematicLiveView(
     returnToSchematic,
   },
   () => activateDocument('schematic'),
+  requestSelectedNetworkValues,
 );
 const parameterPanel = new ParameterPanel(
   {
@@ -386,7 +454,7 @@ let placementEditController: PlacementEditController | undefined;
 let placementEditInputIdentity = '';
 let selectedNetworkParticipantNodeId: string | undefined;
 let selectedNetworkParticipantPage = 0;
-let sourceOriginQueryIdentity: CircuitSchematicIdentity | undefined;
+const sourceOriginQueryState = new SourceOriginQueryState();
 let schematicBuildIdentity = 0;
 const circuitSchematic: CircuitSchematicView = createPhysicalBlueprintSchematicView(
   requiredElement<HTMLElement>('#circuit-schematic'),
@@ -467,14 +535,53 @@ const testEditorDiagnostics = { recorder: editorInputDiagnosticRecorder, role: '
 let currentPlan: DirectElaborationPlan | undefined;
 let currentResolvedCircuit: ResolvedCircuit | undefined;
 let currentSourceParameterCount = 0;
-interface SourcePreview extends SourceCircuitSummary {
-  readonly timeline: readonly CircuitTimelineSample[];
-}
+type SimulationRunState =
+  'unavailable' | 'starting' | 'ready' | 'running' | 'pausing' | 'error' | 'terminated';
 
-let currentDemo: SourcePreview | undefined;
-let sourceSimulation: SourceSimulationController | undefined;
+let currentDemo: SourceCircuitSummary | undefined;
+let simulationInputs:
+  { readonly plan: DirectElaborationPlan; readonly resolvedCircuit: ResolvedCircuit } | undefined;
+let simulationReady = false;
+let simulationRunState: SimulationRunState = 'unavailable';
 let selectedSimulationTick = 0;
-let simulationTimer: ReturnType<typeof setInterval> | undefined;
+let currentSimulationTick = 0;
+let simulationRunId: number | undefined;
+let pendingAfterSimulationPause: (() => void) | undefined;
+let simulationNetworkPage: SimulationNetworkPage | undefined;
+let networkOptionsOffset = 0;
+let overviewNetworkOffset = 0;
+let detailSignalOffset = 0;
+let liveValuesOffset = 0;
+let overviewView: SimulationOverviewView | undefined;
+let detailView: SimulationDetailView | undefined;
+let currentLiveValuesPage: SimulationValuesView | undefined;
+let selectedNetworkValuesResult: CircuitSchematicLiveValuesResult | undefined;
+let requestedTimelineViewKey = '';
+let requestedLiveValuesKey = '';
+let requestedLiveValuesContext = '';
+let pendingAfterTickSelection: (() => void) | undefined;
+let pendingTickSelectionRequestId: number | undefined;
+let latestSimulationEditRequestId: number | undefined;
+const simulationWorkerClient = new SimulationWorkerClient({
+  onResponse: handleSimulationWorkerResponse,
+  onFailure: handleSimulationWorkerFailure,
+});
+const simulationStateEdits = new SimulationStateEditController({
+  pause: (afterPaused) => pauseSimulation(afterPaused),
+  setSignal: (tick, networkId, signal, value) =>
+    simulationWorkerClient.setSignal(tick, networkId, signal, value),
+  clearNetwork: (tick, networkId) => simulationWorkerClient.clearNetwork(tick, networkId),
+  onRequest(request) {
+    latestSimulationEditRequestId = request.requestId;
+    stateStatus.textContent =
+      request.kind === 'clear-network'
+        ? `Clearing Network at T${request.tick}…`
+        : request.value === 0
+          ? `Removing Signal at T${request.tick}…`
+          : `Updating snapshot T${request.tick}…`;
+  },
+  onError: reportStateEdit,
+});
 let testWorker: Worker | undefined;
 let testRenderTimer: ReturnType<typeof setTimeout> | undefined;
 let testRevision = 0;
@@ -554,21 +661,20 @@ const SOURCE_ORIGIN_STALE_MESSAGE =
   'Source, profile, or workspace build changed. Find again when the current workspace is ready.';
 
 function clearSourceOriginQuery(message = ''): void {
-  sourceOriginQueryIdentity = undefined;
+  sourceOriginQueryState.clear(message);
   sourceOriginChooser.clear();
   findInSchematicStatus.textContent = message;
 }
 
 function sourceOriginQueryIsFresh(): boolean {
-  return isSourceOriginLookupCurrent(
-    sourceOriginQueryIdentity,
+  return sourceOriginQueryState.isCurrent(
     circuitSchematic.currentIdentity(),
     currentSchematicIdentity(),
   );
 }
 
 function clearStaleSourceOriginQuery(): void {
-  if (sourceOriginQueryIdentity !== undefined && !sourceOriginQueryIsFresh())
+  if (sourceOriginQueryState.captured !== undefined && !sourceOriginQueryIsFresh())
     clearSourceOriginQuery(SOURCE_ORIGIN_STALE_MESSAGE);
 }
 
@@ -771,43 +877,96 @@ function renderSchematicNetworkParticipants(node: SchematicNode | undefined): vo
 }
 
 function renderSelectedNetworkValues(): void {
+  if (liveValuesView.hidden) return;
   const identity = circuitSchematic.currentIdentity();
   const fresh =
     identity !== undefined && isCircuitSchematicCurrent(identity, currentSchematicIdentity());
   selectedNetworkLiveView.render({
     context: workbenchViewState.inspectionContext.kind,
     selectedNode: selectedSchematicNode,
-    timeline: sourceSimulation?.timeline,
     tick: selectedSimulationTick,
-    current: fresh,
+    sessionGeneration: simulationWorkerClient.generation,
+    current: fresh && simulationReady,
     graphMetrics: currentDemo?.graphMetrics,
+    values: selectedNetworkValuesResult,
   });
   renderLiveValuesSnapshot();
 }
 
+let pendingSchematicValuesRequest: CircuitSchematicLiveValuesRequest | undefined;
+
+function requestSelectedNetworkValues(request: CircuitSchematicLiveValuesRequest): void {
+  if (!simulationReady || liveValuesView.hidden) return;
+  pendingSchematicValuesRequest = request;
+  selectedNetworkValuesResult = undefined;
+  simulationWorkerClient.query({
+    kind: 'schematic-values',
+    tick: request.tick,
+    networkId: request.networkId,
+    filter: request.filter,
+    offset: request.offset,
+    limit: request.limit,
+  });
+}
+
+function requestLiveValuesIfChanged(): void {
+  if (!simulationReady) return;
+  const selectedNetworkId = waveformNetwork.value;
+  const context = `${selectedSimulationTick}\u0000${selectedNetworkId}`;
+  if (requestedLiveValuesContext !== '' && context !== requestedLiveValuesContext) {
+    liveValuesOffset = 0;
+    requestedLiveValuesKey = '';
+  }
+  requestedLiveValuesContext = context;
+  const key = `${selectedSimulationTick}\u0000${selectedNetworkId}\u0000${liveValuesOffset}`;
+  if (key === requestedLiveValuesKey) return;
+  requestedLiveValuesKey = key;
+  currentLiveValuesPage = undefined;
+  simulationWorkerClient.query({
+    kind: 'values',
+    tick: selectedSimulationTick,
+    ...(selectedNetworkId === '' ? {} : { networkId: selectedNetworkId as NetworkId }),
+    filter: '',
+    offset: liveValuesOffset,
+    limit: 50,
+  });
+}
+
 function renderLiveValuesSnapshot(): void {
   liveValuesSnapshotElement.hidden = !selectedNetworkPanel.hidden;
-  if (liveValuesSnapshotElement.hidden) return;
-
-  const snapshot = liveValuesSnapshot(
-    sourceSimulation?.timeline ?? currentDemo?.timeline ?? [],
-    selectedSimulationTick,
-    waveformNetwork.value,
-  );
-  liveValuesStatus.textContent = snapshot.tick === undefined ? '' : `T${snapshot.tick}`;
-  selectedNetworkEmpty.hidden = snapshot.emptyMessage === undefined;
-  selectedNetworkEmpty.textContent = snapshot.emptyMessage ?? '';
+  if (liveValuesSnapshotElement.hidden || liveValuesView.hidden) return;
+  requestLiveValuesIfChanged();
+  liveValuesStatus.textContent = simulationReady ? `T${selectedSimulationTick}` : '';
+  const snapshot = currentLiveValuesPage;
+  let emptyMessage = '';
+  if (!simulationReady) emptyMessage = 'The simulation Worker is not ready.';
+  else if (snapshot === undefined) emptyMessage = 'Loading current Network values…';
+  else if (snapshot.state === 'unavailable')
+    emptyMessage =
+      snapshot.unavailableReason === 'tick'
+        ? `No captured sample exists at T${selectedSimulationTick}.`
+        : `The selected Network is not present at T${selectedSimulationTick}.`;
+  else if (snapshot.state === 'empty' && snapshot.observedSignalTotal === 0)
+    emptyMessage = `No non-zero signals at T${selectedSimulationTick}. Any absent signal reads as 0.`;
+  else if (snapshot.rows.length === 0) emptyMessage = 'No observed signals match this filter.';
+  selectedNetworkEmpty.hidden = emptyMessage.length === 0;
+  selectedNetworkEmpty.textContent = emptyMessage;
   liveValuesTable.replaceChildren();
-  if (snapshot.rows.length === 0) return;
+  if (snapshot === undefined || snapshot.state === 'unavailable' || snapshot.rows.length === 0) {
+    liveValuesPageStatus.textContent = snapshot === undefined ? '…' : '0 of 0';
+    liveValuesPrevious.disabled = true;
+    liveValuesNext.disabled = true;
+    return;
+  }
 
   const table = document.createElement('table');
   table.className = 'live-values-table';
   const caption = document.createElement('caption');
   caption.className = 'visually-hidden';
-  caption.textContent = `Network values at T${snapshot.tick}`;
+  caption.textContent = `Network values at T${snapshot.tick ?? selectedSimulationTick}`;
   table.append(caption);
   const head = table.createTHead().insertRow();
-  if (!snapshot.selectedNetwork) {
+  if (waveformNetwork.value === '') {
     const networkHeading = document.createElement('th');
     networkHeading.scope = 'col';
     networkHeading.textContent = 'Network';
@@ -822,17 +981,22 @@ function renderLiveValuesSnapshot(): void {
   const body = table.createTBody();
   for (const row of snapshot.rows) {
     const line = body.insertRow();
-    if (!snapshot.selectedNetwork) {
+    if (waveformNetwork.value === '') {
       const network = line.insertCell();
       network.textContent = row.networkName;
     }
     const signalCell = line.insertCell();
-    signalCell.textContent = row.signal;
+    signalCell.textContent = signalLabel(row.signal);
     const valueCell = line.insertCell();
     valueCell.textContent = String(row.value);
     if (row.value === 0) valueCell.className = 'timeline-zero';
   }
   liveValuesTable.replaceChildren(table);
+  const pageCount = Math.ceil(snapshot.total / snapshot.limit);
+  const page = Math.floor(snapshot.offset / snapshot.limit);
+  liveValuesPageStatus.textContent = pageCount === 0 ? '0 of 0' : `${page + 1} of ${pageCount}`;
+  liveValuesPrevious.disabled = page <= 0;
+  liveValuesNext.disabled = page + 1 >= pageCount;
 }
 
 function renderSchematicSelection(): void {
@@ -1006,7 +1170,10 @@ function renderSchematicSelection(): void {
 }
 
 function clearCircuitSchematic(message: string): void {
-  if (sourceOriginQueryIdentity !== undefined) clearSourceOriginQuery(SOURCE_ORIGIN_STALE_MESSAGE);
+  if (sourceOriginQueryState.captured !== undefined)
+    clearSourceOriginQuery(SOURCE_ORIGIN_STALE_MESSAGE);
+  invalidateSimulationWorker();
+  currentDemo = undefined;
   circuitSchematic.clear(message);
   renderSchematicSelection();
 }
@@ -1181,7 +1348,7 @@ function bindTabList(
 function onSourceChanged(): void {
   sourceEditIdentity += 1;
   placementEditController?.sourceChanged();
-  clearSourceOriginQuery(SOURCE_ORIGIN_STALE_MESSAGE);
+  clearSourceOriginQuery();
   scheduleRender();
 }
 
@@ -1194,9 +1361,7 @@ function findCurrentSourceSelectionInSchematic(): void {
     clearSourceOriginQuery('No current compiled workspace schematic is available.');
     return;
   }
-  if (
-    !isSourceOriginLookupCurrent(artifactIdentity, artifactIdentity, currentSchematicIdentity())
-  ) {
+  if (!sourceOriginQueryState.isCurrent(artifactIdentity, currentSchematicIdentity())) {
     clearSourceOriginQuery(SOURCE_ORIGIN_STALE_MESSAGE);
     return;
   }
@@ -1221,7 +1386,7 @@ function findCurrentSourceSelectionInSchematic(): void {
     return;
   }
 
-  sourceOriginQueryIdentity = { ...artifactIdentity };
+  sourceOriginQueryState.begin(artifactIdentity);
   sourceOriginChooser.show(lookup, sourceText, selection);
   activateDocument('schematic');
   requestAnimationFrame(() => {
@@ -1569,15 +1734,30 @@ function timelineTable(headers: readonly (string | HTMLElement)[]): HTMLTableEle
   return table;
 }
 
-function pauseSimulation(): void {
-  if (simulationTimer !== undefined) clearInterval(simulationTimer);
-  simulationTimer = undefined;
-  simulationPlay.textContent = 'Play';
+function pauseSimulation(afterPaused?: () => void): void {
+  if (afterPaused !== undefined) pendingAfterSimulationPause = afterPaused;
+  if (simulationRunState !== 'running' && simulationRunState !== 'pausing') {
+    const pending = pendingAfterSimulationPause;
+    pendingAfterSimulationPause = undefined;
+    if (pending !== undefined) runSimulationStateCallback(pending, reportStateEdit);
+    return;
+  }
+  if (simulationRunState === 'pausing') return;
+  if (simulationRunId === undefined) {
+    simulationRunState = 'ready';
+    const pending = pendingAfterSimulationPause;
+    pendingAfterSimulationPause = undefined;
+    if (pending !== undefined) runSimulationStateCallback(pending, reportStateEdit);
+    refreshSimulationSummary();
+    return;
+  }
+  simulationRunState = 'pausing';
+  simulationWorkerClient.pause(simulationRunId);
+  refreshSimulationSummary();
 }
 
 function setSimulationEnabled(enabled: boolean): void {
   for (const control of [
-    simulationReset,
     simulationPlay,
     simulationStep,
     simulationTick,
@@ -1596,31 +1776,12 @@ function setSimulationEnabled(enabled: boolean): void {
   ]) {
     control.disabled = !enabled;
   }
+  simulationStop.disabled = !enabled;
 }
 
 function boundedInputValue(input: HTMLInputElement, fallback: number, maximum: number): number {
   const value = Number(input.value);
   return Number.isSafeInteger(value) && value >= 1 && value <= maximum ? value : fallback;
-}
-
-function visibleTimeline(): readonly CircuitTimelineSample[] {
-  const timeline = sourceSimulation?.timeline ?? currentDemo?.timeline ?? [];
-  const windowSize = boundedInputValue(timelineWindow, 32, 512);
-  if (timeline.length <= windowSize) return timeline;
-  const selectedIndex = Math.max(
-    0,
-    timeline.findIndex(({ tick }) => tick === selectedSimulationTick),
-  );
-  const start = Math.min(
-    Math.max(0, selectedIndex - Math.floor((windowSize - 1) / 2)),
-    timeline.length - windowSize,
-  );
-  return timeline.slice(start, start + windowSize);
-}
-
-function syncSimulationDemo(): void {
-  if (currentDemo === undefined || sourceSimulation === undefined) return;
-  currentDemo = { ...currentDemo, timeline: sourceSimulation.timeline };
 }
 
 function workbenchPanelAvailableSpace(panel: ResizableWorkbenchPanel): number {
@@ -1748,17 +1909,42 @@ window.addEventListener('resize', updateWorkbenchResizerValues);
 requestAnimationFrame(updateWorkbenchResizerValues);
 
 function refreshSimulationSummary(): void {
-  const controller = sourceSimulation;
-  if (controller === undefined || currentDemo === undefined) {
+  const hasArtifact = currentDemo !== undefined;
+  simulationReset.disabled = !hasArtifact;
+  const controlsReady =
+    simulationReady && simulationRunState !== 'error' && simulationRunState !== 'terminated';
+  setSimulationEnabled(controlsReady);
+  simulationStop.disabled =
+    !hasArtifact ||
+    (simulationRunState !== 'starting' &&
+      simulationRunState !== 'running' &&
+      simulationRunState !== 'pausing');
+  simulationStep.disabled =
+    !controlsReady || simulationRunState === 'running' || simulationRunState === 'pausing';
+  simulationRun.disabled =
+    !controlsReady || simulationRunState === 'running' || simulationRunState === 'pausing';
+  simulationPlay.disabled = !controlsReady || simulationRunState === 'pausing';
+  simulationPlay.textContent =
+    simulationRunState === 'running' || simulationRunState === 'pausing' ? 'Pause' : 'Play';
+  if (!hasArtifact) {
     simulationStatus.textContent = 'No simulation';
-    setSimulationEnabled(false);
+    proofTitle.textContent = 'Live circuit simulation';
     return;
   }
-  setSimulationEnabled(true);
-  const latest = controller.currentTick;
-  simulationTick.max = String(latest);
+  simulationTick.max = String(currentSimulationTick);
   simulationTick.value = String(selectedSimulationTick);
-  simulationStatus.textContent = `T${selectedSimulationTick} · ${simulationTimer === undefined ? 'paused' : 'playing'}`;
+  simulationStatus.textContent =
+    simulationRunState === 'starting'
+      ? 'Starting simulation Worker…'
+      : simulationRunState === 'running'
+        ? `T${selectedSimulationTick} · running`
+        : simulationRunState === 'pausing'
+          ? `T${selectedSimulationTick} · pausing`
+          : simulationRunState === 'terminated'
+            ? 'Worker stopped; reset required'
+            : simulationRunState === 'error'
+              ? 'Simulation Worker error'
+              : `T${selectedSimulationTick} · paused`;
   proofTitle.textContent = `T${selectedSimulationTick} selected`;
   proofDescription.textContent =
     selectedSimulationTick === 0
@@ -1766,57 +1952,319 @@ function refreshSimulationSummary(): void {
       : 'Select any captured row to inspect it. Editing or stepping from an older tick creates a new branch and discards its computed future.';
 }
 
-function renderSimulation(): void {
-  syncSimulationDemo();
+function invalidateSimulationViews(): void {
+  simulationNetworkPage = undefined;
+  overviewView = undefined;
+  detailView = undefined;
+  currentLiveValuesPage = undefined;
+  selectedNetworkValuesResult = undefined;
+  pendingSchematicValuesRequest = undefined;
+  requestedTimelineViewKey = '';
+  requestedLiveValuesKey = '';
+  requestedLiveValuesContext = '';
+  simulationStateEdits.invalidate();
+  pendingAfterSimulationPause = undefined;
+  pendingAfterTickSelection = undefined;
+  pendingTickSelectionRequestId = undefined;
+  latestSimulationEditRequestId = undefined;
+  simulationRunId = undefined;
+}
+
+function invalidateSimulationProjectionCache(): void {
+  overviewView = undefined;
+  detailView = undefined;
+  currentLiveValuesPage = undefined;
+  selectedNetworkValuesResult = undefined;
+  pendingSchematicValuesRequest = undefined;
+  requestedTimelineViewKey = '';
+  requestedLiveValuesKey = '';
+  requestedLiveValuesContext = '';
+}
+
+function invalidateSimulationWorker(): void {
+  simulationWorkerClient.invalidate();
+  waveformNetworkTargets.clear();
+  stateNetworkTargets.clear();
+  simulationReady = false;
+  simulationRunState = 'unavailable';
+  currentSimulationTick = 0;
+  selectedSimulationTick = 0;
+  simulationInputs = undefined;
+  invalidateSimulationViews();
+}
+
+function startSimulationWorker(
+  plan: DirectElaborationPlan,
+  resolvedCircuit: ResolvedCircuit,
+): void {
+  simulationInputs = { plan, resolvedCircuit };
+  simulationReady = false;
+  simulationRunState = 'starting';
+  currentSimulationTick = 0;
+  selectedSimulationTick = 0;
+  networkOptionsOffset = 0;
+  overviewNetworkOffset = 0;
+  detailSignalOffset = 0;
+  liveValuesOffset = 0;
+  invalidateSimulationViews();
+  simulationWorkerClient.start(plan, resolvedCircuit);
   refreshSimulationSummary();
   renderTimeline();
   renderSelectedNetworkValues();
 }
 
-function selectSimulationTick(tick: number): void {
-  if (!sourceSimulation?.timeline.some((sample) => sample.tick === tick)) return;
-  pauseSimulation();
-  selectedSimulationTick = tick;
-  stateStatus.textContent = '';
-  renderSimulation();
+function requestNetworkOptionsPage(offset = networkOptionsOffset): void {
+  if (!simulationReady) return;
+  networkOptionsOffset = Math.max(0, offset);
+  simulationWorkerClient.query({ kind: 'networks', offset: networkOptionsOffset, limit: 50 });
+}
+
+function updateTimelineTargets(page: SimulationNetworkPage): void {
+  const options = page.networks.map((network) => ({
+    id: network.id,
+    label: displayNetworkName(network.displayName ?? network.name),
+  }));
+  waveformNetworkTargets.updatePage(options);
+  stateNetworkTargets.updatePage(options);
+  const start = page.total === 0 ? 0 : page.offset + 1;
+  const end = Math.min(page.total, page.offset + page.networks.length);
+  networkOptionsPageStatus.textContent =
+    page.total === 0 ? '0 of 0' : `${start}–${end} of ${page.total}`;
+  networkOptionsPrevious.disabled = page.offset <= 0;
+  networkOptionsNext.disabled = end >= page.total;
+  networkColors.replaceChildren(
+    ...page.networks.map((network) => {
+      const item = document.createElement('span');
+      item.dataset.color = network.color;
+      const displayName = displayNetworkName(network.displayName ?? network.name);
+      item.textContent = `${displayName} · ${network.color}`;
+      item.title = network.name;
+      return item;
+    }),
+  );
+  requestedTimelineViewKey = '';
+  renderTimeline();
+  renderLiveValuesSnapshot();
+}
+
+function requestTimelineViewIfChanged(): void {
+  if (!simulationReady) return;
+  const selectedNetworkId = waveformNetwork.value;
+  const tickLimit = boundedInputValue(timelineWindow, 32, 512);
+  const key =
+    selectedNetworkId === ''
+      ? `overview:${selectedSimulationTick}:${tickLimit}:${overviewNetworkOffset}`
+      : `detail:${selectedNetworkId}:${selectedSimulationTick}:${tickLimit}:${detailSignalOffset}`;
+  if (key === requestedTimelineViewKey) return;
+  requestedTimelineViewKey = key;
+  if (selectedNetworkId === '') {
+    overviewView = undefined;
+    simulationWorkerClient.query({
+      kind: 'overview',
+      selectedTick: selectedSimulationTick,
+      tickLimit,
+      networkOffset: overviewNetworkOffset,
+      networkLimit: 16,
+    });
+  } else {
+    detailView = undefined;
+    simulationWorkerClient.query({
+      kind: 'detail',
+      networkId: selectedNetworkId as NetworkId,
+      selectedTick: selectedSimulationTick,
+      tickLimit,
+      signalOffset: detailSignalOffset,
+      signalLimit: 32,
+    });
+  }
+}
+
+function renderSimulation(): void {
+  requestTimelineViewIfChanged();
+  refreshSimulationSummary();
+  renderTimeline();
+  renderSelectedNetworkValues();
+  renderLiveValuesSnapshot();
+}
+
+function selectSimulationTick(tick: number, afterSelected?: () => void): void {
+  pauseSimulation(() => {
+    pendingAfterTickSelection = afterSelected;
+    requestSelectedSimulationTick(tick);
+  });
+}
+
+function startSimulationRun(count: number | 'continuous'): void {
+  if (!simulationReady || simulationRunState === 'running' || simulationRunState === 'pausing')
+    return;
+  const runId = simulationWorkerClient.run(selectedSimulationTick, count);
+  if (runId === undefined) return;
+  simulationRunId = runId;
+  simulationRunState = 'running';
+  refreshSimulationSummary();
 }
 
 function advanceSimulation(count: number): void {
-  const controller = sourceSimulation;
-  if (controller === undefined) return;
-  controller.stepFrom(selectedSimulationTick, count);
-  selectedSimulationTick = controller.currentTick;
-  stateStatus.textContent = '';
+  pauseSimulation(() => startSimulationRun(count));
+}
+
+function stopSimulationWorker(): void {
+  if (!simulationWorkerClient.available) return;
+  simulationWorkerClient.hardStop();
+  simulationReady = false;
+  simulationRunState = 'terminated';
+  invalidateSimulationViews();
+  stateStatus.textContent = `Simulation Worker terminated. Tick T${currentSimulationTick} is the last acknowledged tick; progress inside the interrupted operation is unknown. Reset to start a new session.`;
   renderSimulation();
 }
 
-function selectedStateSignal(): SignalId {
-  const name = stateSignalName.value.trim();
-  const quality = stateSignalQuality.value.trim();
-  if (name.length === 0) throw new TypeError('Signal name cannot be empty.');
-  return signal(
-    stateSignalType.value as SignalType,
-    name,
-    quality.length === 0 ? undefined : quality,
-  );
+function resetSimulationWorker(): void {
+  if (simulationInputs === undefined) return;
+  selectedSimulationTick = 0;
+  currentSimulationTick = 0;
+  stateStatus.textContent = 'Resetting to all-zero T0…';
+  invalidateSimulationViews();
+  if (simulationReady && simulationWorkerClient.reset()) {
+    simulationReady = false;
+    simulationRunState = 'starting';
+    renderSimulation();
+    return;
+  }
+  startSimulationWorker(simulationInputs.plan, simulationInputs.resolvedCircuit);
+}
+
+function renderSimulationError(message: string): void {
+  simulationWorkerClient.hardStop();
+  simulationReady = false;
+  simulationRunState = 'error';
+  invalidateSimulationViews();
+  stateStatus.textContent = message;
+  renderSimulation();
+}
+
+function handleSimulationWorkerFailure(generation: number, message: string): void {
+  if (generation !== simulationWorkerClient.generation) return;
+  renderSimulationError(message);
+}
+
+function handleSimulationWorkerResponse(response: SimulationWorkerResponse): void {
+  switch (response.kind) {
+    case 'ready':
+    case 'reset':
+      simulationReady = true;
+      simulationRunState = 'ready';
+      currentSimulationTick = response.currentTick;
+      selectedSimulationTick = 0;
+      simulationRunId = undefined;
+      stateStatus.textContent = response.kind === 'reset' ? 'Reset to all-zero T0.' : '';
+      requestNetworkOptionsPage(0);
+      renderSimulation();
+      return;
+    case 'run-started':
+      simulationRunId = response.runId;
+      simulationRunState = 'running';
+      currentSimulationTick = response.currentTick;
+      refreshSimulationSummary();
+      return;
+    case 'run-progress':
+      if (response.runId !== simulationRunId) return;
+      currentSimulationTick = response.currentTick;
+      selectedSimulationTick = response.currentTick;
+      renderSimulation();
+      return;
+    case 'run-complete':
+    case 'paused': {
+      if (simulationRunId !== undefined && response.runId !== simulationRunId) return;
+      simulationRunId = undefined;
+      simulationRunState = 'ready';
+      currentSimulationTick = response.currentTick;
+      if (pendingAfterSimulationPause !== undefined) {
+        const pending = pendingAfterSimulationPause;
+        pendingAfterSimulationPause = undefined;
+        runSimulationStateCallback(pending, reportStateEdit);
+      } else {
+        selectedSimulationTick = response.currentTick;
+        renderSimulation();
+      }
+      return;
+    }
+    case 'selected':
+      if (pendingTickSelectionRequestId !== response.requestId) return;
+      pendingTickSelectionRequestId = undefined;
+      if (!response.accepted) {
+        pendingAfterTickSelection = undefined;
+        stateStatus.textContent = response.reason ?? `Tick T${response.tick} is unavailable.`;
+        return;
+      }
+      selectedSimulationTick = response.tick;
+      currentSimulationTick = response.currentTick;
+      stateStatus.textContent = '';
+      {
+        const pending = pendingAfterTickSelection;
+        pendingAfterTickSelection = undefined;
+        if (pending !== undefined) runSimulationStateCallback(pending, reportStateEdit);
+      }
+      renderSimulation();
+      return;
+    case 'edited':
+      if (response.requestId !== latestSimulationEditRequestId) return;
+      latestSimulationEditRequestId = undefined;
+      currentSimulationTick = response.currentTick;
+      selectedSimulationTick = response.tick;
+      stateStatus.textContent = '';
+      invalidateSimulationProjectionCache();
+      renderSimulation();
+      return;
+    case 'view':
+      if (response.view.kind === 'networks') {
+        simulationNetworkPage = response.view.page;
+        networkOptionsOffset = response.view.page.offset;
+        updateTimelineTargets(response.view.page);
+      } else if (response.view.kind === 'overview') {
+        overviewView = response.view.view;
+        overviewNetworkOffset = overviewView.networkOffset;
+        renderTimeline();
+      } else if (response.view.kind === 'detail') {
+        detailView = response.view.view;
+        detailSignalOffset = detailView.signalOffset;
+        renderTimeline();
+      } else if (response.view.kind === 'values') {
+        currentLiveValuesPage = response.view.view;
+        renderLiveValuesSnapshot();
+      } else {
+        const request = pendingSchematicValuesRequest;
+        if (request !== undefined)
+          selectedNetworkValuesResult = { ...request, view: response.view.view };
+        renderSelectedNetworkValues();
+      }
+      return;
+    case 'error':
+      if (response.currentTick !== undefined) currentSimulationTick = response.currentTick;
+      renderSimulationError(response.message);
+      return;
+  }
+}
+
+function requestSelectedSimulationTick(tick: number): void {
+  if (!simulationReady) return;
+  const requestId = simulationWorkerClient.selectTick(tick);
+  if (requestId === undefined) return;
+  pendingTickSelectionRequestId = requestId;
+  stateStatus.textContent = `Selecting T${tick}…`;
 }
 
 function editSelectedSignal(value: number): void {
-  const controller = sourceSimulation;
-  if (controller === undefined) return;
-  if (!Number.isSafeInteger(value)) throw new RangeError('Signal value must be a safe integer.');
-  controller.setSignalAt(
-    selectedSimulationTick,
-    stateNetwork.value as CircuitTimelineSample['networks'][number]['id'],
-    selectedStateSignal(),
+  if (!simulationReady) return;
+  simulationStateEdits.setSignal(
+    {
+      tick: selectedSimulationTick,
+      networkId: stateNetwork.value,
+      signalType: stateSignalType.value,
+      signalName: stateSignalName.value,
+      signalQuality: stateSignalQuality.value,
+    },
     value,
   );
-  pauseSimulation();
-  stateStatus.textContent =
-    value === 0
-      ? `Signal removed at T${selectedSimulationTick}.`
-      : `Snapshot T${selectedSimulationTick} updated.`;
-  renderSimulation();
 }
 
 function reportStateEdit(error: unknown): void {
@@ -1825,61 +2273,96 @@ function reportStateEdit(error: unknown): void {
 
 function openStateEditor(
   tick: number,
-  networkId: string,
+  network: SimulationNetworkDescriptor,
   entry?: { readonly signal: SignalId; readonly value: number },
 ): void {
-  selectSimulationTick(tick);
-  stateEditorDetails.open = true;
-  stateNetwork.value = networkId;
-  if (entry === undefined) {
-    stateStatus.textContent = `Editing Network at T${tick}; enter a Signal that is currently absent.`;
-    stateSignalName.focus();
-    stateSignalName.select();
-    return;
-  }
-  stateSignalType.value = entry.signal.type;
-  stateSignalName.value = entry.signal.name;
-  stateSignalQuality.value = entry.signal.quality ?? '';
-  stateSignalValue.value = String(entry.value);
-  stateStatus.textContent = `Loaded ${signalLabel(entry.signal)} from T${tick}.`;
-  stateSignalValue.focus();
-  stateSignalValue.select();
+  selectSimulationTick(tick, () => {
+    stateEditorDetails.open = true;
+    stateNetworkTargets.selectTarget({
+      id: network.id,
+      label: displayNetworkName(network.displayName ?? network.name),
+    });
+    if (entry === undefined) {
+      stateStatus.textContent = `Editing Network at T${tick}; enter a Signal that is currently absent.`;
+      stateSignalName.focus();
+      stateSignalName.select();
+      return;
+    }
+    stateSignalType.value = entry.signal.type;
+    stateSignalName.value = entry.signal.name;
+    stateSignalQuality.value = entry.signal.quality ?? '';
+    stateSignalValue.value = String(entry.value);
+    stateStatus.textContent = `Loaded ${signalLabel(entry.signal)} from T${tick}.`;
+    stateSignalValue.focus();
+    stateSignalValue.select();
+  });
 }
 
 function renderTimeline(): void {
-  renderLiveValuesSnapshot();
+  requestTimelineViewIfChanged();
   const demo = currentDemo;
-  if (demo === undefined || demo.timeline.length === 0) {
+  overviewNetworkPaging.hidden = true;
+  detailSignalPaging.hidden = true;
+  if (demo === undefined) {
     const empty = document.createElement('p');
     empty.className = 'proof-empty';
     empty.textContent = 'Compile a circuit to inspect its Network timeline.';
     waveform.replaceChildren(empty);
     return;
   }
-
-  const timeline = visibleTimeline();
   const selected = waveformNetwork.value;
   if (selected === '') {
     waveformViewLabel.textContent = 'Networks overview';
-    const model = buildOverviewTimeline(timeline);
+    overviewNetworkPaging.hidden = false;
+    const model = overviewView;
+    if (model === undefined) {
+      const loading = document.createElement('p');
+      loading.className = 'proof-empty';
+      loading.textContent = simulationReady
+        ? 'Loading the bounded Network timeline…'
+        : simulationRunState === 'terminated'
+          ? 'Worker stopped. Reset to start a new session.'
+          : simulationRunState === 'error'
+            ? 'Worker failed. Reset to retry the simulation.'
+            : 'Starting simulation Worker…';
+      waveform.replaceChildren(loading);
+      return;
+    }
+    if (model.state === 'unavailable') {
+      const empty = document.createElement('p');
+      empty.className = 'proof-empty';
+      empty.textContent = 'No captured Network sample is available.';
+      waveform.replaceChildren(empty);
+      return;
+    }
+    const overviewStart = model.networkTotal === 0 ? 0 : model.networkOffset + 1;
+    const overviewEnd = model.networkOffset + model.networks.length;
+    overviewNetworkPageStatus.textContent =
+      model.networkTotal === 0
+        ? '0 of 0 Networks'
+        : `${overviewStart}–${overviewEnd} of ${model.networkTotal} Networks`;
+    overviewNetworkPrevious.disabled = model.networkOffset <= 0;
+    overviewNetworkNext.disabled = overviewEnd >= model.networkTotal;
     const headers: (string | HTMLElement)[] = ['Tick'];
     for (const network of model.networks) {
       const button = document.createElement('button');
       button.type = 'button';
       button.dataset.color = network.color;
-      const displayName = displayNetworkName(network.name);
+      const displayName = displayNetworkName(network.displayName ?? network.name);
       button.textContent = displayName;
       button.title = `Show signals for ${displayName}`;
       button.addEventListener('click', () => {
-        waveformNetwork.value = network.id;
-        renderTimeline();
+        waveformNetworkTargets.selectTarget({ id: network.id, label: displayName });
+        detailSignalOffset = 0;
+        requestedTimelineViewKey = '';
+        renderSimulation();
       });
       headers.push(button);
     }
     const table = timelineTable(headers);
     table.classList.add('timeline-overview');
     const body = table.tBodies[0]!;
-    for (const row of model.rows) {
+    for (const row of model.ticks) {
       const element = document.createElement('tr');
       element.dataset.selected = String(row.tick === selectedSimulationTick);
       element.title = `Select T${row.tick}`;
@@ -1891,26 +2374,32 @@ function renderTimeline(): void {
       row.cells.forEach((cell, networkIndex) => {
         const value = document.createElement('td');
         const network = model.networks[networkIndex]!;
-        const sourceEntry = timeline
-          .find(({ tick }) => tick === row.tick)
-          ?.networks.find(({ id }) => id === network.id)?.signals[0];
+        const sourceEntry = cell.preview[0];
         value.title = 'Double-click to edit this Network snapshot';
         value.addEventListener('dblclick', (event) => {
           event.stopPropagation();
-          openStateEditor(row.tick, network.id, cell.lines.length === 1 ? sourceEntry : undefined);
+          openStateEditor(
+            row.tick,
+            network,
+            cell.totalSignals === 1 && sourceEntry !== undefined ? sourceEntry : undefined,
+          );
         });
-        if (cell.lines.length === 0) {
+        if (cell.state === 'unavailable') {
+          value.className = 'timeline-empty';
+          value.textContent = '—';
+          value.title = `Network ${displayNetworkName(network.displayName ?? network.name)} is unavailable at T${row.tick}.`;
+        } else if (cell.preview.length === 0) {
           value.className = 'timeline-empty';
           value.textContent = '0';
         } else {
-          for (const line of cell.lines) {
+          for (const entry of cell.preview) {
             const item = document.createElement('span');
-            item.textContent = line;
+            item.textContent = `${signalLabel(entry.signal)}: ${entry.value}`;
             value.append(item);
           }
-          if (cell.hidden > 0) {
+          if (cell.totalSignals > cell.preview.length) {
             const more = document.createElement('em');
-            more.textContent = `… +${cell.hidden}`;
+            more.textContent = `… +${cell.totalSignals - cell.preview.length}`;
             value.append(more);
           }
         }
@@ -1922,17 +2411,47 @@ function renderTimeline(): void {
     return;
   }
 
-  const detail = buildDetailTimeline(timeline, selected);
+  detailSignalPaging.hidden = false;
+  const detail = detailView;
   if (detail === undefined) {
-    waveformNetwork.value = '';
-    renderTimeline();
+    const loading = document.createElement('p');
+    loading.className = 'proof-empty';
+    loading.textContent = simulationReady
+      ? 'Loading the bounded Signal history…'
+      : simulationRunState === 'terminated'
+        ? 'Worker stopped. Reset to start a new session.'
+        : simulationRunState === 'error'
+          ? 'Worker failed. Reset to retry the simulation.'
+          : 'Starting simulation Worker…';
+    waveform.replaceChildren(loading);
     return;
   }
-  waveformViewLabel.textContent = displayNetworkName(detail.network.name);
+  const signalStart = detail.signalTotal === 0 ? 0 : detail.signalOffset + 1;
+  const signalEnd = detail.signalOffset + detail.signals.length;
+  detailSignalPageStatus.textContent =
+    detail.signalTotal === 0
+      ? '0 of 0 Signals'
+      : `${signalStart}–${signalEnd} of ${detail.signalTotal} Signals`;
+  detailSignalPrevious.disabled = detail.signalOffset <= 0;
+  detailSignalNext.disabled = signalEnd >= detail.signalTotal;
+  if (detail.state === 'unavailable' || detail.network === undefined) {
+    waveformViewLabel.textContent = displayNetworkName(selected);
+    const empty = document.createElement('p');
+    empty.className = 'proof-empty';
+    empty.textContent =
+      detail.unavailableReason === 'tick'
+        ? `No captured sample exists at T${selectedSimulationTick}.`
+        : 'This Network is unavailable in the selected tick window.';
+    waveform.replaceChildren(empty);
+    return;
+  }
+  waveformViewLabel.textContent = displayNetworkName(
+    detail.network.displayName ?? detail.network.name,
+  );
   const table = timelineTable(['Tick', ...detail.signals.map(signalLabel)]);
   table.classList.add('timeline-detail');
   const body = table.tBodies[0]!;
-  for (const row of detail.rows) {
+  for (const row of detail.ticks) {
     const element = document.createElement('tr');
     element.dataset.selected = String(row.tick === selectedSimulationTick);
     element.title = `Select T${row.tick}`;
@@ -1941,15 +2460,17 @@ function renderTimeline(): void {
     tick.scope = 'row';
     tick.textContent = `T${row.tick}`;
     element.append(tick);
-    row.values.forEach((value, signalIndex) => {
+    detail.signals.forEach((signalId, signalIndex) => {
+      const value = row.values[signalIndex] ?? 0;
       const cell = document.createElement('td');
-      cell.textContent = String(value);
-      if (value === 0) cell.className = 'timeline-zero';
-      const signalId = detail.signals[signalIndex]!;
+      cell.textContent = row.state === 'unavailable' ? '—' : String(value);
+      if (row.state === 'unavailable') cell.className = 'timeline-empty';
+      else if (value === 0) cell.className = 'timeline-zero';
       cell.title = `Double-click to edit ${signalLabel(signalId)}`;
       cell.addEventListener('dblclick', (event) => {
         event.stopPropagation();
-        openStateEditor(row.tick, detail.network.id, { signal: signalId, value });
+        if (row.state === 'observed')
+          openStateEditor(row.tick, detail.network!, { signal: signalId, value });
       });
       element.append(cell);
     });
@@ -1967,35 +2488,6 @@ function renderTimeline(): void {
   waveform.replaceChildren(table);
 }
 
-function updateTimelineTargets(demo: SourcePreview): void {
-  const previous = waveformNetwork.value;
-  const previousStateNetwork = stateNetwork.value;
-  const networks = demo.timeline[0]?.networks ?? [];
-  waveformNetwork.replaceChildren(
-    Object.assign(document.createElement('option'), { value: '', textContent: 'All Networks' }),
-    ...networks.map((network) =>
-      Object.assign(document.createElement('option'), {
-        value: network.id,
-        textContent: displayNetworkName(network.displayName ?? network.name),
-      }),
-    ),
-  );
-  waveformNetwork.value = networks.some(({ id }) => id === previous) ? previous : '';
-  stateNetwork.replaceChildren(
-    ...networks.map((network) =>
-      Object.assign(document.createElement('option'), {
-        value: network.id,
-        textContent: displayNetworkName(network.displayName ?? network.name),
-      }),
-    ),
-  );
-  const stateDefault = networks[0];
-  stateNetwork.value = networks.some(({ id }) => id === previousStateNetwork)
-    ? previousStateNetwork
-    : (stateDefault?.id ?? '');
-  renderTimeline();
-}
-
 function selectLiveInspectorView(view: 'values' | 'history'): void {
   const showValues = view === 'values';
   liveValuesView.hidden = !showValues;
@@ -2004,6 +2496,12 @@ function selectLiveInspectorView(view: 'values' | 'history'): void {
   liveHistoryTab.setAttribute('aria-selected', String(!showValues));
   liveValuesTab.tabIndex = showValues ? 0 : -1;
   liveHistoryTab.tabIndex = showValues ? -1 : 0;
+  if (showValues) {
+    renderSelectedNetworkValues();
+    renderLiveValuesSnapshot();
+  } else {
+    renderTimeline();
+  }
 }
 
 liveValuesTab.addEventListener('click', () => selectLiveInspectorView('values'));
@@ -2017,44 +2515,77 @@ for (const tab of [liveValuesTab, liveHistoryTab])
     next.focus();
   });
 
-waveformNetwork.addEventListener('change', renderTimeline);
-timelineWindow.addEventListener('input', renderTimeline);
-simulationReset.addEventListener('click', () => {
-  pauseSimulation();
-  sourceSimulation?.reset();
-  selectedSimulationTick = 0;
-  stateStatus.textContent = 'Reset to all-zero T0.';
+waveformNetwork.addEventListener('change', () => {
+  overviewNetworkOffset = 0;
+  detailSignalOffset = 0;
+  liveValuesOffset = 0;
+  requestedTimelineViewKey = '';
+  requestedLiveValuesKey = '';
   renderSimulation();
 });
+timelineWindow.addEventListener('input', () => {
+  overviewNetworkOffset = 0;
+  detailSignalOffset = 0;
+  requestedTimelineViewKey = '';
+  renderSimulation();
+});
+networkOptionsPrevious.addEventListener('click', () => {
+  requestNetworkOptionsPage(Math.max(0, networkOptionsOffset - 50));
+});
+networkOptionsNext.addEventListener('click', () => {
+  requestNetworkOptionsPage(networkOptionsOffset + (simulationNetworkPage?.networks.length ?? 50));
+});
+overviewNetworkPrevious.addEventListener('click', () => {
+  overviewNetworkOffset = Math.max(0, overviewNetworkOffset - (overviewView?.networks.length ?? 1));
+  requestedTimelineViewKey = '';
+  renderTimeline();
+});
+overviewNetworkNext.addEventListener('click', () => {
+  overviewNetworkOffset += Math.max(1, overviewView?.networks.length ?? 1);
+  requestedTimelineViewKey = '';
+  renderTimeline();
+});
+detailSignalPrevious.addEventListener('click', () => {
+  detailSignalOffset = Math.max(0, detailSignalOffset - (detailView?.signals.length ?? 1));
+  requestedTimelineViewKey = '';
+  renderTimeline();
+});
+detailSignalNext.addEventListener('click', () => {
+  detailSignalOffset += Math.max(1, detailView?.signals.length ?? 1);
+  requestedTimelineViewKey = '';
+  renderTimeline();
+});
+liveValuesPrevious.addEventListener('click', () => {
+  liveValuesOffset = Math.max(0, liveValuesOffset - 50);
+  requestedLiveValuesKey = '';
+  renderLiveValuesSnapshot();
+});
+liveValuesNext.addEventListener('click', () => {
+  liveValuesOffset += 50;
+  requestedLiveValuesKey = '';
+  renderLiveValuesSnapshot();
+});
+simulationReset.addEventListener('click', resetSimulationWorker);
+simulationStop.addEventListener('click', stopSimulationWorker);
 simulationPlay.addEventListener('click', () => {
-  if (simulationTimer !== undefined) {
+  if (simulationRunState === 'running' || simulationRunState === 'pausing') {
     pauseSimulation();
-    refreshSimulationSummary();
     return;
   }
-  if (sourceSimulation === undefined) return;
-  simulationPlay.textContent = 'Pause';
-  simulationTimer = setInterval(() => advanceSimulation(1), 350);
-  refreshSimulationSummary();
+  startSimulationRun('continuous');
 });
 simulationStep.addEventListener('click', () => {
-  pauseSimulation();
   advanceSimulation(1);
 });
 simulationSelectTick.addEventListener('click', () => {
   const tick = Number(simulationTick.value);
-  if (
-    !Number.isSafeInteger(tick) ||
-    tick < 0 ||
-    !sourceSimulation?.timeline.some((sample) => sample.tick === tick)
-  ) {
-    stateStatus.textContent = `Tick must be an integer from 0 to ${sourceSimulation?.currentTick ?? 0}.`;
+  if (!Number.isSafeInteger(tick) || tick < 0 || tick > currentSimulationTick) {
+    stateStatus.textContent = `Tick must be an integer from 0 to ${currentSimulationTick}.`;
     return;
   }
   selectSimulationTick(tick);
 });
 simulationRun.addEventListener('click', () => {
-  pauseSimulation();
   advanceSimulation(boundedInputValue(simulationStepCount, 10, 10_000));
 });
 stateEditor.addEventListener('submit', (event) => {
@@ -2073,19 +2604,11 @@ stateRemoveSignal.addEventListener('click', () => {
   }
 });
 stateClearNetwork.addEventListener('click', () => {
-  try {
-    const controller = sourceSimulation;
-    if (controller === undefined) return;
-    pauseSimulation();
-    controller.clearNetworkAt(
-      selectedSimulationTick,
-      stateNetwork.value as CircuitTimelineSample['networks'][number]['id'],
-    );
-    stateStatus.textContent = `Network cleared at T${selectedSimulationTick}.`;
-    renderSimulation();
-  } catch (error) {
-    reportStateEdit(error);
-  }
+  if (!simulationReady) return;
+  simulationStateEdits.clearNetwork({
+    tick: selectedSimulationTick,
+    networkId: stateNetwork.value,
+  });
 });
 
 function renderBlueprintPanel(view: BlueprintPanelView): void {
@@ -2099,8 +2622,8 @@ function renderBlueprintPanel(view: BlueprintPanelView): void {
 
 function renderProofPending(): void {
   clearCircuitSchematic('Compilation is pending; the previous workspace schematic was cleared.');
-  pauseSimulation();
   setSimulationEnabled(false);
+  refreshSimulationSummary();
   currentPlan = undefined;
   currentResolvedCircuit = undefined;
   testRevision += 1;
@@ -2118,11 +2641,9 @@ function renderProofError(
   compiledResolvedCircuit?: ResolvedCircuit,
 ): void {
   clearCircuitSchematic('No current concrete workspace artifact is available.');
-  pauseSimulation();
   currentPlan = compiledPlan;
   currentResolvedCircuit = compiledResolvedCircuit;
   currentDemo = undefined;
-  sourceSimulation = undefined;
   selectedSimulationTick = 0;
   setSimulationEnabled(false);
   simulationStatus.textContent = 'No simulation';
@@ -2160,11 +2681,9 @@ function renderProofError(
 
 function renderSymbolicProofWaiting(): void {
   clearCircuitSchematic('A concrete parameter binding is required for a workspace schematic.');
-  pauseSimulation();
   currentPlan = undefined;
   currentResolvedCircuit = undefined;
   currentDemo = undefined;
-  sourceSimulation = undefined;
   selectedSimulationTick = 0;
   setSimulationEnabled(false);
   simulationStatus.textContent = 'No simulation';
@@ -2197,7 +2716,6 @@ function renderSourceProof(
   foldedOperations: number,
   resolvedCircuit?: ResolvedCircuit,
 ): FactorioBlueprintJson {
-  pauseSimulation();
   const artifact =
     resolvedCircuit === undefined
       ? createSourceCircuitArtifact(plan)
@@ -2209,11 +2727,10 @@ function renderSourceProof(
     profileSelectionRevision,
     buildIdentity: schematicBuildIdentity,
   });
-  const controller = new SourceSimulationController(artifact);
-  sourceSimulation = controller;
-  selectedSimulationTick = 0;
-  const demo = { ...sourceCircuitSummary(artifact), timeline: controller.timeline };
+  clearSourceOriginQuery();
+  const demo = sourceCircuitSummary(artifact);
   currentDemo = demo;
+  startSimulationWorker(artifact.plan, artifact.resolvedCircuit);
   proof.dataset.state = 'valid';
   proof.setAttribute('aria-busy', 'false');
   stateStatus.textContent = '';
@@ -2242,18 +2759,7 @@ function renderSourceProof(
       return item;
     }),
   );
-  updateTimelineTargets(demo);
   refreshSimulationSummary();
-  networkColors.replaceChildren(
-    ...demo.colors.map((network) => {
-      const item = document.createElement('span');
-      item.dataset.color = network.color;
-      const displayName = displayNetworkName(network.name);
-      item.textContent = `${displayName} · ${network.color}`;
-      item.title = network.name;
-      return item;
-    }),
-  );
   return blueprintJsonForArtifact(artifact);
 }
 

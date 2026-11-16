@@ -518,6 +518,7 @@
                   <div class="simulation-buttons">
                     <button id="simulation-reset" type="button">Reset</button>
                     <button id="simulation-play" type="button">Play</button>
+                    <button id="simulation-stop" type="button" disabled>Stop Worker</button>
                     <button id="simulation-step" type="button">Step</button>
                     <label
                       ><span>Tick</span><input id="simulation-tick" type="number" min="0" value="0"
@@ -548,6 +549,11 @@
                         <option value="">All Networks</option>
                       </select>
                     </label>
+                    <div class="simulation-page-controls" id="network-options-paging">
+                      <button id="network-options-prev" type="button">Previous Networks</button>
+                      <output id="network-options-page"></output>
+                      <button id="network-options-next" type="button">Next Networks</button>
+                    </div>
                     <nav class="live-view-tabs" role="tablist" aria-label="Live values view">
                       <button
                         id="live-values-tab"
@@ -609,6 +615,11 @@
                     <output id="live-values-status"></output>
                     <p id="selected-network-empty" class="live-values-empty" hidden></p>
                     <div id="live-values-table" aria-label="Current Network values"></div>
+                    <div id="live-values-paging" class="simulation-page-controls">
+                      <button id="live-values-prev" type="button">Previous values</button>
+                      <output id="live-values-page"></output>
+                      <button id="live-values-next" type="button">Next values</button>
+                    </div>
                   </div>
                 </section>
                 <section
@@ -617,6 +628,18 @@
                   role="tabpanel"
                   aria-labelledby="live-history-tab"
                 >
+                  <div id="overview-network-paging" class="simulation-page-controls" hidden>
+                    <button id="overview-network-prev" type="button">
+                      Previous Network columns
+                    </button>
+                    <output id="overview-network-page"></output>
+                    <button id="overview-network-next" type="button">Next Network columns</button>
+                  </div>
+                  <div id="detail-signal-paging" class="simulation-page-controls" hidden>
+                    <button id="detail-signal-prev" type="button">Previous signals</button>
+                    <output id="detail-signal-page"></output>
+                    <button id="detail-signal-next" type="button">Next signals</button>
+                  </div>
                   <div id="waveform" class="waveform" aria-label="Current circuit timeline"></div>
                 </section>
                 <details id="state-editor-details" class="state-editor-details">

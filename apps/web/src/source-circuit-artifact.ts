@@ -44,10 +44,31 @@ export interface SourceCircuitArtifact {
   readonly blueprint: FactorioBlueprintJson;
 }
 
+/** Serializable replay inputs plus worker-local execution; contains no UI/export projection. */
+export interface SourceCircuitSimulationSource {
+  readonly plan: DirectElaborationPlan;
+  readonly resolvedCircuit: ResolvedCircuit;
+  readonly execution: SourceExecution;
+}
+
 export function createSourceCircuitArtifact(
   plan: DirectElaborationPlan,
   resolvedCircuit?: ResolvedCircuit,
 ): SourceCircuitArtifact {
+  const simulation = createSourceCircuitSimulationSource(plan, resolvedCircuit);
+  const blueprintProjection = generateBlueprintJsonProjection(simulation.execution.circuit.ir);
+  return Object.freeze({
+    ...simulation,
+    blueprintProjection,
+    blueprint: blueprintProjection.blueprint,
+  });
+}
+
+/** Replays the exact plan/resolution pair without building the schematic export projection. */
+export function createSourceCircuitSimulationSource(
+  plan: DirectElaborationPlan,
+  resolvedCircuit?: ResolvedCircuit,
+): SourceCircuitSimulationSource {
   plan = canonicalDirectPlan(plan);
   if (plan.entities.length > 0 && resolvedCircuit === undefined) {
     throw new Error('Entity-bearing canonical preview requires the matching resolved circuit.');
@@ -59,13 +80,10 @@ export function createSourceCircuitArtifact(
     // exposes source-name handles, so build the existing adapter only after validation.
     const runtime = hydrateResolvedCircuit({ ...resolvedCircuit, ir: validated.circuit.ir });
     const execution = canonicalResolvedExecution(plan, runtime, validated.circuit.graph);
-    const blueprintProjection = generateBlueprintJsonProjection(runtime.ir);
     return Object.freeze({
       plan,
       resolvedCircuit: runtime.artifact,
       execution,
-      blueprintProjection,
-      blueprint: blueprintProjection.blueprint,
     });
   }
 
@@ -75,13 +93,10 @@ export function createSourceCircuitArtifact(
     plan,
     execution.circuit.ir,
   ) as ResolvedCircuit;
-  const blueprintProjection = generateBlueprintJsonProjection(execution.circuit.ir);
   return Object.freeze({
     plan,
     resolvedCircuit: canonicalArtifact,
     execution,
-    blueprintProjection,
-    blueprint: blueprintProjection.blueprint,
   });
 }
 

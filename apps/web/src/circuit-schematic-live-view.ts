@@ -1,7 +1,7 @@
 import type { CircuitGraphMetrics } from '@comblang/compiler/circuit-graph-metrics';
+import type { NetworkId } from '@comblang/shared';
 
-import type { CircuitTimelineSample, NetworkTimelineSample } from './source-demo.js';
-import { selectedNetworkSampleAt } from './circuit-schematic-live-values.js';
+import type { SimulationValuesView } from './simulation-worker-views.js';
 import type { SchematicNode } from './circuit-schematic-data.js';
 import { signalLabel } from './timeline-view.js';
 
@@ -21,34 +21,47 @@ export interface CircuitSchematicLiveViewElements {
   readonly returnToSchematic: HTMLButtonElement;
 }
 
+export interface CircuitSchematicLiveValuesResult {
+  readonly networkId: NetworkId;
+  readonly tick: number;
+  readonly filter: string;
+  readonly offset: number;
+  readonly view: SimulationValuesView;
+}
+
 export interface CircuitSchematicLiveViewInput {
   readonly context: 'workspace' | 'test';
   readonly selectedNode: SchematicNode | undefined;
-  readonly timeline: readonly CircuitTimelineSample[] | undefined;
   readonly tick: number;
+  readonly sessionGeneration: number;
   readonly current: boolean;
   readonly graphMetrics:
     Pick<CircuitGraphMetrics, 'depth' | 'feedback' | 'unknownLatency'> | undefined;
+  readonly values: CircuitSchematicLiveValuesResult | undefined;
 }
 
-interface SignalRow {
-  readonly label: string;
-  readonly value: number;
+export interface CircuitSchematicLiveValuesRequest {
+  readonly networkId: NetworkId;
+  readonly tick: number;
+  readonly filter: string;
+  readonly offset: number;
+  readonly limit: number;
 }
 
 export interface CircuitSchematicLiveView {
   render(input: CircuitSchematicLiveViewInput): void;
 }
 
-/** Live network inspector. It renders supplied snapshots and never drives simulation or scene builds. */
+/** Renders bounded Worker pages; filtering and sorting remain inside the Worker. */
 export function createCircuitSchematicLiveView(
   elements: CircuitSchematicLiveViewElements,
   onReturnToSchematic: () => void,
+  requestValues: (request: CircuitSchematicLiveValuesRequest) => void,
 ): CircuitSchematicLiveView {
   let lastInput: CircuitSchematicLiveViewInput | undefined;
   let selectedNodeId: string | undefined;
-  let selectedSample: NetworkTimelineSample | undefined;
-  let signalRows: readonly SignalRow[] = [];
+  let selectedTick: number | undefined;
+  let lastRequestKey: string | undefined;
   let page = 0;
 
   const hide = (): void => {
@@ -61,20 +74,15 @@ export function createCircuitSchematicLiveView(
     elements.previous.disabled = true;
     elements.next.disabled = true;
     selectedNodeId = undefined;
-    selectedSample = undefined;
-    signalRows = [];
+    selectedTick = undefined;
+    lastRequestKey = undefined;
     page = 0;
   };
 
   const render = (input: CircuitSchematicLiveViewInput): void => {
     lastInput = input;
     const node = input.selectedNode;
-    if (
-      input.context !== 'workspace' ||
-      node?.kind !== 'network' ||
-      !input.current ||
-      input.timeline === undefined
-    ) {
+    if (input.context !== 'workspace' || node?.kind !== 'network' || !input.current) {
       hide();
       return;
     }
@@ -82,16 +90,30 @@ export function createCircuitSchematicLiveView(
     elements.panel.hidden = false;
     if (selectedNodeId !== node.id) {
       selectedNodeId = node.id;
-      selectedSample = undefined;
-      signalRows = [];
       page = 0;
       elements.filter.value = '';
+      lastRequestKey = undefined;
     }
-    const selected = selectedNetworkSampleAt(
-      input.timeline,
-      input.tick,
-      node.id.slice('network:'.length),
-    );
+    if (selectedTick !== input.tick) {
+      selectedTick = input.tick;
+      page = 0;
+      lastRequestKey = undefined;
+    }
+    const networkId = node.id.slice('network:'.length) as NetworkId;
+    const filter = elements.filter.value.trim();
+    const offset = page * SELECTED_NETWORK_SIGNAL_PAGE_SIZE;
+    const requestKey = `${input.sessionGeneration}\u0000${networkId}\u0000${input.tick}\u0000${filter}\u0000${offset}`;
+    if (requestKey !== lastRequestKey) {
+      lastRequestKey = requestKey;
+      requestValues({
+        networkId,
+        tick: input.tick,
+        filter,
+        offset,
+        limit: SELECTED_NETWORK_SIGNAL_PAGE_SIZE,
+      });
+    }
+
     elements.title.textContent = node.label;
     elements.context.textContent = `Live workspace · T${input.tick}${node.networkColor === undefined ? '' : ` · ${node.networkColor} network`}`;
     const metrics = input.graphMetrics;
@@ -104,11 +126,26 @@ export function createCircuitSchematicLiveView(
             metrics.unknownLatency ? 'producer latency: Unknown' : 'producer latency: known',
           ].join(' · ');
 
-    if (selected.state === 'unavailable') {
-      selectedSample = undefined;
-      signalRows = [];
+    const result = input.values;
+    const matches =
+      result !== undefined &&
+      result.networkId === networkId &&
+      result.tick === input.tick &&
+      result.filter === filter &&
+      result.offset === offset;
+    if (!matches || result === undefined) {
+      elements.status.textContent = 'Loading selected Network values…';
+      elements.signals.replaceChildren();
+      elements.pageStatus.textContent = '…';
+      elements.previous.disabled = true;
+      elements.next.disabled = true;
+      return;
+    }
+
+    const values = result.view;
+    if (values.state === 'unavailable') {
       elements.status.textContent =
-        selected.reason === 'tick'
+        values.unavailableReason === 'tick'
           ? `Unavailable: no captured sample exists at T${input.tick}.`
           : `Unavailable: Network ${node.id} is absent from the T${input.tick} sample.`;
       elements.signals.replaceChildren();
@@ -117,39 +154,25 @@ export function createCircuitSchematicLiveView(
       elements.next.disabled = true;
       return;
     }
-
-    if (selectedSample !== selected.network) {
-      selectedSample = selected.network;
-      signalRows = selected.network.signals
-        .map(({ signal, value }) => ({ label: signalLabel(signal), value }))
-        .sort((left, right) => left.label.localeCompare(right.label));
+    if (values.state === 'empty' && values.observedSignalTotal === 0) {
+      elements.status.textContent = `Observed empty bus at T${input.tick}; all signals are known zero in this sample.`;
+    } else {
+      elements.status.textContent = `${values.total} matching of ${values.observedSignalTotal} observed signals at T${input.tick}.`;
     }
-    const filter = elements.filter.value.trim().toLocaleLowerCase();
-    const matching =
-      filter.length === 0
-        ? signalRows
-        : signalRows.filter((row) => row.label.toLocaleLowerCase().includes(filter));
-    const pageCount = Math.ceil(matching.length / SELECTED_NETWORK_SIGNAL_PAGE_SIZE);
-    page = Math.min(page, Math.max(0, pageCount - 1));
-    const start = page * SELECTED_NETWORK_SIGNAL_PAGE_SIZE;
-    const visible = matching.slice(start, start + SELECTED_NETWORK_SIGNAL_PAGE_SIZE);
-    elements.status.textContent =
-      selected.network.signals.length === 0
-        ? `Observed empty bus at T${input.tick}; all signals are known zero in this sample.`
-        : `${matching.length} matching of ${signalRows.length} observed signals at T${input.tick}.`;
     elements.signals.replaceChildren(
-      ...visible.map(({ label, value }) => {
+      ...values.rows.map(({ signal, value }) => {
         const row = document.createElement('li');
-        row.textContent = `${label}: ${value}`;
+        row.textContent = `${signalLabel(signal)}: ${value}`;
         if (value === 0) row.classList.add('timeline-zero');
         return row;
       }),
     );
-    if (visible.length === 0 && selected.network.signals.length > 0) {
+    if (values.rows.length === 0 && values.observedSignalTotal > 0) {
       const empty = document.createElement('li');
       empty.textContent = 'No observed signals match this filter.';
       elements.signals.append(empty);
     }
+    const pageCount = Math.ceil(values.total / SELECTED_NETWORK_SIGNAL_PAGE_SIZE);
     elements.pageStatus.textContent = pageCount === 0 ? '0 of 0' : `${page + 1} of ${pageCount}`;
     elements.previous.disabled = page <= 0;
     elements.next.disabled = page + 1 >= pageCount;
@@ -157,14 +180,17 @@ export function createCircuitSchematicLiveView(
 
   elements.filter.addEventListener('input', () => {
     page = 0;
+    lastRequestKey = undefined;
     if (lastInput !== undefined) render(lastInput);
   });
   elements.previous.addEventListener('click', () => {
     page = Math.max(0, page - 1);
+    lastRequestKey = undefined;
     if (lastInput !== undefined) render(lastInput);
   });
   elements.next.addEventListener('click', () => {
     page += 1;
+    lastRequestKey = undefined;
     if (lastInput !== undefined) render(lastInput);
   });
   elements.returnToSchematic.addEventListener('click', onReturnToSchematic);

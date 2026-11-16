@@ -1,8 +1,9 @@
 import { afterEach, describe, expect, test, vi } from 'vitest';
 import { signal } from '@comblang/factorio';
+import type { NetworkId } from '@comblang/shared';
 import type { SchematicNode } from './circuit-schematic-data.js';
 import { createCircuitSchematicLiveView } from './circuit-schematic-live-view.js';
-import type { CircuitTimelineSample } from './source-demo.js';
+import type { SimulationValuesView } from './simulation-worker-views.js';
 
 class FakeElement {
   readonly children: FakeElement[] = [];
@@ -56,7 +57,7 @@ class FakeDocument {
 afterEach(() => vi.unstubAllGlobals());
 
 describe('selected Network live view', () => {
-  test('renders supplied ticks, pages signals, and distinguishes empty or unavailable samples', () => {
+  test('requests bounded Worker pages and distinguishes empty or unavailable samples', () => {
     vi.stubGlobal('document', new FakeDocument());
     const elements = {
       panel: new FakeElement(),
@@ -71,62 +72,141 @@ describe('selected Network live view', () => {
       pageStatus: new FakeElement(),
       returnToSchematic: new FakeElement(),
     };
+    const requests: {
+      networkId: NetworkId;
+      tick: number;
+      filter: string;
+      offset: number;
+      limit: number;
+    }[] = [];
     let returns = 0;
-    const view = createCircuitSchematicLiveView(elements as never, () => returns++);
+    const view = createCircuitSchematicLiveView(
+      elements as never,
+      () => returns++,
+      (request) => requests.push(request),
+    );
     const selectedNode = {
       id: 'network:shared',
       kind: 'network',
       label: 'shared',
       networkColor: 'red',
     } as SchematicNode;
-    const values = Array.from({ length: 51 }, (_, index) => ({
+    const values = Array.from({ length: 50 }, (_, index) => ({
+      networkId: 'shared' as NetworkId,
+      networkName: 'shared',
       signal: signal('virtual', `signal-${index}`),
       value: index,
     }));
-    const sample = (tick: number, signals: typeof values): CircuitTimelineSample => ({
+    const page = (
+      tick: number,
+      state: SimulationValuesView['state'],
+      offset: number,
+      rows: typeof values,
+      total: number,
+      observedSignalTotal: number,
+    ): SimulationValuesView => ({
+      state,
       tick,
-      networks: [{ id: 'shared' as never, name: 'shared', color: 'red', signals }],
+      networkId: 'shared' as NetworkId,
+      offset,
+      limit: 50,
+      total,
+      observedSignalTotal,
+      rows,
     });
 
-    view.render({
-      context: 'workspace',
+    const base = {
+      context: 'workspace' as const,
       selectedNode,
-      timeline: [sample(0, values)],
-      tick: 0,
+      sessionGeneration: 1,
       current: true,
       graphMetrics: undefined,
+    };
+    view.render({ ...base, tick: 0, values: undefined });
+    expect(requests.at(-1)).toEqual({
+      networkId: 'shared',
+      tick: 0,
+      filter: '',
+      offset: 0,
+      limit: 50,
+    });
+    expect(elements.status.textContent).toContain('Loading');
+
+    view.render({
+      ...base,
+      tick: 0,
+      values: {
+        networkId: 'shared' as NetworkId,
+        tick: 0,
+        filter: '',
+        offset: 0,
+        view: page(0, 'observed', 0, values, 51, 51),
+      },
     });
     expect(elements.signals.children).toHaveLength(50);
     expect(elements.pageStatus.textContent).toBe('1 of 2');
     elements.next.click();
-    expect(elements.signals.textContent).toContain('virtual/signal-9: 9');
-    expect(elements.pageStatus.textContent).toBe('2 of 2');
+    expect(requests.at(-1)?.offset).toBe(50);
 
     view.render({
-      context: 'workspace',
-      selectedNode,
-      timeline: [sample(1, [])],
-      tick: 1,
-      current: true,
-      graphMetrics: undefined,
+      ...base,
+      tick: 0,
+      values: {
+        networkId: 'shared' as NetworkId,
+        tick: 0,
+        filter: '',
+        offset: 50,
+        view: page(0, 'observed', 50, [values[0]!], 51, 51),
+      },
     });
-    expect(elements.status.textContent).toContain('Observed empty bus at T1');
+    expect(elements.signals.textContent).toContain('virtual/signal-0: 0');
+    expect(elements.pageStatus.textContent).toBe('2 of 2');
+
+    elements.filter.value = 'missing';
+    elements.filter.dispatch('input');
+    expect(requests.at(-1)).toMatchObject({ filter: 'missing', offset: 0 });
+    view.render({ ...base, tick: 1, values: undefined });
+    expect(requests.at(-1)?.tick).toBe(1);
     view.render({
-      context: 'workspace',
-      selectedNode,
-      timeline: [sample(0, values)],
+      ...base,
+      tick: 1,
+      values: {
+        networkId: 'shared' as NetworkId,
+        tick: 1,
+        filter: 'missing',
+        offset: 0,
+        view: page(1, 'empty', 0, [], 0, 51),
+      },
+    });
+    expect(elements.status.textContent).toContain('0 matching of 51 observed signals');
+    view.render({
+      ...base,
       tick: 2,
-      current: true,
-      graphMetrics: undefined,
+      values: {
+        networkId: 'shared' as NetworkId,
+        tick: 2,
+        filter: 'missing',
+        offset: 0,
+        view: {
+          state: 'unavailable',
+          unavailableReason: 'tick',
+          offset: 0,
+          limit: 50,
+          total: 0,
+          observedSignalTotal: 0,
+          rows: [],
+        },
+      },
     });
     expect(elements.status.textContent).toContain('no captured sample exists at T2');
     view.render({
       context: 'test',
       selectedNode,
-      timeline: [sample(0, values)],
       tick: 0,
+      sessionGeneration: 1,
       current: true,
       graphMetrics: undefined,
+      values: undefined,
     });
     expect(elements.panel.hidden).toBe(true);
     expect(elements.signals.children).toHaveLength(0);

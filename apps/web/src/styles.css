@@ -355,6 +355,21 @@ code {
 .simulation-buttons input {
   width: 66px;
 }
+.simulation-page-controls {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  color: var(--control-muted);
+}
+.simulation-page-controls output {
+  min-width: 72px;
+  text-align: center;
+}
+#network-options-paging {
+  display: flex;
+  align-items: center;
+}
 .state-editor {
   display: grid;
   min-width: 0;
@@ -1461,6 +1476,9 @@ output[data-state='warning'] {
     max-width: none;
   }
   .simulation-buttons > button {
+    flex: 1 1 auto;
+  }
+  .simulation-page-controls button {
     flex: 1 1 auto;
   }
   .state-editor {

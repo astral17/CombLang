@@ -46,6 +46,37 @@ export function isSourceOriginLookupCurrent(
   );
 }
 
+/** Owns the visible lookup message and the artifact identity behind actionable results. */
+export class SourceOriginQueryState {
+  #captured: CircuitSchematicIdentity | undefined;
+  #message = '';
+
+  get captured(): CircuitSchematicIdentity | undefined {
+    return this.#captured;
+  }
+
+  get message(): string {
+    return this.#message;
+  }
+
+  begin(identity: CircuitSchematicIdentity): void {
+    this.#captured = { ...identity };
+    this.#message = '';
+  }
+
+  clear(message = ''): void {
+    this.#captured = undefined;
+    this.#message = message;
+  }
+
+  isCurrent(
+    artifact: CircuitSchematicIdentity | undefined,
+    current: CircuitSchematicIdentity,
+  ): boolean {
+    return isSourceOriginLookupCurrent(this.#captured, artifact, current);
+  }
+}
+
 function matchesSelection(selection: SourceEditorSelection, start: number, end: number): boolean {
   if (end <= start) return false;
   return selection.start === selection.end

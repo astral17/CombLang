@@ -1,9 +1,12 @@
+import { readFileSync } from 'node:fs';
+
 import type { CircuitCatalogEntry, CircuitCatalogOrigin } from './circuit-schematic-catalog.js';
 import { buildCircuitSchematicCatalog } from './circuit-schematic-catalog.js';
 import { sourceSelectionFromCodeMirror } from './code-editor.js';
 import {
   isSourceOriginLookupCurrent,
   querySourceSchematicOrigins,
+  SourceOriginQueryState,
 } from './source-schematic-navigation.js';
 import { sourceFileId } from '@comblang/shared';
 import { compileSourceProgram } from '@comblang/runtime/source-compilation';
@@ -16,6 +19,7 @@ import { createSourceCircuitArtifact } from './source-circuit-artifact.js';
 import { describe, expect, test } from 'vitest';
 
 const fileId = sourceFileId('main.factorio.ts');
+const mainSource = readFileSync(new URL('./main.ts', import.meta.url), 'utf8');
 
 function deciderEnvironment() {
   const profile: EntityProfile = {
@@ -102,6 +106,47 @@ describe('source selection to schematic origin lookup', () => {
       expect(isSourceOriginLookupCurrent(captured, changed, { ...captured })).toBe(false);
     }
     expect(isSourceOriginLookupCurrent(undefined, { ...captured }, { ...captured })).toBe(false);
+  });
+
+  test('routine edits and accepted builds clear lookup state without inventing a failed search', () => {
+    const identity = {
+      sourceRevision: 4,
+      sourceText: 'same length',
+      profileSelectionRevision: 7,
+      buildIdentity: 11,
+    };
+    const query = new SourceOriginQueryState();
+
+    query.clear();
+    expect(query.message).toBe('');
+    expect(query.captured).toBeUndefined();
+
+    query.clear('No recorded source origin overlaps this selection.');
+    expect(query.message).toContain('No recorded source origin');
+    query.begin(identity);
+    expect(query.message).toBe('');
+    expect(query.isCurrent(identity, identity)).toBe(true);
+
+    // The same silent invalidation is used for source edits, profile rebinding,
+    // and an accepted replacement artifact. A late chooser callback then fails closed.
+    query.clear();
+    expect(query.message).toBe('');
+    expect(query.captured).toBeUndefined();
+    expect(query.isCurrent(identity, { ...identity, sourceRevision: 5 })).toBe(false);
+  });
+
+  test('connects silent invalidation to real source edit and accepted build handlers', () => {
+    const sourceChanged = mainSource.match(
+      /function onSourceChanged\(\): void \{([\s\S]*?)\n\}/,
+    )?.[1];
+    const acceptedBuild = mainSource.match(
+      /function renderSourceProof\([\s\S]*?\): FactorioBlueprintJson \{([\s\S]*?)\n\}/,
+    )?.[1];
+
+    expect(sourceChanged).toContain('clearSourceOriginQuery();');
+    expect(acceptedBuild).toContain('circuitSchematic.setArtifact(artifact');
+    expect(acceptedBuild).toContain('clearSourceOriginQuery();');
+    expect(mainSource).toContain('sourceOriginChooser.clear();');
   });
 
   test('uses half-open containment for a caret and interval intersection for a selection', () => {

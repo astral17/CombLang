@@ -217,9 +217,26 @@ survivingOutput.take(output);`);
 
   test('wires production preview to summary and its single live controller', () => {
     const main = readFileSync(new URL('./main.ts', import.meta.url), 'utf8');
-    expect(main.match(/new SourceSimulationController\(/g)).toHaveLength(1);
-    expect(main).toContain('...sourceCircuitSummary(artifact), timeline: controller.timeline');
+    const workerClient = readFileSync(
+      new URL('./simulation-worker-client.ts', import.meta.url),
+      'utf8',
+    );
+    const workerHost = readFileSync(
+      new URL('./simulation-worker-host.ts', import.meta.url),
+      'utf8',
+    );
+    expect(main).not.toContain('new SourceSimulationController(');
+    expect(main).toContain('const demo = sourceCircuitSummary(artifact);');
+    expect(main).toContain('startSimulationWorker(artifact.plan, artifact.resolvedCircuit);');
+    expect(main).toContain('simulationWorkerClient.start(plan, resolvedCircuit);');
     expect(main).toContain('`T${selectedSimulationTick} selected`');
-    expect(main).toContain('networks.some(({ id }) => id === previousStateNetwork)');
+    expect(main).toContain('waveformNetworkTargets.updatePage(options);');
+    expect(main).toContain('stateNetworkTargets.updatePage(options);');
+    expect(main).toContain('stateNetworkTargets.selectTarget({');
+    expect(main).toContain('waveformNetworkTargets.clear();');
+    expect(main).toContain('stateNetworkTargets.clear();');
+    expect(main).toContain('simulationStateEdits.invalidate();');
+    expect(workerClient).toContain("new Worker(new URL('./simulation.worker.ts'");
+    expect(workerHost).toContain('new SourceSimulationController(');
   });
 });

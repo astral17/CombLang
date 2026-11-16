@@ -10,6 +10,7 @@ import type { SimulationSnapshot } from '@comblang/simulator';
 import {
   createSourceCircuitArtifact,
   type SourceCircuitArtifact,
+  type SourceCircuitSimulationSource,
 } from './source-circuit-artifact.js';
 import {
   sourceFacingNetworkAliases,
@@ -99,11 +100,14 @@ export class SourceSimulationController {
   #tickOffset = 0;
   #timeline: CircuitTimelineSample[] = [];
 
-  constructor(source: DirectElaborationPlan | SourceCircuitArtifact) {
-    const plan = isSourceCircuitArtifact(source) ? source.plan : source;
-    this.#execution = isSourceCircuitArtifact(source)
-      ? source.execution
-      : createSourceCircuitArtifact(source).execution;
+  constructor(
+    source: DirectElaborationPlan | SourceCircuitArtifact | SourceCircuitSimulationSource,
+  ) {
+    const executionSource = isSourceCircuitSimulationSource(source)
+      ? source
+      : createSourceCircuitArtifact(source);
+    const plan = executionSource.plan;
+    this.#execution = executionSource.execution;
     this.#displayNames = sourceFacingNetworkNames(plan, this.#execution);
     this.reset();
   }
@@ -219,8 +223,8 @@ export class SourceSimulationController {
   }
 }
 
-function isSourceCircuitArtifact(
-  source: DirectElaborationPlan | SourceCircuitArtifact,
-): source is SourceCircuitArtifact {
+function isSourceCircuitSimulationSource(
+  source: DirectElaborationPlan | SourceCircuitArtifact | SourceCircuitSimulationSource,
+): source is SourceCircuitArtifact | SourceCircuitSimulationSource {
   return 'execution' in source;
 }

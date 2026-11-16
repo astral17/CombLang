@@ -196,7 +196,9 @@ describe('wide debugging workspace structure', () => {
   test('shows live values from the Network filter and keeps port details in the Properties scroll area', () => {
     expect(html).toContain('aria-label="Filter the Network values and timeline"');
     expect(html).toContain('id="live-values-table"');
-    expect(main).toContain('liveValuesSnapshot(');
+    expect(main).toContain('function renderLiveValuesSnapshot(): void');
+    expect(main).toContain("kind: 'values'");
+    expect(main).toContain("kind: 'schematic-values'");
     expect(main).toContain('waveformNetwork.value');
     expect(main).not.toContain('Select a Network in schematic to inspect its current values.');
     expect(css).toContain('.schematic-selection-fields > dd.schematic-port-window');
