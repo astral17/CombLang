@@ -44,9 +44,9 @@ On a cold load, the compiler Worker may need time to download its module before
 the first compilation can run. CombLang keeps that request pending while the same
 Worker finishes loading; a slow connection can make the first compile take longer.
 
-To include supported numeric and Signal parameter metadata, enable **Include
-parameters** in the blueprint panel. It defaults off and is not saved across
-reloads; changing it recompiles the source and includes supported metadata in the
+To include supported numeric and Signal parameter metadata, open **Files** →
+**Export blueprint** and enable **Include parameters**. It defaults off and is not
+saved across reloads; changing it recompiles the source and includes supported metadata in the
 displayed/copied JSON. Unsupported slots or other export errors disable copy and
 appear in that panel; successful compilation still allows simulation and tests.
 Simulation uses concrete defaults, not native formula strings. This checkbox
@@ -60,8 +60,8 @@ All Networks start empty at T0. The Constant emits 5 at T1, multiplication
 emits 10 at T2 and addition emits 11 at T3. Source execution builds the circuit;
 it does not run a simulation tick for each source statement.
 
-To turn a supported existing blueprint into editable CombLang source, use the
-workbench's verified **Blueprint to source** panel or the CLI import command.
+To turn a supported existing blueprint into editable CombLang source, open
+**Files** → **Import blueprint** or use the CLI import command.
 Both require the exact trusted prototype profiles and refuse fields outside the
 reviewed Constant, Arithmetic, Decider and Selector subset. See
 [Blueprint-to-source import](blueprint-source-import.md) for the supported

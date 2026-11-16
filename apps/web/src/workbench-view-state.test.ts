@@ -1,6 +1,7 @@
 import { describe, expect, test } from 'vitest';
 
 import {
+  activateWorkbenchBlueprintTool,
   activateWorkbenchTestInspection,
   activateWorkbenchDocument,
   activateWorkbenchMobilePanel,
@@ -17,20 +18,44 @@ import {
 } from './workbench-view-state.js';
 
 describe('workbench view state', () => {
-  test('opens every output below the remembered code document and restores a collapsed dock', () => {
+  test('opens test output below the remembered code document and restores a collapsed dock', () => {
     const hidden = toggleWorkbenchPanel(initialWorkbenchViewState, 'debug');
-    for (const output of ['tests', 'blueprint-import', 'blueprint-export'] as const) {
-      const opened = activateWorkbenchOutput(hidden, output);
-      expect(opened.activeDocument).toBe('source');
-      expect(opened).toMatchObject({
-        activeOutput: output,
-        bottomView: 'output',
-        panels: { debug: true },
-      });
-      const inspecting = activateWorkspaceInspection(opened);
-      expect(inspecting.activeDocument).toBe('source');
-      expect(inspecting.bottomView).toBe('inspection');
-      expect(activateWorkbenchMobilePanel(opened, 'values').bottomView).toBe('inspection');
+    const opened = activateWorkbenchOutput(hidden, 'tests');
+    expect(opened.activeDocument).toBe('source');
+    expect(opened).toMatchObject({
+      activeOutput: 'tests',
+      bottomView: 'output',
+      panels: { debug: true },
+    });
+    const inspecting = activateWorkspaceInspection(opened);
+    expect(inspecting.activeDocument).toBe('source');
+    expect(inspecting.bottomView).toBe('inspection');
+    expect(activateWorkbenchMobilePanel(opened, 'values').bottomView).toBe('inspection');
+  });
+
+  test('opens and closes Blueprint tools without changing debugger or document context', () => {
+    const live = {
+      ...initialWorkbenchViewState,
+      bottomView: 'inspection' as const,
+      mobilePanel: 'values' as const,
+    };
+    const testState = activateWorkbenchOutput(selectWorkbenchTest(live, 12, 1), 'tests');
+    const hiddenFiles = toggleWorkbenchPanel(live, 'explorer');
+    expect(activateWorkbenchBlueprintTool(hiddenFiles, 'import').panels.explorer).toBe(true);
+    for (const state of [live, testState]) {
+      for (const tool of ['import', 'export'] as const) {
+        const opened = activateWorkbenchBlueprintTool(state, tool);
+        expect(opened).toEqual({
+          ...state,
+          activeBlueprintTool: tool,
+          mobilePanel: 'files',
+          panels: { ...state.panels, explorer: true },
+        });
+        expect(activateWorkbenchBlueprintTool(opened, 'closed')).toEqual({
+          ...opened,
+          activeBlueprintTool: 'closed',
+        });
+      }
     }
   });
 
@@ -81,9 +106,11 @@ describe('workbench view state', () => {
       inspectionContext: { kind: 'workspace' },
       selectedTest: { runRevision: 12, resultIndex: 1 },
     });
-    expect(activateWorkbenchOutput(source, 'blueprint-import')).toMatchObject({
-      activeOutput: 'blueprint-import',
-      mobilePanel: 'output',
+    expect(activateWorkbenchBlueprintTool(source, 'import')).toMatchObject({
+      activeBlueprintTool: 'import',
+      mobilePanel: 'files',
+      activeDocument: 'source',
+      inspectionContext: { kind: 'workspace' },
     });
     expect(activateWorkbenchMobilePanel(source, 'files').mobilePanel).toBe('files');
     expect(activateWorkbenchDocument(testContext, 'schematic')).toMatchObject({

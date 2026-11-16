@@ -1,5 +1,6 @@
 export type WorkbenchDocumentId = 'source' | 'tests' | 'schematic';
-export type WorkbenchOutputPanelId = 'tests' | 'blueprint-import' | 'blueprint-export';
+export type WorkbenchOutputPanelId = 'tests';
+export type WorkbenchBlueprintToolId = 'closed' | 'import' | 'export';
 export type WorkbenchCollapsiblePanel = 'explorer' | 'properties' | 'debug';
 export type WorkbenchMobilePanelId = 'files' | 'editor' | 'values' | 'output';
 export type EditableDocumentId = 'source' | 'tests';
@@ -15,6 +16,7 @@ export type WorkbenchSchematicSelectionIntent = 'explicit' | 'refresh' | 'clear'
 export interface WorkbenchViewState {
   readonly activeDocument: WorkbenchDocumentId;
   readonly activeOutput: WorkbenchOutputPanelId;
+  readonly activeBlueprintTool: WorkbenchBlueprintToolId;
   readonly mobilePanel: WorkbenchMobilePanelId;
   readonly inspectionContext: WorkbenchInspectionContext;
   readonly selectedTest: WorkbenchTestSelection | undefined;
@@ -39,6 +41,7 @@ export type TestCaseDisplayStatus = 'pending' | 'passed' | 'failed' | 'unknown';
 export const initialWorkbenchViewState: WorkbenchViewState = {
   activeDocument: 'source',
   activeOutput: 'tests',
+  activeBlueprintTool: 'closed',
   mobilePanel: 'editor',
   inspectionContext: { kind: 'workspace' },
   selectedTest: undefined,
@@ -70,6 +73,18 @@ export function activateWorkbenchOutput(
     bottomView: 'output',
     panels: { ...state.panels, debug: true },
     mobilePanel: 'output',
+  };
+}
+
+export function activateWorkbenchBlueprintTool(
+  state: WorkbenchViewState,
+  tool: WorkbenchBlueprintToolId,
+): WorkbenchViewState {
+  return {
+    ...state,
+    activeBlueprintTool: tool,
+    mobilePanel: 'files',
+    panels: { ...state.panels, explorer: true },
   };
 }
 

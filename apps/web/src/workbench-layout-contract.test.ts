@@ -80,8 +80,10 @@ describe('wide debugging workspace structure', () => {
     const tabs = html.match(/<nav class="document-tabs"[^>]*>([\s\S]*?)<\/nav>/)?.[1];
     expect(tabs).toBeDefined();
     expect(tabs).not.toContain('blueprint');
-    expect(html).toContain('data-output-panel="blueprint-export"');
+    expect(html).toContain('data-blueprint-tool="export"');
+    expect(html).toContain('data-blueprint-tool="import"');
     expect(main).toContain('outputDock.replaceChildren(...Object.values(outputPanels))');
+    expect(main).toContain('blueprintToolHost.append(...Object.values(blueprintToolPanels))');
     for (const panel of ['explorer', 'properties', 'debug']) {
       expect(html).toContain(`data-panel-toggle="${panel}"`);
       expect(css).toContain(`[data-${panel}-visible='false']`);
@@ -133,6 +135,19 @@ describe('wide debugging workspace structure', () => {
     expect(css).toMatch(/\.physical-blueprint-node:focus\s*\{\s*outline:\s*none;/);
     expect(css).toContain('user-select: none');
     expect(css).toContain('-webkit-user-select: none');
+  });
+
+  test('uses consistent readable defaults without adding font-size controls', () => {
+    expect(html).not.toContain('appearance-settings');
+    expect(html).not.toContain('interface-text-size');
+    expect(html).not.toContain('editor-text-size');
+    expect(css).not.toContain('.appearance-range');
+    expect(main).not.toContain('workbench-appearance');
+    expect(css).toContain('--ui-font-size: 14px;');
+    expect(css).toContain("14px / 1.65 'Cascadia Code'");
+    expect(css).toContain('font-size: 14px;');
+    expect(css).toContain('var(--ui-meta-font-size)');
+    expect(css).toContain('max(16px, var(--ui-font-size))');
   });
 
   test('uses solid colored lines for red and green circuit wires', () => {
@@ -206,15 +221,22 @@ describe('wide debugging workspace structure', () => {
     expect(css).not.toMatch(/\.schematic-port-window\s*\{[^}]*overflow:\s*auto;/s);
   });
 
-  test('keeps simulation and Network controls on one row and renders object configuration as a summary', () => {
-    expect(html).toMatch(/class="simulation-toolbar"[\s\S]*<div class="waveform-head">/);
+  test('keeps debugger controls outside one shared live-data viewport', () => {
+    expect(html).toMatch(
+      /class="simulation-toolbar"[\s\S]*id="live-data-viewport" class="debug-data-viewport"[\s\S]*id="live-history-view"/,
+    );
+    expect(html).toMatch(
+      /id="test-trace"[\s\S]*class="trace-controls"[\s\S]*id="test-trace-data" class="debug-data-viewport"/,
+    );
+    expect(css).toMatch(
+      /\.debug-workspace-content\s*\{[^}]*display:\s*grid;[^}]*grid-template-rows:\s*minmax\(0,\s*1fr\);[^}]*overflow:\s*hidden;/s,
+    );
+    expect(css).toMatch(/\.debug-data-viewport\s*\{[^}]*min-height:\s*0;[^}]*overflow:\s*auto;/s);
     expect(html).not.toContain('schematic-selection-config');
     expect(main).toContain("appendSchematicDetail('Configuration', node.configuration, true)");
     expect(main).toContain("term.className = 'schematic-field-wide'");
     const normalizedCss = css.replace(/\s+/g, ' ');
-    expect(normalizedCss).toContain(
-      '#live-inspector .simulation-toolbar { width: 100%; min-width: 0;',
-    );
+    expect(normalizedCss).toContain('#live-inspector .simulation-toolbar {');
     expect(normalizedCss).toMatch(
       /#live-inspector \.live-view-tabs \{[^}]*height: var\(--control-height\);[^}]*padding: 0;[^}]*box-shadow: inset 0 0 0 1px var\(--control-border\);/,
     );
@@ -230,7 +252,22 @@ describe('wide debugging workspace structure', () => {
     expect(normalizedCss).toContain(
       '#live-inspector .simulation-toolbar { flex-wrap: wrap; gap: 8px; overflow: visible; padding-bottom: 0; }',
     );
-    expect(css).toContain('overflow-x: auto;');
+    expect(normalizedCss).toContain('.simulation-control-pair {');
+    expect(normalizedCss).toMatch(
+      /#live-inspector \.waveform \{[^}]*max-height: none;[^}]*overflow: visible;/,
+    );
+    expect(css).toMatch(
+      /\.timeline-table th:first-child,\s*\.timeline-table td:first-child\s*\{[^}]*position:\s*sticky;[^}]*left:\s*0;/s,
+    );
+    expect(main).toContain('simulationStop.hidden = simulationStop.disabled');
+    expect(main).toContain('networkOptionsPaging.hidden = page.total <= page.networks.length');
+    expect(main).toContain(
+      'overviewNetworkPaging.hidden = model.networkTotal <= model.networks.length',
+    );
+    expect(normalizedCss).toContain(
+      '#live-inspector .simulation-transport-controls { display: flex; flex: 0 1 auto; flex-wrap: wrap; align-items: flex-end;',
+    );
+    expect(normalizedCss).toContain('.debug-workspace-output-controls .dock-tabs { display: none;');
   });
 
   test('keeps the collapsed state editor in the wide workspace and opens a full mobile Values panel', () => {
@@ -243,17 +280,17 @@ describe('wide debugging workspace structure', () => {
       /\.debug-workspace\s*\{[^}]*grid-column:\s*2\s*\/\s*4;[^}]*grid-row:\s*2;/s,
     );
     expect(css).toMatch(
-      /\.workbench-shell\[data-mobile-panel='values'\]\s*\{[^}]*grid-template-rows:\s*minmax\(160px,[^;]+;[^}]*overflow-x:\s*hidden;[^}]*overflow-y:\s*auto;/s,
+      /\.workbench-shell\[data-mobile-panel='values'\]\s*\{[^}]*grid-template-rows:\s*minmax\(0,[^;]+;[^}]*overflow:\s*hidden;/s,
     );
     expect(css).toMatch(
-      /\.workbench-shell\[data-mobile-panel='values'\]\s*>\s*\.debug-workspace\s*\{[^}]*grid-row:\s*2;[^}]*min-height:\s*340px;/s,
+      /\.workbench-shell\[data-mobile-panel='values'\]\s*>\s*\.debug-workspace\s*\{[^}]*grid-row:\s*2;[^}]*min-height:\s*0;/s,
     );
     expect(main).toContain(
       "workbenchShell.dataset.schematicSelection = node === undefined ? 'none' : 'selected';",
     );
     expect(html).toContain('data-schematic-selection="none"');
     expect(css).toMatch(
-      /\.workbench-shell\[data-mobile-panel='values'\]\[data-schematic-selection='none'\]\s*\{[^}]*grid-template-rows:\s*minmax\(340px,\s*1fr\);/s,
+      /\.workbench-shell\[data-mobile-panel='values'\]\[data-schematic-selection='none'\]\s*\{[^}]*grid-template-rows:\s*minmax\(0,\s*1fr\);/s,
     );
     expect(css).toContain(
       ".workbench-shell[data-mobile-panel='values'][data-schematic-selection='none'] > .inspector-panel",

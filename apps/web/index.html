@@ -162,10 +162,40 @@
                 ><strong>Circuit schematic</strong><small>Live workspace · read only</small></span
               >
             </button>
-            <button class="explorer-item" type="button" data-output-panel="blueprint-export">
-              <span class="file-glyph output-glyph" aria-hidden="true">JSON</span>
-              <span><strong>Blueprint JSON</strong><small>Read only</small></span>
+          </div>
+        </section>
+        <section class="explorer-section" aria-labelledby="blueprint-tools-heading">
+          <h3 id="blueprint-tools-heading">Blueprint tools</h3>
+          <div class="explorer-items">
+            <button
+              class="explorer-item"
+              type="button"
+              data-blueprint-tool="import"
+              aria-pressed="false"
+            >
+              <span class="file-glyph output-glyph" aria-hidden="true">IN</span>
+              <span><strong>Import blueprint</strong><small>Convert to source</small></span>
             </button>
+            <button
+              class="explorer-item"
+              type="button"
+              data-blueprint-tool="export"
+              aria-pressed="false"
+            >
+              <span class="file-glyph output-glyph" aria-hidden="true">JSON</span>
+              <span><strong>Export blueprint</strong><small>Copy or inspect</small></span>
+            </button>
+          </div>
+        </section>
+        <section
+          id="blueprint-tool-host"
+          class="blueprint-tool-host"
+          aria-label="Blueprint tool"
+          hidden
+        >
+          <div class="blueprint-tool-heading">
+            <strong id="blueprint-tool-heading-text">Blueprint tool</strong>
+            <button id="blueprint-tool-close" type="button">Close</button>
           </div>
         </section>
         <section
@@ -312,9 +342,9 @@
           </section>
         </section>
 
-        <section class="output-dock" aria-label="Test and import output">
+        <section class="output-dock" aria-label="Test output">
           <div class="dock-header">
-            <nav class="dock-tabs" role="tablist" aria-label="Output panels">
+            <nav class="dock-tabs" role="tablist" aria-label="Test output">
               <button
                 type="button"
                 role="tab"
@@ -323,26 +353,6 @@
                 aria-controls="test-output-view"
               >
                 Test output <span id="test-status" data-state="pending">Waiting for compiler…</span>
-              </button>
-              <button
-                type="button"
-                role="tab"
-                data-output-panel="blueprint-import"
-                aria-selected="false"
-                aria-controls="blueprint-import-view"
-                tabindex="-1"
-              >
-                Blueprint import
-              </button>
-              <button
-                type="button"
-                role="tab"
-                data-output-panel="blueprint-export"
-                aria-selected="false"
-                aria-controls="blueprint-document"
-                tabindex="-1"
-              >
-                Blueprint export
               </button>
             </nav>
             <button id="test-stop" type="button">Stop tests</button>
@@ -514,26 +524,35 @@
               <h2 id="proof-title" class="visually-hidden">Live circuit simulation</h2>
               <div class="waveform-card">
                 <div class="simulation-toolbar" aria-label="Simulation controls">
-                  <output id="simulation-status">T0 · paused</output>
                   <div class="simulation-buttons">
-                    <button id="simulation-reset" type="button">Reset</button>
-                    <button id="simulation-play" type="button">Play</button>
-                    <button id="simulation-stop" type="button" disabled>Stop Worker</button>
-                    <button id="simulation-step" type="button">Step</button>
-                    <label
-                      ><span>Tick</span><input id="simulation-tick" type="number" min="0" value="0"
-                    /></label>
-                    <button id="simulation-select-tick" type="button">Go</button>
-                    <label
-                      ><span>Steps</span
-                      ><input
-                        id="simulation-step-count"
-                        type="number"
-                        min="1"
-                        max="10000"
-                        value="10"
-                    /></label>
-                    <button id="simulation-run" type="button">Run N</button>
+                    <output id="simulation-status">T0 · paused</output>
+                    <div class="simulation-transport-controls">
+                      <button id="simulation-reset" type="button">Reset</button>
+                      <button id="simulation-play" type="button">Play</button>
+                      <button id="simulation-stop" type="button" disabled hidden>
+                        Stop Worker
+                      </button>
+                      <button id="simulation-step" type="button">Step</button>
+                    </div>
+                    <div class="simulation-control-pair">
+                      <label
+                        ><span>Tick</span
+                        ><input id="simulation-tick" type="number" min="0" value="0"
+                      /></label>
+                      <button id="simulation-select-tick" type="button">Go</button>
+                    </div>
+                    <div class="simulation-control-pair">
+                      <label
+                        ><span>Steps</span
+                        ><input
+                          id="simulation-step-count"
+                          type="number"
+                          min="1"
+                          max="10000"
+                          value="10"
+                      /></label>
+                      <button id="simulation-run" type="button">Run N</button>
+                    </div>
                     <label
                       ><span>Rows</span
                       ><input id="timeline-window" type="number" min="1" max="512" value="32"
@@ -549,7 +568,7 @@
                         <option value="">All Networks</option>
                       </select>
                     </label>
-                    <div class="simulation-page-controls" id="network-options-paging">
+                    <div class="simulation-page-controls" id="network-options-paging" hidden>
                       <button id="network-options-prev" type="button">Previous Networks</button>
                       <output id="network-options-page"></output>
                       <button id="network-options-next" type="button">Next Networks</button>
@@ -578,175 +597,180 @@
                     <span id="waveform-view-label" class="visually-hidden">Networks overview</span>
                   </div>
                 </div>
-                <section
-                  id="live-values-view"
-                  role="tabpanel"
-                  aria-labelledby="live-values-tab"
-                  hidden
-                >
-                  <section id="selected-network-live" class="selected-network-live" hidden>
-                    <div class="schematic-inspector-heading">
-                      <div>
-                        <p class="section-kicker">Live workspace</p>
-                        <h3 id="selected-network-title">Selected network values</h3>
+                <div id="live-data-viewport" class="debug-data-viewport">
+                  <section
+                    id="live-values-view"
+                    role="tabpanel"
+                    aria-labelledby="live-values-tab"
+                    hidden
+                  >
+                    <section id="selected-network-live" class="selected-network-live" hidden>
+                      <div class="schematic-inspector-heading">
+                        <div>
+                          <p class="section-kicker">Live workspace</p>
+                          <h3 id="selected-network-title">Selected network values</h3>
+                        </div>
+                        <button id="return-to-schematic" type="button">Return to schematic</button>
                       </div>
-                      <button id="return-to-schematic" type="button">Return to schematic</button>
-                    </div>
-                    <p id="selected-network-context"></p>
-                    <label class="selected-network-search">
-                      <span>Filter signals</span>
-                      <input
-                        id="selected-network-filter"
-                        type="search"
-                        autocomplete="off"
-                        aria-label="Filter selected network signals"
-                      />
-                    </label>
-                    <output id="selected-network-status" aria-live="polite"></output>
-                    <output id="selected-network-metrics"></output>
-                    <ul id="selected-network-signals" class="selected-network-signals"></ul>
-                    <div class="schematic-catalog-paging">
-                      <button id="selected-network-prev" type="button">Previous signals</button>
-                      <output id="selected-network-page"></output>
-                      <button id="selected-network-next" type="button">Next signals</button>
+                      <p id="selected-network-context"></p>
+                      <label class="selected-network-search">
+                        <span>Filter signals</span>
+                        <input
+                          id="selected-network-filter"
+                          type="search"
+                          autocomplete="off"
+                          aria-label="Filter selected network signals"
+                        />
+                      </label>
+                      <output id="selected-network-status" aria-live="polite"></output>
+                      <output id="selected-network-metrics"></output>
+                      <ul id="selected-network-signals" class="selected-network-signals"></ul>
+                      <div class="schematic-catalog-paging">
+                        <button id="selected-network-prev" type="button">Previous signals</button>
+                        <output id="selected-network-page"></output>
+                        <button id="selected-network-next" type="button">Next signals</button>
+                      </div>
+                    </section>
+                    <div id="live-values-snapshot" class="live-values-snapshot">
+                      <output id="live-values-status"></output>
+                      <p id="selected-network-empty" class="live-values-empty" hidden></p>
+                      <div id="live-values-table" aria-label="Current Network values"></div>
+                      <div id="live-values-paging" class="simulation-page-controls">
+                        <button id="live-values-prev" type="button">Previous values</button>
+                        <output id="live-values-page"></output>
+                        <button id="live-values-next" type="button">Next values</button>
+                      </div>
                     </div>
                   </section>
-                  <div id="live-values-snapshot" class="live-values-snapshot">
-                    <output id="live-values-status"></output>
-                    <p id="selected-network-empty" class="live-values-empty" hidden></p>
-                    <div id="live-values-table" aria-label="Current Network values"></div>
-                    <div id="live-values-paging" class="simulation-page-controls">
-                      <button id="live-values-prev" type="button">Previous values</button>
-                      <output id="live-values-page"></output>
-                      <button id="live-values-next" type="button">Next values</button>
+                  <section
+                    id="live-history-view"
+                    class="live-history-view"
+                    role="tabpanel"
+                    aria-labelledby="live-history-tab"
+                  >
+                    <div id="overview-network-paging" class="simulation-page-controls" hidden>
+                      <button id="overview-network-prev" type="button">
+                        Previous Network columns
+                      </button>
+                      <output id="overview-network-page"></output>
+                      <button id="overview-network-next" type="button">Next Network columns</button>
                     </div>
-                  </div>
-                </section>
-                <section
-                  id="live-history-view"
-                  class="live-history-view"
-                  role="tabpanel"
-                  aria-labelledby="live-history-tab"
-                >
-                  <div id="overview-network-paging" class="simulation-page-controls" hidden>
-                    <button id="overview-network-prev" type="button">
-                      Previous Network columns
-                    </button>
-                    <output id="overview-network-page"></output>
-                    <button id="overview-network-next" type="button">Next Network columns</button>
-                  </div>
-                  <div id="detail-signal-paging" class="simulation-page-controls" hidden>
-                    <button id="detail-signal-prev" type="button">Previous signals</button>
-                    <output id="detail-signal-page"></output>
-                    <button id="detail-signal-next" type="button">Next signals</button>
-                  </div>
-                  <div id="waveform" class="waveform" aria-label="Current circuit timeline"></div>
-                </section>
-                <details id="state-editor-details" class="state-editor-details">
-                  <summary>Edit selected live tick</summary>
-                  <form id="state-editor" class="state-editor">
-                    <label
-                      ><span>Network</span
-                      ><select id="state-network" aria-label="Network to edit"></select
-                    ></label>
-                    <label>
-                      <span>Type</span>
-                      <select id="state-signal-type" aria-label="Signal type">
-                        <option value="virtual">virtual</option>
-                        <option value="item">item</option>
-                        <option value="fluid">fluid</option>
-                        <option value="entity">entity</option>
-                        <option value="recipe">recipe</option>
-                        <option value="space-location">space-location</option>
-                        <option value="asteroid-chunk">asteroid-chunk</option>
-                        <option value="quality">quality</option>
-                      </select>
-                    </label>
-                    <label
-                      ><span>Signal</span
-                      ><input id="state-signal-name" value="signal-A" autocomplete="off"
-                    /></label>
-                    <label
-                      ><span>Quality (optional)</span
-                      ><input id="state-signal-quality" placeholder="normal" autocomplete="off"
-                    /></label>
-                    <label
-                      ><span>Value</span
-                      ><input id="state-signal-value" type="number" step="1" value="1"
-                    /></label>
-                    <div class="state-actions">
-                      <button type="submit">Set</button
-                      ><button id="state-remove-signal" type="button">Set zero</button>
-                      <button id="state-clear-network" type="button">Clear Network</button>
+                    <div id="detail-signal-paging" class="simulation-page-controls" hidden>
+                      <button id="detail-signal-prev" type="button">Previous signals</button>
+                      <output id="detail-signal-page"></output>
+                      <button id="detail-signal-next" type="button">Next signals</button>
                     </div>
-                    <output id="state-status"></output>
-                  </form>
-                </details>
-                <details class="live-circuit-details">
-                  <summary>Simulation details</summary>
-                  <p id="proof-description">
-                    A valid direct plan from the editor is elaborated and simulated here.
-                  </p>
-                  <dl class="proof-stats">
-                    <div>
-                      <dt id="proof-combinators">—</dt>
-                      <dd>combinators</dd>
-                    </div>
-                    <div>
-                      <dt id="proof-attachments">—</dt>
-                      <dd>attachments</dd>
-                    </div>
-                    <div>
-                      <dt id="proof-stages">—</dt>
-                      <dd>graph depth</dd>
-                    </div>
-                    <div>
-                      <dt id="proof-feedback">—</dt>
-                      <dd>feedback SCCs</dd>
-                    </div>
-                    <div>
-                      <dt id="proof-latency">—</dt>
-                      <dd>device latency</dd>
-                    </div>
-                    <div>
-                      <dt id="proof-folds">—</dt>
-                      <dd>folded ops</dd>
-                    </div>
-                  </dl>
-                  <div
-                    id="instance-paths"
-                    class="instance-paths"
-                    aria-label="Lowered call paths"
-                  ></div>
-                  <div
-                    id="network-colors"
-                    class="network-colors"
-                    aria-label="Resolved network colors"
-                  ></div>
-                </details>
+                    <div id="waveform" class="waveform" aria-label="Current circuit timeline"></div>
+                  </section>
+                  <details id="state-editor-details" class="state-editor-details">
+                    <summary>Edit selected live tick</summary>
+                    <form id="state-editor" class="state-editor">
+                      <label
+                        ><span>Network</span
+                        ><select id="state-network" aria-label="Network to edit"></select
+                      ></label>
+                      <label>
+                        <span>Type</span>
+                        <select id="state-signal-type" aria-label="Signal type">
+                          <option value="virtual">virtual</option>
+                          <option value="item">item</option>
+                          <option value="fluid">fluid</option>
+                          <option value="entity">entity</option>
+                          <option value="recipe">recipe</option>
+                          <option value="space-location">space-location</option>
+                          <option value="asteroid-chunk">asteroid-chunk</option>
+                          <option value="quality">quality</option>
+                        </select>
+                      </label>
+                      <label
+                        ><span>Signal</span
+                        ><input id="state-signal-name" value="signal-A" autocomplete="off"
+                      /></label>
+                      <label
+                        ><span>Quality (optional)</span
+                        ><input id="state-signal-quality" placeholder="normal" autocomplete="off"
+                      /></label>
+                      <label
+                        ><span>Value</span
+                        ><input id="state-signal-value" type="number" step="1" value="1"
+                      /></label>
+                      <div class="state-actions">
+                        <button type="submit">Set</button
+                        ><button id="state-remove-signal" type="button">Set zero</button>
+                        <button id="state-clear-network" type="button">Clear Network</button>
+                      </div>
+                      <output id="state-status"></output>
+                    </form>
+                  </details>
+                  <details class="live-circuit-details">
+                    <summary>Simulation details</summary>
+                    <p id="proof-description">
+                      A valid direct plan from the editor is elaborated and simulated here.
+                    </p>
+                    <dl class="proof-stats">
+                      <div>
+                        <dt id="proof-combinators">—</dt>
+                        <dd>combinators</dd>
+                      </div>
+                      <div>
+                        <dt id="proof-attachments">—</dt>
+                        <dd>attachments</dd>
+                      </div>
+                      <div>
+                        <dt id="proof-stages">—</dt>
+                        <dd>graph depth</dd>
+                      </div>
+                      <div>
+                        <dt id="proof-feedback">—</dt>
+                        <dd>feedback SCCs</dd>
+                      </div>
+                      <div>
+                        <dt id="proof-latency">—</dt>
+                        <dd>device latency</dd>
+                      </div>
+                      <div>
+                        <dt id="proof-folds">—</dt>
+                        <dd>folded ops</dd>
+                      </div>
+                    </dl>
+                    <div
+                      id="instance-paths"
+                      class="instance-paths"
+                      aria-label="Lowered call paths"
+                    ></div>
+                    <div
+                      id="network-colors"
+                      class="network-colors"
+                      aria-label="Resolved network colors"
+                    ></div>
+                  </details>
+                  <details class="parameter-panel-details">
+                    <summary>Circuit parameters</summary>
+                    <section class="parameter-panel" aria-labelledby="parameter-panel-title">
+                      <div class="parameter-panel-header">
+                        <div>
+                          <p class="section-kicker">Live workspace · parameter binding</p>
+                          <h2 id="parameter-panel-title">Circuit parameters</h2>
+                        </div>
+                        <div class="parameter-panel-actions">
+                          <output
+                            id="parameter-panel-status"
+                            data-state="pending"
+                            aria-live="polite"
+                            >Waiting for source compilation.</output
+                          >
+                          <button id="parameter-apply" type="button" disabled>Apply</button>
+                          <button id="parameter-reset" type="button" disabled>Reset</button>
+                          <button id="parameter-recompile" type="button">Recompile source</button>
+                        </div>
+                      </div>
+                      <p id="parameter-empty" class="parameter-empty" hidden></p>
+                      <div id="parameter-fields" class="parameter-fields"></div>
+                    </section>
+                  </details>
+                </div>
               </div>
             </section>
-            <details class="parameter-panel-details">
-              <summary>Circuit parameters</summary>
-              <section class="parameter-panel" aria-labelledby="parameter-panel-title">
-                <div class="parameter-panel-header">
-                  <div>
-                    <p class="section-kicker">Live workspace · parameter binding</p>
-                    <h2 id="parameter-panel-title">Circuit parameters</h2>
-                  </div>
-                  <div class="parameter-panel-actions">
-                    <output id="parameter-panel-status" data-state="pending" aria-live="polite"
-                      >Waiting for source compilation.</output
-                    >
-                    <button id="parameter-apply" type="button" disabled>Apply</button>
-                    <button id="parameter-reset" type="button" disabled>Reset</button>
-                    <button id="parameter-recompile" type="button">Recompile source</button>
-                  </div>
-                </div>
-                <p id="parameter-empty" class="parameter-empty" hidden></p>
-                <div id="parameter-fields" class="parameter-fields"></div>
-              </section>
-            </details>
           </section>
           <section id="test-inspector" role="tabpanel" aria-label="Selected test values" hidden>
             <section id="test-trace" class="test-trace" aria-labelledby="test-trace-title">
@@ -775,33 +799,35 @@
                 <button id="trace-previous" type="button">Previous</button>
                 <button id="trace-next" type="button">Next</button>
               </div>
-              <section
-                id="test-network-inspector"
-                class="selected-network-live test-network-inspector"
-                aria-labelledby="test-network-title"
-                hidden
-              >
-                <h3 id="test-network-title">Selected recorded Network values</h3>
-                <p id="test-network-context" class="selected-network-context"></p>
-                <label class="selected-network-search">
-                  <span>Filter recorded signals</span>
-                  <input id="test-network-filter" type="search" autocomplete="off" />
-                </label>
-                <output id="test-network-status" aria-live="polite"></output>
-                <ul id="test-network-signals" class="selected-network-signals"></ul>
-                <div class="selected-network-pagination">
-                  <button id="test-network-prev" type="button">Previous signals</button>
-                  <output id="test-network-page"></output>
-                  <button id="test-network-next" type="button">Next signals</button>
-                </div>
-              </section>
-              <div
-                id="test-trace-table"
-                class="waveform"
-                tabindex="0"
-                aria-label="Scrollable test trace"
-              ></div>
-              <div id="test-debug" class="test-debug"></div>
+              <div id="test-trace-data" class="debug-data-viewport">
+                <section
+                  id="test-network-inspector"
+                  class="selected-network-live test-network-inspector"
+                  aria-labelledby="test-network-title"
+                  hidden
+                >
+                  <h3 id="test-network-title">Selected recorded Network values</h3>
+                  <p id="test-network-context" class="selected-network-context"></p>
+                  <label class="selected-network-search">
+                    <span>Filter recorded signals</span>
+                    <input id="test-network-filter" type="search" autocomplete="off" />
+                  </label>
+                  <output id="test-network-status" aria-live="polite"></output>
+                  <ul id="test-network-signals" class="selected-network-signals"></ul>
+                  <div class="selected-network-pagination">
+                    <button id="test-network-prev" type="button">Previous signals</button>
+                    <output id="test-network-page"></output>
+                    <button id="test-network-next" type="button">Next signals</button>
+                  </div>
+                </section>
+                <div
+                  id="test-trace-table"
+                  class="waveform"
+                  tabindex="0"
+                  aria-label="Scrollable test trace"
+                ></div>
+                <div id="test-debug" class="test-debug"></div>
+              </div>
             </section>
           </section>
         </div>

@@ -678,15 +678,19 @@ The live simulation Worker exposes two bounded table views:
 - selecting a Network shows up to 32 Signal columns per page, with ticks as rows;
   Network and Signal pages can be navigated independently.
 
-Both live tables scroll horizontally on narrow screens. Their model remains
-separate from DOM rendering. The read-only **Test trace** panel uses the shared
+Both live tables scroll horizontally on narrow screens. The overview keeps its
+left **Tick** column pinned while the bounded Network columns move; paging controls
+are shown only when more than one bounded page exists. Values and History share a
+single data viewport below fixed simulation controls. The read-only **Test trace**
+uses the same fixed-controls/shared-data-scroll layout and the shared
 `comblang-trace` replay API; it does not replace or mutate the live simulation.
 
 The dedicated live simulation Worker starts paused with one explicit all-zero
 `T0`; absent signals are displayed and read as zero. `Go` selects an already
 captured tick, while `Step` and `Run N` calculate new ticks; `Play` advances
-continuously. `Pause` waits for a completed tick boundary. `Stop Worker` hard
-terminates the current Worker session, and `Reset` starts a fresh all-zero `T0`.
+continuously. `Pause` waits for a completed tick boundary. The contextual **Stop
+Worker** button appears while a Worker starts, runs or pauses and hard-terminates
+that session; `Reset` starts a fresh all-zero `T0`.
 The table shows a bounded, configurable tick window (32 ticks by default), while
 complete history remains retained in memory without a retention limit. A single
 tick may still be expensive to calculate; Worker isolation does not make the

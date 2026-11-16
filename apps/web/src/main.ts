@@ -85,6 +85,7 @@ import { loadTestDraft, saveTestDraft } from './test-draft.js';
 import { TestTracePanel } from './test-trace-panel.js';
 import {
   activateWorkbenchTestInspection,
+  activateWorkbenchBlueprintTool,
   activateWorkbenchDocument,
   activateWorkbenchMobilePanel,
   activateWorkbenchOutput,
@@ -100,6 +101,7 @@ import {
   toggleWorkbenchPanel,
   type EditableDocumentSnapshot,
   type WorkbenchDocumentId,
+  type WorkbenchBlueprintToolId,
   type WorkbenchCollapsiblePanel,
   type WorkbenchMobilePanelId,
   type WorkbenchOutputPanelId,
@@ -228,10 +230,15 @@ const documentPanels: Readonly<Record<WorkbenchDocumentId, HTMLElement>> = {
 };
 const outputPanels: Readonly<Record<WorkbenchOutputPanelId, HTMLElement>> = {
   tests: requiredElement<HTMLElement>('#test-output-view'),
-  'blueprint-import': requiredElement<HTMLElement>('#blueprint-import-view'),
-  'blueprint-export': requiredElement<HTMLElement>('#blueprint-document'),
 };
+const blueprintToolPanels = {
+  import: requiredElement<HTMLElement>('#blueprint-import-view'),
+  export: requiredElement<HTMLElement>('#blueprint-document'),
+} as const;
 const outputDock = requiredElement<HTMLElement>('.output-dock');
+const blueprintToolHost = requiredElement<HTMLElement>('#blueprint-tool-host');
+const blueprintToolHeading = requiredElement<HTMLElement>('#blueprint-tool-heading-text');
+const blueprintToolClose = requiredElement<HTMLButtonElement>('#blueprint-tool-close');
 const outputTabs = requiredElement<HTMLElement>('.dock-tabs');
 const testStopButton = requiredElement<HTMLButtonElement>('#test-stop');
 const inspectorViews = {
@@ -307,6 +314,7 @@ const timelineWindow = requiredElement<HTMLInputElement>('#timeline-window');
 const networkOptionsPrevious = requiredElement<HTMLButtonElement>('#network-options-prev');
 const networkOptionsNext = requiredElement<HTMLButtonElement>('#network-options-next');
 const networkOptionsPageStatus = requiredElement<HTMLOutputElement>('#network-options-page');
+const networkOptionsPaging = requiredElement<HTMLElement>('#network-options-paging');
 const overviewNetworkPaging = requiredElement<HTMLElement>('#overview-network-paging');
 const overviewNetworkPrevious = requiredElement<HTMLButtonElement>('#overview-network-prev');
 const overviewNetworkNext = requiredElement<HTMLButtonElement>('#overview-network-next');
@@ -487,6 +495,7 @@ propertiesPanel.append(schematicSelectionPanel);
 debugWorkspaceContext.append(inspectorContext, inspectorTabs);
 debugWorkspaceOutputControls.append(outputTabs, testStopButton);
 outputDock.replaceChildren(...Object.values(outputPanels));
+blueprintToolHost.append(...Object.values(blueprintToolPanels));
 debugWorkspaceContent.append(inspectorViews.workspace, inspectorViews.test, outputDock);
 const addTest = requiredElement<HTMLButtonElement>('#add-test');
 const prototypeProfileFile = requiredElement<HTMLInputElement>('#prototype-profile-file');
@@ -711,6 +720,21 @@ function renderWorkbenchView(): void {
     HTMLElement,
   ][]) {
     panel.hidden = output !== workbenchViewState.activeOutput;
+  }
+  blueprintToolHost.hidden = workbenchViewState.activeBlueprintTool === 'closed';
+  blueprintToolHeading.textContent =
+    workbenchViewState.activeBlueprintTool === 'import' ? 'Import blueprint' : 'Export blueprint';
+  for (const [tool, panel] of Object.entries(blueprintToolPanels) as [
+    Exclude<WorkbenchBlueprintToolId, 'closed'>,
+    HTMLElement,
+  ][]) {
+    panel.hidden = tool !== workbenchViewState.activeBlueprintTool;
+  }
+  for (const button of document.querySelectorAll<HTMLButtonElement>('[data-blueprint-tool]')) {
+    button.setAttribute(
+      'aria-pressed',
+      String(button.dataset.blueprintTool === workbenchViewState.activeBlueprintTool),
+    );
   }
   for (const button of document.querySelectorAll<HTMLButtonElement>('[data-output-panel]')) {
     const active =
@@ -1197,6 +1221,11 @@ function activateOutput(output: WorkbenchOutputPanelId): void {
   renderWorkbenchView();
 }
 
+function activateBlueprintTool(tool: WorkbenchBlueprintToolId): void {
+  workbenchViewState = activateWorkbenchBlueprintTool(workbenchViewState, tool);
+  renderWorkbenchView();
+}
+
 function activateMobilePanel(panel: WorkbenchMobilePanelId): void {
   const returningToEditor = panel === 'editor' && workbenchViewState.mobilePanel !== 'editor';
   workbenchViewState = activateWorkbenchMobilePanel(workbenchViewState, panel);
@@ -1639,13 +1668,13 @@ for (const button of document.querySelectorAll<HTMLButtonElement>(
 bindTabList(requiredElement<HTMLElement>('.dock-tabs'), '[role="tab"]', (button) =>
   activateOutput(button.dataset.outputPanel as WorkbenchOutputPanelId),
 );
-for (const button of document.querySelectorAll<HTMLButtonElement>(
-  '.explorer-panel [data-output-panel]',
-)) {
-  button.addEventListener('click', () =>
-    activateOutput(button.dataset.outputPanel as WorkbenchOutputPanelId),
-  );
+for (const button of document.querySelectorAll<HTMLButtonElement>('[data-blueprint-tool]')) {
+  button.addEventListener('click', () => {
+    const tool = button.dataset.blueprintTool as Exclude<WorkbenchBlueprintToolId, 'closed'>;
+    activateBlueprintTool(workbenchViewState.activeBlueprintTool === tool ? 'closed' : tool);
+  });
 }
+blueprintToolClose.addEventListener('click', () => activateBlueprintTool('closed'));
 for (const button of document.querySelectorAll<HTMLButtonElement>('[data-panel-toggle]')) {
   button.addEventListener('click', () => {
     workbenchViewState = toggleWorkbenchPanel(
@@ -1919,6 +1948,7 @@ function refreshSimulationSummary(): void {
     (simulationRunState !== 'starting' &&
       simulationRunState !== 'running' &&
       simulationRunState !== 'pausing');
+  simulationStop.hidden = simulationStop.disabled;
   simulationStep.disabled =
     !controlsReady || simulationRunState === 'running' || simulationRunState === 'pausing';
   simulationRun.disabled =
@@ -2030,6 +2060,7 @@ function updateTimelineTargets(page: SimulationNetworkPage): void {
   const end = Math.min(page.total, page.offset + page.networks.length);
   networkOptionsPageStatus.textContent =
     page.total === 0 ? '0 of 0' : `${start}–${end} of ${page.total}`;
+  networkOptionsPaging.hidden = page.total <= page.networks.length;
   networkOptionsPrevious.disabled = page.offset <= 0;
   networkOptionsNext.disabled = end >= page.total;
   networkColors.replaceChildren(
@@ -2313,7 +2344,7 @@ function renderTimeline(): void {
   const selected = waveformNetwork.value;
   if (selected === '') {
     waveformViewLabel.textContent = 'Networks overview';
-    overviewNetworkPaging.hidden = false;
+    overviewNetworkPaging.hidden = true;
     const model = overviewView;
     if (model === undefined) {
       const loading = document.createElement('p');
@@ -2341,6 +2372,7 @@ function renderTimeline(): void {
       model.networkTotal === 0
         ? '0 of 0 Networks'
         : `${overviewStart}–${overviewEnd} of ${model.networkTotal} Networks`;
+    overviewNetworkPaging.hidden = model.networkTotal <= model.networks.length;
     overviewNetworkPrevious.disabled = model.networkOffset <= 0;
     overviewNetworkNext.disabled = overviewEnd >= model.networkTotal;
     const headers: (string | HTMLElement)[] = ['Tick'];

@@ -82,14 +82,15 @@ bodies. Long routes use their complete display bounds for viewport culling even
 when both endpoint bodies are outside the visible area. These approximate routes
 do not establish Factorio wire reach, exact sprites, or exact socket placement.
 
-The lower **Debug workspace** has explicit **Live** and **Test** inspection contexts,
-plus **Test output**, **Blueprint import**, and **Blueprint export** tabs. Opening
-an output leaves the current code or schematic document in place. Live simulation
-controls, the selected Network's current signals,
-timeline, and collapsed state editor share the document and Properties width.
-On wide screens, the simulation controls and the Network, Values, and History
-choices share one aligned row. On narrow screens, controls wrap and the timeline
-table scrolls independently without widening the page.
+The lower **Debug workspace** has explicit **Live** and **Test** inspection contexts
+and a separate **Test output** view. **Import blueprint** and **Export blueprint**
+are tools in the left **Files** panel. Opening either tool leaves the current code
+or schematic document and debugger context in place; on mobile, the workbench opens
+the Files panel for the selected tool. Live simulation controls stay above one
+shared data viewport. On narrow screens, controls wrap; History scrolls in both
+directions inside that viewport, with the **Tick** column pinned while Network
+columns move horizontally. Network paging appears only when the bounded view spans
+more than one page.
 Recorded test traces remain read-only and retain their run, case, target, and tick
 identity. Selecting a recorded row still chooses its captured tick. On mobile,
 Values opens a full scrollable panel rather than a narrow desktop strip. When no
@@ -106,7 +107,7 @@ separator above Debug, to resize those panels; keyboard users can focus a separa
 and use the arrow keys. Collapsing panels gives their space back to the document
 without clearing editor history, test selection, or captured simulation state.
 On mobile, the existing full-panel navigation provides access to the same content;
-**Output** opens test results and blueprint import/export in the lower workspace.
+**Output** opens test results, while Blueprint tools open in **Files**.
 The mobile header gives the document tabs their own horizontally scrollable row.
 On desktop, the compact top row places CombLang at the Files column, document tabs
 in the center, and the selected prototype environment with its Load action at the
