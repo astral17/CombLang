@@ -6,6 +6,7 @@ import {
   moduloInt32,
   multiplyInt32,
   powerInt32,
+  signalKey,
   type CircuitNetworkSelection,
   type CircuitValue,
   type SignalId,
@@ -14,6 +15,10 @@ import {
 } from '@comblang/factorio';
 
 import { selectCircuitInput, type CircuitInput } from './circuit-input.js';
+import {
+  createCircuitInputSelectionResolver,
+  type CircuitInputSelectionResolver,
+} from './circuit-input-selection.js';
 
 export type ArithmeticOperation =
   | 'add'
@@ -82,17 +87,19 @@ function operandValue(
   operand: ArithmeticOperand,
   input: CircuitInput,
   eachSignal?: SignalId,
+  selectedInput: CircuitInputSelectionResolver = (selection) =>
+    selectCircuitInput(input, selection),
 ): CircuitValue {
   switch (operand.kind) {
     case 'constant':
       return int32(operand.value);
     case 'signal':
-      return selectCircuitInput(input, operand.networks).get(operand.signal);
+      return selectedInput(operand.networks).get(operand.signal);
     case 'each':
       if (eachSignal === undefined) {
         throw new Error('An Each arithmetic operand requires a current signal.');
       }
-      return selectCircuitInput(input, operand.networks).get(eachSignal);
+      return selectedInput(operand.networks).get(eachSignal);
   }
 }
 
@@ -121,25 +128,21 @@ export function evaluateArithmetic(
     return output;
   }
 
-  const candidates = [config.left, config.right]
-    .filter(
-      (operand): operand is Extract<ArithmeticOperand, { kind: 'each' }> => operand.kind === 'each',
-    )
-    .flatMap((operand) =>
-      selectCircuitInput(input, operand.networks)
-        .entries()
-        .map(([signal]) => signal),
-    )
-    .filter(
-      (signal, index, signals) =>
-        signals.findIndex((candidate) => compareSignalIds(candidate, signal) === 0) === index,
-    )
-    .sort(compareSignalIds);
+  const selectedInput = createCircuitInputSelectionResolver(input);
+  const candidatesByKey = new Map<string, SignalId>();
+  for (const operand of [config.left, config.right]) {
+    if (operand.kind !== 'each') continue;
+    for (const [candidate] of selectedInput(operand.networks).entries()) {
+      const key = signalKey(candidate);
+      if (!candidatesByKey.has(key)) candidatesByKey.set(key, candidate);
+    }
+  }
+  const candidates = [...candidatesByKey.values()].sort(compareSignalIds);
   for (const candidate of candidates) {
     const result = evaluateArithmeticOperation(
       config.operation,
-      operandValue(config.left, input, candidate),
-      operandValue(config.right, input, candidate),
+      operandValue(config.left, input, candidate, selectedInput),
+      operandValue(config.right, input, candidate, selectedInput),
     );
     if (config.output.kind === 'each') {
       output.set(candidate, result);

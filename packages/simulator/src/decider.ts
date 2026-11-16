@@ -9,7 +9,11 @@ import {
   SparseBus,
 } from '@comblang/factorio';
 
-import { selectCircuitInput, type CircuitInput } from './circuit-input.js';
+import type { CircuitInput } from './circuit-input.js';
+import {
+  createCircuitInputSelectionResolver,
+  type CircuitInputSelectionResolver,
+} from './circuit-input-selection.js';
 
 export type Comparator = '>' | '<' | '=' | '>=' | '<=' | '!=';
 export type Quantifier = 'each' | 'anything' | 'everything';
@@ -88,16 +92,15 @@ function compare(left: CircuitValue, comparator: Comparator, right: CircuitValue
 
 function scalarValue(
   operand: ScalarOperand,
-  input: CircuitInput,
+  selectedInput: CircuitInputSelectionResolver,
   eachSignal?: SignalId,
 ): CircuitValue {
   if (operand.kind === 'constant') return int32(operand.value);
-  if (operand.kind === 'signal')
-    return selectCircuitInput(input, operand.networks).get(operand.signal);
+  if (operand.kind === 'signal') return selectedInput(operand.networks).get(operand.signal);
   if (eachSignal === undefined) {
     throw new Error('A right-side Each operand requires a current signal.');
   }
-  return selectCircuitInput(input, operand.networks).get(eachSignal);
+  return selectedInput(operand.networks).get(eachSignal);
 }
 
 export function deciderConditionUsesEach(condition: DeciderCondition): boolean {
@@ -112,22 +115,23 @@ export function deciderConditionUsesEach(condition: DeciderCondition): boolean {
 
 function quantifierCandidates(
   condition: Extract<DeciderCondition, { kind: 'compare' }>,
-  input: CircuitInput,
+  selectedInput: CircuitInputSelectionResolver,
 ) {
   const left = condition.left;
   if (left.kind !== 'wildcard') {
     throw new Error('Quantifier candidates require a wildcard condition.');
   }
-  return selectCircuitInput(input, left.networks)
+  return selectedInput(left.networks)
     .entries()
     .filter(([candidate]) => {
       return condition.right.kind !== 'signal' || !sameSignal(candidate, condition.right.signal);
     });
 }
 
-export function evaluateDeciderCondition(
+function evaluateDeciderConditionWithSelection(
   condition: DeciderCondition,
   input: CircuitInput,
+  selectedInput: CircuitInputSelectionResolver,
   eachSignal?: SignalId,
 ): boolean {
   if (condition.kind === 'and' || condition.kind === 'or') {
@@ -135,14 +139,18 @@ export function evaluateDeciderCondition(
       throw new Error(`A decider ${condition.kind.toUpperCase()} group cannot be empty.`);
     }
     return condition.kind === 'and'
-      ? condition.conditions.every((child) => evaluateDeciderCondition(child, input, eachSignal))
-      : condition.conditions.some((child) => evaluateDeciderCondition(child, input, eachSignal));
+      ? condition.conditions.every((child) =>
+          evaluateDeciderConditionWithSelection(child, input, selectedInput, eachSignal),
+        )
+      : condition.conditions.some((child) =>
+          evaluateDeciderConditionWithSelection(child, input, selectedInput, eachSignal),
+        );
   }
 
-  const right = scalarValue(condition.right, input, eachSignal);
+  const right = scalarValue(condition.right, selectedInput, eachSignal);
   if (condition.left.kind === 'signal') {
     return compare(
-      selectCircuitInput(input, condition.left.networks).get(condition.left.signal),
+      selectedInput(condition.left.networks).get(condition.left.signal),
       condition.comparator,
       right,
     );
@@ -153,16 +161,29 @@ export function evaluateDeciderCondition(
       throw new Error('An Each decider condition requires a current signal.');
     }
     return compare(
-      selectCircuitInput(input, condition.left.networks).get(eachSignal),
+      selectedInput(condition.left.networks).get(eachSignal),
       condition.comparator,
       right,
     );
   }
 
-  const results = quantifierCandidates(condition, input).map(([, value]) =>
+  const results = quantifierCandidates(condition, selectedInput).map(([, value]) =>
     compare(value, condition.comparator, right),
   );
   return condition.left.value === 'anything' ? results.some(Boolean) : results.every(Boolean);
+}
+
+export function evaluateDeciderCondition(
+  condition: DeciderCondition,
+  input: CircuitInput,
+  eachSignal?: SignalId,
+): boolean {
+  return evaluateDeciderConditionWithSelection(
+    condition,
+    input,
+    createCircuitInputSelectionResolver(input),
+    eachSignal,
+  );
 }
 
 function outputValue(output: DeciderOutput, inputValue: CircuitValue): CircuitValue {
@@ -172,13 +193,13 @@ function outputValue(output: DeciderOutput, inputValue: CircuitValue): CircuitVa
 function emitOutputs(
   destination: SparseBus,
   outputs: readonly DeciderOutput[],
-  input: CircuitInput,
+  selectedInput: CircuitInputSelectionResolver,
   activeCandidates: readonly SignalId[] | undefined,
   compareSignals: (left: SignalId, right: SignalId) => number,
 ): void {
   const eachMode = activeCandidates !== undefined;
   for (const output of outputs) {
-    const outputInput = selectCircuitInput(input, output.networks);
+    const outputInput = selectedInput(output.networks);
     if (output.signal.kind === 'signal') {
       if (eachMode) {
         for (const candidate of activeCandidates) {
@@ -228,16 +249,17 @@ function emitOutputs(
 
 function collectEachCandidates(
   condition: DeciderCondition,
-  input: CircuitInput,
+  selectedInput: CircuitInputSelectionResolver,
   candidates: Map<string, SignalId>,
 ): void {
   if (condition.kind === 'and' || condition.kind === 'or') {
-    for (const child of condition.conditions) collectEachCandidates(child, input, candidates);
+    for (const child of condition.conditions)
+      collectEachCandidates(child, selectedInput, candidates);
     return;
   }
   for (const operand of [condition.left, condition.right]) {
     if (operand.kind !== 'wildcard' || operand.value !== 'each') continue;
-    for (const [candidate] of selectCircuitInput(input, operand.networks).entries()) {
+    for (const [candidate] of selectedInput(operand.networks).entries()) {
       candidates.set(signalKey(candidate), candidate);
     }
   }
@@ -246,25 +268,27 @@ function collectEachCandidates(
 export function evaluateDecider(config: DeciderCombinatorConfig, input: CircuitInput): SparseBus {
   const result = new SparseBus();
   const compareSignals = config.compareSignals ?? compareSignalIds;
+  const selectedInput = createCircuitInputSelectionResolver(input);
 
   if (!deciderConditionUsesEach(config.condition)) {
-    const outputs = evaluateDeciderCondition(config.condition, input)
+    const outputs = evaluateDeciderConditionWithSelection(config.condition, input, selectedInput)
       ? config.outputs
       : (config.elseOutputs ?? []);
-    emitOutputs(result, outputs, input, undefined, compareSignals);
+    emitOutputs(result, outputs, selectedInput, undefined, compareSignals);
     return result;
   }
 
   const candidateMap = new Map<string, SignalId>();
-  collectEachCandidates(config.condition, input, candidateMap);
+  collectEachCandidates(config.condition, selectedInput, candidateMap);
   const passed: SignalId[] = [];
   const failed: SignalId[] = [];
   for (const candidate of candidateMap.values()) {
-    (evaluateDeciderCondition(config.condition, input, candidate) ? passed : failed).push(
-      candidate,
-    );
+    (evaluateDeciderConditionWithSelection(config.condition, input, selectedInput, candidate)
+      ? passed
+      : failed
+    ).push(candidate);
   }
-  emitOutputs(result, config.outputs, input, passed, compareSignals);
-  emitOutputs(result, config.elseOutputs ?? [], input, failed, compareSignals);
+  emitOutputs(result, config.outputs, selectedInput, passed, compareSignals);
+  emitOutputs(result, config.elseOutputs ?? [], selectedInput, failed, compareSignals);
   return result;
 }

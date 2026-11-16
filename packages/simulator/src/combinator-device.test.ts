@@ -29,6 +29,116 @@ const a = signal('virtual', 'signal-A');
 const b = signal('virtual', 'signal-B');
 
 describe('combinator simulation devices', () => {
+  it('evaluates Each feedback from T0 and exposes the increment at T+1', () => {
+    const kernel = new SimulationKernel();
+    kernel.setInitialNetwork(
+      input,
+      new SparseBus([
+        [a, 1],
+        [b, 2],
+      ]),
+    );
+    kernel.addDevice(
+      new ArithmeticCombinatorDevice({
+        id: 'device:each-feedback' as DeviceId,
+        inputNetworks: { red: input },
+        outputNetworks: [input],
+        combinator: {
+          left: { kind: 'each' },
+          operation: 'add',
+          right: { kind: 'constant', value: 1 },
+          output: { kind: 'each' },
+        },
+      }),
+    );
+
+    expect(kernel.snapshot.tick).toBe(0);
+    expect(kernel.snapshot.read(input).toJSON()).toEqual([
+      { signal: a, value: 1 },
+      { signal: b, value: 2 },
+    ]);
+    const first = kernel.step();
+    expect(first.tick).toBe(1);
+    expect(first.read(input).toJSON()).toEqual([
+      { signal: a, value: 2 },
+      { signal: b, value: 3 },
+    ]);
+    const second = kernel.step();
+    expect(second.tick).toBe(2);
+    expect(second.read(input).toJSON()).toEqual([
+      { signal: a, value: 3 },
+      { signal: b, value: 4 },
+    ]);
+  });
+
+  it('re-evaluates Each feedback through the known-value kernel on each tick', () => {
+    const kernel = new ValueSimulationKernel();
+    kernel.setInitialNetwork(input, knownBus(new SparseBus([[a, 3]])));
+    kernel.addDevice(
+      new ArithmeticValueCombinatorDevice({
+        id: 'device:known-each-feedback' as DeviceId,
+        inputNetworks: { red: input },
+        outputNetworks: [input],
+        combinator: {
+          left: { kind: 'each' },
+          operation: 'add',
+          right: { kind: 'constant', value: 1 },
+          output: { kind: 'each' },
+        },
+      }),
+    );
+
+    const initial = kernel.snapshot.read(input);
+    expect(initial.kind).toBe('known');
+    if (initial.kind === 'known') expect(initial.bus.get(a)).toBe(3);
+
+    const first = kernel.step();
+    const firstValue = first.read(input);
+    expect(first.tick).toBe(1);
+    expect(firstValue.kind).toBe('known');
+    if (firstValue.kind === 'known') expect(firstValue.bus.get(a)).toBe(4);
+
+    const second = kernel.step();
+    const secondValue = second.read(input);
+    expect(second.tick).toBe(2);
+    expect(secondValue.kind).toBe('known');
+    if (secondValue.kind === 'known') expect(secondValue.bus.get(a)).toBe(5);
+  });
+
+  it('runs a known-value Each Decider through the same feedback circuit path', () => {
+    const kernel = new ValueSimulationKernel();
+    kernel.setInitialNetwork(input, knownBus(new SparseBus([[a, 3]])));
+    kernel.addDevice(
+      new DeciderValueCombinatorDevice({
+        id: 'device:known-each-decider-feedback' as DeviceId,
+        inputNetworks: { red: input },
+        outputNetworks: [input],
+        combinator: {
+          condition: {
+            kind: 'compare',
+            left: { kind: 'wildcard', value: 'each' },
+            comparator: '>',
+            right: { kind: 'constant', value: 0 },
+          },
+          outputs: [
+            {
+              mode: 'constant',
+              signal: { kind: 'wildcard', value: 'each' },
+              value: 5,
+            },
+          ],
+        },
+      }),
+    );
+
+    const first = kernel.step().read(input);
+    expect(first.kind).toBe('known');
+    if (first.kind === 'known') expect(first.bus.get(a)).toBe(5);
+    const second = kernel.step().read(input);
+    expect(second.kind).toBe('known');
+    if (second.kind === 'known') expect(second.bus.get(a)).toBe(5);
+  });
+
   it('aggregates selected input networks and broadcasts at T+1', () => {
     const kernel = new SimulationKernel();
     kernel.setInitialNetwork(input, new SparseBus([[a, 20]]));

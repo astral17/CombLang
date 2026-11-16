@@ -57,7 +57,9 @@ and native game acceptance remain separate from this support. See the
 
 - [ ] Phase 9 — browser workbench, interactive schematic inspection, and source-linked editing.
   - [x] Run interactive simulation in a dedicated Worker with cancellable runs, session freshness, bounded history/value pages and safe snapshot editing. Local browser smoke is recorded; large RAM and Android performance remain unverified.
-  - [ ] Remove repeated full-input aggregation and quadratic candidate deduplication during EACH simulation; preserve circuit values, quality identity and tick latency.
+  - [x] Remove repeated full-input aggregation and quadratic candidate deduplication during EACH simulation; preserve circuit values, quality identity and tick latency.
+  - [ ] Unify interface/editor typography with independent text-size preferences and keep simulation controls visible above one scrolling data region on desktop and narrow screens.
+  - [ ] Move Blueprint import/export tools to the left workspace surface without replacing the active debugger or central document.
   - [x] Implement the responsive editor workspace with central source/test tabs, file and test lists, independent Live/Test value panels, and Factorio-inspired styling. Actual desktop/mobile visual and input acceptance remains in the browser verification item below.
   - [x] Replace raw-debug-first panels with searchable device/network tables, clear configurations, connector roles, source origins and a shared selected-object inspector; retain raw JSON as an optional detail view.
   - [x] Implement a bounded read-only device/network schematic with recorded endpoints, color-separated junctions, explicit circuit/copper wires, resolved aliases, and no duplicate Entity/Producer nodes.

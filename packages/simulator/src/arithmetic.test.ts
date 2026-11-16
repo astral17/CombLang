@@ -1,5 +1,5 @@
 import { signal, SparseBus } from '@comblang/factorio';
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 
 import { evaluateArithmetic, evaluateArithmeticOperation } from './arithmetic.js';
 import { singleWireInput } from './circuit-input.js';
@@ -7,6 +7,38 @@ import { singleWireInput } from './circuit-input.js';
 const a = signal('virtual', 'signal-A');
 const b = signal('virtual', 'signal-B');
 const out = signal('virtual', 'signal-Z');
+
+function denseInput(size: number) {
+  const entries = Array.from(
+    { length: size },
+    (_, index) =>
+      [signal('virtual', `signal-${String(index).padStart(4, '0')}`), index + 1] as const,
+  );
+  return { entries, input: { red: new SparseBus(entries), green: new SparseBus() } };
+}
+
+function measureFullBusEntries(run: () => SparseBus): {
+  readonly result: SparseBus;
+  readonly enumeratedEntries: number;
+} {
+  const originalEntries = SparseBus.prototype.entries;
+  let enumeratedEntries = 0;
+  const spy = vi.spyOn(SparseBus.prototype, 'entries').mockImplementation(function (
+    this: SparseBus,
+  ) {
+    const result = originalEntries.call(this);
+    enumeratedEntries += result.length;
+    return result;
+  });
+  let result: SparseBus | undefined;
+  try {
+    result = run();
+  } finally {
+    spy.mockRestore();
+  }
+  if (result === undefined) throw new Error('Arithmetic evaluation did not return a bus.');
+  return { result, enumeratedEntries };
+}
 
 describe('arithmetic combinator semantics', () => {
   it('evaluates signed division, modulo, shifts, bitwise operations, and overflow', () => {
@@ -109,4 +141,69 @@ describe('arithmetic combinator semantics', () => {
       { signal: b, value: 4 },
     ]);
   });
+
+  it('keeps the first normal-equivalent Each identity and separates non-normal quality', () => {
+    const omittedQuality = signal('virtual', 'signal-Q');
+    const normalQuality = signal('virtual', 'signal-Q', 'normal');
+    const rareQuality = signal('virtual', 'signal-Q', 'rare');
+    const result = evaluateArithmetic(
+      {
+        left: { kind: 'each', networks: { red: true, green: false } },
+        operation: 'add',
+        right: { kind: 'each', networks: { red: false, green: true } },
+        output: { kind: 'each' },
+      },
+      {
+        red: new SparseBus([
+          [omittedQuality, 2],
+          [rareQuality, 5],
+        ]),
+        green: new SparseBus([
+          [normalQuality, 3],
+          [rareQuality, 7],
+        ]),
+      },
+    );
+
+    expect(result.entries()).toEqual([
+      [omittedQuality, 5],
+      [rareQuality, 12],
+    ]);
+  });
+
+  it('uses current input values on a later public evaluation', () => {
+    const input = singleWireInput(new SparseBus([[a, 2]]));
+    const config = {
+      left: { kind: 'each' as const },
+      operation: 'add' as const,
+      right: { kind: 'constant' as const, value: 0 },
+      output: { kind: 'each' as const },
+    };
+
+    expect(evaluateArithmetic(config, input).get(a)).toBe(2);
+    input.red.set(a, 7);
+    expect(evaluateArithmetic(config, input).get(a)).toBe(7);
+  });
+
+  it.each([64, 256])(
+    'keeps dense Each aggregation and candidate preparation linear at %i signals',
+    (size) => {
+      const { entries, input } = denseInput(size);
+      const { result, enumeratedEntries } = measureFullBusEntries(() =>
+        evaluateArithmetic(
+          {
+            left: { kind: 'each' },
+            operation: 'add',
+            right: { kind: 'constant', value: 0 },
+            output: { kind: 'each' },
+          },
+          input,
+        ),
+      );
+      expect(result.entries()).toEqual(entries);
+      expect(input.red.entries()).toEqual(entries);
+      expect(input.green.entries()).toEqual([]);
+      expect(enumeratedEntries).toBeLessThanOrEqual(size * 3);
+    },
+  );
 });

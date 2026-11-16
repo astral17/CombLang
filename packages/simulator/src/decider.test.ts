@@ -1,8 +1,8 @@
 import { signal, SparseBus } from '@comblang/factorio';
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 
 import { singleWireInput } from './circuit-input.js';
-import { evaluateDecider, type DeciderCondition } from './decider.js';
+import { evaluateDecider, evaluateDeciderCondition, type DeciderCondition } from './decider.js';
 
 const a = signal('virtual', 'signal-A');
 const b = signal('virtual', 'signal-B');
@@ -24,6 +24,38 @@ const eachNonzero: DeciderCondition = {
   comparator: '!=',
   right: { kind: 'constant', value: 0 },
 };
+
+function denseInput(size: number) {
+  const entries = Array.from(
+    { length: size },
+    (_, index) =>
+      [signal('virtual', `signal-${String(index).padStart(4, '0')}`), index + 1] as const,
+  );
+  return { entries, input: { red: new SparseBus(entries), green: new SparseBus() } };
+}
+
+function measureFullBusEntries(run: () => SparseBus): {
+  readonly result: SparseBus;
+  readonly enumeratedEntries: number;
+} {
+  const originalEntries = SparseBus.prototype.entries;
+  let enumeratedEntries = 0;
+  const spy = vi.spyOn(SparseBus.prototype, 'entries').mockImplementation(function (
+    this: SparseBus,
+  ) {
+    const result = originalEntries.call(this);
+    enumeratedEntries += result.length;
+    return result;
+  });
+  let result: SparseBus | undefined;
+  try {
+    result = run();
+  } finally {
+    spy.mockRestore();
+  }
+  if (result === undefined) throw new Error('Decider evaluation did not return a bus.');
+  return { result, enumeratedEntries };
+}
 
 describe('decider combinator semantics', () => {
   it('emits Everything constant rows only for selected input candidates and adds copy rows', () => {
@@ -464,6 +496,51 @@ describe('decider combinator semantics', () => {
     ]);
   });
 
+  it('shares one selection context in standalone recursive conditions and refreshes per call', () => {
+    const input = {
+      red: new SparseBus([
+        [a, 1],
+        [b, 2],
+      ]),
+      green: new SparseBus(),
+    };
+    const condition: DeciderCondition = {
+      kind: 'and',
+      conditions: [
+        {
+          kind: 'compare',
+          left: { kind: 'signal', signal: a, networks: { red: true, green: false } },
+          comparator: '>',
+          right: { kind: 'constant', value: 0 },
+        },
+        {
+          kind: 'compare',
+          left: { kind: 'signal', signal: b, networks: { red: true, green: false } },
+          comparator: '>',
+          right: { kind: 'constant', value: 0 },
+        },
+      ],
+    };
+    const originalEntries = SparseBus.prototype.entries;
+    let enumerations = 0;
+    const spy = vi.spyOn(SparseBus.prototype, 'entries').mockImplementation(function (
+      this: SparseBus,
+    ) {
+      enumerations += 1;
+      return originalEntries.call(this);
+    });
+
+    try {
+      expect(evaluateDeciderCondition(condition, input)).toBe(true);
+      expect(enumerations).toBe(1);
+      input.red.set(a, 0);
+      expect(evaluateDeciderCondition(condition, input)).toBe(false);
+      expect(enumerations).toBe(2);
+    } finally {
+      spy.mockRestore();
+    }
+  });
+
   it('copies passing Each signals and routes failing signals through else outputs', () => {
     const result = evaluateDecider(
       {
@@ -652,4 +729,38 @@ describe('decider combinator semantics', () => {
     );
     expect(result.toJSON()).toEqual([{ signal: b, value: 7 }]);
   });
+
+  it('uses current input values on a later public evaluation', () => {
+    const input = singleWireInput(new SparseBus([[a, 2]]));
+    const config = {
+      condition: eachPositive,
+      outputs: [
+        { mode: 'copy' as const, signal: { kind: 'wildcard' as const, value: 'each' as const } },
+      ],
+    };
+
+    expect(evaluateDecider(config, input).get(a)).toBe(2);
+    input.red.set(a, 7);
+    expect(evaluateDecider(config, input).get(a)).toBe(7);
+  });
+
+  it.each([64, 256])(
+    'keeps dense Each condition and copy preparation linear at %i signals',
+    (size) => {
+      const { entries, input } = denseInput(size);
+      const { result, enumeratedEntries } = measureFullBusEntries(() =>
+        evaluateDecider(
+          {
+            condition: eachPositive,
+            outputs: [{ mode: 'copy', signal: { kind: 'wildcard', value: 'each' } }],
+          },
+          input,
+        ),
+      );
+      expect(result.entries()).toEqual(entries);
+      expect(input.red.entries()).toEqual(entries);
+      expect(input.green.entries()).toEqual([]);
+      expect(enumeratedEntries).toBeLessThanOrEqual(size * 3);
+    },
+  );
 });

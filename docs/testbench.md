@@ -671,23 +671,27 @@ spelling. The
 worker is an availability boundary, not yet the deferred hardened module
 sandbox.
 
-The old single-signal bar waveform has been replaced by two table views:
+The live simulation Worker exposes two bounded table views:
 
-- overview rows are ticks and columns are Networks; a cell shows up to three
-  `type/signal: value` entries followed by an overflow count;
-- selecting a Network changes columns to every signal seen on that Network and
-  keeps ticks as rows, making pipelines, disappearing signals, and exact values
-  easy to compare.
+- the overview shows up to 16 Networks per page, with ticks as rows; a cell
+  previews up to three `type/signal: value` entries followed by an overflow count;
+- selecting a Network shows up to 32 Signal columns per page, with ticks as rows;
+  Network and Signal pages can be navigated independently.
 
 Both live tables scroll horizontally on narrow screens. Their model remains
 separate from DOM rendering. The read-only **Test trace** panel uses the shared
 `comblang-trace` replay API; it does not replace or mutate the live simulation.
 
-The live circuit view starts paused with one explicit all-zero `T0`; absent
-signals are displayed and read as zero. `Play`/`Pause`, `Step`, `Run N`, and
-`Reset` control an interactive browser simulation. Complete history is retained
-for the compiled source, while the table shows a configurable window of 32
-ticks by default. A tick can be selected from a row or by number.
+The dedicated live simulation Worker starts paused with one explicit all-zero
+`T0`; absent signals are displayed and read as zero. `Go` selects an already
+captured tick, while `Step` and `Run N` calculate new ticks; `Play` advances
+continuously. `Pause` waits for a completed tick boundary. `Stop Worker` hard
+terminates the current Worker session, and `Reset` starts a fresh all-zero `T0`.
+The table shows a bounded, configurable tick window (32 ticks by default), while
+complete history remains retained in memory without a retention limit. A single
+tick may still be expensive to calculate; Worker isolation does not make the
+simulation a hardened sandbox. This live Worker is separate from compiler and
+test execution.
 
 The selected snapshot can be edited by Network and structural Signal identity,
 including optional quality. Setting zero removes that sparse entry, while

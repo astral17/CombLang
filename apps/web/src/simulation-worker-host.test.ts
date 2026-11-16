@@ -8,24 +8,26 @@ import type {
   SimulationWorkerResponse,
 } from './simulation-worker-protocol.js';
 
-function fixture() {
-  const compiled = compileSource({
-    path: 'worker-live-simulation.factorio.ts',
-    text: `const input = new Network();
+function fixture(
+  sourceText = `const input = new Network();
 const output = new Network();
 output += input + 1;`,
+) {
+  const compiled = compileSource({
+    path: 'worker-live-simulation.factorio.ts',
+    text: sourceText,
   });
   if (compiled.plan === undefined || compiled.resolvedCircuit === undefined)
     throw new Error('Expected a serializable direct plan and matching resolved circuit.');
   return { plan: compiled.plan, resolvedCircuit: compiled.resolvedCircuit };
 }
 
-function makeHost(yieldToMessages = () => Promise.resolve()) {
+function makeHost(yieldToMessages = () => Promise.resolve(), sourceText?: string) {
   const responses: SimulationWorkerResponse[] = [];
   const host = new SimulationWorkerHost((response) => responses.push(response), {
     yieldToMessages,
   });
-  const input = fixture();
+  const input = fixture(sourceText);
   const send = (request: SimulationWorkerRequest) => host.receive(request);
   send({ kind: 'init', generation: 1, requestId: 1, ...structuredClone(input) });
   expect(responses.at(-1)).toMatchObject({ kind: 'ready', currentTick: 0 });
@@ -33,6 +35,114 @@ function makeHost(yieldToMessages = () => Promise.resolve()) {
 }
 
 describe('dedicated live simulation Worker host', () => {
+  test('runs Each feedback with one-tick latency and branches from an edited old snapshot', () => {
+    const { responses, send } = makeHost(
+      undefined,
+      `const cell = new Network();
+cell += cell + 1;`,
+    );
+    send({
+      kind: 'query',
+      generation: 1,
+      requestId: 2,
+      query: { kind: 'networks', offset: 0, limit: 50 },
+    });
+    const page = responses.at(-1);
+    if (page?.kind !== 'view' || page.view.kind !== 'networks')
+      throw new Error('Expected a bounded Network metadata page.');
+    const cell = page.view.page.networks.find(({ displayName }) => displayName === 'cell');
+    if (cell === undefined) throw new Error('Expected the feedback Network.');
+    const signalA = signal('virtual', 'signal-A');
+
+    send({
+      kind: 'set-signal',
+      generation: 1,
+      requestId: 3,
+      tick: 0,
+      networkId: cell.id,
+      signal: signalA,
+      value: 1,
+    });
+    send({
+      kind: 'query',
+      generation: 1,
+      requestId: 4,
+      query: {
+        kind: 'values',
+        tick: 0,
+        networkId: cell.id,
+        filter: '',
+        offset: 0,
+        limit: 50,
+      },
+    });
+    expect(responses.at(-1)).toMatchObject({
+      kind: 'view',
+      view: {
+        kind: 'values',
+        view: { state: 'observed', tick: 0, rows: [{ signal: signalA, value: 1 }] },
+      },
+    });
+
+    send({ kind: 'run', generation: 1, requestId: 5, mode: 'finite', tick: 0, count: 3 });
+    expect(responses.at(-1)).toMatchObject({ kind: 'run-complete', currentTick: 3, completed: 3 });
+    send({
+      kind: 'query',
+      generation: 1,
+      requestId: 6,
+      query: {
+        kind: 'values',
+        tick: 3,
+        networkId: cell.id,
+        filter: '',
+        offset: 0,
+        limit: 50,
+      },
+    });
+    expect(responses.at(-1)).toMatchObject({
+      kind: 'view',
+      view: {
+        kind: 'values',
+        view: { state: 'observed', tick: 3, rows: [{ signal: signalA, value: 4 }] },
+      },
+    });
+
+    send({ kind: 'select-tick', generation: 1, requestId: 7, tick: 1 });
+    send({
+      kind: 'set-signal',
+      generation: 1,
+      requestId: 8,
+      tick: 1,
+      networkId: cell.id,
+      signal: signalA,
+      value: 9,
+    });
+    expect(responses.at(-1)).toMatchObject({ kind: 'edited', currentTick: 1, tick: 1 });
+    send({ kind: 'run', generation: 1, requestId: 9, mode: 'finite', tick: 1, count: 2 });
+    expect(responses.at(-1)).toMatchObject({ kind: 'run-complete', currentTick: 3, completed: 2 });
+
+    for (const [requestId, tick, value] of [
+      [10, 2, 10],
+      [11, 3, 11],
+    ] as const) {
+      send({
+        kind: 'query',
+        generation: 1,
+        requestId,
+        query: { kind: 'values', tick, networkId: cell.id, filter: '', offset: 0, limit: 50 },
+      });
+      expect(responses.at(-1)).toMatchObject({
+        kind: 'view',
+        view: {
+          kind: 'values',
+          view: { state: 'observed', tick, rows: [{ signal: signalA, value }] },
+        },
+      });
+    }
+    send({ kind: 'select-tick', generation: 1, requestId: 12, tick: 4 });
+    expect(responses.at(-1)).toMatchObject({ kind: 'selected', accepted: false, tick: 4 });
+  });
+
   test('owns execution, edits exact Signal identity, branches old ticks, and pages values', () => {
     const { responses, send } = makeHost();
     send({
