@@ -10010,15 +10010,15 @@
         "options": [
           {
             "kind": "literal",
-            "value": "color_mapping"
+            "value": 0
           },
           {
             "kind": "literal",
-            "value": "components"
+            "value": 1
           },
           {
             "kind": "literal",
-            "value": "packed_rgb"
+            "value": 2
           }
         ]
       }

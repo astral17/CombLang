@@ -2,6 +2,13 @@
   "format": "comblang-control-behavior-review",
   "version": 1,
   "snapshotVersion": "2.1.21",
+  "nativeDefineValues": {
+    "defines.control_behavior.lamp.color_mode": {
+      "color_mapping": 0,
+      "components": 1,
+      "packed_rgb": 2
+    }
+  },
   "expectedCounts": {
     "classes": 40,
     "concrete": 37,

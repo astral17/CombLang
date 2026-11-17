@@ -277,6 +277,113 @@ describe('canonical blueprint full-source assembly', () => {
     });
   });
 
+  test('omits unused isolated Network declarations without omitting the Constant', () => {
+    const result = generate({ entities: [constantEntity(42)], wires: [] });
+    expect(result.state).toBe('complete');
+    if (result.state !== 'complete') throw new Error('Expected source assembly to complete.');
+
+    expect(result.source.text).not.toContain('new Network<');
+    expect(result.correspondence.networks).toEqual([]);
+    expect(result.source.text).toContain('const import_entity_1 = Constant(');
+    expect(result.source.text).toContain('import_entity_1.at(42,0,4);');
+    expect(result.correspondence.entities).toHaveLength(1);
+  });
+
+  test('keeps an unwired semantic Arithmetic input and preserves its full-order name', () => {
+    const result = generate({
+      entities: [
+        {
+          entity_number: 1,
+          name: 'arithmetic-combinator',
+          position: { x: 0, y: 0 },
+          direction: 0,
+          control_behavior: {
+            arithmetic_conditions: {
+              first_signal: { type: 'virtual', name: 'signal-A' },
+              first_signal_networks: { red: false, green: true },
+              operation: '+',
+              second_constant: 1,
+              output_signal: { type: 'virtual', name: 'signal-A' },
+            },
+          },
+        },
+      ],
+      wires: [],
+    });
+    expect(result.state).toBe('complete');
+    if (result.state !== 'complete') throw new Error('Expected source assembly to complete.');
+
+    expect(result.correspondence.networks).toHaveLength(1);
+    const [network] = result.correspondence.networks;
+    expect(network?.name).toBe('import_network_3');
+    expect(result.source.text).toContain('const import_network_3 = new Network<G>();');
+    expect(result.source.text).not.toContain('const import_network_1 =');
+    expect(result.source.text).not.toContain('const import_network_2 =');
+    const entity = result.correspondence.entities[0]!;
+    expect(
+      result.source.text.slice(entity.constructionSpan.start, entity.constructionSpan.end),
+    ).toContain(network?.name);
+  });
+
+  test('keeps both unwired members of a Selector input pair', () => {
+    const result = generate({
+      entities: [selectorBehavior({ operation: 'select', index_constant: 0 })],
+      wires: [],
+    });
+    expect(result.state).toBe('complete');
+    if (result.state !== 'complete') throw new Error('Expected source assembly to complete.');
+
+    expect(result.correspondence.networks).toHaveLength(2);
+    expect(result.source.text.match(/= new Network<[RG]>\(\);/g)).toHaveLength(2);
+    const entity = result.correspondence.entities[0]!;
+    const expression = result.source.text.slice(
+      entity.constructionSpan.start,
+      entity.constructionSpan.end,
+    );
+    expect(expression).toMatch(/input:pair\(import_network_\d+,import_network_\d+\)/);
+    for (const { name } of result.correspondence.networks) {
+      expect(expression).toContain(name);
+    }
+  });
+
+  test('retains Decider condition and then/else copy-input references without wires', () => {
+    const copyOutput = (name: string) => ({
+      signal: { type: 'virtual', name },
+      copy_count_from_input: true,
+      networks: { red: false, green: true },
+    });
+    const result = generate({
+      entities: [
+        {
+          entity_number: 1,
+          name: 'decider-combinator',
+          position: { x: 0, y: 0 },
+          direction: 0,
+          control_behavior: deciderBehavior({
+            outputs: [copyOutput('signal-B')],
+            else_outputs: [copyOutput('signal-C')],
+          }),
+        },
+      ],
+      wires: [],
+    });
+    expect(result.state).toBe('complete');
+    if (result.state !== 'complete') throw new Error('Expected source assembly to complete.');
+
+    expect(result.correspondence.networks).toHaveLength(2);
+    expect(result.source.text.match(/= new Network<[RG]>\(\);/g)).toHaveLength(2);
+    const entity = result.correspondence.entities[0]!;
+    const expression = result.source.text.slice(
+      entity.constructionSpan.start,
+      entity.constructionSpan.end,
+    );
+    expect(expression).toContain('outputs:');
+    expect(expression).toContain('elseOutputs:');
+    for (const { name } of result.correspondence.networks) {
+      expect(expression).toContain(name);
+    }
+  });
+
   test('renders constructors incrementally and stops after the source byte budget is exceeded', () => {
     const blueprint = {
       entities: [constantEntity(1), constantEntity(2), constantEntity(3)],
@@ -514,6 +621,7 @@ describe('canonical blueprint full-source assembly', () => {
     }
     expect(result.source.text).toContain('Network<R>()');
     expect(result.source.text).toContain('Network<G>()');
+    expect(result.correspondence.networks.length).toBeLessThan(8);
   });
 
   test('treats an explicitly empty native Decider else branch as omitted source', () => {

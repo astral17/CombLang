@@ -334,22 +334,29 @@ describe('compiler-side canonical Decider import integration', () => {
     const result = verify(fixture);
     expect(result.state, JSON.stringify(result.diagnostics)).toBe('verified');
     expect(result.entities.map(({ entityNumber }) => entityNumber)).toEqual([1, 2, 10, 11]);
-    expect(result.networks).toHaveLength(fixture.assembled.correspondence.networks.length);
     const bridge = analyzeCanonicalBlueprintImport(
       fixture.analysis,
       fixture.selections,
       trustedEntityReplayContext,
     );
     if (bridge.state !== 'complete') throw new Error('Expected canonical bridge output.');
+    expect(result.networks).toHaveLength(bridge.networks.length);
     for (const imported of bridge.networks) {
       const verified = result.networks.find(({ network }) => network === imported.network);
-      const compiledNetwork = resolved.ir.networks.find(
-        ({ id }) => id === verified?.compiledNetwork,
+      expect(verified?.projectedNetwork).toBeDefined();
+      const hasSourceDeclaration = fixture.assembled.correspondence.networks.some(
+        ({ network }) => network === imported.network,
       );
-      expect(compiledNetwork).toMatchObject({
-        color: imported.component.color,
-        fixedColor: imported.component.color,
-      });
+      expect(verified?.compiledNetwork !== undefined).toBe(hasSourceDeclaration);
+      if (verified?.compiledNetwork !== undefined) {
+        const compiledNetwork = resolved.ir.networks.find(
+          ({ id }) => id === verified.compiledNetwork,
+        );
+        expect(compiledNetwork).toMatchObject({
+          color: imported.component.color,
+          fixedColor: imported.component.color,
+        });
+      }
     }
     expect(resolved.ir.producers.map(({ kind }) => kind).sort()).toEqual([
       'arithmetic',

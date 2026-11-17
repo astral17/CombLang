@@ -165,6 +165,20 @@ describe('pinned Blueprint schema catalog', () => {
     expect(serialized).not.toMatch(/circuit_connector|connector_lanes|lane_count/);
   });
 
+  it('uses reviewed native numeric values for Lamp color modes', () => {
+    expect(
+      catalog.references.find(({ name }) => name === 'defines.control_behavior.lamp.color_mode')
+        ?.type,
+    ).toEqual({
+      kind: 'union',
+      options: [
+        { kind: 'literal', value: 0 },
+        { kind: 'literal', value: 1 },
+        { kind: 'literal', value: 2 },
+      ],
+    });
+  });
+
   it('preserves selector variant groups behind its common operation field', () => {
     const selector = catalog.references.find(({ name }) => name === 'SelectorCombinatorParameters');
     expect(selector?.type).toMatchObject({

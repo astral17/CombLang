@@ -748,10 +748,10 @@ describe('blueprint source import CLI', () => {
     expect(error).not.toHaveBeenCalled();
     expect(report).toMatchObject({
       ok: true,
-      verification: { state: 'verified', entityCount: 39 },
+      verification: { state: 'verified', entityCount: 39, networkCount: 96 },
     });
     expect(report.correspondence.entities).toHaveLength(39);
-    expect(report.correspondence.networks).toHaveLength(96);
+    expect(report.correspondence.networks).toHaveLength(24);
     expect(
       report.source.text.match(/const import_network_\d+ = new Network<[RG]>\(\);/g),
     ).toHaveLength(report.correspondence.networks.length);
@@ -782,7 +782,7 @@ describe('blueprint source import CLI', () => {
       return result;
     }, {});
     expect(counts).toEqual({ constant: 21, arithmetic: 6, decider: 6, selector: 6 });
-    expect(ir.networks).toHaveLength(117);
+    expect(ir.networks).toHaveLength(45);
     expect(ir.entities).toHaveLength(39);
 
     const constantConfigurationAt = (x: number, y: number) => {
@@ -1589,19 +1589,22 @@ describe('blueprint source import CLI', () => {
     await expect(stat(malformedOutput)).rejects.toMatchObject({ code: 'ENOENT' });
   });
 
-  test('accepts only the exchange file terminal-newline exception and preserves JSON whitespace', async () => {
+  test('accepts surrounding exchange whitespace and preserves JSON whitespace', async () => {
     const host = await canonicalHost();
     const sourceText = blueprintDocument();
     const exchange = await encodeBlueprintExchange(parseLosslessJson(sourceText));
     const { log } = capture();
     const importCore = vi.spyOn(blueprintImportApi, 'importCanonicalBlueprintSource');
 
-    for (const [name, ending] of [
-      ['bare.exchange', ''],
-      ['lf.exchange', '\n'],
-      ['crlf.exchange', '\r\n'],
+    for (const [name, prefix, ending] of [
+      ['bare.exchange', '', ''],
+      ['lf.exchange', '', '\n'],
+      ['crlf.exchange', '', '\r\n'],
+      ['two-newlines.exchange', '', '\n\n'],
+      ['leading-space.exchange', ' ', ''],
+      ['envelope.exchange', '\r\n\t', '\r\n '],
     ] as const) {
-      const path = await temporaryFile(name, `${exchange}${ending}`);
+      const path = await temporaryFile(name, `${prefix}${exchange}${ending}`);
       expect(await run(['blueprint', 'import', '--json', path], host.environment)).toBe(0);
       log.mockClear();
     }
@@ -1609,12 +1612,11 @@ describe('blueprint source import CLI', () => {
     const jsonWithWhitespace = ` \n${sourceText}\t `;
     const jsonPath = await temporaryFile('whitespace.json', jsonWithWhitespace);
     expect(await run(['blueprint', 'import', '--json', jsonPath], host.environment)).toBe(0);
-    expect(importCore.mock.calls[3]?.[0]).toBe(jsonWithWhitespace);
+    expect(importCore.mock.calls.at(-1)?.[0]).toBe(jsonWithWhitespace);
 
     for (const [name, text, code] of [
-      ['two-newlines.exchange', `${exchange}\n\n`, 'BEX1002'],
-      ['leading-space.exchange', ` ${exchange}`, 'BPD1001'],
       ['wrapped.exchange', `${exchange.slice(0, 8)}\n${exchange.slice(8)}`, 'BEX1002'],
+      ['internal-space.exchange', `${exchange.slice(0, 8)} ${exchange.slice(8)}`, 'BEX1002'],
     ] as const) {
       const path = await temporaryFile(name, text);
       log.mockClear();

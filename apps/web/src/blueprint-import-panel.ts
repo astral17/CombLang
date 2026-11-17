@@ -70,7 +70,13 @@ function formatDiagnostic(value: CompilerWorkerBlueprintImportDiagnostic): strin
 }
 
 function resultDiagnostics(result: CompilerWorkerBlueprintImportResult): string[] {
-  const diagnostics = result.diagnostics.map(formatDiagnostic);
+  const ordered =
+    result.state === 'blocked'
+      ? [...result.diagnostics].sort(
+          (left, right) => diagnosticPriority(left) - diagnosticPriority(right),
+        )
+      : result.diagnostics;
+  const diagnostics = ordered.map(formatDiagnostic);
   if (result.state === 'blocked' && result.error !== undefined) {
     const error = result.error;
     const alreadyShown = result.diagnostics.some((value) => {
@@ -92,6 +98,35 @@ function resultDiagnostics(result: CompilerWorkerBlueprintImportResult): string[
   return diagnostics;
 }
 
+function diagnosticPriority(value: CompilerWorkerBlueprintImportDiagnostic): number {
+  const diagnostic = record(value) ?? {};
+  if (diagnostic.severity === 'warning' || diagnostic.severity === 'info') return 1;
+  const retainedOnly =
+    diagnostic.category === undefined &&
+    diagnostic.code === undefined &&
+    diagnostic.severity === undefined &&
+    typeof diagnostic.path === 'string';
+  return retainedOnly ? 2 : 0;
+}
+
+function blockedReason(
+  result: Extract<CompilerWorkerBlueprintImportResult, { state: 'blocked' }>,
+): string {
+  if (result.error !== undefined) {
+    return [
+      result.error.code,
+      result.error.path === undefined ? undefined : `Native ${result.error.path}`,
+      result.error.message,
+    ]
+      .filter((part): part is string => part !== undefined)
+      .join(' · ');
+  }
+  const reason = result.diagnostics.find((diagnostic) => diagnosticPriority(diagnostic) === 0);
+  return reason === undefined
+    ? 'The importer returned no blocking diagnostic.'
+    : formatDiagnostic(reason);
+}
+
 export function selectBlueprintImportPanel(
   state: BlueprintImportSessionState,
   convertAvailable: boolean,
@@ -111,7 +146,7 @@ export function selectBlueprintImportPanel(
     status =
       'Preview no longer matches the current source, profile, input, or Worker; convert again.';
   } else if (state.state === 'blocked') {
-    status = 'Import blocked · no generated source is available';
+    status = `Import blocked · ${blockedReason(state.result)}`;
     diagnostics = [...resultDiagnostics(state.result), ...profileWarnings];
   } else if (state.state === 'failed') {
     status = `Conversion failed · ${state.message}`;

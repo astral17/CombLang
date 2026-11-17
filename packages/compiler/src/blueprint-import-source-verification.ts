@@ -29,6 +29,7 @@ import type {
   BlueprintSourceEntityCorrespondence,
   BlueprintSourceNetworkCorrespondence,
 } from './blueprint-import-source-assembly.js';
+import { requiredBlueprintSourceNetworks } from './blueprint-import-required-networks.js';
 import {
   resolveEntityReplayProfile,
   type TrustedEntityReplayContext,
@@ -86,7 +87,8 @@ export interface CanonicalBlueprintSourceEntityVerification {
 
 export interface CanonicalBlueprintSourceNetworkVerification {
   readonly network: NetworkId;
-  readonly compiledNetwork: NetworkId;
+  readonly projectedNetwork: NetworkId;
+  readonly compiledNetwork?: NetworkId;
 }
 
 export interface CanonicalBlueprintSourceVerificationResult {
@@ -398,6 +400,18 @@ function sameDeciderScalarOperand(
   return false;
 }
 
+function appendAssociativeConditionTerms(
+  condition: LogicalDeciderCondition,
+  kind: 'and' | 'or',
+  terms: LogicalDeciderCondition[],
+): void {
+  if (condition.kind === 'compare' || condition.kind !== kind) {
+    terms.push(condition);
+    return;
+  }
+  for (const child of condition.conditions) appendAssociativeConditionTerms(child, kind, terms);
+}
+
 function sameDeciderCondition(
   left: LogicalDeciderCondition,
   right: LogicalDeciderCondition,
@@ -415,9 +429,15 @@ function sameDeciderCondition(
     (left.kind === 'and' || left.kind === 'or') &&
     (right.kind === 'and' || right.kind === 'or')
   ) {
-    if (left.conditions.length !== right.conditions.length) return false;
-    for (let index = 0; index < left.conditions.length; index += 1) {
-      if (!sameDeciderCondition(left.conditions[index]!, right.conditions[index]!, remap)) {
+    // Native rows form flat groups; source operators build binary groups.
+    // Compare their ordered terms without reordering or distributing AND/OR.
+    const leftTerms: LogicalDeciderCondition[] = [];
+    const rightTerms: LogicalDeciderCondition[] = [];
+    appendAssociativeConditionTerms(left, left.kind, leftTerms);
+    appendAssociativeConditionTerms(right, right.kind, rightTerms);
+    if (leftTerms.length !== rightTerms.length) return false;
+    for (let index = 0; index < leftTerms.length; index += 1) {
+      if (!sameDeciderCondition(leftTerms[index]!, rightTerms[index]!, remap)) {
         return false;
       }
     }
@@ -672,6 +692,8 @@ function verifyEntityAndNetworkCorrespondence(
     );
   }
 
+  const requiredNetworks = requiredBlueprintSourceNetworks(bridgeEntities, bridgeNetworks);
+  const expectedNetworks = new Map(requiredNetworks.map((network) => [network.network, network]));
   const networkRowsById = new Map<NetworkId, BlueprintSourceNetworkCorrespondence>();
   for (const row of assembled.correspondence.networks) {
     if (networkRowsById.has(row.network)) {
@@ -681,9 +703,18 @@ function verifyEntityAndNetworkCorrespondence(
         'Assembly contains duplicate imported Network correspondence.',
         row.declarationSpan,
       );
-    } else networkRowsById.set(row.network, row);
+    } else {
+      networkRowsById.set(row.network, row);
+      if (!expectedNetworks.has(row.network)) {
+        appendMismatch(
+          diagnostics,
+          '$.correspondence.networks',
+          'Assembly contains a declaration for a Network that is not required by the imported configuration.',
+          row.declarationSpan,
+        );
+      }
+    }
   }
-  const expectedNetworks = new Map(bridgeNetworks.map((network) => [network.network, network]));
   if (
     networkRowsById.size !== expectedNetworks.size ||
     [...expectedNetworks.keys()].some((network) => !networkRowsById.has(network))
@@ -691,7 +722,7 @@ function verifyEntityAndNetworkCorrespondence(
     appendMismatch(
       diagnostics,
       '$.correspondence.networks',
-      'Assembly Network correspondence does not cover every canonical component exactly once.',
+      'Assembly Network correspondence does not cover every required declaration exactly once.',
     );
   }
 
@@ -699,7 +730,7 @@ function verifyEntityAndNetworkCorrespondence(
   const compiledByImportedNetwork = new Map<NetworkId, NetworkId>();
   const importedByCompiledNetwork = new Map<NetworkId, NetworkId>();
   const seenNetworkNames = new Set<string>();
-  for (const expected of bridgeNetworks) {
+  for (const expected of requiredNetworks) {
     const row = networkRowsById.get(expected.network);
     if (row === undefined) continue;
     if (seenNetworkNames.has(row.name)) {
@@ -1417,8 +1448,28 @@ export function verifyCanonicalBlueprintSourceRoundTrip(
       nativeEntityNumber,
     }),
   );
-  const verifiedNetworks: CanonicalBlueprintSourceNetworkVerification[] = bridge.networks.map(
-    ({ network }) => ({ network, compiledNetwork: matched.networkMap.get(network)! }),
-  );
+  const verifiedNetworks: CanonicalBlueprintSourceNetworkVerification[] = [];
+  for (const { network } of bridge.networks) {
+    const projectedNetwork = reprojectedNetworkMap.get(network);
+    if (projectedNetwork === undefined) {
+      appendMismatch(
+        diagnostics,
+        '$.nativeProjection.networks',
+        'A physical component has no verified reprojected component association.',
+      );
+      continue;
+    }
+    const compiledNetwork = matched.networkMap.get(network);
+    verifiedNetworks.push(
+      Object.freeze({
+        network,
+        projectedNetwork,
+        ...(compiledNetwork === undefined ? {} : { compiledNetwork }),
+      }),
+    );
+  }
+  if (diagnostics.some((diagnostic) => diagnostic.category === 'source-verification-mismatch')) {
+    return result('blocked', diagnostics);
+  }
   return result('verified', diagnostics, verifiedEntities, verifiedNetworks);
 }

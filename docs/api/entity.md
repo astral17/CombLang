@@ -277,6 +277,11 @@ const lamp = Lamp('small-lamp', {
 lamp(state);
 ```
 
+Lamp `control_behavior.color_mode` uses native numeric values: `0` for
+`color_mapping`, `1` for `components`, and `2` for `packed_rgb`. For example,
+`Lamp('small-lamp', { control_behavior: { use_colors: true, color_mode: 2 } })`
+uses packed RGB without a `raw` configuration.
+
 ## Restrictions
 
 No `.enable` property setter or `.clone` API is released. Fixed callable profiles

@@ -446,6 +446,8 @@ describe('host-neutral canonical blueprint source import', () => {
     expect(result.source.text).toContain('Signal("virtual","signal-B","normal")');
     expect(result.source.text).toContain('value:2');
     expect(result.source.text).toContain('.at(2.5,-1.5,4);');
+    expect(result.source.text).not.toContain('new Network<');
+    expect(result.correspondence.networks).toEqual([]);
     expect(result.verification).toEqual({ state: 'verified', entityCount: 1, networkCount: 2 });
     expect(result.correspondence.entities).toMatchObject([
       { entityNumber: 73, family: 'constant' },

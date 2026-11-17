@@ -20,9 +20,9 @@ export class CompilerWorkerBlueprintImportRequestError extends TypeError {
   }
 }
 
-/** Chooses the explicit Worker document format without normalizing pasted input. */
+/** Recognizes the marker after surrounding paste whitespace; retains the original input. */
 export function blueprintImportDocumentFormat(text: string): 'json' | 'exchange' {
-  return text.startsWith(BLUEPRINT_EXCHANGE_MARKER) ? 'exchange' : 'json';
+  return text.trimStart().startsWith(BLUEPRINT_EXCHANGE_MARKER) ? 'exchange' : 'json';
 }
 
 function plainRecord(value: unknown, path: string): Record<string, unknown> {

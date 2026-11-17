@@ -96,6 +96,8 @@ describe('bounded blueprint exchange codec', () => {
       ['0AB=', 'BEX1002'],
       ['0AA=A', 'BEX1002'],
       ['0AAé', 'BEX1002'],
+      ['0AA\nAA', 'BEX1002'],
+      ['0AA AA', 'BEX1002'],
     ] as const) {
       await expect(decodeBlueprintExchange(input, { compression: adapter })).rejects.toMatchObject({
         code,
@@ -114,6 +116,19 @@ describe('bounded blueprint exchange codec', () => {
       }),
     ).rejects.toMatchObject({ code: 'BEX1003' });
     expect(called).toBe(false);
+  });
+
+  test('accepts surrounding paste whitespace while preserving the encoded input budget', async () => {
+    const document = new LosslessJsonObject([['blueprint', new LosslessJsonObject([])]]);
+    const exchange = await encodeBlueprintExchange(document);
+    for (const input of [exchange, `${exchange}\n`, ` \t${exchange}\r\n\n`, `\uFEFF${exchange}`]) {
+      expect(await decodeBlueprintExchange(input)).toEqual(document);
+    }
+    await expect(
+      decodeBlueprintExchange(` ${exchange} `, {
+        limits: { maxEncodedCharacters: exchange.length },
+      }),
+    ).rejects.toMatchObject({ code: 'BEX1003' });
   });
 
   test('bounds decompressed chunks and maps invalid UTF-8 separately from invalid JSON', async () => {

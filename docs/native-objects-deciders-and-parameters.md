@@ -130,7 +130,7 @@ stable semantic rule ID is provisionally
 `decider.each-concrete-copy`. Generated occurrences are grouped once per
 Decider/rule with bounded related locations to avoid diagnostic spam. The
 diagnostic subsystem requirements are recorded in
-[Diagnostics](diagnostics.md#planned-configurable-advisories).
+[Diagnostics](diagnostics.md#configurable-diagnostics).
 
 `Everything` remains a first-class wildcard rather than compile-time expansion. Feedback patterns may use an O(1) normal update and an O(n) generated initialization list in `.else(...)`. Wildcard behavior for zero-valued signals and feedback bootstrap must be proven against the simulator and reviewed compatibility fixtures before the rotating-state benchmark becomes an acceptance test.
 

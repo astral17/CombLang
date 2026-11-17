@@ -256,19 +256,30 @@ function defaultFromDescription(description = '') {
   return unquoted.includes('.') ? unquoted.split('.').at(-1) : unquoted;
 }
 
-function flattenDefines(defines) {
+function flattenDefines(defines, nativeDefineValues = {}) {
   const result = new Map();
+  const remaining = new Set(Object.keys(nativeDefineValues));
   function visit(entry, prefix) {
     if (entry.values !== undefined) {
+      const nativeValues = nativeDefineValues[prefix];
+      if (nativeValues !== undefined) {
+        assert.deepEqual(
+          Object.keys(nativeValues).sort(),
+          entry.values.map(({ name }) => name).sort(),
+        );
+        assert(Object.values(nativeValues).every(Number.isSafeInteger));
+        remaining.delete(prefix);
+      }
       const values = sortedByName(entry.values).map((value) => ({
         kind: 'literal',
-        value: value.name,
+        value: nativeValues === undefined ? value.name : nativeValues[value.name],
       }));
       result.set(prefix, values.length === 1 ? values[0] : { kind: 'union', options: values });
     }
     for (const child of entry.subkeys ?? []) visit(child, `${prefix}.${child.name}`);
   }
   for (const entry of defines) visit(entry, `defines.${entry.name}`);
+  assert.equal(remaining.size, 0, 'Reviewed native defines must exist in the API snapshot');
   return result;
 }
 
@@ -546,7 +557,7 @@ export async function generateSchemaCatalog({ fixtureDirectory, review } = {}) {
   const concepts = new Map(runtimeApi.concepts.map((entry) => [entry.name, entry]));
   const blueprintEntity = concepts.get('BlueprintEntity');
   assert.equal(blueprintEntity?.type?.complex_type, 'table');
-  const defineDescriptors = flattenDefines(runtimeApi.defines);
+  const defineDescriptors = flattenDefines(runtimeApi.defines, selectedReview.nativeDefineValues);
   const { descriptorFor, conceptDescriptor } = schemaDescriptorFactory(concepts, defineDescriptors);
 
   const common = descriptorFor(blueprintEntity.type, 'BlueprintEntity.type', false);

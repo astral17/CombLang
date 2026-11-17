@@ -173,6 +173,55 @@ describe('blueprint import panel view', () => {
     expect(view.applyDisabled).toBe(true);
     expect(view.diagnostics.join('\n')).toContain('Coverage · Native $.blueprint.wires[0]');
     expect(view.diagnostics.join('\n')).toContain('BPD1008 · Native $.blueprint.wires[0]');
+    expect(view.status).toContain('BPD1008 · Native $.blueprint.wires[0]');
+    expect(view.status).toContain('Unsupported wire data.');
+  });
+
+  test('shows a blocking field before retained metadata in both status and diagnostic list', () => {
+    const response: CompilerWorkerImportedResponse = {
+      kind: 'blueprint-imported',
+      revision: snapshot.requestRevision,
+      result: {
+        state: 'blocked',
+        diagnostics: [
+          { path: '$.blueprint.item', message: 'Item retained in the original document.' },
+          { path: '$.blueprint.version', message: 'Version retained in the original document.' },
+          { severity: 'warning', code: 'CL2001', message: 'An unrelated warning.' },
+          {
+            category: 'unsupported-source-field',
+            path: '$.blueprint.parameters',
+            message: 'Blueprint parameters are outside the supported source subset.',
+          },
+        ],
+      },
+    };
+    const session = sessionFor(response);
+    const view = selectBlueprintImportPanel(session.state, true, session.canApply(snapshot));
+    expect(view.status).toContain('Native $.blueprint.parameters');
+    expect(view.status).toContain('Blueprint parameters are outside the supported source subset.');
+    expect(view.diagnostics[0]).toContain('Native $.blueprint.parameters');
+    expect(view.diagnostics).toHaveLength(4);
+    expect(view.diagnostics[1]).toContain('Warning');
+    expect(view.generatedSource).toBe('');
+    expect(view.applyDisabled).toBe(true);
+  });
+
+  test('does not present metadata or warnings as a reason when a blocked reply lacks one', () => {
+    const response: CompilerWorkerImportedResponse = {
+      kind: 'blueprint-imported',
+      revision: snapshot.requestRevision,
+      result: {
+        state: 'blocked',
+        diagnostics: [
+          { path: '$.blueprint.label', message: 'Label retained.' },
+          { severity: 'warning', code: 'CL2001', message: 'An unrelated warning.' },
+        ],
+      },
+    };
+    const session = sessionFor(response);
+    const view = selectBlueprintImportPanel(session.state, true, false);
+    expect(view.status).toBe('Import blocked · The importer returned no blocking diagnostic.');
+    expect(view.diagnostics).toHaveLength(2);
   });
 
   test('shows verified warning diagnostics and hides Apply when current revisions differ', () => {
@@ -225,7 +274,7 @@ describe('blueprint import panel view', () => {
     };
     const session = sessionFor(response);
     const view = selectBlueprintImportPanel(session.state, false, session.canApply(snapshot));
-    expect(view.status).toContain('no generated source');
+    expect(view.status).toContain('The importer returned no blocking diagnostic.');
     expect(view.generatedSource).toBe('');
     expect(view.applyDisabled).toBe(true);
   });

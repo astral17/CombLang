@@ -30,6 +30,31 @@ async function bundledProvider() {
 }
 
 describe('provider-backed Lamp connector support', () => {
+  test.each([0, 1, 2])('exports checked native Lamp color mode %s without raw', async (mode) => {
+    const options = await bundledProvider();
+    const compilation = compileSourceProgram(
+      {
+        path: 'lamp-color-mode.factorio.ts',
+        text: `const lamp = Lamp('small-lamp', {
+        control_behavior: { use_colors: true, color_mode: ${mode} },
+        color: { r: 1, g: 1, b: 0.75, a: 1 }, always_on: true,
+      });`,
+      },
+      options,
+    );
+    expect(compilation.pipelineDiagnostics.filter(({ severity }) => severity === 'error')).toEqual(
+      [],
+    );
+    const ir = compilation.resolvedCircuit?.ir;
+    if (ir === undefined) throw new Error('Expected a checked Lamp circuit');
+    expect(generateBlueprintJson(ir).blueprint.entities[0]).toMatchObject({
+      name: 'small-lamp',
+      control_behavior: { use_colors: true, color_mode: mode },
+      color: { r: 1, g: 1, b: 0.75, a: 1 },
+      always_on: true,
+    });
+  });
+
   test.each([
     { color: 'R', expected: 'red' },
     { color: 'G', expected: 'green' },

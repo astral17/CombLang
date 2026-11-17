@@ -1,6 +1,7 @@
 import { classifyBlueprintDocument } from '@comblang/blueprint/classification';
 import { parseLosslessJson } from '@comblang/blueprint/document';
 import { analyzeBlueprintImport } from '@comblang/blueprint/import-analysis';
+import { analyzeCanonicalBlueprintImport } from '../../compiler/src/blueprint-import-canonical-families.js';
 import {
   generateCanonicalBlueprintSource,
   type BlueprintSourceEntityCorrespondence,
@@ -309,7 +310,14 @@ describe('ordinary runtime compilation of assembled blueprints through round-tri
     expect(result.networks.length).toBeGreaterThan(1);
     const resolved = fixture.compiled.resolvedCircuit;
     if (resolved === undefined) throw new Error('Fixture compilation has no ResolvedCircuit.');
-    expect(resolved.ir.networks.length).toBeGreaterThan(result.networks.length);
+    const compiledNetworkCount = result.networks.filter(
+      ({ compiledNetwork }) => compiledNetwork !== undefined,
+    ).length;
+    expect(compiledNetworkCount).toBe(fixture.assembled.correspondence.networks.length);
+    expect(result.networks.length).toBeGreaterThan(compiledNetworkCount);
+    expect(
+      resolved.ir.networks.filter(({ name }) => name?.startsWith('import_network_')),
+    ).toHaveLength(compiledNetworkCount);
     const negativeZeroPlacement = resolved.ir.entities.find(
       ({ provenance }) =>
         provenance.source?.start ===
@@ -325,6 +333,70 @@ describe('ordinary runtime compilation of assembled blueprints through round-tri
     expect(Object.isFrozen(result)).toBe(true);
     expect(Object.isFrozen(result.entities[0])).toBe(true);
     expect(Object.isFrozen(result.networks[0])).toBe(true);
+  });
+
+  test('maps sparse source declarations onto the complete physical component partition', () => {
+    const fixture = compileFixture();
+    const bridge = analyzeCanonicalBlueprintImport(
+      fixture.analysis,
+      fixture.selections,
+      host.trustedEntityReplayContext,
+    );
+    if (bridge.state !== 'complete') throw new Error('Expected canonical bridge output.');
+    const declarationNetworks = new Set(
+      fixture.assembled.correspondence.networks.map(({ network }) => network),
+    );
+    const result = verify(fixture);
+
+    expect(result.state, JSON.stringify(result.diagnostics)).toBe('verified');
+    expect(result.networks).toHaveLength(bridge.networks.length);
+    expect(result.networks.length).toBeGreaterThan(declarationNetworks.size);
+    expect(new Set(result.networks.map(({ projectedNetwork }) => projectedNetwork)).size).toBe(
+      bridge.networks.length,
+    );
+    for (const network of result.networks) {
+      expect(network.projectedNetwork).toBeDefined();
+      expect(network.compiledNetwork !== undefined).toBe(declarationNetworks.has(network.network));
+    }
+
+    const withCorrespondenceNetworks = (
+      networks: typeof fixture.assembled.correspondence.networks,
+    ) => ({
+      ...fixture,
+      assembled: {
+        ...fixture.assembled,
+        correspondence: { ...fixture.assembled.correspondence, networks },
+      },
+    });
+    const requiredRows = fixture.assembled.correspondence.networks;
+    const missing = verify(withCorrespondenceNetworks(requiredRows.slice(1)));
+    expect(missing.state).toBe('blocked');
+    expect(missing.entities).toEqual([]);
+    expect(missing.networks).toEqual([]);
+
+    const duplicate = verify(withCorrespondenceNetworks([...requiredRows, requiredRows[0]!]));
+    expect(duplicate.state).toBe('blocked');
+    expect(duplicate.entities).toEqual([]);
+    expect(duplicate.networks).toEqual([]);
+
+    const omitted = bridge.networks.find(({ network }) => !declarationNetworks.has(network));
+    expect(omitted).toBeDefined();
+    if (omitted === undefined) throw new Error('Expected an omitted physical component.');
+    const extra = verify(
+      withCorrespondenceNetworks([
+        ...requiredRows,
+        { ...requiredRows[0]!, network: omitted.network },
+      ]),
+    );
+    expect(extra.state).toBe('blocked');
+    expect(extra.entities).toEqual([]);
+    expect(extra.networks).toEqual([]);
+    expect(extra.diagnostics).toContainEqual(
+      expect.objectContaining({
+        category: 'source-verification-mismatch',
+        path: '$.correspondence.networks',
+      }),
+    );
   });
 
   test('rejects producer, profile, and physical placement mismatches without partial associations', () => {

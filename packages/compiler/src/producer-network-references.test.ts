@@ -3,6 +3,7 @@ import type { NetworkId, ProducerId } from '@comblang/shared';
 import { describe, expect, test } from 'vitest';
 
 import type { CircuitProducerNode } from './ir.js';
+import { producerInputNetworkIdsFromConfiguration } from './producer-network-reference-config.js';
 import {
   producerInputNetworkIds,
   producerInputNetworkReferences,
@@ -30,6 +31,12 @@ describe('producer input Network references', () => {
 
     expect(producerInputNetworkReferences(descriptor)).toHaveLength(2);
     expect(producerInputNetworkIds(descriptor)).toEqual([network(1), network(2)]);
+    expect(
+      producerInputNetworkIdsFromConfiguration({
+        kind: descriptor.kind,
+        config: descriptor.config,
+      }),
+    ).toEqual([network(1), network(2)]);
     expect(Object.isFrozen(producerInputNetworkIds(descriptor))).toBe(true);
   });
 
@@ -95,6 +102,12 @@ describe('producer input Network references', () => {
       network(3),
       network(4),
     ]);
+    expect(
+      producerInputNetworkIdsFromConfiguration({
+        kind: descriptor.kind,
+        config: descriptor.config,
+      }),
+    ).toEqual([network(1), network(2), network(3), network(4)]);
   });
 
   test('does not treat constant rows as circuit inputs', () => {

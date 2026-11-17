@@ -9,8 +9,10 @@ describe('blueprint import pasted-format classification', () => {
     ['blueprint JSON', '{"blueprint":{}}', 'json'],
     ['exchange string', '0eNabc', 'exchange'],
     ['empty input', '', 'json'],
-    ['exchange marker after leading whitespace', ' 0eNabc', 'json'],
-  ] as const)('classifies %s by its untouched leading marker', (_name, text, expected) => {
+    ['exchange marker after leading whitespace', ' 0eNabc', 'exchange'],
+    ['exchange marker inside CRLF envelope', '\r\n0eNabc\r\n', 'exchange'],
+    ['JSON after leading whitespace', '\r\n {"blueprint":{}}', 'json'],
+  ] as const)('classifies %s without changing the pasted text', (_name, text, expected) => {
     expect(blueprintImportDocumentFormat(text)).toBe(expected);
   });
 });

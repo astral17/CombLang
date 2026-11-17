@@ -38,6 +38,11 @@ structural subset. Applying is a separate, confirmed editor replacement.
 Neither operation runs Factorio or proves native game acceptance, electrical
 behavior, or exact physical wire-edge fidelity.
 
+Generated `Network` declarations cover the configured semantic inputs and
+physically participating output destinations. Verification still checks every
+physical entity and native endpoint component; the reported `networkCount` is
+the physical endpoint-component count, not the number of source declarations.
+
 ## CLI import
 
 The CLI accepts exactly one UTF-8 file containing a blueprint JSON document or
@@ -77,13 +82,12 @@ Native JSON diagnostics keep paths such as
 `$.blueprint.entities[0].control_behavior.operation`. A related generated-source
 location is reported separately when one exists; a virtual source path does not
 mean that a file was written. A refused or failed import never publishes
-partial generated source. When importing a Factorio exchange file, the CLI
-removes at most one final LF or CRLF before strict exchange decoding. It
-otherwise examines the untouched first character: only a leading `0` selects
-exchange mode. JSON text is passed unchanged. In the web workbench the pasted
-text is passed unchanged, including any terminal newline, so paste an exchange
-string verbatim without wrapping or adding a newline. A malformed exchange
-string is not retried as JSON.
+partial generated source. CLI and web import recognize the exchange marker after
+leading whitespace and accept surrounding spaces or line breaks. The Base64
+payload itself remains strict: embedded whitespace, invalid padding and corrupt
+compressed data are rejected. JSON text is passed unchanged, and a malformed
+exchange string is not retried as JSON. The encoded-input size limit includes
+surrounding whitespace.
 
 ## Supported source subset
 
@@ -235,8 +239,6 @@ Factorio JSON:
 
 <!-- prettier-ignore -->
 ```ts
-const import_network_1 = new Network<R>();
-const import_network_2 = new Network<G>();
 const import_entity_1 = Constant({isOn:true,sections:[{active:true,multiplier:1,filters:[{signal:Signal("virtual","signal-A","normal"),value:5}]}]});
 import_entity_1.at(0,0,0);
 ```

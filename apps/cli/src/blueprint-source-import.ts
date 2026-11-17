@@ -270,8 +270,8 @@ export async function runSourceBlueprintImport(
       inputPath,
       DEFAULT_BLUEPRINT_CODEC_LIMITS.maxDecompressedBytes,
     );
-    const input = inputText.startsWith(BLUEPRINT_EXCHANGE_MARKER)
-      ? stringifyLosslessJson(await decodeBlueprintExchange(inputText.replace(/\r?\n$/, '')))
+    const input = inputText.trimStart().startsWith(BLUEPRINT_EXCHANGE_MARKER)
+      ? stringifyLosslessJson(await decodeBlueprintExchange(inputText))
       : inputText;
     const sourcePath = resolve(options.output ?? `${inputPath}.factorio.ts`);
     const result = importCanonicalBlueprintSource(input, { path: sourcePath }, environment);

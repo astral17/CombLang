@@ -420,6 +420,18 @@ describe('Blueprint Entity schema validation', () => {
     },
   );
 
+  test.each([-1, 3, 1.5, 'packed_rgb', 'components', 'color_mapping'])(
+    'rejects non-native Lamp color mode %s',
+    (colorMode) => {
+      expect(
+        validateBlueprintEntityFragment(
+          { control_behavior: { color_mode: colorMode } },
+          { type: 'lamp' },
+        ).status,
+      ).not.toBe('valid');
+    },
+  );
+
   test('accepts documented partial fragments and common-only prototypes', () => {
     expect(
       validateBlueprintEntityFragment(

@@ -18,6 +18,7 @@ import {
   type CanonicalBlueprintImportEntity,
   type BlueprintImportProfileMappingEntry,
 } from './blueprint-import-canonical-families.js';
+import { requiredBlueprintSourceNetworks } from './blueprint-import-required-networks.js';
 import {
   createBlueprintArithmeticExpressionPrinter,
   createBlueprintDeciderExpressionPrinter,
@@ -634,12 +635,18 @@ export function generateCanonicalBlueprintSource(
   const networkRows: BlueprintSourceNetworkCorrespondence[] = [];
   const entityRows: BlueprintSourceEntityCorrespondence[] = [];
   const networkOrder: NetworkId[] = [];
+  const networkOrdinals = new Map<NetworkId, number>();
+  const requiredNetworks = requiredBlueprintSourceNetworks(bridge.entities, bridge.networks, () =>
+    checkAborted(resolved.signal),
+  );
   let hasArithmetic = false;
   let hasDecider = false;
   let hasSelector = false;
-  for (const network of bridge.networks) {
+  for (let index = 0; index < bridge.networks.length; index += 1) {
     checkAborted(resolved.signal);
+    const network = bridge.networks[index]!;
     networkOrder.push(network.network);
+    networkOrdinals.set(network.network, index + 1);
   }
   for (const entity of bridge.entities) {
     checkAborted(resolved.signal);
@@ -659,10 +666,13 @@ export function generateCanonicalBlueprintSource(
 
   const builder = new BoundedSourceBuilder(resolved.maxSourceBytes);
   const networkNames = new Map<NetworkId, string>();
-  for (let index = 0; index < bridge.networks.length; index += 1) {
+  for (const { network, component } of requiredNetworks) {
     checkAborted(resolved.signal);
-    const { network, component } = bridge.networks[index]!;
-    const name = `import_network_${index + 1}`;
+    const ordinal = networkOrdinals.get(network);
+    if (ordinal === undefined) {
+      throw new Error('Required source Network is absent from the canonical inventory.');
+    }
+    const name = `import_network_${ordinal}`;
     const start = builder.offset;
     builder.append(`const ${name} = new Network<${sourceForNetworkColor(component.color)}>();`);
     const declarationSpan = builder.span(fileId, start);

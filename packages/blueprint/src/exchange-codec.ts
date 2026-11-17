@@ -201,21 +201,25 @@ function utf8ByteLength(text: string): number {
   return bytes;
 }
 
-/** Decodes marker + strict Base64 + zlib/deflate + UTF-8 into a lossless JSON tree. */
+/** Decodes marker + strict Base64 + zlib/deflate + UTF-8, allowing surrounding whitespace. */
 export async function decodeBlueprintExchange(
   exchange: string,
   options: BlueprintCodecOptions = {},
 ): Promise<LosslessJsonValue> {
   const limits = resolveBlueprintCodecLimits(options.limits);
   throwIfAborted(options.signal);
-  if (typeof exchange !== 'string' || !exchange.startsWith(BLUEPRINT_EXCHANGE_MARKER)) {
+  if (typeof exchange !== 'string') {
     throw exchangeError('BEX1001', 'Blueprint exchange marker is missing or invalid.');
   }
   if (exchange.length > limits.maxEncodedCharacters) {
     throw exchangeError('BEX1003', 'Encoded blueprint character limit exceeded.');
   }
+  const framed = exchange.trim();
+  if (!framed.startsWith(BLUEPRINT_EXCHANGE_MARKER)) {
+    throw exchangeError('BEX1001', 'Blueprint exchange marker is missing or invalid.');
+  }
   const compressed = decodeBase64(
-    exchange.slice(BLUEPRINT_EXCHANGE_MARKER.length),
+    framed.slice(BLUEPRINT_EXCHANGE_MARKER.length),
     limits.maxCompressedBytes,
   );
   const decompressed = await collectTransformedBytes(

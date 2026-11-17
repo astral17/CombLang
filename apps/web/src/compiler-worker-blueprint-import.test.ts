@@ -659,9 +659,13 @@ describe('compiler Worker blueprint import endpoint', () => {
         `Expected verified parameter matrix import: ${JSON.stringify(result.result)}`,
       );
     }
-    expect(result.result.verification).toMatchObject({ state: 'verified', entityCount: 39 });
+    expect(result.result.verification).toMatchObject({
+      state: 'verified',
+      entityCount: 39,
+      networkCount: 96,
+    });
     expect(result.result.correspondence.entities).toHaveLength(39);
-    expect(result.result.correspondence.networks).toHaveLength(96);
+    expect(result.result.correspondence.networks).toHaveLength(24);
     expect(result.result.source.text.match(/\.at\(/g)).toHaveLength(39);
     expect(
       result.result.source.text.match(/import_network_\d+ \+= import_entity_\d+;/g),
@@ -1758,10 +1762,8 @@ describe('compiler Worker blueprint import endpoint', () => {
     expect(json.result.state).toBe('verified');
   });
 
-  test.each([
-    ['empty input', ''],
-    ['leading whitespace before the exchange marker', ' 0AAAA'],
-  ])('does not normalize or retry %s as exchange input', async (_name, text) => {
+  test('does not retry empty JSON input as exchange input', async () => {
+    const text = '';
     const decode = vi.spyOn(blueprintExchangeCodec, 'decodeBlueprintExchange');
     const importCore = vi.spyOn(blueprintImportApi, 'importCanonicalBlueprintSource');
     const format = blueprintImportDocumentFormat(text);
@@ -1772,6 +1774,29 @@ describe('compiler Worker blueprint import endpoint', () => {
     expect(decode).not.toHaveBeenCalled();
     expect(importCore).toHaveBeenCalledOnce();
     expect(importCore.mock.calls[0]?.[0]).toBe(text);
+  });
+
+  test('recognizes surrounding exchange whitespace without retrying malformed payloads as JSON', async () => {
+    const decode = vi.spyOn(blueprintExchangeCodec, 'decodeBlueprintExchange');
+    const importCore = vi.spyOn(blueprintImportApi, 'importCanonicalBlueprintSource');
+    const worker = runtime();
+    const exchange = await blueprintExchangeCodec.encodeBlueprintExchange(
+      parseLosslessJson(blueprintDocument()),
+    );
+    const text = ` \r\n${exchange}\r\n `;
+    expect(blueprintImportDocumentFormat(text)).toBe('exchange');
+    const accepted = await worker.handleImport(
+      formattedRequest(10882, text, blueprintImportDocumentFormat(text)),
+    );
+    expect(accepted.result.state).toBe('verified');
+    expect(decode).toHaveBeenCalledWith(text);
+    expect(importCore).toHaveBeenCalledOnce();
+    const malformed = ' 0AAAA\r\n';
+    const refused = await worker.handleImport(
+      formattedRequest(10883, malformed, blueprintImportDocumentFormat(malformed)),
+    );
+    expect(refused.result).toMatchObject({ state: 'blocked', error: { code: 'BEX1005' } });
+    expect(importCore).toHaveBeenCalledOnce();
   });
 
   test('preserves strict negative-zero verification refusal after exchange decode', async () => {

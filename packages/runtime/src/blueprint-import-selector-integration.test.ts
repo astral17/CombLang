@@ -310,7 +310,6 @@ describe('compiler-side canonical Selector import integration', () => {
     expect(result.entities.map(({ entityNumber }) => entityNumber)).toEqual([
       1, 2, 3, 10, 11, 12, 13,
     ]);
-    expect(result.networks).toHaveLength(fixture.assembled.correspondence.networks.length);
     expect(fixture.assembled.correspondence.entities.map(({ family }) => family)).toEqual([
       'constant',
       'arithmetic',
@@ -330,6 +329,15 @@ describe('compiler-side canonical Selector import integration', () => {
     );
     if (bridge.state !== 'complete')
       throw new Error('Expected canonical Selector family projection.');
+    expect(result.networks).toHaveLength(bridge.networks.length);
+    expect(result.networks.every(({ projectedNetwork }) => projectedNetwork !== undefined)).toBe(
+      true,
+    );
+    for (const network of result.networks) {
+      expect(network.compiledNetwork !== undefined).toBe(
+        fixture.assembled.correspondence.networks.some((row) => row.network === network.network),
+      );
+    }
     const feedback = bridge.entities.find(({ entityNumber }) => entityNumber === 10);
     const redOnly = bridge.entities.find(({ entityNumber }) => entityNumber === 13);
     const outputlessCount = bridge.entities.find(({ entityNumber }) => entityNumber === 11);
