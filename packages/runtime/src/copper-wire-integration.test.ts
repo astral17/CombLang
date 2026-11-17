@@ -36,6 +36,72 @@ async function compileCopperSource(path: string, text: string) {
 }
 
 describe('provider-backed copper wire endpoints', () => {
+  test('binds standard combinator contacts through provider authority and native export', async () => {
+    const source = [
+      "const A = Signal('virtual', 'signal-A');",
+      'const inputRed = new Network<R>();',
+      'const inputGreen = new Network<G>();',
+      'const outputRed = new Network<R>();',
+      'const outputGreen = new Network<G>();',
+      'const redInput = CC(1 * A);',
+      'const greenInput = CC(2 * A);',
+      'inputRed += redInput;',
+      'inputGreen += greenInput;',
+      "const arithmetic = Arithmetic({ left: inputRed[A], operation: 'add', right: inputGreen[A], output: A });",
+      'const decider = Decider({ condition: inputRed[A] > 0, outputs: [inputRed[A]] });',
+      "const selector = Selector({ input: inputRed, operation: 'count', output: A });",
+      'outputRed += arithmetic;',
+      'outputGreen += arithmetic;',
+      'outputRed += decider;',
+      'outputRed += selector;',
+      'const redPeer = CC(3 * A);',
+      'const greenPeer = CC(4 * A);',
+      'outputRed += redPeer;',
+      'outputGreen += greenPeer;',
+      'redInput.bind(1, arithmetic.port(1));',
+      "greenInput.bind(2, arithmetic.port('combinator_input_green'));",
+      "arithmetic.bind(3, redPeer.port('circuit_red'));",
+      'arithmetic.bind(4, greenPeer.port(2));',
+      'decider.bind(3, redPeer.port(1));',
+      'selector.bind(3, redPeer.port(1));',
+    ].join('\n');
+    const { provisioned, compilation } = await compileCopperSource(
+      'provider-combinator-physical-endpoints.factorio.ts',
+      source,
+    );
+
+    expect(compilation.pipelineDiagnostics.filter(({ severity }) => severity === 'error')).toEqual(
+      [],
+    );
+    expect(
+      validateCanonicalDirectPlan(compilation.plan!, provisioned.trustedEntityReplayContext)
+        .diagnostics,
+    ).toEqual([]);
+
+    const replay = executeResolvedDirectPlan(compilation.plan!, compilation.resolvedCircuit!);
+    const blueprint = generateBlueprintJson(replay.circuit.ir).blueprint;
+    const constants = blueprint.entities
+      .filter(({ name }) => name === 'constant-combinator')
+      .map(({ entity_number }) => entity_number);
+    const entityByName = new Map(
+      blueprint.entities
+        .filter(({ name }) => name !== 'constant-combinator')
+        .map(({ name, entity_number }) => [name, entity_number]),
+    );
+    const arithmetic = entityByName.get('arithmetic-combinator')!;
+    const decider = entityByName.get('decider-combinator')!;
+    const selector = entityByName.get('selector-combinator')!;
+    const expectedEdges = [
+      [constants[0], 1, arithmetic, 1],
+      [constants[1], 2, arithmetic, 2],
+      [arithmetic, 3, constants[2], 1],
+      [arithmetic, 4, constants[3], 2],
+      [decider, 3, constants[2], 1],
+      [selector, 3, constants[2], 1],
+    ];
+    for (const edge of expectedEdges) expect(blueprint.wires).toContainEqual(edge);
+  });
+
   test.each([
     'port + 1',
     '1 * port',

@@ -5,8 +5,11 @@ import {
   generateCanonicalBlueprintSource,
   type BlueprintSourceEntityCorrespondence,
 } from '@comblang/compiler/blueprint-import-source-assembly';
-import { syntheticZeroPortEntityProfile } from '@comblang/compiler/entity-fixtures';
-import type { EntityProfile, EntityProfileId } from '@comblang/compiler/entity';
+import {
+  syntheticStandardCombinatorEntityProfile,
+  syntheticZeroPortEntityProfile,
+} from '@comblang/compiler/entity-fixtures';
+import type { EntityProfile } from '@comblang/compiler/entity';
 import { createTrustedEntityReplayContext } from '@comblang/compiler/entity-replay-context';
 import type { ArithmeticProducerConfig } from '@comblang/compiler/ir';
 import type { EntityPrototype } from '@comblang/prototypes';
@@ -26,15 +29,9 @@ function trustedCanonicalHost(): {
     ['constant-combinator', 'constant-combinator'],
     ['arithmetic-combinator', 'arithmetic-combinator'],
   ] as const;
-  const profiles = families.map(([name, prototypeType], index) => ({
-    ...syntheticZeroPortEntityProfile,
-    prototypeType,
-    ref: {
-      ...syntheticZeroPortEntityProfile.ref,
-      prototypeKey: `entity:${name}` as EntityProfile['ref']['prototypeKey'],
-      profileId: `profile:source-assembly-${index}` as EntityProfileId,
-    },
-  }));
+  const profiles = families.map(([name], index) =>
+    syntheticStandardCombinatorEntityProfile(name, `profile:source-assembly-${index}`),
+  );
   const prototypes = families.map(([name, type]) => ({
     key: `entity:${name}`,
     name,

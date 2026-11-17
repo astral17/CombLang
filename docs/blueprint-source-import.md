@@ -38,13 +38,16 @@ Conversion verification, applying the preview, and Factorio compatibility are
 different things. Verification means that the generated source compiles in the
 selected environment and agrees with the imported JSON for the supported
 structural subset. Applying is a separate, confirmed editor replacement.
-Neither operation runs Factorio or proves native game acceptance, electrical
-behavior, or exact physical wire-edge fidelity.
+Neither operation runs Factorio or proves native game acceptance or electrical
+behavior. Verification compares the complete normalized set of supported circuit
+and copper wire edges against the resolved source topology and native JSON
+re-export.
 
 Generated `Network` declarations cover the configured semantic inputs and
-physically participating output destinations. Verification still checks every
-physical entity and native endpoint component; the reported `networkCount` is
-the physical endpoint-component count, not the number of source declarations.
+physically participating circuit destinations. Verification checks every
+physical entity and supported circuit and copper edge. The reported
+`networkCount` counts circuit components; copper connections do not create
+Networks.
 
 ## CLI import
 
@@ -116,8 +119,10 @@ bounded raw form `Entity(name, { raw: configuration })`. Raw preserves unknown,
 newer, and schema-invalid fields exactly; it records a structural round trip and
 does not claim Factorio accepts those fields. Manual checked `Entity` source still
 validates against the selected schema. Identity, placement, and topology remain
-on their compiler-owned paths and are never taken from the raw object. Both forms
-retain false, zero, empty strings, arrays, nested objects, and special property
+on their compiler-owned paths and are never taken from the raw object. Raw or
+checked configuration does not grant physical wire authority: each endpoint
+must still resolve through its exact trusted profile and callable connector
+mapping. Both forms retain false, zero, empty strings, arrays, nested objects, and special property
 keys. Source generation enforces the same byte and cancellation budgets for
 either form, and numbers that are not exactly representable by the source
 compiler are refused at their native JSON path.
@@ -127,12 +132,13 @@ ordinary Entity produces no semantic producer unless the source language
 constructor itself creates one; in particular, an imported Lamp is one
 physical Entity and zero producers.
 
-Root `blueprint.parameters`, copper connections, legacy per-entity connection
-shapes, unsupported native fields, and endpoints without an exact profile
-mapping remain unsupported. A refusal does not publish partial source. The
-verification is a source-compiler and structural native JSON round trip; it
-does not establish Factorio runtime acceptance, circuit behavior, or exact
-wire-edge fidelity.
+Root `blueprint.parameters`, legacy per-entity connection shapes, unsupported
+native fields, and endpoints without an exact profile mapping remain unsupported.
+Supported top-level wire tuples retain their complete normalized undirected edge
+set, including redundant circuit edges and copper connections. A refusal does
+not publish partial source. Verification is a source-compiler and structural
+native JSON round trip; it does not establish Factorio runtime acceptance or
+electrical behavior.
 
 For Deciders, constant-count wildcard outputs support `Each`, `Anything`, and
 `Everything`. Unmasked rows import as `count * EACH`, `count * ANYTHING`, or
@@ -163,11 +169,11 @@ value explicitly as `.at(x,y,0)`; a present direction must be an exactly
 representable integer from 0 through 15. Placement objects with extra coordinates
 are outside the subset. Wires must use the supported top-level four-value tuples
 `[entity_number, connector, entity_number, connector]`, with endpoints that the
-selected canonical profile can resolve. Legacy per-entity connections,
+selected trusted profile can resolve. Legacy per-entity connections,
 object-shaped wire data, unknown outer fields, partial entity inventories, and
-unrepresentable edges are not silently discarded. Import does not promise to
-preserve every original wire edge or document metadata; retained-only metadata
-notices do not mean that metadata appears in source.
+unrepresentable edges are not silently discarded. Every supported top-level
+wire tuple is checked as part of the complete normalized edge set. Retained-only
+metadata notices do not mean that metadata appears in source.
 
 Signal `type` can be omitted for item Signals and defaults to `item`; this is
 not, by itself, an import error. Explicit concrete qualities are retained where
@@ -213,9 +219,12 @@ structural `Entity` API, a modded prototype with a familiar device type, and a
 new Selector operation do not become source-importable just because a schema or
 prototype entry exists. Selector input red and green lanes are represented
 separately even when one or both are unwired; configured isolated devices are
-also allowed and can produce an unused-output warning. Only represented wire
-tuples attach outputs in the reconstructed source. These are structural
-reconstruction rules, not claims about native electrical behavior.
+also allowed and can produce an unused-output warning. Circuit wire tuples
+attach outputs to source Networks, then physical binds reconstruct every
+supported circuit and copper edge. Copper binds use the exact native contacts
+authorized by the selected trusted profiles and do not create source Networks.
+These are structural reconstruction rules, not claims about native electrical
+behavior.
 
 ## Minimal supported document
 
@@ -339,11 +348,101 @@ import_entity_1.at(0,0,0);
 import_entity_2.at(2,1,4);
 import_network_1 += import_entity_1;
 import_entity_2(import_network_1);
+import_entity_1.bind('circuit_red', import_entity_2.port('circuit_red'));
 ```
 
 The example is structurally checked by the runtime's ordinary import pipeline
 using synthetic trusted Constant and Lamp profiles. It demonstrates source
 reconstruction only; it is not a native Factorio compatibility test.
+
+## Mixed circuit and copper connection example
+
+This document combines a Constant-to-Lamp circuit wire with a pole-switch-pole
+copper path. The switch's left and right contacts stay distinct, and the copper
+path does not add a source `Network`.
+
+```json
+{
+  "blueprint": {
+    "entities": [
+      {
+        "entity_number": 10,
+        "name": "constant-combinator",
+        "position": { "x": 0, "y": 0 },
+        "control_behavior": {
+          "is_on": true,
+          "sections": { "sections": [] }
+        }
+      },
+      {
+        "entity_number": 20,
+        "name": "small-lamp",
+        "position": { "x": 2, "y": 1 },
+        "direction": 4,
+        "control_behavior": {
+          "color_mode": 2,
+          "use_colors": true,
+          "rgb_signal": { "type": "virtual", "name": "signal-A" },
+          "circuit_condition": {
+            "first_signal": { "type": "virtual", "name": "signal-A" },
+            "comparator": ">",
+            "constant": 0
+          }
+        }
+      },
+      {
+        "entity_number": 30,
+        "name": "small-electric-pole",
+        "position": { "x": 4, "y": 0 },
+        "direction": 0
+      },
+      {
+        "entity_number": 40,
+        "name": "power-switch",
+        "position": { "x": 6, "y": 0 },
+        "direction": 0
+      },
+      {
+        "entity_number": 50,
+        "name": "small-electric-pole",
+        "position": { "x": 8, "y": 0 },
+        "direction": 0
+      }
+    ],
+    "wires": [
+      [10, 1, 20, 1],
+      [30, 5, 40, 5],
+      [40, 6, 50, 5]
+    ]
+  }
+}
+```
+
+### Generated source for the circuit and copper example
+
+The source reconstructs the logical circuit attachment and both physical copper
+edges. The test suite checks that this exact source and the full edge set match
+the JSON above.
+
+<!-- prettier-ignore -->
+```ts
+const import_network_1 = new Network<R>();
+const import_entity_1 = Constant({isOn:true,sections:[]});
+const import_entity_2 = Entity("small-lamp",{["control_behavior"]:{["color_mode"]:2,["use_colors"]:true,["rgb_signal"]:{["type"]:"virtual",["name"]:"signal-A"},["circuit_condition"]:{["first_signal"]:{["type"]:"virtual",["name"]:"signal-A"},["comparator"]:">",["constant"]:0}}});
+const import_entity_3 = Entity("small-electric-pole");
+const import_entity_4 = Entity("power-switch");
+const import_entity_5 = Entity("small-electric-pole");
+import_entity_1.at(0,0,0);
+import_entity_2.at(2,1,4);
+import_entity_3.at(4,0,0);
+import_entity_4.at(6,0,0);
+import_entity_5.at(8,0,0);
+import_network_1 += import_entity_1;
+import_entity_2(import_network_1);
+import_entity_1.bind('circuit_red', import_entity_2.port('circuit_red'));
+import_entity_3.bind('pole_copper', import_entity_4.port('power_switch_left_copper'));
+import_entity_4.bind('power_switch_right_copper', import_entity_5.port('pole_copper'));
+```
 
 ## When a supported root is refused
 

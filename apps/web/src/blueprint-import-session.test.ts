@@ -21,7 +21,7 @@ function verifiedResponse(revision = initial.requestRevision): CompilerWorkerImp
     result: {
       state: 'verified',
       source: { path: 'main.factorio.ts', text: 'const output = new Network();\n' },
-      correspondence: { networks: [], entities: [] },
+      correspondence: { networks: [], entities: [], wires: [] },
       diagnostics: [],
       verification: { state: 'verified', entityCount: 0, networkCount: 1 },
     },

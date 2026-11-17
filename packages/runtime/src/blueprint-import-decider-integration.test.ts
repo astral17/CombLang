@@ -3,9 +3,9 @@ import { parseLosslessJson } from '@comblang/blueprint/document';
 import { analyzeBlueprintImport } from '@comblang/blueprint/import-analysis';
 import { generateCanonicalBlueprintSource } from '@comblang/compiler/blueprint-import-source-assembly';
 import { verifyCanonicalBlueprintSourceRoundTrip } from '@comblang/compiler/blueprint-import-source-verification';
-import { syntheticZeroPortEntityProfile } from '@comblang/compiler/entity-fixtures';
+import { syntheticStandardCombinatorEntityProfile } from '@comblang/compiler/entity-fixtures';
 import { createTrustedEntityReplayContext } from '@comblang/compiler/entity-replay-context';
-import type { EntityProfile, EntityProfileId } from '@comblang/compiler/entity';
+import type { EntityProfile } from '@comblang/compiler/entity';
 import type {
   DeciderProducerConfig,
   LogicalDeciderCondition,
@@ -26,15 +26,12 @@ const families = [
   ['decider-combinator', 'decider-combinator'],
 ] as const;
 
-const profiles: readonly EntityProfile[] = families.map(([name, prototypeType], index) => ({
-  ...syntheticZeroPortEntityProfile,
-  prototypeType,
-  ref: {
-    ...syntheticZeroPortEntityProfile.ref,
-    prototypeKey: `entity:${name}`,
-    profileId: `profile:blueprint-import-decider-integration-${index}` as EntityProfileId,
-  },
-}));
+const profiles: readonly EntityProfile[] = families.map(([name], index) =>
+  syntheticStandardCombinatorEntityProfile(
+    name,
+    `profile:blueprint-import-decider-integration-${index}`,
+  ),
+);
 
 const trustedEntityReplayContext = createTrustedEntityReplayContext({
   database: profiles[0]!.ref.database,
@@ -682,7 +679,7 @@ describe('compiler-side canonical Decider import integration', () => {
         expect(result.diagnostics).toContainEqual(
           expect.objectContaining({
             category: 'source-verification-mismatch',
-            path: '$.nativeProjection.networks',
+            path: '$.nativeProjection.wires',
           }),
         );
       }

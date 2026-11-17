@@ -194,3 +194,43 @@ export const syntheticCombinatorIoEntityProfile: EntityProfile = deepFreeze({
   defaultReadProjection: null,
   synthetic: true,
 });
+
+/** A canonical test profile with the native connector IDs for a standard combinator. */
+export function syntheticStandardCombinatorEntityProfile(
+  prototypeName:
+    'constant-combinator' | 'arithmetic-combinator' | 'decider-combinator' | 'selector-combinator',
+  profileId = `profile:synthetic-${prototypeName}-v1`,
+): EntityProfile {
+  let base: EntityProfile = structuredClone(syntheticCombinatorIoEntityProfile);
+  if (prototypeName === 'constant-combinator') {
+    const output = base.connectors.find(({ key }) => key === connector('combinator_output'))!;
+    const constantOutput: EntityProfile['connectors'][number] = {
+      ...output,
+      lanes: output.lanes.map((item) =>
+        item.nativeEndpoint === undefined
+          ? item
+          : {
+              ...item,
+              nativeEndpoint: {
+                ...item.nativeEndpoint,
+                nativeWireConnectorId: item.color === 'red' ? 1 : 2,
+              },
+            },
+      ),
+    };
+    base = {
+      ...structuredClone(syntheticZeroPortEntityProfile),
+      connectors: [constantOutput],
+      features: [],
+    };
+  }
+  return {
+    ...base,
+    ref: {
+      ...base.ref,
+      prototypeKey: `entity:${prototypeName}`,
+      profileId: profile(profileId),
+    },
+    prototypeType: prototypeName,
+  };
+}

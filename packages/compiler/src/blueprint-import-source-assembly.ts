@@ -14,6 +14,7 @@ import { sourceFileId, sourceSpan } from '@comblang/shared';
 
 import {
   analyzeCanonicalBlueprintImport,
+  type CanonicalBlueprintImportResult,
   type CanonicalBlueprintImportDiagnostic,
   type CanonicalBlueprintImportEntity,
   type BlueprintImportProfileMappingEntry,
@@ -85,9 +86,25 @@ export interface BlueprintSourceEntityCorrespondence {
   readonly attachmentSpans: readonly SourceSpan[];
 }
 
+export interface BlueprintSourceWireEndpointCorrespondence {
+  readonly entityNumber: number;
+  readonly connectorId: number;
+  readonly selector: string;
+}
+
+export interface BlueprintSourceWireCorrespondence {
+  readonly domain: 'circuit' | 'copper';
+  /** Every original lossless wire path normalized into this idempotent bind. */
+  readonly paths: readonly string[];
+  readonly endpointA: BlueprintSourceWireEndpointCorrespondence;
+  readonly endpointB: BlueprintSourceWireEndpointCorrespondence;
+  readonly bindSpan: SourceSpan;
+}
+
 export interface BlueprintSourceCorrespondence {
   readonly networks: readonly BlueprintSourceNetworkCorrespondence[];
   readonly entities: readonly BlueprintSourceEntityCorrespondence[];
+  readonly wires: readonly BlueprintSourceWireCorrespondence[];
 }
 
 export type CanonicalBlueprintSourceDiagnostic =
@@ -129,6 +146,26 @@ interface Placement {
   readonly x: number;
   readonly y: number;
   readonly direction: number;
+}
+
+interface PreparedWireEndpoint {
+  readonly entityNumber: number;
+  readonly connectorId: number;
+  readonly selector: string;
+}
+
+interface PreparedWireBinding {
+  readonly domain: 'circuit' | 'copper';
+  readonly paths: readonly string[];
+  readonly endpointA: PreparedWireEndpoint;
+  readonly endpointB: PreparedWireEndpoint;
+}
+
+interface MutablePreparedWireBinding {
+  readonly domain: 'circuit' | 'copper';
+  readonly endpointA: PreparedWireEndpoint;
+  readonly endpointB: PreparedWireEndpoint;
+  readonly paths: string[];
 }
 
 const allowedOptionNames = new Set([
@@ -777,6 +814,165 @@ function nativeConnectorId(
     ?.nativeWireConnectorId;
 }
 
+function compareWireEndpoint(
+  left: Pick<PreparedWireEndpoint, 'entityNumber' | 'connectorId'>,
+  right: Pick<PreparedWireEndpoint, 'entityNumber' | 'connectorId'>,
+): number {
+  return left.entityNumber - right.entityNumber || left.connectorId - right.connectorId;
+}
+
+function physicalWireEdgeKey(
+  left: Pick<PreparedWireEndpoint, 'entityNumber' | 'connectorId'>,
+  right: Pick<PreparedWireEndpoint, 'entityNumber' | 'connectorId'>,
+): string {
+  const [first, second] = compareWireEndpoint(left, right) <= 0 ? [left, right] : [right, left];
+  return `${first.entityNumber}:${first.connectorId}|${second.entityNumber}:${second.connectorId}`;
+}
+
+function physicalWireSelector(
+  entity: CanonicalBlueprintImportEntity,
+  connectorId: number,
+  domain: 'circuit' | 'copper',
+  context: TrustedEntityReplayContext,
+): string | undefined {
+  if (domain === 'copper') {
+    if (entity.family !== 'ordinary') return undefined;
+    const profile = resolveEntityReplayProfile(entity.profile, context);
+    if (!profile.copperWireConnectorIds?.includes(connectorId as 5 | 6)) return undefined;
+    if (profile.prototypeType === 'electric-pole' && connectorId === 5) return 'pole_copper';
+    if (profile.prototypeType === 'power-switch') {
+      if (connectorId === 5) return 'power_switch_left_copper';
+      if (connectorId === 6) return 'power_switch_right_copper';
+    }
+    return undefined;
+  }
+
+  if (connectorId < 1 || connectorId > 4) return undefined;
+  if (entity.family === 'ordinary') {
+    const profile = resolveEntityReplayProfile(entity.profile, context);
+    if (
+      !profile.connectors.some((connector) =>
+        connector.lanes.some((lane) => lane.nativeEndpoint?.nativeWireConnectorId === connectorId),
+      )
+    ) {
+      return undefined;
+    }
+  } else if (entity.family === 'constant' && connectorId > 2) {
+    return undefined;
+  }
+  if (connectorId === 1) return 'circuit_red';
+  if (connectorId === 2) return 'circuit_green';
+  if (connectorId === 3) return 'combinator_output_red';
+  return 'combinator_output_green';
+}
+
+function prepareWireBindings(
+  analysis: BlueprintImportAnalysis,
+  bridge: CanonicalBlueprintImportResult,
+  context: TrustedEntityReplayContext,
+  signal: AbortSignal | undefined,
+): {
+  readonly bindings: readonly PreparedWireBinding[];
+  readonly diagnostics: readonly BlueprintSourceAssemblyDiagnostic[];
+} {
+  if (analysis.wires === undefined) {
+    return {
+      bindings: Object.freeze([]),
+      diagnostics: Object.freeze([
+        sourceDiagnostic(
+          'unsupported-source-configuration',
+          '$.blueprint.wires',
+          'The complete connectivity bridge has no original wire inventory to emit.',
+        ),
+      ]),
+    };
+  }
+  const copperEdgeKeys = new Set(
+    bridge.copperEdges.map(({ endpointA, endpointB }) => physicalWireEdgeKey(endpointA, endpointB)),
+  );
+  const entitiesByNumber = new Map(bridge.entities.map((entity) => [entity.entityNumber, entity]));
+  const grouped = new Map<string, MutablePreparedWireBinding>();
+  const diagnostics: BlueprintSourceAssemblyDiagnostic[] = [];
+  for (const wire of analysis.wires) {
+    checkAborted(signal);
+    if (wire.entityReferences !== 'resolved') {
+      diagnostics.push(
+        sourceDiagnostic(
+          'unsupported-source-configuration',
+          wire.path,
+          'The original wire has unresolved entity references and cannot be emitted as a physical bind.',
+        ),
+      );
+      continue;
+    }
+    const rawA = {
+      entityNumber: wire.endpointA.entityNumber,
+      connectorId: wire.endpointA.connectorId,
+    };
+    const rawB = {
+      entityNumber: wire.endpointB.entityNumber,
+      connectorId: wire.endpointB.connectorId,
+    };
+    const domain = copperEdgeKeys.has(physicalWireEdgeKey(rawA, rawB)) ? 'copper' : 'circuit';
+    const entityA = entitiesByNumber.get(rawA.entityNumber);
+    const entityB = entitiesByNumber.get(rawB.entityNumber);
+    const selectorA =
+      entityA === undefined
+        ? undefined
+        : physicalWireSelector(entityA, rawA.connectorId, domain, context);
+    const selectorB =
+      entityB === undefined
+        ? undefined
+        : physicalWireSelector(entityB, rawB.connectorId, domain, context);
+    if (selectorA === undefined || selectorB === undefined) {
+      const unresolved =
+        selectorA === undefined
+          ? { endpoint: wire.endpointA, entity: entityA }
+          : { endpoint: wire.endpointB, entity: entityB };
+      diagnostics.push(
+        sourceDiagnostic(
+          'unsupported-source-configuration',
+          unresolved.endpoint.connectorPath,
+          `The selected profile has no accepted ${domain} wire selector for native connector ${unresolved.endpoint.connectorId}.`,
+          unresolved.entity?.entityNumber,
+        ),
+      );
+      continue;
+    }
+
+    let endpointA: PreparedWireEndpoint = { ...rawA, selector: selectorA };
+    let endpointB: PreparedWireEndpoint = { ...rawB, selector: selectorB };
+    if (compareWireEndpoint(endpointA, endpointB) > 0) {
+      [endpointA, endpointB] = [endpointB, endpointA];
+    }
+    const key = `${domain}|${physicalWireEdgeKey(endpointA, endpointB)}`;
+    const existing = grouped.get(key);
+    if (existing === undefined) {
+      grouped.set(key, { domain, endpointA, endpointB, paths: [wire.path] });
+    } else {
+      existing.paths.push(wire.path);
+    }
+  }
+  if (diagnostics.length > 0) {
+    return { bindings: Object.freeze([]), diagnostics: Object.freeze(diagnostics) };
+  }
+
+  const bindings = [...grouped.values()];
+  for (const binding of bindings) {
+    checkAborted(signal);
+    binding.paths.sort();
+  }
+  bindings.sort((left, right) => {
+    checkAborted(signal);
+    return (
+      compareWireEndpoint(left.endpointA, right.endpointA) ||
+      compareWireEndpoint(left.endpointB, right.endpointB) ||
+      (left.domain < right.domain ? -1 : left.domain > right.domain ? 1 : 0)
+    );
+  });
+  return { bindings: Object.freeze(bindings), diagnostics: Object.freeze([]) };
+}
+
 function ordinaryAttachmentStatement(
   entity: Extract<CanonicalBlueprintImportEntity, { family: 'ordinary' }>,
   profile: EntityProfile,
@@ -1050,9 +1246,22 @@ export function generateCanonicalBlueprintSource(
     });
   }
 
+  const wirePreparation = prepareWireBindings(analysis, bridge, context, resolved.signal);
+  if (wirePreparation.diagnostics.length > 0) {
+    return Object.freeze({
+      state: 'blocked',
+      analysis,
+      source: undefined,
+      correspondence: undefined,
+      diagnostics: wirePreparation.diagnostics,
+      retainedMetadata: retained,
+    });
+  }
+
   const fileId = sourceFileId(resolved.path);
   const networkRows: BlueprintSourceNetworkCorrespondence[] = [];
   const entityRows: BlueprintSourceEntityCorrespondence[] = [];
+  const wireRows: BlueprintSourceWireCorrespondence[] = [];
   const networkOrder: NetworkId[] = [];
   const networkOrdinals = new Map<NetworkId, number>();
   const requiredNetworks = requiredBlueprintSourceNetworks(bridge.entities, bridge.networks, () =>
@@ -1252,10 +1461,42 @@ export function generateCanonicalBlueprintSource(
     });
   }
 
+  for (const binding of wirePreparation.bindings) {
+    checkAborted(resolved.signal);
+    const entityAName = entityNames.get(binding.endpointA.entityNumber);
+    const entityBName = entityNames.get(binding.endpointB.entityNumber);
+    if (entityAName === undefined || entityBName === undefined) {
+      throw new Error('A normalized physical wire endpoint has no generated Entity binding.');
+    }
+    const statement = `${entityAName}.bind('${binding.endpointA.selector}', ${entityBName}.port('${binding.endpointB.selector}'));`;
+    const start = builder.offset;
+    builder.append(statement);
+    const bindSpan = builder.span(fileId, start);
+    builder.append('\n');
+    wireRows.push(
+      Object.freeze({
+        domain: binding.domain,
+        paths: Object.freeze(binding.paths.slice()),
+        endpointA: Object.freeze({
+          entityNumber: binding.endpointA.entityNumber,
+          connectorId: binding.endpointA.connectorId,
+          selector: binding.endpointA.selector,
+        }),
+        endpointB: Object.freeze({
+          entityNumber: binding.endpointB.entityNumber,
+          connectorId: binding.endpointB.connectorId,
+          selector: binding.endpointB.selector,
+        }),
+        bindSpan,
+      }),
+    );
+  }
+
   const sourceText = builder.finish();
   const correspondence: BlueprintSourceCorrespondence = Object.freeze({
     networks: Object.freeze(networkRows),
     entities: Object.freeze(entityRows),
+    wires: Object.freeze(wireRows),
   });
   const diagnostics: readonly [] = Object.freeze([]);
   return Object.freeze({

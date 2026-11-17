@@ -4,6 +4,7 @@ import type {
   TrustedEntityReplayContext,
 } from '@comblang/compiler';
 import {
+  createCanonicalCombinatorProfileSet,
   createEntityFallbackProfileSet,
   isBlueprintEligibleEntityPrototype,
 } from '@comblang/compiler/entity-provisioning';
@@ -132,10 +133,28 @@ export class EntityProvisioningService {
     const cached = this.#cache.get(providerKey)?.get(key);
     if (cached !== undefined) return cached;
 
-    const prototypes = Object.values(provider.entity).filter(
-      (value) => value !== undefined && isBlueprintEligibleEntityPrototype(value),
+    const providerEntities = Object.values(provider.entity).filter((value) => value !== undefined);
+    const eligiblePrototypes = providerEntities.filter(isBlueprintEligibleEntityPrototype);
+    const fallbackProfiles = createEntityFallbackProfileSet(eligiblePrototypes, database);
+    const canonicalCombinatorProfiles = createCanonicalCombinatorProfileSet(
+      providerEntities,
+      database,
     );
-    const profiles: readonly EntityProfile[] = createEntityFallbackProfileSet(prototypes, database);
+    const profilesByKey = new Map(
+      fallbackProfiles.map((profile) => [profile.ref.prototypeKey, profile] as const),
+    );
+    for (const profile of canonicalCombinatorProfiles) {
+      profilesByKey.set(profile.ref.prototypeKey, profile);
+    }
+    const profiles: readonly EntityProfile[] = Object.freeze(
+      [...profilesByKey.values()].sort((left, right) =>
+        left.ref.prototypeKey < right.ref.prototypeKey
+          ? -1
+          : left.ref.prototypeKey > right.ref.prototypeKey
+            ? 1
+            : 0,
+      ),
+    );
     const trustedEntityReplayContext = createTrustedEntityReplayContext({
       database,
       source: 'provider',

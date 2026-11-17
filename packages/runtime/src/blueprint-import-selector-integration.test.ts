@@ -3,9 +3,9 @@ import { parseLosslessJson } from '@comblang/blueprint/document';
 import { generateCanonicalBlueprintSource } from '@comblang/compiler/blueprint-import-source-assembly';
 import { verifyCanonicalBlueprintSourceRoundTrip } from '@comblang/compiler/blueprint-import-source-verification';
 import { analyzeCanonicalBlueprintImport } from '../../compiler/src/blueprint-import-canonical-families.js';
-import { syntheticZeroPortEntityProfile } from '@comblang/compiler/entity-fixtures';
+import { syntheticStandardCombinatorEntityProfile } from '@comblang/compiler/entity-fixtures';
 import { createTrustedEntityReplayContext } from '@comblang/compiler/entity-replay-context';
-import type { EntityProfile, EntityProfileId } from '@comblang/compiler/entity';
+import type { EntityProfile } from '@comblang/compiler/entity';
 import type { NativeCircuitIr, SelectorProducerConfig } from '@comblang/compiler/ir';
 import type { ResolvedCircuit } from '@comblang/compiler/resolved-circuit';
 import type { EntityPrototype } from '@comblang/prototypes';
@@ -23,15 +23,12 @@ const families = [
   ['selector-combinator', 'selector-combinator'],
 ] as const;
 
-const profiles: readonly EntityProfile[] = families.map(([name, prototypeType], index) => ({
-  ...syntheticZeroPortEntityProfile,
-  prototypeType,
-  ref: {
-    ...syntheticZeroPortEntityProfile.ref,
-    prototypeKey: `entity:${name}`,
-    profileId: `profile:blueprint-import-selector-integration-${index}` as EntityProfileId,
-  },
-}));
+const profiles: readonly EntityProfile[] = families.map(([name], index) =>
+  syntheticStandardCombinatorEntityProfile(
+    name,
+    `profile:blueprint-import-selector-integration-${index}`,
+  ),
+);
 
 const trustedEntityReplayContext = createTrustedEntityReplayContext({
   database: profiles[0]!.ref.database,

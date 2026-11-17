@@ -11,6 +11,12 @@ export interface BlueprintEndpointMapping {
   readonly color: 'red' | 'green';
 }
 
+/** Explicit provider-authorized copper contact; circuit color is not applicable. */
+export interface BlueprintCopperEndpointMapping {
+  readonly entityNumber: number;
+  readonly connectorId: 5 | 6;
+}
+
 export interface BlueprintConnectivityOptions {
   readonly maxEndpoints?: number;
   readonly signal?: AbortSignal;
@@ -26,9 +32,17 @@ export interface BlueprintConnectivityComponent {
   readonly endpoints: readonly BlueprintConnectivityEndpoint[];
 }
 
+/** A normalized undirected copper edge with its contributing lossless wire paths. */
+export interface BlueprintCopperConnectivityEdge {
+  readonly endpointA: BlueprintConnectivityEndpoint;
+  readonly endpointB: BlueprintConnectivityEndpoint;
+  readonly paths: readonly string[];
+}
+
 export type BlueprintConnectivityDiagnosticCategory =
   | 'unresolved-endpoint'
   | 'incompatible-mapping'
+  | 'incompatible-domain'
   | 'unresolved-analysis-reference'
   | 'incomplete-analysis';
 
@@ -48,6 +62,7 @@ export interface BlueprintConnectivityResult {
   readonly state: 'complete' | 'blocked';
   readonly analysis: BlueprintImportAnalysis;
   readonly components: readonly BlueprintConnectivityComponent[];
+  readonly copperEdges: readonly BlueprintCopperConnectivityEdge[];
   readonly diagnostics: readonly BlueprintConnectivityIssue[];
 }
 
@@ -60,10 +75,22 @@ interface IndexedEndpoint extends BlueprintConnectivityEndpoint {
   readonly color: 'red' | 'green';
 }
 
+interface IndexedCopperEndpoint extends BlueprintConnectivityEndpoint {
+  readonly connectorId: 5 | 6;
+}
+
+interface MutableCopperConnectivityEdge {
+  readonly endpointA: BlueprintConnectivityEndpoint;
+  readonly endpointB: BlueprintConnectivityEndpoint;
+  readonly paths: string[];
+}
+
 const defaultMaxEndpoints = 100_000;
 const allowedOptionNames = new Set(['maxEndpoints', 'signal']);
 const allowedMappingNames = new Set(['entityNumber', 'connectorId', 'color']);
+const allowedCopperMappingNames = new Set(['entityNumber', 'connectorId']);
 const emptyComponents: readonly BlueprintConnectivityComponent[] = Object.freeze([]);
+const emptyCopperEdges: readonly BlueprintCopperConnectivityEdge[] = Object.freeze([]);
 
 function positiveSafeInteger(value: unknown): value is number {
   return typeof value === 'number' && Number.isSafeInteger(value) && value > 0;
@@ -204,6 +231,87 @@ function validateMappings(
   return rows;
 }
 
+function validateCopperMappings(
+  copperMappings: readonly BlueprintCopperEndpointMapping[],
+  maxEndpoints: number,
+  signal: AbortSignal | undefined,
+): IndexedCopperEndpoint[] {
+  if (!Array.isArray(copperMappings)) {
+    throw new TypeError('Copper endpoint mappings must be an array.');
+  }
+  if (copperMappings.length > maxEndpoints) {
+    throw new BlueprintImportAnalysisError(
+      'BPI1001',
+      `Blueprint endpoint mapping limit exceeded (${maxEndpoints}).`,
+      { path: '$.copperMappings' },
+    );
+  }
+
+  checkAborted(signal);
+  const rows: IndexedCopperEndpoint[] = [];
+  const keys = new Set<string>();
+  for (let index = 0; index < copperMappings.length; index += 1) {
+    checkAborted(signal);
+    const candidate: unknown = copperMappings[index];
+    if (
+      typeof candidate !== 'object' ||
+      candidate === null ||
+      Array.isArray(candidate) ||
+      (Object.getPrototypeOf(candidate) !== Object.prototype &&
+        Object.getPrototypeOf(candidate) !== null)
+    ) {
+      throw new TypeError(
+        `Invalid copper endpoint mapping at index ${index}: expected a plain data object.`,
+      );
+    }
+
+    let entityNumber: unknown;
+    let connectorId: unknown;
+    let hasEntityNumber = false;
+    let hasConnectorId = false;
+    for (const key of Reflect.ownKeys(candidate)) {
+      if (typeof key !== 'string' || !allowedCopperMappingNames.has(key)) {
+        throw new TypeError(
+          `Invalid copper endpoint mapping at index ${index}: unknown property ${String(key)}.`,
+        );
+      }
+      const descriptor = Object.getOwnPropertyDescriptor(candidate, key);
+      if (descriptor === undefined || !('value' in descriptor)) {
+        throw new TypeError(
+          `Invalid copper endpoint mapping at index ${index}: ${key} must be a data property.`,
+        );
+      }
+      if (key === 'entityNumber') {
+        entityNumber = descriptor.value;
+        hasEntityNumber = true;
+      } else {
+        connectorId = descriptor.value;
+        hasConnectorId = true;
+      }
+    }
+
+    if (!hasEntityNumber || !positiveSafeInteger(entityNumber)) {
+      throw new TypeError(
+        `Invalid copper endpoint mapping at index ${index}: entityNumber must be a positive safe integer.`,
+      );
+    }
+    if (!hasConnectorId || (connectorId !== 5 && connectorId !== 6)) {
+      throw new TypeError(
+        `Invalid copper endpoint mapping at index ${index}: connectorId must be 5 or 6.`,
+      );
+    }
+    const key = `${entityNumber}:${connectorId}`;
+    if (keys.has(key)) {
+      throw new TypeError(
+        `Invalid copper endpoint mapping at index ${index}: duplicate endpoint (${key}).`,
+      );
+    }
+    keys.add(key);
+    rows.push({ entityNumber, connectorId });
+  }
+  return rows;
+}
+
 function connectivityDiagnostic(
   category: BlueprintConnectivityDiagnosticCategory,
   message: string,
@@ -227,11 +335,24 @@ function result(
   analysis: BlueprintImportAnalysis,
   components: readonly BlueprintConnectivityComponent[],
   diagnostics: readonly BlueprintConnectivityIssue[],
+  copperEdges: readonly MutableCopperConnectivityEdge[] = [],
 ): BlueprintConnectivityResult {
   return Object.freeze({
     state,
     analysis,
     components: state === 'blocked' ? emptyComponents : Object.freeze(components.slice()),
+    copperEdges:
+      state === 'blocked'
+        ? emptyCopperEdges
+        : Object.freeze(
+            copperEdges.map((edge) =>
+              Object.freeze({
+                endpointA: Object.freeze({ ...edge.endpointA }),
+                endpointB: Object.freeze({ ...edge.endpointB }),
+                paths: Object.freeze(edge.paths.slice()),
+              }),
+            ),
+          ),
     diagnostics: Object.freeze(diagnostics.slice()),
   });
 }
@@ -243,15 +364,34 @@ function compareEndpoint(
   return left.entityNumber - right.entityNumber || left.connectorId - right.connectorId;
 }
 
-/** Computes only the explicitly mapped red/green endpoint graph; it grants no execution authority. */
+/** Computes explicitly mapped circuit components and physical copper edges; it grants no execution authority. */
 export function analyzeBlueprintConnectivity(
   analysis: BlueprintImportAnalysis,
   endpointMappings: readonly BlueprintEndpointMapping[],
   options?: BlueprintConnectivityOptions,
+  copperMappings: readonly BlueprintCopperEndpointMapping[] = [],
 ): BlueprintConnectivityResult {
   const resolvedOptions = resolveOptions(options);
+  if (!Array.isArray(endpointMappings)) {
+    throw new TypeError('Endpoint mappings must be an array.');
+  }
+  if (!Array.isArray(copperMappings)) {
+    throw new TypeError('Copper endpoint mappings must be an array.');
+  }
+  if (endpointMappings.length + copperMappings.length > resolvedOptions.maxEndpoints) {
+    throw new BlueprintImportAnalysisError(
+      'BPI1001',
+      `Blueprint endpoint mapping limit exceeded (${resolvedOptions.maxEndpoints}).`,
+      { path: '$.endpointMappings' },
+    );
+  }
   const mappedRows = validateMappings(
     endpointMappings,
+    resolvedOptions.maxEndpoints,
+    resolvedOptions.signal,
+  );
+  const copperRows = validateCopperMappings(
+    copperMappings,
     resolvedOptions.maxEndpoints,
     resolvedOptions.signal,
   );
@@ -304,8 +444,21 @@ export function analyzeBlueprintConnectivity(
       throw mappingError(index, `entity_number ${mapping.entityNumber} is not in the inventory.`);
     }
   }
+  for (let index = 0; index < copperRows.length; index += 1) {
+    checkAborted(resolvedOptions.signal);
+    const mapping = copperRows[index]!;
+    if (!entityNumbers.has(mapping.entityNumber)) {
+      throw new TypeError(
+        `Invalid copper endpoint mapping at index ${index}: entity_number ${mapping.entityNumber} is not in the inventory.`,
+      );
+    }
+  }
 
   mappedRows.sort((left, right) => {
+    checkAborted(resolvedOptions.signal);
+    return compareEndpoint(left, right);
+  });
+  copperRows.sort((left, right) => {
     checkAborted(resolvedOptions.signal);
     return compareEndpoint(left, right);
   });
@@ -320,6 +473,12 @@ export function analyzeBlueprintConnectivity(
       endpointIndexes.set(mapping.entityNumber, connectors);
     }
     connectors.set(mapping.connectorId, index);
+  }
+  const copperEndpointIndexes = new Set<string>();
+  for (let index = 0; index < copperRows.length; index += 1) {
+    checkAborted(resolvedOptions.signal);
+    const mapping = copperRows[index]!;
+    copperEndpointIndexes.add(`${mapping.entityNumber}:${mapping.connectorId}`);
   }
 
   const parent: number[] = [];
@@ -350,6 +509,7 @@ export function analyzeBlueprintConnectivity(
   }
 
   const wireDiagnostics: BlueprintConnectivityDiagnostic[] = [];
+  const copperEdgeByKey = new Map<string, MutableCopperConnectivityEdge>();
   for (const wire of analysis.wires) {
     checkAborted(resolvedOptions.signal);
     if (wire.entityReferences !== 'resolved') {
@@ -369,7 +529,26 @@ export function analyzeBlueprintConnectivity(
     const endpointBIndex = endpointIndexes
       .get(wire.endpointB.entityNumber)
       ?.get(wire.endpointB.connectorId);
-    if (endpointAIndex === undefined) {
+    const endpointAIsCopper = copperEndpointIndexes.has(
+      `${wire.endpointA.entityNumber}:${wire.endpointA.connectorId}`,
+    );
+    const endpointBIsCopper = copperEndpointIndexes.has(
+      `${wire.endpointB.entityNumber}:${wire.endpointB.connectorId}`,
+    );
+    const endpointAIsCircuit = endpointAIndex !== undefined;
+    const endpointBIsCircuit = endpointBIndex !== undefined;
+    if (endpointAIsCopper && endpointAIsCircuit) {
+      wireDiagnostics.push(
+        connectivityDiagnostic(
+          'incompatible-domain',
+          'The endpoint is mapped as both a circuit contact and a copper contact.',
+          wire.endpointA.connectorPath,
+          wire.endpointA.entityPath,
+          wire.endpointA.entityNumber,
+          wire.endpointA.connectorId,
+        ),
+      );
+    } else if (!endpointAIsCopper && !endpointAIsCircuit) {
       wireDiagnostics.push(
         connectivityDiagnostic(
           'unresolved-endpoint',
@@ -381,7 +560,18 @@ export function analyzeBlueprintConnectivity(
         ),
       );
     }
-    if (endpointBIndex === undefined) {
+    if (endpointBIsCopper && endpointBIsCircuit) {
+      wireDiagnostics.push(
+        connectivityDiagnostic(
+          'incompatible-domain',
+          'The endpoint is mapped as both a circuit contact and a copper contact.',
+          wire.endpointB.connectorPath,
+          wire.endpointB.entityPath,
+          wire.endpointB.entityNumber,
+          wire.endpointB.connectorId,
+        ),
+      );
+    } else if (!endpointBIsCopper && !endpointBIsCircuit) {
       wireDiagnostics.push(
         connectivityDiagnostic(
           'unresolved-endpoint',
@@ -393,10 +583,53 @@ export function analyzeBlueprintConnectivity(
         ),
       );
     }
-    if (endpointAIndex === undefined || endpointBIndex === undefined) continue;
+    if (
+      (!endpointAIsCopper && !endpointAIsCircuit) ||
+      (!endpointBIsCopper && !endpointBIsCircuit) ||
+      (endpointAIsCopper && endpointAIsCircuit) ||
+      (endpointBIsCopper && endpointBIsCircuit)
+    ) {
+      continue;
+    }
 
-    const mappingA = mappedRows[endpointAIndex]!;
-    const mappingB = mappedRows[endpointBIndex]!;
+    if (endpointAIsCopper !== endpointBIsCopper) {
+      wireDiagnostics.push(
+        connectivityDiagnostic(
+          'incompatible-domain',
+          'A physical wire cannot connect a circuit contact to a copper contact.',
+          wire.path,
+          undefined,
+          wire.endpointA.entityNumber,
+          wire.endpointA.connectorId,
+        ),
+      );
+      continue;
+    }
+
+    if (endpointAIsCopper) {
+      let endpointA: BlueprintConnectivityEndpoint = {
+        entityNumber: wire.endpointA.entityNumber,
+        connectorId: wire.endpointA.connectorId,
+      };
+      let endpointB: BlueprintConnectivityEndpoint = {
+        entityNumber: wire.endpointB.entityNumber,
+        connectorId: wire.endpointB.connectorId,
+      };
+      if (compareEndpoint(endpointA, endpointB) > 0) {
+        [endpointA, endpointB] = [endpointB, endpointA];
+      }
+      const key = `${endpointA.entityNumber}:${endpointA.connectorId}|${endpointB.entityNumber}:${endpointB.connectorId}`;
+      const existing = copperEdgeByKey.get(key);
+      if (existing === undefined) {
+        copperEdgeByKey.set(key, { endpointA, endpointB, paths: [wire.path] });
+      } else {
+        existing.paths.push(wire.path);
+      }
+      continue;
+    }
+
+    const mappingA = mappedRows[endpointAIndex!]!;
+    const mappingB = mappedRows[endpointBIndex!]!;
     if (mappingA.color !== mappingB.color) {
       wireDiagnostics.push(
         connectivityDiagnostic(
@@ -410,7 +643,7 @@ export function analyzeBlueprintConnectivity(
       );
       continue;
     }
-    union(endpointAIndex, endpointBIndex);
+    union(endpointAIndex!, endpointBIndex!);
   }
 
   if (wireDiagnostics.length > 0) {
@@ -462,5 +695,17 @@ export function analyzeBlueprintConnectivity(
       }),
     );
   }
-  return result('complete', analysis, components, []);
+  const copperEdges = [...copperEdgeByKey.values()];
+  for (const edge of copperEdges) {
+    checkAborted(resolvedOptions.signal);
+    edge.paths.sort();
+  }
+  copperEdges.sort((left, right) => {
+    checkAborted(resolvedOptions.signal);
+    return (
+      compareEndpoint(left.endpointA, right.endpointA) ||
+      compareEndpoint(left.endpointB, right.endpointB)
+    );
+  });
+  return result('complete', analysis, components, [], copperEdges);
 }

@@ -20,6 +20,7 @@ import type { Diagnostic, NetworkId, ProducerId, SourceSpan } from '@comblang/sh
 
 import {
   analyzeCanonicalBlueprintImport,
+  type CanonicalBlueprintImportResult,
   type CanonicalBlueprintImportDiagnostic,
   type CanonicalBlueprintImportEntity,
   type CanonicalBlueprintImportNetwork,
@@ -30,6 +31,7 @@ import type {
   CanonicalBlueprintSourceResult,
   BlueprintSourceEntityCorrespondence,
   BlueprintSourceNetworkCorrespondence,
+  BlueprintSourceWireCorrespondence,
 } from './blueprint-import-source-assembly.js';
 import { requiredBlueprintSourceNetworks } from './blueprint-import-required-networks.js';
 import {
@@ -52,7 +54,13 @@ import type {
   SelectorProducerConfig,
 } from './ir.js';
 import type { DirectElaborationPlan } from './direct-plan-schema.js';
-import type { EntityId, EntityPhysicalRecord, EntityProfile, EntityProfileRef } from './entity.js';
+import type {
+  EntityId,
+  EntityPhysicalRecord,
+  EntityProfile,
+  EntityProfileRef,
+  MandatoryCircuitWireEndpoint,
+} from './entity.js';
 import type { ResolvedCircuit } from './resolved-circuit.js';
 import {
   resolvedCircuitPlanFingerprint,
@@ -1096,6 +1104,371 @@ function verifyEntityAndNetworkCorrespondence(
   return { entities: matchedEntities, networkMap: compiledByImportedNetwork };
 }
 
+type PhysicalWireDomain = 'circuit' | 'copper';
+
+interface PhysicalWireEndpoint {
+  readonly entityNumber: number;
+  readonly connectorId: number;
+}
+
+interface ExpectedPhysicalWire {
+  readonly domain: PhysicalWireDomain;
+  readonly endpointA: PhysicalWireEndpoint;
+  readonly endpointB: PhysicalWireEndpoint;
+  readonly paths: readonly string[];
+}
+
+function comparePhysicalWireEndpoints(
+  left: PhysicalWireEndpoint,
+  right: PhysicalWireEndpoint,
+): number {
+  return left.entityNumber - right.entityNumber || left.connectorId - right.connectorId;
+}
+
+function physicalWirePairKey(left: PhysicalWireEndpoint, right: PhysicalWireEndpoint): string {
+  const [first, second] =
+    comparePhysicalWireEndpoints(left, right) <= 0 ? [left, right] : [right, left];
+  return `${first.entityNumber}:${first.connectorId}|${second.entityNumber}:${second.connectorId}`;
+}
+
+function physicalWireEdgeKey(
+  domain: PhysicalWireDomain,
+  left: PhysicalWireEndpoint,
+  right: PhysicalWireEndpoint,
+): string {
+  return `${domain}|${physicalWirePairKey(left, right)}`;
+}
+
+function expectedPhysicalWireEdges(
+  analysis: BlueprintImportAnalysis,
+  bridge: CanonicalBlueprintImportResult,
+  diagnostics: CanonicalBlueprintSourceVerificationDiagnostic[],
+): ReadonlyMap<string, ExpectedPhysicalWire> {
+  const wires = analysis.wires;
+  if (wires === undefined) {
+    appendMismatch(
+      diagnostics,
+      '$.blueprint.wires',
+      'The imported analysis has no original physical wire inventory.',
+    );
+    return new Map();
+  }
+  const copperPairs = new Set(
+    bridge.copperEdges.map(({ endpointA, endpointB }) => physicalWirePairKey(endpointA, endpointB)),
+  );
+  const grouped = new Map<
+    string,
+    {
+      domain: PhysicalWireDomain;
+      endpointA: PhysicalWireEndpoint;
+      endpointB: PhysicalWireEndpoint;
+      paths: string[];
+    }
+  >();
+  for (const wire of wires) {
+    if (wire.entityReferences !== 'resolved') {
+      appendMismatch(
+        diagnostics,
+        wire.path,
+        'An original wire with unresolved entity references cannot be verified.',
+      );
+      continue;
+    }
+    let endpointA: PhysicalWireEndpoint = {
+      entityNumber: wire.endpointA.entityNumber,
+      connectorId: wire.endpointA.connectorId,
+    };
+    let endpointB: PhysicalWireEndpoint = {
+      entityNumber: wire.endpointB.entityNumber,
+      connectorId: wire.endpointB.connectorId,
+    };
+    const domain: PhysicalWireDomain = copperPairs.has(physicalWirePairKey(endpointA, endpointB))
+      ? 'copper'
+      : 'circuit';
+    if (comparePhysicalWireEndpoints(endpointA, endpointB) > 0) {
+      [endpointA, endpointB] = [endpointB, endpointA];
+    }
+    const key = physicalWireEdgeKey(domain, endpointA, endpointB);
+    const existing = grouped.get(key);
+    if (existing === undefined) {
+      grouped.set(key, { domain, endpointA, endpointB, paths: [wire.path] });
+    } else {
+      existing.paths.push(wire.path);
+    }
+  }
+  const result = new Map<string, ExpectedPhysicalWire>();
+  for (const [key, wire] of grouped) {
+    wire.paths.sort();
+    result.set(
+      key,
+      Object.freeze({
+        domain: wire.domain,
+        endpointA: Object.freeze(wire.endpointA),
+        endpointB: Object.freeze(wire.endpointB),
+        paths: Object.freeze(wire.paths.slice()),
+      }),
+    );
+  }
+  return result;
+}
+
+function sameStrings(left: readonly string[], right: readonly string[]): boolean {
+  return left.length === right.length && left.every((value, index) => value === right[index]);
+}
+
+function verifySourceWireCorrespondence(
+  assembled: Extract<CanonicalBlueprintSourceResult, { state: 'complete' }>,
+  expectedWires: ReadonlyMap<string, ExpectedPhysicalWire>,
+  diagnostics: CanonicalBlueprintSourceVerificationDiagnostic[],
+): void {
+  const entitiesByNumber = new Map(
+    assembled.correspondence.entities.map((entity) => [entity.entityNumber, entity] as const),
+  );
+  const rowsByKey = new Map<string, BlueprintSourceWireCorrespondence>();
+  const sourceSpans = new Set<string>();
+  const orderedSpans: SourceSpan[] = [];
+  for (const row of assembled.correspondence.wires) {
+    const key = physicalWireEdgeKey(
+      row.domain,
+      { entityNumber: row.endpointA.entityNumber, connectorId: row.endpointA.connectorId },
+      { entityNumber: row.endpointB.entityNumber, connectorId: row.endpointB.connectorId },
+    );
+    const expected = expectedWires.get(key);
+    if (expected === undefined || rowsByKey.has(key)) {
+      appendMismatch(
+        diagnostics,
+        row.paths[0] ?? '$.correspondence.wires',
+        'Source wire correspondence contains an unexpected or duplicate physical edge.',
+        row.bindSpan,
+        row.endpointA.entityNumber,
+      );
+    } else {
+      rowsByKey.set(key, row);
+      if (
+        row.endpointA.entityNumber !== expected.endpointA.entityNumber ||
+        row.endpointA.connectorId !== expected.endpointA.connectorId ||
+        row.endpointB.entityNumber !== expected.endpointB.entityNumber ||
+        row.endpointB.connectorId !== expected.endpointB.connectorId ||
+        !sameStrings(row.paths, expected.paths)
+      ) {
+        appendMismatch(
+          diagnostics,
+          expected.paths[0] ?? '$.correspondence.wires',
+          'Source wire correspondence endpoints or original wire paths differ from the input.',
+          row.bindSpan,
+          expected.endpointA.entityNumber,
+        );
+      }
+    }
+
+    const spanKey = sourceKey(row.bindSpan);
+    const entityA = entitiesByNumber.get(row.endpointA.entityNumber);
+    const entityB = entitiesByNumber.get(row.endpointB.entityNumber);
+    const sourceSpanIsValid =
+      Number.isSafeInteger(row.bindSpan.start) &&
+      Number.isSafeInteger(row.bindSpan.end) &&
+      row.bindSpan.start >= 0 &&
+      row.bindSpan.end > row.bindSpan.start &&
+      row.bindSpan.end <= assembled.source.text.length &&
+      entityA !== undefined &&
+      entityB !== undefined &&
+      row.bindSpan.fileId === entityA.constructionSpan.fileId &&
+      row.bindSpan.fileId === entityB.constructionSpan.fileId;
+    const expectedStatement =
+      entityA === undefined || entityB === undefined
+        ? undefined
+        : `${entityA.name}.bind('${row.endpointA.selector}', ${entityB.name}.port('${row.endpointB.selector}'));`;
+    if (
+      !sourceSpanIsValid ||
+      spanKey === undefined ||
+      sourceSpans.has(spanKey) ||
+      expectedStatement === undefined ||
+      assembled.source.text.slice(row.bindSpan.start, row.bindSpan.end) !== expectedStatement
+    ) {
+      appendMismatch(
+        diagnostics,
+        row.paths[0] ?? '$.correspondence.wires',
+        'A physical wire bind span does not identify its exact generated bind statement.',
+        row.bindSpan,
+        row.endpointA.entityNumber,
+      );
+    }
+    if (spanKey !== undefined) sourceSpans.add(spanKey);
+    if (sourceSpanIsValid) orderedSpans.push(row.bindSpan);
+  }
+
+  if (rowsByKey.size !== expectedWires.size) {
+    appendMismatch(
+      diagnostics,
+      '$.correspondence.wires',
+      'Source wire correspondence does not cover every original undirected edge exactly once.',
+    );
+  }
+  orderedSpans.sort((left, right) => left.start - right.start || left.end - right.end);
+  for (let index = 1; index < orderedSpans.length; index += 1) {
+    if (orderedSpans[index - 1]!.end > orderedSpans[index]!.start) {
+      appendMismatch(
+        diagnostics,
+        '$.correspondence.wires',
+        'Physical wire bind source spans overlap.',
+        orderedSpans[index],
+      );
+    }
+  }
+}
+
+function verifyWireEdgeSet(
+  expectedKeys: ReadonlySet<string>,
+  actualKeys: readonly string[],
+  path: string,
+  message: string,
+  diagnostics: CanonicalBlueprintSourceVerificationDiagnostic[],
+): void {
+  const actualSet = new Set(actualKeys);
+  if (
+    actualSet.size !== actualKeys.length ||
+    actualSet.size !== expectedKeys.size ||
+    [...expectedKeys].some((key) => !actualSet.has(key))
+  ) {
+    appendMismatch(diagnostics, path, message);
+  }
+}
+
+function verifyResolvedWireEdges(
+  expectedWires: ReadonlyMap<string, ExpectedPhysicalWire>,
+  ir: NativeCircuitIr,
+  matchedEntities: readonly MatchedEntity[],
+  diagnostics: CanonicalBlueprintSourceVerificationDiagnostic[],
+): void {
+  const expectedCircuit = new Set(
+    [...expectedWires.values()]
+      .filter(({ domain }) => domain === 'circuit')
+      .map(({ domain, endpointA, endpointB }) => physicalWireEdgeKey(domain, endpointA, endpointB)),
+  );
+  const expectedCopper = new Set(
+    [...expectedWires.values()]
+      .filter(({ domain }) => domain === 'copper')
+      .map(({ domain, endpointA, endpointB }) => physicalWireEdgeKey(domain, endpointA, endpointB)),
+  );
+  const originalByEntityId = new Map(
+    matchedEntities.map(
+      ({ correspondence, physical }) => [physical.id, correspondence.entityNumber] as const,
+    ),
+  );
+  const originalByProducerId = new Map(
+    matchedEntities
+      .filter(
+        (entity): entity is MatchedEntity & { producer: CircuitProducerNode } =>
+          entity.producer !== undefined,
+      )
+      .map(({ correspondence, producer }) => [producer.id, correspondence.entityNumber] as const),
+  );
+  const resolveEndpoint = (
+    endpoint: MandatoryCircuitWireEndpoint,
+  ): PhysicalWireEndpoint | undefined => {
+    const entityNumber =
+      endpoint.target.kind === 'entity'
+        ? originalByEntityId.get(endpoint.target.entityId)
+        : originalByProducerId.get(endpoint.target.producerId);
+    return entityNumber === undefined
+      ? undefined
+      : { entityNumber, connectorId: endpoint.nativeWireConnectorId };
+  };
+  const actualCircuit: string[] = [];
+  for (const wire of ir.mandatoryCircuitWires ?? []) {
+    const endpointA = resolveEndpoint(wire.from);
+    const endpointB = resolveEndpoint(wire.to);
+    if (endpointA === undefined || endpointB === undefined) {
+      appendMismatch(
+        diagnostics,
+        '$.resolvedCircuit.ir.mandatoryCircuitWires',
+        'A resolved mandatory circuit edge cannot be mapped to its original physical entities.',
+        wire.provenance.source,
+      );
+      continue;
+    }
+    actualCircuit.push(physicalWireEdgeKey('circuit', endpointA, endpointB));
+  }
+  const actualCopper: string[] = [];
+  for (const wire of ir.copperWires ?? []) {
+    const endpointA = {
+      entityNumber: originalByEntityId.get(wire.from.entityId) ?? -1,
+      connectorId: wire.from.nativeWireConnectorId,
+    };
+    const endpointB = {
+      entityNumber: originalByEntityId.get(wire.to.entityId) ?? -1,
+      connectorId: wire.to.nativeWireConnectorId,
+    };
+    if (endpointA.entityNumber < 0 || endpointB.entityNumber < 0) {
+      appendMismatch(
+        diagnostics,
+        '$.resolvedCircuit.ir.copperWires',
+        'A resolved copper edge cannot be mapped to its original physical entities.',
+        wire.provenance.source,
+      );
+      continue;
+    }
+    actualCopper.push(physicalWireEdgeKey('copper', endpointA, endpointB));
+  }
+  verifyWireEdgeSet(
+    expectedCircuit,
+    actualCircuit,
+    '$.resolvedCircuit.ir.mandatoryCircuitWires',
+    'Resolved mandatory circuit edge set differs from the original imported edge set.',
+    diagnostics,
+  );
+  verifyWireEdgeSet(
+    expectedCopper,
+    actualCopper,
+    '$.resolvedCircuit.ir.copperWires',
+    'Resolved copper edge set differs from the original imported edge set.',
+    diagnostics,
+  );
+}
+
+function verifyNativeWireEdges(
+  expectedWires: ReadonlyMap<string, ExpectedPhysicalWire>,
+  analysis: BlueprintImportAnalysis,
+  originalByNativeEntityNumber: ReadonlyMap<number, number>,
+  diagnostics: CanonicalBlueprintSourceVerificationDiagnostic[],
+): void {
+  const expected = new Set(expectedWires.keys());
+  const actual: string[] = [];
+  for (const wire of analysis.wires ?? []) {
+    if (wire.entityReferences !== 'resolved') {
+      appendMismatch(
+        diagnostics,
+        wire.path,
+        'A native re-exported wire has unresolved entity references.',
+      );
+      continue;
+    }
+    const originalA = originalByNativeEntityNumber.get(wire.endpointA.entityNumber);
+    const originalB = originalByNativeEntityNumber.get(wire.endpointB.entityNumber);
+    if (originalA === undefined || originalB === undefined) {
+      appendMismatch(
+        diagnostics,
+        wire.path,
+        'A native re-exported wire endpoint has no exact original Entity association.',
+      );
+      continue;
+    }
+    const endpointA = { entityNumber: originalA, connectorId: wire.endpointA.connectorId };
+    const endpointB = { entityNumber: originalB, connectorId: wire.endpointB.connectorId };
+    const copperA = endpointA.connectorId === 5 || endpointA.connectorId === 6;
+    const copperB = endpointB.connectorId === 5 || endpointB.connectorId === 6;
+    const domain: PhysicalWireDomain = copperA || copperB ? 'copper' : 'circuit';
+    actual.push(physicalWireEdgeKey(domain, endpointA, endpointB));
+  }
+  verifyWireEdgeSet(
+    expected,
+    actual,
+    '$.nativeProjection.wires',
+    'Native re-exported circuit/copper edge set differs from the original imported edge set.',
+    diagnostics,
+  );
+}
+
 /**
  * Structurally checks that ordinary compilation artifacts agree with one assembled source snapshot.
  * This does not execute source, grant replay authority, or cryptographically prove that arbitrary
@@ -1173,6 +1546,12 @@ export function verifyCanonicalBlueprintSourceRoundTrip(
     resolved.ir,
     diagnostics,
   );
+  const originalWires = expectedPhysicalWireEdges(assembled.analysis, bridge, diagnostics);
+  verifySourceWireCorrespondence(assembled, originalWires, diagnostics);
+  verifyResolvedWireEdges(originalWires, resolved.ir, matched.entities, diagnostics);
+  if (diagnostics.some((diagnostic) => diagnostic.category === 'source-verification-mismatch')) {
+    return result('blocked', diagnostics);
+  }
   const expectedByNumber = new Map(
     bridge.entities.map((entity) => [entity.entityNumber, entity] as const),
   );
@@ -1487,6 +1866,7 @@ export function verifyCanonicalBlueprintSourceRoundTrip(
     );
     return result('blocked', diagnostics);
   }
+  verifyNativeWireEdges(originalWires, reprojectedAnalysis, originalByNative, diagnostics);
 
   const reprojectedSelections: BlueprintImportProfileMappingEntry[] = [];
   for (const entity of finalEntities) {

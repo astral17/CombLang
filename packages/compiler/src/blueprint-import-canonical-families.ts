@@ -7,6 +7,8 @@ import type {
 import { BlueprintImportAnalysisError } from '@comblang/blueprint/import-analysis';
 import {
   analyzeBlueprintConnectivity,
+  type BlueprintCopperConnectivityEdge,
+  type BlueprintCopperEndpointMapping,
   type BlueprintConnectivityComponent,
   type BlueprintConnectivityDiagnostic,
   type BlueprintEndpointMapping,
@@ -154,6 +156,7 @@ export interface CanonicalBlueprintImportResult {
   readonly state: 'complete' | 'blocked';
   readonly analysis: BlueprintImportAnalysis;
   readonly components: readonly BlueprintConnectivityComponent[];
+  readonly copperEdges: readonly BlueprintCopperConnectivityEdge[];
   readonly networks: readonly CanonicalBlueprintImportNetwork[];
   readonly entities: readonly CanonicalBlueprintImportEntity[];
   readonly diagnostics: readonly CanonicalBlueprintImportDiagnostic[];
@@ -175,6 +178,7 @@ const defaultMaxEndpoints = 100_000;
 const allowedOptionNames = new Set(['maxEndpoints', 'signal']);
 const allowedSelectionNames = new Set(['entityNumber', 'profile']);
 const emptyComponents: readonly BlueprintConnectivityComponent[] = Object.freeze([]);
+const emptyCopperEdges: readonly BlueprintCopperConnectivityEdge[] = Object.freeze([]);
 const emptyNetworks: readonly CanonicalBlueprintImportNetwork[] = Object.freeze([]);
 const emptyEntities: readonly CanonicalBlueprintImportEntity[] = Object.freeze([]);
 const sourceIdentityFields = new Set(['entity_number', 'name', 'position', 'direction']);
@@ -267,6 +271,7 @@ function blocked(
     state: 'blocked',
     analysis,
     components: emptyComponents,
+    copperEdges: emptyCopperEdges,
     networks: emptyNetworks,
     entities: emptyEntities,
     diagnostics: Object.freeze(diagnostics.slice()),
@@ -276,6 +281,7 @@ function blocked(
 function complete(
   analysis: BlueprintImportAnalysis,
   components: readonly BlueprintConnectivityComponent[],
+  copperEdges: readonly BlueprintCopperConnectivityEdge[],
   networks: readonly CanonicalBlueprintImportNetwork[],
   entities: readonly CanonicalBlueprintImportEntity[],
 ): CanonicalBlueprintImportResult {
@@ -283,6 +289,7 @@ function complete(
     state: 'complete',
     analysis,
     components: Object.freeze(components.slice()),
+    copperEdges: Object.freeze(copperEdges.slice()),
     networks: Object.freeze(networks.slice()),
     entities: Object.freeze(entities.slice()),
     diagnostics: Object.freeze([]),
@@ -388,12 +395,13 @@ function networkRef(
 
 function addMapping(
   mappings: BlueprintEndpointMapping[],
+  copperMappings: BlueprintCopperEndpointMapping[],
   entityNumber: number,
   connectorId: number,
   color: 'red' | 'green',
   maxEndpoints: number,
 ): void {
-  if (mappings.length >= maxEndpoints) {
+  if (mappings.length + copperMappings.length >= maxEndpoints) {
     throw new BlueprintImportAnalysisError(
       'BPI1001',
       `Blueprint canonical endpoint limit exceeded (${maxEndpoints}).`,
@@ -403,20 +411,52 @@ function addMapping(
   mappings.push(Object.freeze({ entityNumber, connectorId, color }));
 }
 
+function addCopperMapping(
+  mappings: BlueprintEndpointMapping[],
+  copperMappings: BlueprintCopperEndpointMapping[],
+  entityNumber: number,
+  connectorId: 5 | 6,
+  maxEndpoints: number,
+): void {
+  if (mappings.length + copperMappings.length >= maxEndpoints) {
+    throw new BlueprintImportAnalysisError(
+      'BPI1001',
+      `Blueprint canonical endpoint limit exceeded (${maxEndpoints}).`,
+      { path: '$.endpointMappings' },
+    );
+  }
+  copperMappings.push(Object.freeze({ entityNumber, connectorId }));
+}
+
+function selectedCopperEndpointMappings(
+  entityNumber: number,
+  profile: EntityProfile,
+  wiredEndpoints: ReadonlySet<string>,
+  maxEndpoints: number,
+  mappings: BlueprintEndpointMapping[],
+  copperMappings: BlueprintCopperEndpointMapping[],
+): void {
+  for (const connectorId of profile.copperWireConnectorIds ?? []) {
+    if (!hasWiredEndpoint(entityNumber, connectorId, wiredEndpoints)) continue;
+    addCopperMapping(mappings, copperMappings, entityNumber, connectorId, maxEndpoints);
+  }
+}
+
 function selectedEndpointMappings(
   family: Exclude<SelectedFamily['family'], 'ordinary'>,
   entityNumber: number,
   maxEndpoints: number,
   mappings: BlueprintEndpointMapping[],
+  copperMappings: BlueprintCopperEndpointMapping[],
 ): void {
   if (family === 'constant') {
-    addMapping(mappings, entityNumber, 1, 'red', maxEndpoints);
-    addMapping(mappings, entityNumber, 2, 'green', maxEndpoints);
+    addMapping(mappings, copperMappings, entityNumber, 1, 'red', maxEndpoints);
+    addMapping(mappings, copperMappings, entityNumber, 2, 'green', maxEndpoints);
   } else {
-    addMapping(mappings, entityNumber, 1, 'red', maxEndpoints);
-    addMapping(mappings, entityNumber, 2, 'green', maxEndpoints);
-    addMapping(mappings, entityNumber, 3, 'red', maxEndpoints);
-    addMapping(mappings, entityNumber, 4, 'green', maxEndpoints);
+    addMapping(mappings, copperMappings, entityNumber, 1, 'red', maxEndpoints);
+    addMapping(mappings, copperMappings, entityNumber, 2, 'green', maxEndpoints);
+    addMapping(mappings, copperMappings, entityNumber, 3, 'red', maxEndpoints);
+    addMapping(mappings, copperMappings, entityNumber, 4, 'green', maxEndpoints);
   }
 }
 
@@ -596,6 +636,7 @@ export function analyzeCanonicalBlueprintImport(
   const diagnostics: CanonicalBlueprintImportDiagnostic[] = [];
   const selectedFamilies: SelectedFamily[] = [];
   const mappings: BlueprintEndpointMapping[] = [];
+  const copperMappings: BlueprintCopperEndpointMapping[] = [];
   const wiredEndpoints = new Set<string>();
   const wireEndpointPaths = new Map<string, string>();
   for (const wire of analysis.wires) {
@@ -675,6 +716,7 @@ export function analyzeCanonicalBlueprintImport(
           ) {
             addMapping(
               mappings,
+              copperMappings,
               entity.entityNumber,
               nativeEndpoint.nativeWireConnectorId,
               nativeEndpoint.endpoint.color,
@@ -683,6 +725,14 @@ export function analyzeCanonicalBlueprintImport(
           }
         }
       }
+      selectedCopperEndpointMappings(
+        entity.entityNumber,
+        profile,
+        wiredEndpoints,
+        resolvedOptions.maxEndpoints,
+        mappings,
+        copperMappings,
+      );
       continue;
     }
 
@@ -721,12 +771,21 @@ export function analyzeCanonicalBlueprintImport(
       entity.entityNumber,
       resolvedOptions.maxEndpoints,
       mappings,
+      copperMappings,
+    );
+    selectedCopperEndpointMappings(
+      entity.entityNumber,
+      profile,
+      wiredEndpoints,
+      resolvedOptions.maxEndpoints,
+      mappings,
+      copperMappings,
     );
   }
 
   if (diagnostics.length > 0) return blocked(analysis, diagnostics);
 
-  const connectivity = analyzeBlueprintConnectivity(analysis, mappings, options);
+  const connectivity = analyzeBlueprintConnectivity(analysis, mappings, options, copperMappings);
   if (connectivity.state === 'blocked') return blocked(analysis, connectivity.diagnostics);
 
   const componentNetworks: CanonicalBlueprintImportNetwork[] = [];
@@ -943,5 +1002,11 @@ export function analyzeCanonicalBlueprintImport(
   }
 
   if (diagnostics.length > 0) return blocked(analysis, diagnostics);
-  return complete(analysis, connectivity.components, componentNetworks, projectedEntities);
+  return complete(
+    analysis,
+    connectivity.components,
+    connectivity.copperEdges,
+    componentNetworks,
+    projectedEntities,
+  );
 }

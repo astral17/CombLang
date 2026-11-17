@@ -1,4 +1,5 @@
 import type {
+  EntityConnectorDirection,
   EntityConnectorKey,
   EntityDatabaseRef,
   EntityLaneKey,
@@ -225,6 +226,132 @@ function fallbackProfileId(prototypeKey: string): EntityProfileId {
   return `profile:entity-fallback-v1:${first.toString(16).padStart(16, '0')}${second
     .toString(16)
     .padStart(16, '0')}` as EntityProfileId;
+}
+
+const canonicalCombinatorDefinitions = [
+  {
+    name: 'constant-combinator',
+    connectors: [{ key: 'output', direction: 'output', nativeWireConnectorIds: [1, 2] }],
+  },
+  {
+    name: 'arithmetic-combinator',
+    connectors: [
+      { key: 'input', direction: 'input', nativeWireConnectorIds: [1, 2] },
+      { key: 'output', direction: 'output', nativeWireConnectorIds: [3, 4] },
+    ],
+  },
+  {
+    name: 'decider-combinator',
+    connectors: [
+      { key: 'input', direction: 'input', nativeWireConnectorIds: [1, 2] },
+      { key: 'output', direction: 'output', nativeWireConnectorIds: [3, 4] },
+    ],
+  },
+  {
+    name: 'selector-combinator',
+    connectors: [
+      { key: 'input', direction: 'input', nativeWireConnectorIds: [1, 2] },
+      { key: 'output', direction: 'output', nativeWireConnectorIds: [3, 4] },
+    ],
+  },
+] as const;
+
+type CanonicalCombinatorConnector = {
+  readonly key: string;
+  readonly direction: EntityConnectorDirection;
+  readonly nativeWireConnectorIds: readonly (1 | 2 | 3 | 4)[];
+};
+
+function canonicalCombinatorProfileId(prototypeKey: string): EntityProfileId {
+  const fallback = fallbackProfileId(prototypeKey);
+  const hash = fallback.slice('profile:entity-fallback-v1:'.length);
+  return `profile:canonical-combinator:${hash}` as EntityProfileId;
+}
+
+function canonicalCombinatorConnector(
+  definition: CanonicalCombinatorConnector,
+): EntityProfile['connectors'][number] {
+  const connector = definition.key as EntityConnectorKey;
+  return {
+    key: connector,
+    direction: definition.direction,
+    lanes: definition.nativeWireConnectorIds.map((nativeWireConnectorId) => {
+      const color = nativeWireConnectorId === 1 || nativeWireConnectorId === 3 ? 'red' : 'green';
+      const lane = color as EntityLaneKey;
+      return {
+        key: lane,
+        color,
+        nativeEndpoint: {
+          endpoint: { connector, lane, color },
+          nativeWireConnectorId,
+        },
+      };
+    }),
+  };
+}
+
+/** Creates endpoint authority only for an exact standard combinator identity and provider type. */
+export function createCanonicalCombinatorProfile(
+  value: unknown,
+  database: EntityDatabaseRef,
+  path = '$.prototype',
+): EntityProfile | undefined {
+  const normalized = normalizeBlueprintEntityPrototype(value, path);
+  const definition = canonicalCombinatorDefinitions.find(
+    ({ name }) =>
+      normalized.key === `entity:${name}` && normalized.name === name && normalized.type === name,
+  );
+  if (definition === undefined) return undefined;
+
+  const connectors: readonly CanonicalCombinatorConnector[] = definition.connectors;
+  return canonicalizeEntityProfile({
+    ref: {
+      prototypeKey: normalized.key,
+      database,
+      profileId: canonicalCombinatorProfileId(normalized.key),
+    },
+    prototypeType: normalized.type,
+    connectors: connectors.map(canonicalCombinatorConnector),
+    connectorStructure: 'complete',
+    features: [],
+    configurationRules: [],
+    defaultReadProjection: null,
+    synthetic: false,
+  });
+}
+
+/** Builds a stable sorted set of the four exact standard combinator port profiles. */
+export function createCanonicalCombinatorProfileSet(
+  prototypes: readonly unknown[],
+  database: EntityDatabaseRef,
+  path = '$.entities',
+): readonly EntityProfile[] {
+  if (!Array.isArray(prototypes)) invalid('EPV1000', path, 'expected an Entity prototype array.');
+  const profiles: EntityProfile[] = [];
+  const keys = new Set<string>();
+  for (const [index, prototype] of prototypes.entries()) {
+    const profile = createCanonicalCombinatorProfile(prototype, database, `${path}[${index}]`);
+    if (profile === undefined) continue;
+    const key = profile.ref.prototypeKey;
+    if (keys.has(key)) {
+      invalid(
+        'EPV1002',
+        `${path}[${index}].key`,
+        `duplicate Entity prototype ${JSON.stringify(key)}.`,
+      );
+    }
+    keys.add(key);
+    profiles.push(profile);
+  }
+  return Object.freeze(
+    profiles.sort((left, right) =>
+      left.ref.prototypeKey < right.ref.prototypeKey
+        ? -1
+        : left.ref.prototypeKey > right.ref.prototypeKey
+          ? 1
+          : 0,
+    ),
+  );
 }
 
 /**

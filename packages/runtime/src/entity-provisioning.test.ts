@@ -87,10 +87,59 @@ describe('host Entity provisioning service', () => {
     expect(provisioned.profiles.map(({ ref }) => ref.prototypeKey)).toContain(
       'entity:assembling-machine-3',
     );
+    expect(provisioned.profiles.map(({ ref }) => ref.prototypeKey)).toEqual(
+      [...provisioned.profiles.map(({ ref }) => ref.prototypeKey)].sort(),
+    );
     expect(provisioned.profiles.map(({ ref }) => ref.prototypeKey)).not.toContain('entity:grenade');
     expect(provisioned.profiles.map(({ ref }) => ref.prototypeKey)).not.toContain(
       'entity:spark-explosion',
     );
+  });
+
+  test('provisions exact native endpoints for the four standard combinator families', async () => {
+    const { prototypes } = await loadPrototypeDatabase(builtinPrototypeDatabase);
+    const provisioned = new EntityProvisioningService().provision(prototypes, policy);
+    const expected = [
+      { name: 'constant-combinator', connectors: [{ direction: 'output', ids: [2, 1] }] },
+      {
+        name: 'arithmetic-combinator',
+        connectors: [
+          { direction: 'input', ids: [2, 1] },
+          { direction: 'output', ids: [4, 3] },
+        ],
+      },
+      {
+        name: 'decider-combinator',
+        connectors: [
+          { direction: 'input', ids: [2, 1] },
+          { direction: 'output', ids: [4, 3] },
+        ],
+      },
+      {
+        name: 'selector-combinator',
+        connectors: [
+          { direction: 'input', ids: [2, 1] },
+          { direction: 'output', ids: [4, 3] },
+        ],
+      },
+    ] as const;
+
+    for (const { name, connectors } of expected) {
+      const profile = provisioned.profiles.find(({ ref }) => ref.prototypeKey === `entity:${name}`);
+      expect(profile).toMatchObject({
+        prototypeType: name,
+        connectorStructure: 'complete',
+        synthetic: false,
+        connectors: connectors.map(({ direction, ids }) => ({
+          direction,
+          lanes: ids.map((nativeWireConnectorId) => ({
+            nativeEndpoint: { nativeWireConnectorId },
+          })),
+        })),
+      });
+      expect(profile).not.toHaveProperty('sharedCallConnector');
+      expect(profile).not.toHaveProperty('callProjection');
+    }
   });
 
   test('provisions shared-call authority only for actual normalized topology facts', async () => {

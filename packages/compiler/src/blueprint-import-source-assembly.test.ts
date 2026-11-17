@@ -41,12 +41,40 @@ const ordinaryProfile: EntityProfile = {
   },
   prototypeType: 'assembling-machine',
 };
+const copperPoleProfile: EntityProfile = {
+  ...syntheticZeroPortEntityProfile,
+  ref: {
+    ...syntheticZeroPortEntityProfile.ref,
+    prototypeKey: 'entity:small-electric-pole',
+    profileId: 'profile:copper-pole-source-assembly' as EntityProfileId,
+  },
+  prototypeType: 'electric-pole',
+  copperWireConnectorIds: [5],
+};
+const copperSwitchProfile: EntityProfile = {
+  ...syntheticZeroPortEntityProfile,
+  ref: {
+    ...syntheticZeroPortEntityProfile.ref,
+    prototypeKey: 'entity:power-switch',
+    profileId: 'profile:copper-switch-source-assembly' as EntityProfileId,
+  },
+  prototypeType: 'power-switch',
+  copperWireConnectorIds: [5, 6],
+};
 const context = createTrustedEntityReplayContext({
   database: profile.ref.database,
   source: 'synthetic',
   evidenceIdentity: 'blueprint-source-assembly-test-evidence',
   policyIdentity: 'blueprint-source-assembly-test-policy',
-  profiles: [profile, arithmeticProfile, deciderProfile, selectorProfile, ordinaryProfile],
+  profiles: [
+    profile,
+    arithmeticProfile,
+    deciderProfile,
+    selectorProfile,
+    ordinaryProfile,
+    copperPoleProfile,
+    copperSwitchProfile,
+  ],
 });
 
 function constantEntity(
@@ -89,7 +117,11 @@ function prepareSource(source: string) {
             ? selectorProfile.ref
             : name === 'assembling-machine-3'
               ? ordinaryProfile.ref
-              : profile.ref,
+              : name === 'small-electric-pole'
+                ? copperPoleProfile.ref
+                : name === 'power-switch'
+                  ? copperSwitchProfile.ref
+                  : profile.ref,
   }));
   return { analysis, selections };
 }
@@ -289,7 +321,7 @@ describe('canonical blueprint full-source assembly', () => {
     expect(empty).toMatchObject({
       state: 'complete',
       source: { text: '' },
-      correspondence: { networks: [], entities: [] },
+      correspondence: { networks: [], entities: [], wires: [] },
     });
   });
 
@@ -548,6 +580,72 @@ describe('canonical blueprint full-source assembly', () => {
   });
 
   // Constructed from the pinned API defaults; this is not a Factorio export.
+  test('emits every normalized circuit and copper edge after network attachments', () => {
+    const blueprint = {
+      entities: [
+        constantEntity(1),
+        constantEntity(2),
+        constantEntity(3),
+        {
+          entity_number: 10,
+          name: 'small-electric-pole',
+          position: { x: 5, y: 0 },
+          direction: 0,
+        },
+        {
+          entity_number: 11,
+          name: 'power-switch',
+          position: { x: 6, y: 0 },
+          direction: 0,
+        },
+      ],
+      wires: [
+        [1, 1, 2, 1],
+        [2, 1, 3, 1],
+        [3, 1, 1, 1],
+        [10, 5, 11, 5],
+        [11, 6, 11, 5],
+      ],
+    };
+    const input = JSON.stringify({ blueprint });
+    const result = generate(blueprint);
+
+    expect(result.state).toBe('complete');
+    if (result.state !== 'complete') throw new Error(JSON.stringify(result.diagnostics));
+    const bindStatements = result.correspondence.wires.map(({ bindSpan }) =>
+      result.source.text.slice(bindSpan.start, bindSpan.end),
+    );
+    expect(bindStatements).toEqual([
+      "import_entity_1.bind('circuit_red', import_entity_2.port('circuit_red'));",
+      "import_entity_1.bind('circuit_red', import_entity_3.port('circuit_red'));",
+      "import_entity_2.bind('circuit_red', import_entity_3.port('circuit_red'));",
+      "import_entity_4.bind('pole_copper', import_entity_5.port('power_switch_left_copper'));",
+      "import_entity_5.bind('power_switch_left_copper', import_entity_5.port('power_switch_right_copper'));",
+    ]);
+    expect(result.correspondence.wires.map(({ domain, paths }) => [domain, paths])).toEqual([
+      ['circuit', ['$.blueprint.wires[0]']],
+      ['circuit', ['$.blueprint.wires[2]']],
+      ['circuit', ['$.blueprint.wires[1]']],
+      ['copper', ['$.blueprint.wires[3]']],
+      ['copper', ['$.blueprint.wires[4]']],
+    ]);
+    expect(result.correspondence.entities[0]?.attachmentSpans).toHaveLength(1);
+    expect(
+      result.source.text.indexOf(
+        result.source.text.slice(
+          result.correspondence.entities[0]!.attachmentSpans[0]!.start,
+          result.correspondence.entities[0]!.attachmentSpans[0]!.end,
+        ),
+      ),
+    ).toBeLessThan(result.correspondence.wires[0]!.bindSpan.start);
+
+    const emittedBytes = new TextEncoder().encode(result.source.text).byteLength;
+    expect(generateSource(input, 'physical-wire-assembly.ts', emittedBytes).state).toBe('complete');
+    expect(() => generateSource(input, 'physical-wire-assembly.ts', emittedBytes - 1)).toThrow(
+      RangeError,
+    );
+  });
+
   test('reconstructs documented Arithmetic defaults across placed red and green wires', () => {
     const signalConstant = (entity_number: number, y: number, count: number) => ({
       entity_number,

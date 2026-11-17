@@ -22,7 +22,7 @@ describe('Worker blueprint import projection', () => {
     const result = {
       state: 'verified',
       source: { path: 'virtual/ok.factorio.ts', text: 'const output = new Network();\n' },
-      correspondence: { networks: [], entities: [] },
+      correspondence: { networks: [], entities: [], wires: [] },
       diagnostics: [],
       diagnosticContext: {
         path: 'virtual/ok.factorio.ts',

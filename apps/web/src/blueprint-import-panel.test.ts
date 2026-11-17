@@ -117,7 +117,7 @@ describe('blueprint import panel view', () => {
       result: {
         state: 'verified',
         source: { path: 'main.factorio.ts', text: 'const output = new Network();\n' },
-        correspondence: { networks: [], entities: [] },
+        correspondence: { networks: [], entities: [], wires: [] },
         diagnostics: [
           {
             category: 'source-verification-mismatch',
@@ -231,7 +231,7 @@ describe('blueprint import panel view', () => {
       result: {
         state: 'verified',
         source: { path: 'main.factorio.ts', text: 'const output = new Network();\n' },
-        correspondence: { networks: [], entities: [] },
+        correspondence: { networks: [], entities: [], wires: [] },
         diagnostics: [{ code: 'CL2001', severity: 'warning', message: 'A compiler warning.' }],
         verification: { state: 'verified', entityCount: 0, networkCount: 1 },
       },
@@ -250,7 +250,7 @@ describe('blueprint import panel view', () => {
       result: {
         state: 'verified',
         source: { path: 'main.factorio.ts', text: 'must not remain visible' },
-        correspondence: { networks: [], entities: [] },
+        correspondence: { networks: [], entities: [], wires: [] },
         diagnostics: [],
         verification: { state: 'verified', entityCount: 0, networkCount: 1 },
       },

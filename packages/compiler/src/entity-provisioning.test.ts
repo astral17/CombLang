@@ -1,6 +1,7 @@
 import { describe, expect, test } from 'vitest';
 
 import {
+  createCanonicalCombinatorProfile,
   createEntityFallbackProfile,
   createEntityFallbackProfileSet,
   EntityProvisioningError,
@@ -225,6 +226,50 @@ describe('Entity construction provisioning contract', () => {
     ]);
     expect(new Set(profiles.map(({ ref }) => ref.profileId)).size).toBe(2);
     expect(Object.isFrozen(profiles)).toBe(true);
+  });
+
+  test('grants canonical combinator contacts only to exact matching native identities', () => {
+    const standard = {
+      key: 'entity:arithmetic-combinator',
+      name: 'arithmetic-combinator',
+      type: 'arithmetic-combinator',
+      blueprintEligible: false,
+    };
+    const profile = createCanonicalCombinatorProfile(standard, database);
+
+    expect(profile).toMatchObject({
+      ref: { prototypeKey: standard.key, database },
+      prototypeType: standard.type,
+      connectorStructure: 'complete',
+      connectors: [
+        {
+          key: 'input',
+          direction: 'input',
+          lanes: [
+            { color: 'green', nativeEndpoint: { nativeWireConnectorId: 2 } },
+            { color: 'red', nativeEndpoint: { nativeWireConnectorId: 1 } },
+          ],
+        },
+        {
+          key: 'output',
+          direction: 'output',
+          lanes: [
+            { color: 'green', nativeEndpoint: { nativeWireConnectorId: 4 } },
+            { color: 'red', nativeEndpoint: { nativeWireConnectorId: 3 } },
+          ],
+        },
+      ],
+      synthetic: false,
+    });
+    expect(
+      createCanonicalCombinatorProfile(
+        { ...standard, key: 'entity:my-arithmetic-combinator', name: 'my-arithmetic-combinator' },
+        database,
+      ),
+    ).toBeUndefined();
+    expect(
+      createCanonicalCombinatorProfile({ ...standard, type: 'modded-combinator' }, database),
+    ).toBeUndefined();
   });
 
   test.each([

@@ -8,6 +8,7 @@ import {
 } from '@comblang/compiler/blueprint-import-source-assembly';
 import { verifyCanonicalBlueprintSourceRoundTrip } from '@comblang/compiler/blueprint-import-source-verification';
 import {
+  syntheticCombinatorIoEntityProfile,
   syntheticSharedTwoColorEntityProfile,
   syntheticZeroPortEntityProfile,
 } from '@comblang/compiler/entity-fixtures';
@@ -37,11 +38,37 @@ function trustedCanonicalHost(): {
     ['constant-combinator', 'constant-combinator'],
     ['arithmetic-combinator', 'arithmetic-combinator'],
   ] as const;
+  const inputOutputProfile = syntheticCombinatorIoEntityProfile;
+  const outputConnector = inputOutputProfile.connectors.find(
+    ({ key }) => key === 'combinator_output',
+  )!;
+  const constantOutputConnector: EntityProfile['connectors'][number] = {
+    ...outputConnector,
+    lanes: outputConnector.lanes.map((lane) =>
+      lane.nativeEndpoint === undefined
+        ? lane
+        : {
+            ...lane,
+            nativeEndpoint: {
+              ...lane.nativeEndpoint,
+              nativeWireConnectorId: lane.color === 'red' ? 1 : 2,
+            },
+          },
+    ),
+  };
   const profiles: EntityProfile[] = families.map(([name, prototypeType], index) => ({
-    ...syntheticZeroPortEntityProfile,
+    ...(prototypeType === 'constant-combinator'
+      ? {
+          ...syntheticZeroPortEntityProfile,
+          connectors: [constantOutputConnector],
+          features: [],
+        }
+      : inputOutputProfile),
     prototypeType,
     ref: {
-      ...syntheticZeroPortEntityProfile.ref,
+      ...(prototypeType === 'constant-combinator'
+        ? syntheticZeroPortEntityProfile.ref
+        : inputOutputProfile.ref),
       prototypeKey: `entity:${name}` as EntityProfile['ref']['prototypeKey'],
       profileId: `profile:source-verification-${index}` as EntityProfileId,
     },
@@ -402,6 +429,74 @@ describe('ordinary runtime compilation of assembled blueprints through round-tri
         expect.objectContaining({
           category: 'source-verification-mismatch',
           path: '$.resolvedCircuit.ir.producers',
+        }),
+      ]),
+    });
+  });
+
+  test('verifies the complete mandatory edge set even when a cycle keeps the same Network', () => {
+    const fixture = compileFixture(
+      JSON.stringify({
+        blueprint: {
+          entities: [1, 2, 3, 4].map((entity_number, index) => ({
+            entity_number,
+            name: 'constant-combinator',
+            position: { x: index * 2, y: 0 },
+            control_behavior: { is_on: true, sections: { sections: [] } },
+          })),
+          wires: [
+            [1, 1, 2, 1],
+            [2, 1, 3, 1],
+            [3, 1, 4, 1],
+            [4, 1, 1, 1],
+          ],
+        },
+      }),
+    );
+    const baseline = verify(fixture);
+    expect(baseline.state, JSON.stringify(baseline.diagnostics)).toBe('verified');
+    expect(fixture.compiled.resolvedCircuit?.ir.mandatoryCircuitWires).toHaveLength(4);
+
+    const missingCycleEdge = withResolvedCircuit(fixture, (ir) => ({
+      ...ir,
+      mandatoryCircuitWires: (ir.mandatoryCircuitWires ?? []).slice(1),
+    }));
+    const changed = verify(fixture, missingCycleEdge);
+    expect(changed).toMatchObject({
+      state: 'blocked',
+      entities: [],
+      networks: [],
+      diagnostics: expect.arrayContaining([
+        expect.objectContaining({
+          category: 'source-verification-mismatch',
+          path: '$.resolvedCircuit.ir.mandatoryCircuitWires',
+          message:
+            'Resolved mandatory circuit edge set differs from the original imported edge set.',
+        }),
+      ]),
+    });
+
+    const missingSourceBind = {
+      ...fixture.assembled,
+      correspondence: {
+        ...fixture.assembled.correspondence,
+        wires: fixture.assembled.correspondence.wires.slice(1),
+      },
+    };
+    const missingSource = verifyCanonicalBlueprintSourceRoundTrip(
+      missingSourceBind,
+      fixture.compiled,
+      fixture.selections,
+      host.trustedEntityReplayContext,
+    );
+    expect(missingSource).toMatchObject({
+      state: 'blocked',
+      diagnostics: expect.arrayContaining([
+        expect.objectContaining({
+          category: 'source-verification-mismatch',
+          path: '$.correspondence.wires',
+          message:
+            'Source wire correspondence does not cover every original undirected edge exactly once.',
         }),
       ]),
     });
@@ -863,7 +958,7 @@ describe('ordinary runtime compilation of assembled blueprints through round-tri
     expect(unexpectedParticipation.diagnostics).toContainEqual(
       expect.objectContaining({
         code: 'RSC1001',
-        message: expect.stringContaining('opposite colors'),
+        message: expect.stringMatching(/opposite colors|exactly one resolved Network/),
       }),
     );
   });
@@ -921,8 +1016,8 @@ describe('ordinary runtime compilation of assembled blueprints through round-tri
     expect(result.diagnostics).toContainEqual(
       expect.objectContaining({
         category: 'source-verification-mismatch',
-        path: '$.nativeProjection.networks',
-        message: expect.stringContaining('partition'),
+        path: '$.nativeProjection.wires',
+        message: expect.stringContaining('edge set'),
       }),
     );
   });

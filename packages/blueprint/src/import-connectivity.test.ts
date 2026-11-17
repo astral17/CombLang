@@ -27,6 +27,10 @@ function endpoint(entityNumber: number, connectorId: number, color: 'red' | 'gre
   return { entityNumber, connectorId, color } as const;
 }
 
+function copperEndpoint(entityNumber: number, connectorId: 5 | 6) {
+  return { entityNumber, connectorId } as const;
+}
+
 describe('blueprint import connectivity', () => {
   test('connects explicitly mapped red endpoints without interpreting connector IDs', () => {
     const analysis = analyze(source([20, 10], ['[10,901,20,407]']));
@@ -143,6 +147,92 @@ describe('blueprint import connectivity', () => {
     ]);
   });
 
+  test('classifies copper edges independently from red and green circuit components', () => {
+    const analysis = analyze(
+      source([1, 2, 3, 4, 5], ['[1,5,2,5]', '[3,5,3,6]', '[1,1,2,1]', '[4,2,5,2]']),
+    );
+    const result = analyzeBlueprintConnectivity(
+      analysis,
+      [
+        endpoint(1, 1, 'red'),
+        endpoint(2, 1, 'red'),
+        endpoint(4, 2, 'green'),
+        endpoint(5, 2, 'green'),
+      ],
+      undefined,
+      [copperEndpoint(1, 5), copperEndpoint(2, 5), copperEndpoint(3, 5), copperEndpoint(3, 6)],
+    );
+
+    expect(result.state).toBe('complete');
+    expect(result.analysis).toBe(analysis);
+    expect(result.components).toEqual([
+      {
+        color: 'red',
+        endpoints: [
+          { entityNumber: 1, connectorId: 1 },
+          { entityNumber: 2, connectorId: 1 },
+        ],
+      },
+      {
+        color: 'green',
+        endpoints: [
+          { entityNumber: 4, connectorId: 2 },
+          { entityNumber: 5, connectorId: 2 },
+        ],
+      },
+    ]);
+    expect(result.copperEdges.map(({ endpointA, endpointB }) => [endpointA, endpointB])).toEqual([
+      [copperEndpoint(1, 5), copperEndpoint(2, 5)],
+      [copperEndpoint(3, 5), copperEndpoint(3, 6)],
+    ]);
+    expect(result.copperEdges[0]?.paths).toEqual(['$.blueprint.wires[0]']);
+    expect(result.diagnostics).toEqual([]);
+    expect(Object.isFrozen(result.copperEdges)).toBe(true);
+    expect(Object.isFrozen(result.copperEdges[0])).toBe(true);
+    expect(Object.isFrozen(result.copperEdges[0]?.paths)).toBe(true);
+  });
+
+  test('normalizes copper orientation and order while retaining same-Entity contacts', () => {
+    const first = analyze(source([1, 2, 3], ['[1,5,2,5]', '[3,6,3,5]']));
+    const permuted = analyze(source([3, 2, 1], ['[3,5,3,6]', '[2,5,1,5]']));
+    const mappings = [
+      copperEndpoint(1, 5),
+      copperEndpoint(2, 5),
+      copperEndpoint(3, 5),
+      copperEndpoint(3, 6),
+    ];
+    const firstResult = analyzeBlueprintConnectivity(first, [], undefined, mappings);
+    const permutedResult = analyzeBlueprintConnectivity(permuted, [], undefined, mappings);
+
+    expect(firstResult.components).toEqual([]);
+    expect(
+      firstResult.copperEdges.map(({ endpointA, endpointB }) => [endpointA, endpointB]),
+    ).toEqual(permutedResult.copperEdges.map(({ endpointA, endpointB }) => [endpointA, endpointB]));
+    expect(
+      firstResult.copperEdges.map(({ endpointA, endpointB }) => [endpointA, endpointB]),
+    ).toEqual([
+      [copperEndpoint(1, 5), copperEndpoint(2, 5)],
+      [copperEndpoint(3, 5), copperEndpoint(3, 6)],
+    ]);
+  });
+
+  test('blocks mixed circuit and copper domains atomically with the wire path', () => {
+    const analysis = analyze(source([1, 2], ['[1,5,2,1]']));
+    const result = analyzeBlueprintConnectivity(analysis, [endpoint(2, 1, 'red')], undefined, [
+      copperEndpoint(1, 5),
+    ]);
+
+    expect(result.state).toBe('blocked');
+    expect(result.components).toEqual([]);
+    expect(result.copperEdges).toEqual([]);
+    expect(result.diagnostics).toContainEqual(
+      expect.objectContaining({
+        category: 'incompatible-domain',
+        path: '$.blueprint.wires[0]',
+      }),
+    );
+  });
+
   test('blocks all components for missing endpoint mappings and reports raw endpoint paths', () => {
     const analysis = analyze(source([1, 2, 3, 4], ['[1,10,2,20]', '[3,30,4,40]']));
     const result = analyzeBlueprintConnectivity(analysis, [
@@ -241,6 +331,18 @@ describe('blueprint import connectivity', () => {
         Object.assign(accessorMapping, { connectorId: 7, color: 'red' }) as never,
       ]),
     ).toThrow(/data property/i);
+    expect(() =>
+      analyzeBlueprintConnectivity(analysis, [], undefined, [copperEndpoint(1, 4 as never)]),
+    ).toThrow(/5 or 6/i);
+    expect(() =>
+      analyzeBlueprintConnectivity(analysis, [], undefined, [
+        copperEndpoint(1, 5),
+        copperEndpoint(1, 5),
+      ]),
+    ).toThrow(/duplicate/i);
+    expect(() =>
+      analyzeBlueprintConnectivity(analysis, [], undefined, [copperEndpoint(2, 5)]),
+    ).toThrow(/entity/i);
   });
 
   test('checks the endpoint budget before indexing and accepts the exact boundary', () => {
@@ -250,6 +352,16 @@ describe('blueprint import connectivity', () => {
     expect(() =>
       analyzeBlueprintConnectivity(analysis, mappings, { maxEndpoints: 2 }),
     ).not.toThrow();
+    expect(() =>
+      analyzeBlueprintConnectivity(analysis, mappings.slice(0, 1), { maxEndpoints: 2 }, [
+        copperEndpoint(2, 5),
+      ]),
+    ).not.toThrow();
+    expect(() =>
+      analyzeBlueprintConnectivity(analysis, mappings.slice(0, 1), { maxEndpoints: 1 }, [
+        copperEndpoint(2, 5),
+      ]),
+    ).toThrow(BlueprintImportAnalysisError);
     expect(() => analyzeBlueprintConnectivity(analysis, mappings, { maxEndpoints: 1 })).toThrow(
       BlueprintImportAnalysisError,
     );

@@ -40,7 +40,13 @@ const arithmeticProfile = canonicalProfile('arithmetic');
 const deciderProfile = canonicalProfile('decider');
 const selectorProfile = canonicalProfile('selector');
 
-function ordinaryProfile(name: string, profileId: string, shared = false): EntityProfile {
+function ordinaryProfile(
+  name: string,
+  profileId: string,
+  shared = false,
+  copperWireConnectorIds?: readonly (5 | 6)[],
+  prototypeType = name,
+): EntityProfile {
   const base = shared
     ? structuredClone(syntheticSharedTwoColorEntityProfile)
     : structuredClone(syntheticZeroPortEntityProfile);
@@ -52,7 +58,8 @@ function ordinaryProfile(name: string, profileId: string, shared = false): Entit
       prototypeKey: `entity:${name}`,
       profileId: profileId as EntityProfileId,
     },
-    prototypeType: name,
+    prototypeType,
+    ...(copperWireConnectorIds === undefined ? {} : { copperWireConnectorIds }),
     ...(shared
       ? { sharedCallConnector: 'circuit' as NonNullable<EntityProfile['sharedCallConnector']> }
       : {}),
@@ -346,6 +353,99 @@ describe('canonical blueprint family bridge', () => {
     expect(wrongConnector.state).toBe('blocked');
     expect(wrongConnector.diagnostics).toContainEqual(
       expect.objectContaining({ category: 'unresolved-endpoint', connectorId: 7 }),
+    );
+  });
+
+  test('keeps provider-authorized copper edges separate from circuit Networks', () => {
+    const pole = ordinaryProfile(
+      'small-electric-pole',
+      'profile:copper-small-pole',
+      false,
+      [5],
+      'electric-pole',
+    );
+    const powerSwitch = ordinaryProfile(
+      'power-switch',
+      'profile:copper-power-switch',
+      false,
+      [5, 6],
+    );
+    const context = contextFor([
+      constantProfile,
+      arithmeticProfile,
+      deciderProfile,
+      selectorProfile,
+      pole,
+      powerSwitch,
+    ]);
+    const entities = [
+      { entity_number: 1, name: 'small-electric-pole', control_behavior: {} },
+      { entity_number: 2, name: 'power-switch', control_behavior: {} },
+      constantEntity(3),
+      constantEntity(4),
+    ];
+    const analysis = analysisFrom(
+      fixtureSource(entities, [
+        [1, 5, 2, 5],
+        [2, 5, 2, 6],
+        [3, 1, 4, 1],
+        [3, 2, 4, 2],
+      ]),
+    );
+    const imported = analyzeCanonicalBlueprintImport(
+      analysis,
+      [
+        entry(1, pole.ref),
+        entry(2, powerSwitch.ref),
+        entry(3, constantProfile.ref),
+        entry(4, constantProfile.ref),
+      ],
+      context,
+    );
+
+    expect(imported.state).toBe('complete');
+    expect(imported.analysis).toBe(analysis);
+    expect(imported.components).toHaveLength(2);
+    expect(imported.networks).toHaveLength(2);
+    expect(imported.copperEdges.map(({ endpointA, endpointB }) => [endpointA, endpointB])).toEqual([
+      [
+        { entityNumber: 1, connectorId: 5 },
+        { entityNumber: 2, connectorId: 5 },
+      ],
+      [
+        { entityNumber: 2, connectorId: 5 },
+        { entityNumber: 2, connectorId: 6 },
+      ],
+    ]);
+    expect(imported.copperEdges[0]?.paths).toEqual(['$.blueprint.wires[0]']);
+    expect(imported.entities.filter(({ family }) => family === 'ordinary')).toMatchObject([
+      { entityNumber: 1, endpoints: [] },
+      { entityNumber: 2, endpoints: [] },
+    ]);
+
+    const missingCopperContact = analyzeCanonicalBlueprintImport(
+      analysisFrom(fixtureSource(entities.slice(0, 2), [[1, 5, 2, 6]])),
+      [
+        entry(1, pole.ref),
+        entry(2, ordinaryProfile('power-switch', 'profile:partial-switch', false, [5]).ref),
+      ],
+      contextFor([
+        constantProfile,
+        arithmeticProfile,
+        deciderProfile,
+        selectorProfile,
+        pole,
+        ordinaryProfile('power-switch', 'profile:partial-switch', false, [5]),
+      ]),
+    );
+    expect(missingCopperContact.state).toBe('blocked');
+    expect(missingCopperContact.copperEdges).toEqual([]);
+    expect(missingCopperContact.diagnostics).toContainEqual(
+      expect.objectContaining({
+        category: 'unresolved-endpoint',
+        path: '$.blueprint.wires[0][3]',
+        connectorId: 6,
+      }),
     );
   });
 

@@ -9,13 +9,16 @@ import {
   stringifyLosslessJson,
 } from '@comblang/blueprint';
 import { signal } from '@comblang/factorio';
+import { generateBlueprintJsonProjection } from '@comblang/compiler/blueprint-json';
 import {
   createTrustedEntityReplayContext,
+  syntheticCombinatorIoEntityProfile,
   syntheticSharedTwoColorEntityProfile,
   syntheticZeroPortEntityProfile,
 } from '@comblang/compiler';
 import type { BlueprintSourceCorrespondence } from '@comblang/compiler/blueprint-import-source-assembly';
 import type { EntityProfile, EntityProfileId } from '@comblang/compiler/entity';
+import type { NativeCircuitIr } from '@comblang/compiler/ir';
 import * as blueprintImportApi from '@comblang/runtime/blueprint-source-import';
 import * as sourceApi from '@comblang/runtime/source-compilation';
 import { loadPrototypeDatabase, syntheticPrototypeDatabase } from '@comblang/prototypes';
@@ -316,6 +319,168 @@ async function exchangeFile(name: string, documentText: string, ending = ''): Pr
   return temporaryFile(name, `${exchange}${ending}`);
 }
 
+function physicalWireMatrixDocument() {
+  return {
+    blueprint: {
+      entities: [
+        {
+          entity_number: 10,
+          name: 'constant-combinator',
+          position: { x: 0, y: 0 },
+          control_behavior: constantBehavior(),
+        },
+        {
+          entity_number: 20,
+          name: 'arithmetic-combinator',
+          position: { x: 3, y: 0 },
+          control_behavior: arithmeticBehavior('signal-A', { red: true, green: false }),
+        },
+        {
+          entity_number: 30,
+          name: 'decider-combinator',
+          position: { x: 6, y: 0 },
+          control_behavior: {
+            decider_conditions: {
+              conditions: [
+                {
+                  first_signal: { type: 'virtual', name: 'signal-B' },
+                  first_signal_networks: { red: true, green: false },
+                  comparator: '>',
+                  constant: 0,
+                },
+              ],
+              outputs: [
+                {
+                  signal: { type: 'virtual', name: 'signal-C' },
+                  copy_count_from_input: true,
+                  networks: { red: true, green: false },
+                },
+              ],
+            },
+          },
+        },
+        {
+          entity_number: 40,
+          name: 'selector-combinator',
+          position: { x: 9, y: 0 },
+          control_behavior: {
+            operation: 'select',
+            select_max: true,
+            index_signal: { type: 'virtual', name: 'signal-index' },
+          },
+        },
+        {
+          entity_number: 50,
+          name: 'constant-combinator',
+          position: { x: 12, y: 0 },
+          control_behavior: constantBehavior(),
+        },
+        { entity_number: 60, name: 'small-lamp', position: { x: 2, y: 3 } },
+        { entity_number: 70, name: 'small-electric-pole', position: { x: 0, y: 6 } },
+        { entity_number: 80, name: 'power-switch', position: { x: 3, y: 6 } },
+        { entity_number: 90, name: 'small-electric-pole', position: { x: 6, y: 6 } },
+      ],
+      wires: [
+        [10, 1, 20, 1],
+        [20, 3, 30, 1],
+        [30, 3, 40, 1],
+        [40, 3, 50, 1],
+        [50, 1, 10, 1],
+        [10, 2, 50, 2],
+        [50, 1, 60, 1],
+        [70, 5, 80, 5],
+        [80, 6, 90, 5],
+        [80, 5, 80, 6],
+      ] as const,
+    },
+  };
+}
+
+function assertNativeWireTopology(
+  originalWires: readonly (readonly [number, number, number, number])[],
+  correspondence: BlueprintSourceCorrespondence,
+  ir: NativeCircuitIr,
+): void {
+  const projection = generateBlueprintJsonProjection(ir, { label: 'CLI wire import test' });
+  const nativeNumberByOriginal = new Map<number, number>();
+  for (const row of correspondence.entities) {
+    const physical = ir.entities.find(({ provenance }) => {
+      const source = provenance.source;
+      return (
+        source?.fileId === row.constructionSpan.fileId &&
+        source.start === row.constructionSpan.start &&
+        source.end === row.constructionSpan.end
+      );
+    });
+    if (physical === undefined) throw new Error(`Missing source Entity ${row.entityNumber}.`);
+    const native = projection.presentation.entities.find(({ owners }) =>
+      owners.some((owner) => owner.kind === 'entity' && owner.entityId === physical.id),
+    );
+    if (native === undefined) throw new Error(`Missing native Entity ${row.entityNumber}.`);
+    nativeNumberByOriginal.set(row.entityNumber, native.entityNumber);
+  }
+  const edgeKey = (wire: readonly [number, number, number, number], remap: boolean) => {
+    const [rawA, connectorA, rawB, connectorB] = wire;
+    const entityA = remap ? nativeNumberByOriginal.get(rawA) : rawA;
+    const entityB = remap ? nativeNumberByOriginal.get(rawB) : rawB;
+    if (entityA === undefined || entityB === undefined) throw new Error('Unmapped wire Entity.');
+    const domain = [connectorA, connectorB].some((connector) => connector === 5 || connector === 6)
+      ? 'copper'
+      : 'circuit';
+    const endpoints = [
+      [entityA, connectorA],
+      [entityB, connectorB],
+    ].sort((left, right) => left[0]! - right[0]! || left[1]! - right[1]!);
+    return `${domain}|${JSON.stringify(endpoints)}`;
+  };
+  const expected = originalWires.map((wire) => edgeKey(wire, true)).sort();
+  const actual = projection.blueprint.blueprint.wires.map((wire) => edgeKey(wire, false)).sort();
+  expect(actual).toEqual(expected);
+}
+
+function syntheticCombinatorProfile(
+  family:
+    'constant-combinator' | 'arithmetic-combinator' | 'decider-combinator' | 'selector-combinator',
+  index: number,
+  database: EntityProfile['ref']['database'],
+  profilePrefix: string,
+): EntityProfile {
+  const ioProfile = structuredClone(syntheticCombinatorIoEntityProfile);
+  let base: EntityProfile = ioProfile;
+  if (family === 'constant-combinator') {
+    const output = ioProfile.connectors.find(({ key }) => key === 'combinator_output')!;
+    const constantOutput: EntityProfile['connectors'][number] = {
+      ...output,
+      lanes: output.lanes.map((lane) =>
+        lane.nativeEndpoint === undefined
+          ? lane
+          : {
+              ...lane,
+              nativeEndpoint: {
+                ...lane.nativeEndpoint,
+                nativeWireConnectorId: lane.color === 'red' ? 1 : 2,
+              },
+            },
+      ),
+    };
+    base = {
+      ...structuredClone(syntheticZeroPortEntityProfile),
+      connectors: [constantOutput],
+      features: [],
+    };
+  }
+  return {
+    ...base,
+    ref: {
+      ...base.ref,
+      database,
+      prototypeKey: `entity:${family}` as EntityProfile['ref']['prototypeKey'],
+      profileId: `${profilePrefix}-${index}` as EntityProfileId,
+    },
+    prototypeType: family,
+  };
+}
+
 async function canonicalHost() {
   const database = structuredClone(syntheticPrototypeDatabase()) as {
     entities: Array<Record<string, unknown>>;
@@ -368,16 +533,9 @@ async function canonicalHost() {
   });
   const { prototypes } = await loadPrototypeDatabase(database);
   const databaseRef = { schemaVersion: prototypes.schemaVersion, identity: prototypes.identity };
-  const profiles: EntityProfile[] = families.map((family, index): EntityProfile => ({
-    ...structuredClone(syntheticZeroPortEntityProfile),
-    ref: {
-      ...syntheticZeroPortEntityProfile.ref,
-      database: databaseRef,
-      prototypeKey: `entity:${family}` as EntityProfile['ref']['prototypeKey'],
-      profileId: `profile:blueprint-import-${index}` as EntityProfileId,
-    },
-    prototypeType: family,
-  }));
+  const profiles: EntityProfile[] = families.map((family, index) =>
+    syntheticCombinatorProfile(family, index, databaseRef, 'profile:blueprint-import'),
+  );
   const lampBase = structuredClone(syntheticSharedTwoColorEntityProfile);
   const { callProjection: _callProjection, ...lampWithoutProjection } = lampBase;
   profiles.push({
@@ -419,16 +577,9 @@ async function pinnedCanonicalHost() {
     'decider-combinator',
     'selector-combinator',
   ] as const;
-  const profiles = families.map((family, index): EntityProfile => ({
-    ...structuredClone(syntheticZeroPortEntityProfile),
-    ref: {
-      ...syntheticZeroPortEntityProfile.ref,
-      database,
-      prototypeKey: `entity:${family}` as EntityProfile['ref']['prototypeKey'],
-      profileId: `profile:pinned-blueprint-import-${index}` as EntityProfileId,
-    },
-    prototypeType: family,
-  }));
+  const profiles = families.map((family, index) =>
+    syntheticCombinatorProfile(family, index, database, 'profile:pinned-blueprint-import'),
+  );
   const lampBase = structuredClone(syntheticSharedTwoColorEntityProfile);
   const { callProjection: _callProjection, ...lampWithoutProjection } = lampBase;
   profiles.push({
@@ -1374,6 +1525,58 @@ describe('blueprint source import CLI', () => {
     expect(exchangeReport.correspondence).toEqual(jsonReport.correspondence);
     expect(exchangeReport.verification).toEqual(jsonReport.verification);
     expect(exchangeReport.diagnostics).toEqual(jsonReport.diagnostics);
+  });
+
+  test('preserves the complete circuit and copper edge set through real CLI JSON and exchange imports', async () => {
+    const pinned = await pinnedCanonicalHost();
+    const provider = await temporaryFile('space-age-2.1.24.json', pinned.providerSource);
+    const document = physicalWireMatrixDocument();
+    const sourceText = JSON.stringify(document);
+    const jsonInput = await temporaryFile('physical-wire-matrix.json', sourceText);
+    const exchangeInput = await exchangeFile('physical-wire-matrix.exchange', sourceText, ' \n\t');
+    const compile = vi.spyOn(sourceApi, 'compileSourceProgram');
+    const { log, error } = capture();
+
+    for (const input of [jsonInput, exchangeInput]) {
+      log.mockClear();
+      const exitCode = await run(
+        [
+          'blueprint',
+          'import',
+          '--json',
+          '--prototypes',
+          provider,
+          '--prototype-identity',
+          pinned.prototypes.identity,
+          input,
+        ],
+        {},
+      );
+      expect(exitCode, JSON.stringify({ log: log.mock.calls, errors: error.mock.calls })).toBe(0);
+      const report = reportAt(log);
+      expect(report).toMatchObject({
+        ok: true,
+        verification: { state: 'verified', entityCount: 9 },
+        correspondence: { wires: expect.any(Array) },
+      });
+      expect(report.correspondence.wires).toHaveLength(document.blueprint.wires.length);
+      expect(error).not.toHaveBeenCalled();
+      const compilation = compile.mock.results.at(-1)?.value as ReturnType<
+        typeof sourceApi.compileSourceProgram
+      >;
+      expect(
+        compilation.pipelineDiagnostics.filter(({ severity }) => severity === 'error'),
+      ).toEqual([]);
+      if (compilation.resolvedCircuit === undefined) {
+        throw new Error('Expected the CLI import to compile a resolved circuit.');
+      }
+      assertNativeWireTopology(
+        document.blueprint.wires,
+        report.correspondence as BlueprintSourceCorrespondence,
+        compilation.resolvedCircuit.ir,
+      );
+    }
+    expect(compile).toHaveBeenCalledTimes(2);
   });
 
   test('imports canonical Decider JSON and exchange with exact exclusive source output', async () => {

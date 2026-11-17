@@ -4,6 +4,7 @@ import { fileURLToPath } from 'node:url';
 import { classifyBlueprintDocument, parseLosslessJson } from '@comblang/blueprint';
 import {
   createTrustedEntityReplayContext,
+  syntheticCombinatorIoEntityProfile,
   syntheticSharedTwoColorEntityProfile,
   syntheticZeroPortEntityProfile,
 } from '@comblang/compiler';
@@ -73,10 +74,68 @@ async function trustedExampleEnvironment() {
       outputSignals: false,
     },
   });
+  database.entities.push(
+    {
+      key: 'entity:small-electric-pole',
+      name: 'small-electric-pole',
+      type: 'electric-pole',
+      blueprintEligible: true,
+      tileWidth: 1,
+      tileHeight: 1,
+      circuit: {
+        read: false,
+        enableDisable: false,
+        readContents: false,
+        setFilters: false,
+        setRequests: false,
+        setRecipe: false,
+        readRecipe: false,
+        readFinishedCraft: false,
+        outputSignals: false,
+      },
+    },
+    {
+      key: 'entity:power-switch',
+      name: 'power-switch',
+      type: 'power-switch',
+      blueprintEligible: true,
+      tileWidth: 1,
+      tileHeight: 1,
+      circuit: {
+        read: false,
+        enableDisable: false,
+        readContents: false,
+        setFilters: false,
+        setRequests: false,
+        setRecipe: false,
+        readRecipe: false,
+        readFinishedCraft: false,
+        outputSignals: false,
+      },
+    },
+  );
   const { prototypes } = await loadPrototypeDatabase(database);
   const databaseRef = { schemaVersion: prototypes.schemaVersion, identity: prototypes.identity };
+  const ioProfile = structuredClone(syntheticCombinatorIoEntityProfile);
+  const output = ioProfile.connectors.find(({ key }) => key === 'combinator_output')!;
+  const constantOutput: EntityProfile['connectors'][number] = {
+    ...output,
+    lanes: output.lanes.map((lane) =>
+      lane.nativeEndpoint === undefined
+        ? lane
+        : {
+            ...lane,
+            nativeEndpoint: {
+              ...lane.nativeEndpoint,
+              nativeWireConnectorId: lane.color === 'red' ? 1 : 2,
+            },
+          },
+    ),
+  };
   const profile: EntityProfile = {
     ...structuredClone(syntheticZeroPortEntityProfile),
+    connectors: [constantOutput],
+    features: [],
     ref: {
       ...syntheticZeroPortEntityProfile.ref,
       database: databaseRef,
@@ -98,12 +157,34 @@ async function trustedExampleEnvironment() {
     prototypeType: 'lamp',
     sharedCallConnector: 'circuit' as NonNullable<EntityProfile['sharedCallConnector']>,
   };
+  const poleProfile: EntityProfile = {
+    ...structuredClone(syntheticZeroPortEntityProfile),
+    ref: {
+      ...syntheticZeroPortEntityProfile.ref,
+      database: databaseRef,
+      prototypeKey: 'entity:small-electric-pole',
+      profileId: 'profile:blueprint-source-import-documentation-pole' as EntityProfileId,
+    },
+    prototypeType: 'electric-pole',
+    copperWireConnectorIds: [5],
+  };
+  const switchProfile: EntityProfile = {
+    ...structuredClone(syntheticZeroPortEntityProfile),
+    ref: {
+      ...syntheticZeroPortEntityProfile.ref,
+      database: databaseRef,
+      prototypeKey: 'entity:power-switch',
+      profileId: 'profile:blueprint-source-import-documentation-switch' as EntityProfileId,
+    },
+    prototypeType: 'power-switch',
+    copperWireConnectorIds: [5, 6],
+  };
   const trustedEntityReplayContext = createTrustedEntityReplayContext({
     database: databaseRef,
     source: 'synthetic',
     evidenceIdentity: 'blueprint-source-import-documentation-test-evidence',
     policyIdentity: 'blueprint-source-import-documentation-test-policy',
-    profiles: [profile, lampProfile],
+    profiles: [profile, lampProfile, poleProfile, switchProfile],
   });
   return { prototypes, trustedEntityReplayContext };
 }
@@ -165,4 +246,32 @@ test('the documented mixed Lamp example imports and matches its generated source
   expect(result.source.text).toContain('Entity("small-lamp",');
   expect(result.source.text).not.toContain('{raw:');
   expect(result.source.text).toContain('import_entity_2(import_network_1);');
+});
+
+test('the documented circuit and copper example imports and matches its generated source fence', async () => {
+  const guide = readFileSync(guidePath, 'utf8');
+  const nativeJson = fencedExample(guide, '## Mixed circuit and copper connection example', 'json');
+  const documentedSource = fencedExample(
+    guide,
+    '### Generated source for the circuit and copper example',
+    'ts',
+  );
+  const result = importCanonicalBlueprintSource(
+    nativeJson,
+    { path: 'guide/circuit-copper.factorio.ts' },
+    await trustedExampleEnvironment(),
+  );
+
+  expect(result.state).toBe('verified');
+  if (result.state !== 'verified')
+    throw new Error('Expected the circuit and copper example to verify.');
+  expect(result.verification).toEqual({ state: 'verified', entityCount: 5, networkCount: 2 });
+  expect(result.correspondence.wires.map(({ domain }) => domain)).toEqual([
+    'circuit',
+    'copper',
+    'copper',
+  ]);
+  expect(result.source.text.trimEnd()).toBe(documentedSource);
+  expect(result.source.text).toContain("bind('pole_copper'");
+  expect(result.source.text).toContain("'power_switch_right_copper'");
 });

@@ -1,6 +1,7 @@
 import { DEFAULT_BLUEPRINT_CODEC_LIMITS } from '@comblang/blueprint';
 import {
   createTrustedEntityReplayContext,
+  syntheticCombinatorIoEntityProfile,
   syntheticSharedTwoColorEntityProfile,
   syntheticZeroPortEntityProfile,
 } from '@comblang/compiler';
@@ -371,6 +372,48 @@ function mixedFamilyDeciderDocument() {
   });
 }
 
+function syntheticCombinatorProfile(
+  family:
+    'constant-combinator' | 'arithmetic-combinator' | 'decider-combinator' | 'selector-combinator',
+  index: number,
+  database: EntityProfile['ref']['database'],
+): EntityProfile {
+  const ioProfile = structuredClone(syntheticCombinatorIoEntityProfile);
+  let base: EntityProfile = ioProfile;
+  if (family === 'constant-combinator') {
+    const output = ioProfile.connectors.find(({ key }) => key === 'combinator_output')!;
+    const constantOutput: EntityProfile['connectors'][number] = {
+      ...output,
+      lanes: output.lanes.map((lane) =>
+        lane.nativeEndpoint === undefined
+          ? lane
+          : {
+              ...lane,
+              nativeEndpoint: {
+                ...lane.nativeEndpoint,
+                nativeWireConnectorId: lane.color === 'red' ? 1 : 2,
+              },
+            },
+      ),
+    };
+    base = {
+      ...structuredClone(syntheticZeroPortEntityProfile),
+      connectors: [constantOutput],
+      features: [],
+    };
+  }
+  return {
+    ...base,
+    ref: {
+      ...base.ref,
+      database,
+      prototypeKey: `entity:${family}` as EntityProfile['ref']['prototypeKey'],
+      profileId: `profile:blueprint-source-import-${index}` as EntityProfileId,
+    },
+    prototypeType: family,
+  };
+}
+
 async function canonicalHost() {
   const database = structuredClone(syntheticPrototypeDatabase()) as {
     entities: Array<Record<string, unknown>>;
@@ -449,16 +492,9 @@ async function canonicalHost() {
   }
   const { prototypes } = await loadPrototypeDatabase(database);
   const databaseRef = { schemaVersion: prototypes.schemaVersion, identity: prototypes.identity };
-  const profiles: EntityProfile[] = families.map((family, index): EntityProfile => ({
-    ...structuredClone(syntheticZeroPortEntityProfile),
-    ref: {
-      ...syntheticZeroPortEntityProfile.ref,
-      database: databaseRef,
-      prototypeKey: `entity:${family}` as EntityProfile['ref']['prototypeKey'],
-      profileId: `profile:blueprint-source-import-${index}` as EntityProfileId,
-    },
-    prototypeType: family,
-  }));
+  const profiles: EntityProfile[] = families.map((family, index) =>
+    syntheticCombinatorProfile(family, index, databaseRef),
+  );
   const lampBase = structuredClone(syntheticSharedTwoColorEntityProfile);
   const { callProjection: _callProjection, ...lampWithoutProjection } = lampBase;
   profiles.push({
@@ -1453,7 +1489,10 @@ describe('host-neutral canonical blueprint source import', () => {
     expect(moddedDecider).toMatchObject({
       state: 'blocked',
       diagnostics: expect.arrayContaining([
-        expect.objectContaining({ category: 'unresolved-endpoint' }),
+        expect.objectContaining({
+          category: 'unsupported-source-configuration',
+          path: '$.blueprint.wires[0][1]',
+        }),
       ]),
     });
     expect(compile).not.toHaveBeenCalled();
