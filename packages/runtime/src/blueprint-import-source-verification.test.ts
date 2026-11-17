@@ -177,7 +177,13 @@ const sourceDocument = JSON.stringify({
   .replace('"x":8,"y":-1', '"x":-0,"y":-1')
   .replace('"multiplier":0.5', '"multiplier":0');
 
-function compileFixture(documentText = sourceDocument) {
+function compileFixture(
+  documentText = sourceDocument,
+  configurationRepresentations?: readonly {
+    readonly entityNumber: number;
+    readonly representation: 'checked' | 'raw';
+  }[],
+) {
   const analysis = analyzeBlueprintImport(
     classifyBlueprintDocument(parseLosslessJson(documentText)),
   );
@@ -189,7 +195,10 @@ function compileFixture(documentText = sourceDocument) {
     analysis,
     selections,
     host.trustedEntityReplayContext,
-    { path: 'verified-round-trip.factorio.ts' },
+    {
+      path: 'verified-round-trip.factorio.ts',
+      ...(configurationRepresentations === undefined ? {} : { configurationRepresentations }),
+    },
   );
   if (assembled.state !== 'complete') {
     throw new Error(`Expected source assembly: ${JSON.stringify(assembled.diagnostics)}`);
@@ -396,6 +405,74 @@ describe('ordinary runtime compilation of assembled blueprints through round-tri
         }),
       ]),
     });
+  });
+
+  test('verifies raw ordinary representation, exact config, and zero semantic producers', () => {
+    const fixture = compileFixture(
+      JSON.stringify({
+        blueprint: {
+          entities: [
+            {
+              entity_number: 99,
+              name: 'small-lamp',
+              position: { x: 1, y: 2 },
+              future_config: { enabled: false, values: [0, '', { ['__proto__']: true }] },
+            },
+          ],
+          wires: [],
+        },
+      }),
+      [{ entityNumber: 99, representation: 'raw' }],
+    );
+    expect(verify(fixture).state).toBe('verified');
+    expect(fixture.assembled.source.text).toContain('Entity("small-lamp",{raw:{');
+    expect(fixture.compiled.resolvedCircuit?.ir.producers).toEqual([]);
+    const physical = fixture.compiled.resolvedCircuit?.ir.entities[0];
+    expect(physical?.configuration).toMatchObject({
+      mode: 'raw',
+      payload: { future_config: { enabled: false, values: [0, '', { ['__proto__']: true }] } },
+    });
+
+    const tamperedRepresentation = {
+      ...fixture.assembled,
+      correspondence: {
+        ...fixture.assembled.correspondence,
+        entities: fixture.assembled.correspondence.entities.map((entity) =>
+          entity.entityNumber === 99
+            ? { ...entity, configurationRepresentation: 'checked' as const }
+            : entity,
+        ),
+      },
+    };
+    const representationResult = verifyCanonicalBlueprintSourceRoundTrip(
+      tamperedRepresentation,
+      fixture.compiled,
+      fixture.selections,
+      host.trustedEntityReplayContext,
+    );
+    expect(representationResult.state).toBe('blocked');
+    expect(representationResult.diagnostics).toContainEqual(
+      expect.objectContaining({
+        category: 'source-verification-mismatch',
+        message: expect.stringContaining('representation'),
+      }),
+    );
+
+    const changedConfiguration = withResolvedCircuit(fixture, (ir) => ({
+      ...ir,
+      entities: ir.entities.map((entity) =>
+        entity.id === physical?.id && entity.configuration?.mode === 'raw'
+          ? {
+              ...entity,
+              configuration: {
+                ...entity.configuration,
+                payload: { ...entity.configuration.payload, future_config: { enabled: true } },
+              },
+            }
+          : entity,
+      ),
+    }));
+    expect(verify(fixture, changedConfiguration).state).toBe('blocked');
   });
 
   test('assembles and verifies an omitted native direction as explicit north in source', () => {

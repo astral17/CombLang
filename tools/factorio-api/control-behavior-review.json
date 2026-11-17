@@ -9,6 +9,17 @@
       "packed_rgb": 2
     }
   },
+  "nativeIntegerDefines": [
+    "defines.control_behavior.inserter.hand_read_mode",
+    "defines.control_behavior.mining_drill.resource_read_mode",
+    "defines.control_behavior.radar.mode",
+    "defines.control_behavior.rocket_silo.read_mode",
+    "defines.control_behavior.single_fluid_box.exclusive_mode",
+    "defines.control_behavior.transport_belt.content_read_mode",
+    "defines.direction",
+    "defines.inventory",
+    "defines.wire_connector_id"
+  ],
   "expectedCounts": {
     "classes": 40,
     "concrete": 37,

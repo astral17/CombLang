@@ -27,7 +27,7 @@ import {
   resolveBlueprintEntitySchema,
   validateBlueprintEntityFragmentAgainstSchema,
 } from '@comblang/prototypes';
-import type { Diagnostic, SourceSpan } from '@comblang/shared';
+import type { Diagnostic } from '@comblang/shared';
 import { compileSourceProgram, type SourceCompilationEnvironment } from './source-compilation.js';
 
 type ProfileSelection = Parameters<typeof generateCanonicalBlueprintSource>[1][number];
@@ -154,27 +154,6 @@ function selectCanonicalProfiles(
   return { selections, issues };
 }
 
-const checkedEntityConfigurationErrorPrefix =
-  'Entity checked Blueprint configuration is not accepted. ';
-
-function checkedEntityConfigurationPath(message: string): string | undefined {
-  if (!message.startsWith(checkedEntityConfigurationErrorPrefix)) return undefined;
-  const detail = message.slice(checkedEntityConfigurationErrorPrefix.length);
-  const separator = detail.indexOf(': ');
-  if (separator < 0) return undefined;
-  const path = detail.slice(0, separator);
-  return path === '$' || path.startsWith('$.') || path.startsWith('$[') ? path : undefined;
-}
-
-function spanInside(span: SourceSpan | undefined, container: SourceSpan): boolean {
-  return (
-    span !== undefined &&
-    span.fileId === container.fileId &&
-    span.start >= container.start &&
-    span.end <= container.end
-  );
-}
-
 function plainConfigurationValue(value: LosslessJsonValue): unknown {
   if (value instanceof LosslessJsonNumber) return value.toNumberIfExact() ?? Number.NaN;
   if (value instanceof LosslessJsonArray) return value.items.map(plainConfigurationValue);
@@ -193,71 +172,38 @@ function plainConfigurationValue(value: LosslessJsonValue): unknown {
   return value;
 }
 
-function schemaConfigurationPath(
-  entity: BlueprintImportEntity,
-  environment: SourceCompilationEnvironment,
-): string | undefined {
-  try {
-    const prototype = environment.prototypes?.getEntity(entity.name);
-    if (prototype === undefined) return undefined;
-    const configuration = new LosslessJsonObject(
-      entity.node.entries.filter(
-        ([key]) => !['entity_number', 'name', 'position', 'direction'].includes(key),
-      ),
-    );
-    const schema = resolveBlueprintEntitySchema(prototype);
-    const validation = validateBlueprintEntityFragmentAgainstSchema(
-      plainConfigurationValue(configuration),
-      schema,
-    );
-    return validation.status === 'valid' ? undefined : validation.path;
-  } catch {
-    return undefined;
-  }
-}
+const semanticCombinatorNames = new Set([
+  'constant-combinator',
+  'arithmetic-combinator',
+  'decider-combinator',
+  'selector-combinator',
+]);
 
-function withNativeConfigurationPaths(
-  diagnostics: readonly Diagnostic[],
-  assembled: CompleteCanonicalBlueprintSource,
+function ordinaryConfigurationRepresentations(
   entities: readonly BlueprintImportEntity[],
   environment: SourceCompilationEnvironment,
-): readonly (Diagnostic | (Diagnostic & { readonly path: string }))[] {
-  const entitiesByNumber = new Map(
-    entities.map((entity) => [entity.entityNumber, entity] as const),
-  );
-  return diagnostics.map((diagnostic) => {
-    if (diagnostic.code !== 'RT2027') return diagnostic;
-    const ordinary = assembled.correspondence.entities.filter(
-      (entity) => entity.family === 'ordinary',
-    );
-    const matches = ordinary.filter((entity) =>
-      spanInside(diagnostic.span, entity.constructionSpan),
-    );
-    const localMessagePath = checkedEntityConfigurationPath(diagnostic.message);
-    const scopedEntity = matches.length === 1 ? matches[0] : undefined;
-    let imported =
-      scopedEntity === undefined ? undefined : entitiesByNumber.get(scopedEntity.entityNumber);
-    let localPath =
-      localMessagePath ??
-      (imported === undefined ? undefined : schemaConfigurationPath(imported, environment));
-    if (localPath === undefined && scopedEntity === undefined) {
-      const schemaFailures = ordinary.flatMap((entity) => {
-        const candidate = entitiesByNumber.get(entity.entityNumber);
-        if (candidate === undefined) return [];
-        const path = schemaConfigurationPath(candidate, environment);
-        return path === undefined ? [] : [{ candidate, path }];
-      });
-      if (schemaFailures.length === 1) {
-        imported = schemaFailures[0]!.candidate;
-        localPath = schemaFailures[0]!.path;
+): readonly { readonly entityNumber: number; readonly representation: 'checked' | 'raw' }[] {
+  return entities.flatMap((entity) => {
+    if (semanticCombinatorNames.has(entity.name)) return [];
+    let representation: 'checked' | 'raw' = 'raw';
+    try {
+      const prototype = environment.prototypes?.getEntity(entity.name);
+      if (prototype !== undefined) {
+        const configuration = new LosslessJsonObject(
+          entity.node.entries.filter(
+            ([key]) => !['entity_number', 'name', 'position', 'direction'].includes(key),
+          ),
+        );
+        const validation = validateBlueprintEntityFragmentAgainstSchema(
+          plainConfigurationValue(configuration),
+          resolveBlueprintEntitySchema(prototype),
+        );
+        if (validation.status === 'valid') representation = 'checked';
       }
+    } catch {
+      representation = 'raw';
     }
-    if (imported === undefined || localPath === undefined) return diagnostic;
-    const path =
-      localPath === '$'
-        ? `${imported.path}.configuration`
-        : `${imported.path}${localPath.slice(1)}`;
-    return Object.freeze({ ...diagnostic, path });
+    return [{ entityNumber: entity.entityNumber, representation }];
   });
 }
 
@@ -318,23 +264,22 @@ export function importCanonicalBlueprintSource(
   const profileSelection = selectCanonicalProfiles(analysis.entities, context);
   if (profileSelection.issues.length > 0) return blocked(profileSelection.issues);
 
+  const configurationRepresentations = ordinaryConfigurationRepresentations(
+    analysis.entities,
+    environment,
+  );
+
   const assembled = generateCanonicalBlueprintSource(
     analysis,
     profileSelection.selections,
     context,
-    { path: source.path },
+    { path: source.path, configurationRepresentations },
   );
   if (assembled.state === 'blocked') {
     return blocked([...assembled.retainedMetadata, ...assembled.diagnostics]);
   }
 
   const compilation = compileSourceProgram(assembled.source, environment);
-  const compilationDiagnostics = withNativeConfigurationPaths(
-    compilation.pipelineDiagnostics,
-    assembled,
-    analysis.entities,
-    environment,
-  );
   const diagnosticContext: BlueprintSourceImportDiagnosticContext = {
     ...assembled.source,
     fileId: compilation.fileId,
@@ -347,7 +292,7 @@ export function importCanonicalBlueprintSource(
       ...(compilation.resolvedCircuit === undefined
         ? {}
         : { resolvedCircuit: compilation.resolvedCircuit }),
-      diagnostics: compilationDiagnostics,
+      diagnostics: compilation.pipelineDiagnostics,
     },
     profileSelection.selections,
     context,

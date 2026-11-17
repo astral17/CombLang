@@ -9990,17 +9990,8 @@
     {
       "name": "defines.control_behavior.inserter.hand_read_mode",
       "type": {
-        "kind": "union",
-        "options": [
-          {
-            "kind": "literal",
-            "value": "hold"
-          },
-          {
-            "kind": "literal",
-            "value": "pulse"
-          }
-        ]
+        "kind": "scalar",
+        "name": "int32"
       }
     },
     {
@@ -10026,441 +10017,57 @@
     {
       "name": "defines.control_behavior.mining_drill.resource_read_mode",
       "type": {
-        "kind": "union",
-        "options": [
-          {
-            "kind": "literal",
-            "value": "entire_patch"
-          },
-          {
-            "kind": "literal",
-            "value": "this_miner"
-          }
-        ]
+        "kind": "scalar",
+        "name": "int32"
       }
     },
     {
       "name": "defines.control_behavior.radar.mode",
       "type": {
-        "kind": "union",
-        "options": [
-          {
-            "kind": "literal",
-            "value": "surface"
-          },
-          {
-            "kind": "literal",
-            "value": "universe"
-          }
-        ]
+        "kind": "scalar",
+        "name": "int32"
       }
     },
     {
       "name": "defines.control_behavior.rocket_silo.read_mode",
       "type": {
-        "kind": "union",
-        "options": [
-          {
-            "kind": "literal",
-            "value": "logistic_inventory"
-          },
-          {
-            "kind": "literal",
-            "value": "none"
-          },
-          {
-            "kind": "literal",
-            "value": "orbital_requests"
-          }
-        ]
+        "kind": "scalar",
+        "name": "int32"
       }
     },
     {
       "name": "defines.control_behavior.single_fluid_box.exclusive_mode",
       "type": {
-        "kind": "union",
-        "options": [
-          {
-            "kind": "literal",
-            "value": "none"
-          },
-          {
-            "kind": "literal",
-            "value": "send_contents"
-          },
-          {
-            "kind": "literal",
-            "value": "send_segment_contents"
-          }
-        ]
+        "kind": "scalar",
+        "name": "int32"
       }
     },
     {
       "name": "defines.control_behavior.transport_belt.content_read_mode",
       "type": {
-        "kind": "union",
-        "options": [
-          {
-            "kind": "literal",
-            "value": "entire_belt_hold"
-          },
-          {
-            "kind": "literal",
-            "value": "hold"
-          },
-          {
-            "kind": "literal",
-            "value": "pulse"
-          }
-        ]
+        "kind": "scalar",
+        "name": "int32"
       }
     },
     {
       "name": "defines.direction",
       "type": {
-        "kind": "union",
-        "options": [
-          {
-            "kind": "literal",
-            "value": "east"
-          },
-          {
-            "kind": "literal",
-            "value": "eastnortheast"
-          },
-          {
-            "kind": "literal",
-            "value": "eastsoutheast"
-          },
-          {
-            "kind": "literal",
-            "value": "north"
-          },
-          {
-            "kind": "literal",
-            "value": "northeast"
-          },
-          {
-            "kind": "literal",
-            "value": "northnortheast"
-          },
-          {
-            "kind": "literal",
-            "value": "northnorthwest"
-          },
-          {
-            "kind": "literal",
-            "value": "northwest"
-          },
-          {
-            "kind": "literal",
-            "value": "south"
-          },
-          {
-            "kind": "literal",
-            "value": "southeast"
-          },
-          {
-            "kind": "literal",
-            "value": "southsoutheast"
-          },
-          {
-            "kind": "literal",
-            "value": "southsouthwest"
-          },
-          {
-            "kind": "literal",
-            "value": "southwest"
-          },
-          {
-            "kind": "literal",
-            "value": "west"
-          },
-          {
-            "kind": "literal",
-            "value": "westnorthwest"
-          },
-          {
-            "kind": "literal",
-            "value": "westsouthwest"
-          }
-        ]
+        "kind": "scalar",
+        "name": "int32"
       }
     },
     {
       "name": "defines.inventory",
       "type": {
-        "kind": "union",
-        "options": [
-          {
-            "kind": "literal",
-            "value": "agricultural_tower_input"
-          },
-          {
-            "kind": "literal",
-            "value": "agricultural_tower_modules"
-          },
-          {
-            "kind": "literal",
-            "value": "agricultural_tower_output"
-          },
-          {
-            "kind": "literal",
-            "value": "artillery_turret_ammo"
-          },
-          {
-            "kind": "literal",
-            "value": "artillery_wagon_ammo"
-          },
-          {
-            "kind": "literal",
-            "value": "assembling_machine_dump"
-          },
-          {
-            "kind": "literal",
-            "value": "asteroid_collector_arm"
-          },
-          {
-            "kind": "literal",
-            "value": "asteroid_collector_output"
-          },
-          {
-            "kind": "literal",
-            "value": "beacon_modules"
-          },
-          {
-            "kind": "literal",
-            "value": "burnt_result"
-          },
-          {
-            "kind": "literal",
-            "value": "car_ammo"
-          },
-          {
-            "kind": "literal",
-            "value": "car_trash"
-          },
-          {
-            "kind": "literal",
-            "value": "car_trunk"
-          },
-          {
-            "kind": "literal",
-            "value": "cargo_landing_pad_main"
-          },
-          {
-            "kind": "literal",
-            "value": "cargo_landing_pad_trash"
-          },
-          {
-            "kind": "literal",
-            "value": "cargo_unit"
-          },
-          {
-            "kind": "literal",
-            "value": "cargo_wagon"
-          },
-          {
-            "kind": "literal",
-            "value": "character_ammo"
-          },
-          {
-            "kind": "literal",
-            "value": "character_armor"
-          },
-          {
-            "kind": "literal",
-            "value": "character_corpse"
-          },
-          {
-            "kind": "literal",
-            "value": "character_guns"
-          },
-          {
-            "kind": "literal",
-            "value": "character_main"
-          },
-          {
-            "kind": "literal",
-            "value": "character_trash"
-          },
-          {
-            "kind": "literal",
-            "value": "character_vehicle"
-          },
-          {
-            "kind": "literal",
-            "value": "chest"
-          },
-          {
-            "kind": "literal",
-            "value": "crafter_input"
-          },
-          {
-            "kind": "literal",
-            "value": "crafter_modules"
-          },
-          {
-            "kind": "literal",
-            "value": "crafter_output"
-          },
-          {
-            "kind": "literal",
-            "value": "crafter_trash"
-          },
-          {
-            "kind": "literal",
-            "value": "editor_ammo"
-          },
-          {
-            "kind": "literal",
-            "value": "editor_armor"
-          },
-          {
-            "kind": "literal",
-            "value": "editor_guns"
-          },
-          {
-            "kind": "literal",
-            "value": "editor_main"
-          },
-          {
-            "kind": "literal",
-            "value": "fuel"
-          },
-          {
-            "kind": "literal",
-            "value": "god_main"
-          },
-          {
-            "kind": "literal",
-            "value": "hub_main"
-          },
-          {
-            "kind": "literal",
-            "value": "hub_trash"
-          },
-          {
-            "kind": "literal",
-            "value": "item_main"
-          },
-          {
-            "kind": "literal",
-            "value": "lab_input"
-          },
-          {
-            "kind": "literal",
-            "value": "lab_modules"
-          },
-          {
-            "kind": "literal",
-            "value": "lab_trash"
-          },
-          {
-            "kind": "literal",
-            "value": "linked_container_main"
-          },
-          {
-            "kind": "literal",
-            "value": "logistic_container_trash"
-          },
-          {
-            "kind": "literal",
-            "value": "mining_drill_modules"
-          },
-          {
-            "kind": "literal",
-            "value": "proxy_main"
-          },
-          {
-            "kind": "literal",
-            "value": "roboport_material"
-          },
-          {
-            "kind": "literal",
-            "value": "roboport_robot"
-          },
-          {
-            "kind": "literal",
-            "value": "robot_cargo"
-          },
-          {
-            "kind": "literal",
-            "value": "robot_repair"
-          },
-          {
-            "kind": "literal",
-            "value": "rocket_silo_attached_cargo_unit"
-          },
-          {
-            "kind": "literal",
-            "value": "rocket_silo_rocket"
-          },
-          {
-            "kind": "literal",
-            "value": "rocket_silo_trash"
-          },
-          {
-            "kind": "literal",
-            "value": "spider_ammo"
-          },
-          {
-            "kind": "literal",
-            "value": "spider_trash"
-          },
-          {
-            "kind": "literal",
-            "value": "spider_trunk"
-          },
-          {
-            "kind": "literal",
-            "value": "turret_ammo"
-          }
-        ]
+        "kind": "scalar",
+        "name": "int32"
       }
     },
     {
       "name": "defines.wire_connector_id",
       "type": {
-        "kind": "union",
-        "options": [
-          {
-            "kind": "literal",
-            "value": "circuit_green"
-          },
-          {
-            "kind": "literal",
-            "value": "circuit_red"
-          },
-          {
-            "kind": "literal",
-            "value": "combinator_input_green"
-          },
-          {
-            "kind": "literal",
-            "value": "combinator_input_red"
-          },
-          {
-            "kind": "literal",
-            "value": "combinator_output_green"
-          },
-          {
-            "kind": "literal",
-            "value": "combinator_output_red"
-          },
-          {
-            "kind": "literal",
-            "value": "pole_copper"
-          },
-          {
-            "kind": "literal",
-            "value": "power_switch_left_copper"
-          },
-          {
-            "kind": "literal",
-            "value": "power_switch_right_copper"
-          }
-        ]
+        "kind": "scalar",
+        "name": "int32"
       }
     },
     {

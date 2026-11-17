@@ -44,6 +44,11 @@ validation. It carries no schema, catalog, profile, connector, callable,
 simulation, or native-conformance authority across Direct Plan, NCIR, Worker,
 or persistence boundaries.
 
+Reachable `defines.*` references are explicitly reviewed as either an exact
+integer mapping or an integer-domain scalar. The latter checks the `int32` range
+and integral representation; it does not validate membership in the native
+enumeration. API member names alone do not establish their Blueprint JSON values.
+
 SignalID positions accept ordinary Blueprint data such as `{ name: 'signal-A' }`
 or `{ type: 'virtual', name: 'signal-A' }`. The source `Signal(...)` helper is
 the ergonomic nominal form; a same-session handle is detached only at a

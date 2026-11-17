@@ -50,3 +50,13 @@ The documented defaults are `index_comparator = "="`,
 `read_launched = false`. This records schema shape only: exact Selector
 computation remains select/count, and the shipped prototype database/asset still
 identifies Factorio 2.1.17.
+
+The schema review separates define names in the API snapshot from their values
+in Blueprint JSON. `nativeDefineValues` lists only reviewed exact integer maps;
+Lamp `color_mode` is the current example (`0`, `1`, `2`). Paths in
+`nativeIntegerDefines` use the structural `int32` domain
+`-2147483648..2147483647`. That accepts integer representation without claiming
+membership in Factorio's enum. The generator requires every reachable
+`defines.*` reference to have one of these explicit reviews, so newly reachable
+defines cannot silently become symbolic string literals. It does not infer
+numeric values from API member names, order, or alphabetical sorting.

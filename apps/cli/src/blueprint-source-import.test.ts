@@ -658,6 +658,12 @@ describe('blueprint source import CLI', () => {
                 constant: 0,
               },
             },
+            items: [
+              {
+                id: { name: 'wood' },
+                items: { in_inventory: [{ inventory: 1, stack: 1, count: 2 }] },
+              },
+            ],
           },
         ],
         wires: [[10, 1, 20, 1]],
@@ -699,6 +705,7 @@ describe('blueprint source import CLI', () => {
     });
     expect(jsonReport.source.text).toContain('["color_mode"]:2');
     expect(jsonReport.source.text).toContain('import_entity_2(import_network_1);');
+    expect(jsonReport.source.text).toContain('["inventory"]:1');
     expect(jsonReport.source.text).not.toContain('{raw:');
     expect(await readFile(input, 'utf8')).toBe(documentText);
     expect(await readFile(jsonOutput, 'utf8')).toBe(jsonReport.source.text);
@@ -707,11 +714,30 @@ describe('blueprint source import CLI', () => {
     >;
     expect(jsonCompilation.resolvedCircuit?.ir.entities).toHaveLength(2);
     expect(jsonCompilation.resolvedCircuit?.ir.producers).toHaveLength(1);
-    expect(
-      jsonCompilation.resolvedCircuit?.ir.entities.find(
-        ({ profile }) => profile.prototypeKey === 'entity:small-lamp',
-      )?.configuration,
-    ).toMatchObject({ mode: 'raw', payload: { control_behavior: { color_mode: 2 } } });
+    const lampEntity = jsonCompilation.resolvedCircuit?.ir.entities.find(
+      ({ profile }) => profile.prototypeKey === 'entity:small-lamp',
+    );
+    if (lampEntity?.configuration?.mode !== 'raw') {
+      throw new Error('Expected the checked Lamp configuration to project exactly.');
+    }
+    expect(lampEntity.configuration.payload).toEqual({
+      control_behavior: {
+        color_mode: 2,
+        use_colors: true,
+        rgb_signal: { type: 'virtual', name: 'signal-A' },
+        circuit_condition: {
+          first_signal: { type: 'virtual', name: 'signal-A' },
+          comparator: '>',
+          constant: 0,
+        },
+      },
+      items: [
+        {
+          id: { name: 'wood' },
+          items: { in_inventory: [{ inventory: 1, stack: 1, count: 2 }] },
+        },
+      ],
+    });
 
     const exchange = `  ${await encodeBlueprintExchange(parseLosslessJson(documentText))}  \n`;
     const exchangeInput = await temporaryFile('mixed-lamp.exchange', exchange);
@@ -2192,20 +2218,19 @@ describe('blueprint source import CLI', () => {
         ],
         host.environment,
       ),
-    ).toBe(2);
-    expect(reportAt(log)).toMatchObject({
-      ok: false,
-      error: {
-        code: 'RT2027',
-        path: '$.blueprint.entities[0].definitely_not_a_blueprint_field',
-      },
-      diagnostics: expect.arrayContaining([
-        expect.objectContaining({
-          path: '$.blueprint.entities[0].definitely_not_a_blueprint_field',
-        }),
-      ]),
+    ).toBe(0);
+    const preservedOrdinaryConfiguration = reportAt(log);
+    expect(preservedOrdinaryConfiguration).toMatchObject({
+      ok: true,
+      verification: { state: 'verified', entityCount: 1 },
     });
-    await expect(stat(invalidEntityFieldOutput)).rejects.toMatchObject({ code: 'ENOENT' });
+    expect(preservedOrdinaryConfiguration.source.text).toContain('{raw:');
+    expect(preservedOrdinaryConfiguration.source.text).toContain(
+      '["definitely_not_a_blueprint_field"]:true',
+    );
+    expect(await readFile(invalidEntityFieldOutput, 'utf8')).toBe(
+      preservedOrdinaryConfiguration.source.text,
+    );
 
     const negativeZeroInput = await temporaryFile(
       'negative-zero.json',

@@ -166,14 +166,14 @@ const schemaFamilyFixtures = [
       control_behavior: {
         circuit_enabled: true,
         circuit_read_hand_contents: false,
-        circuit_contents_read_mode: 'hold',
+        circuit_contents_read_mode: 1,
         connect_to_logistic_network: true,
         input_networks: { red: true, green: false },
         output_networks: { red: false, green: true },
       },
     },
     invalidFragment: {
-      control_behavior: { circuit_contents_read_mode: 'invalid' },
+      control_behavior: { circuit_contents_read_mode: 'hold' },
     },
     badPath: '$.control_behavior.circuit_contents_read_mode',
   },
@@ -431,6 +431,25 @@ describe('Blueprint Entity schema validation', () => {
       ).not.toBe('valid');
     },
   );
+
+  test('treats reviewed numeric defines as an integer domain, not enum membership', () => {
+    // Structural int32 acceptance does not establish this value as a native Factorio mode.
+    expect(
+      validateBlueprintEntityFragment(
+        { control_behavior: { circuit_contents_read_mode: 2_147_483_647 } },
+        { type: 'transport-belt' },
+      ).status,
+    ).toBe('valid');
+    expect(
+      validateBlueprintEntityFragment(
+        { control_behavior: { circuit_contents_read_mode: 2_147_483_648 } },
+        { type: 'transport-belt' },
+      ),
+    ).toMatchObject({
+      status: 'invalid',
+      path: '$.control_behavior.circuit_contents_read_mode',
+    });
+  });
 
   test('accepts documented partial fragments and common-only prototypes', () => {
     expect(

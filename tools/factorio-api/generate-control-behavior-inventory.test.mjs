@@ -179,6 +179,42 @@ describe('pinned Blueprint schema catalog', () => {
     });
   });
 
+  it('uses structural integer domains for every other active numeric define', () => {
+    const expected = [
+      'defines.control_behavior.inserter.hand_read_mode',
+      'defines.control_behavior.mining_drill.resource_read_mode',
+      'defines.control_behavior.radar.mode',
+      'defines.control_behavior.rocket_silo.read_mode',
+      'defines.control_behavior.single_fluid_box.exclusive_mode',
+      'defines.control_behavior.transport_belt.content_read_mode',
+      'defines.direction',
+      'defines.inventory',
+      'defines.wire_connector_id',
+    ];
+    const active = catalog.references.filter(({ name }) => name.startsWith('defines.'));
+    expect(active.map(({ name }) => name).sort()).toEqual(
+      [...expected, 'defines.control_behavior.lamp.color_mode'].sort(),
+    );
+    for (const name of expected) {
+      expect(catalog.references.find((reference) => reference.name === name)?.type).toEqual({
+        kind: 'scalar',
+        name: 'int32',
+      });
+    }
+  });
+
+  it('requires an explicit representation review for each active define', async () => {
+    const review = JSON.parse(
+      await readFile(new URL('control-behavior-review.json', import.meta.url), 'utf8'),
+    );
+    review.nativeIntegerDefines = review.nativeIntegerDefines.filter(
+      (name) => name !== 'defines.inventory',
+    );
+    await expect(generateSchemaCatalog({ review })).rejects.toThrow(
+      'Active Blueprint define defines.inventory needs an explicit native integer-domain or exact-value review.',
+    );
+  });
+
   it('preserves selector variant groups behind its common operation field', () => {
     const selector = catalog.references.find(({ name }) => name === 'SelectorCombinatorParameters');
     expect(selector?.type).toMatchObject({

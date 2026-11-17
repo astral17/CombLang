@@ -102,11 +102,16 @@ function generateSource(
   source: string,
   path = 'assembly-test.factorio.ts',
   maxSourceBytes?: number,
+  configurationRepresentations?: readonly {
+    readonly entityNumber: number;
+    readonly representation: 'checked' | 'raw';
+  }[],
 ) {
   const { analysis, selections } = prepareSource(source);
   return generateCanonicalBlueprintSource(analysis, selections, context, {
     path,
     ...(maxSourceBytes === undefined ? {} : { maxSourceBytes }),
+    ...(configurationRepresentations === undefined ? {} : { configurationRepresentations }),
   });
 }
 
@@ -1145,6 +1150,71 @@ describe('canonical blueprint full-source assembly', () => {
         path: 'ordinary-cancelled.ts',
         maxSourceBytes: 1_000_000,
         signal: cancellationSignal,
+      }),
+    ).toThrowError(expect.objectContaining({ code: 'BPI1002' }));
+    expect(cancellationChecks).toBe(129);
+  });
+
+  test('streams exact raw ordinary configuration including special keys within the source budget', () => {
+    const source =
+      '{"blueprint":{"entities":[{"entity_number":81,"name":"assembling-machine-3","position":{"x":0,"y":0},"future":{"enabled":false,"zero":0,"empty":"","nested":[1,{"__proto__":{"safe":true}}]}}],"wires":[]}}';
+    const generated = generateSource(source, 'ordinary-raw.ts', undefined, [
+      { entityNumber: 81, representation: 'raw' },
+    ]);
+    expect(generated.state).toBe('complete');
+    if (generated.state !== 'complete')
+      throw new Error('Expected raw source assembly to complete.');
+    expect(generated.source.text).toContain('Entity("assembling-machine-3",{raw:{');
+    expect(generated.source.text).toContain('["enabled"]:false');
+    expect(generated.source.text).toContain('["zero"]:0');
+    expect(generated.source.text).toContain('["empty"]:""');
+    expect(generated.source.text).toContain('["__proto__"]');
+    expect(generated.correspondence.entities[0]).toMatchObject({
+      configurationRepresentation: 'raw',
+      configurationSpan: expect.objectContaining({
+        start: expect.any(Number),
+        end: expect.any(Number),
+      }),
+    });
+    const emittedBytes = new TextEncoder().encode(generated.source.text).byteLength;
+    expect(
+      generateSource(source, 'ordinary-raw.ts', emittedBytes, [
+        { entityNumber: 81, representation: 'raw' },
+      ]).state,
+    ).toBe('complete');
+    expect(() =>
+      generateSource(source, 'ordinary-raw.ts', emittedBytes - 1, [
+        { entityNumber: 81, representation: 'raw' },
+      ]),
+    ).toThrow(RangeError);
+
+    const largeSource = JSON.stringify({
+      blueprint: {
+        entities: [
+          {
+            entity_number: 82,
+            name: 'assembling-machine-3',
+            position: { x: 0, y: 0 },
+            future: Array.from({ length: 10_000 }, (_, index) => index),
+          },
+        ],
+        wires: [],
+      },
+    });
+    let cancellationChecks = 0;
+    const cancellationSignal = {
+      get aborted() {
+        cancellationChecks += 1;
+        return cancellationChecks > 128;
+      },
+    } as AbortSignal;
+    const { analysis, selections } = prepareSource(largeSource);
+    expect(() =>
+      generateCanonicalBlueprintSource(analysis, selections, context, {
+        path: 'ordinary-raw-cancelled.ts',
+        maxSourceBytes: 1_000_000,
+        signal: cancellationSignal,
+        configurationRepresentations: [{ entityNumber: 82, representation: 'raw' }],
       }),
     ).toThrowError(expect.objectContaining({ code: 'BPI1002' }));
     expect(cancellationChecks).toBe(129);

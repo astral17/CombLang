@@ -1142,6 +1142,12 @@ describe('compiler Worker blueprint import endpoint', () => {
                 constant: 0,
               },
             },
+            items: [
+              {
+                id: { name: 'wood' },
+                items: { in_inventory: [{ inventory: 1, stack: 1, count: 2 }] },
+              },
+            ],
           },
         ],
         wires: [[10, 1, 20, 1]],
@@ -1186,6 +1192,7 @@ describe('compiler Worker blueprint import endpoint', () => {
       },
     });
     expect(json.result.source.text).toContain('["color_mode"]:2');
+    expect(json.result.source.text).toContain('["inventory"]:1');
     expect(json.result.source.text).toContain('import_entity_2(import_network_1);');
     expect(json.result.source.text).not.toContain('{raw:');
     const compilation = compile.mock.results[0]?.value as ReturnType<
@@ -1193,11 +1200,30 @@ describe('compiler Worker blueprint import endpoint', () => {
     >;
     expect(compilation.resolvedCircuit?.ir.entities).toHaveLength(2);
     expect(compilation.resolvedCircuit?.ir.producers).toHaveLength(1);
-    expect(
-      compilation.resolvedCircuit?.ir.entities.find(
-        ({ profile }) => profile.prototypeKey === 'entity:small-lamp',
-      )?.configuration,
-    ).toMatchObject({ mode: 'raw', payload: { control_behavior: { color_mode: 2 } } });
+    const lampEntity = compilation.resolvedCircuit?.ir.entities.find(
+      ({ profile }) => profile.prototypeKey === 'entity:small-lamp',
+    );
+    if (lampEntity?.configuration?.mode !== 'raw') {
+      throw new Error('Expected the checked Lamp configuration to project exactly.');
+    }
+    expect(lampEntity.configuration.payload).toEqual({
+      control_behavior: {
+        color_mode: 2,
+        use_colors: true,
+        rgb_signal: { type: 'virtual', name: 'signal-A' },
+        circuit_condition: {
+          first_signal: { type: 'virtual', name: 'signal-A' },
+          comparator: '>',
+          constant: 0,
+        },
+      },
+      items: [
+        {
+          id: { name: 'wood' },
+          items: { in_inventory: [{ inventory: 1, stack: 1, count: 2 }] },
+        },
+      ],
+    });
 
     const encoded = await worker.handleImport(requestFor(1261, paddedExchange, 'exchange'));
     expect(encoded.result.state, JSON.stringify(encoded.result)).toBe('verified');
@@ -1214,13 +1240,12 @@ describe('compiler Worker blueprint import endpoint', () => {
       '"direction":4,"definitely_not_a_blueprint_field":true,',
     );
     const unknownField = await worker.handleImport(requestFor(1262, unknownFieldText, 'json'));
-    expect(unknownField.result.state).toBe('blocked');
-    expect(unknownField.result).not.toHaveProperty('source');
-    expect(unknownField.result.diagnostics).toContainEqual(
-      expect.objectContaining({
-        path: '$.blueprint.entities[1].definitely_not_a_blueprint_field',
-      }),
-    );
+    expect(unknownField.result.state).toBe('verified');
+    if (unknownField.result.state !== 'verified') {
+      throw new Error('Expected unknown ordinary configuration to be preserved as raw.');
+    }
+    expect(unknownField.result.source.text).toContain('{raw:');
+    expect(unknownField.result.source.text).toContain('["definitely_not_a_blueprint_field"]:true');
 
     const unsupportedText = documentText.replace('[10,1,20,1]', '[10,1,20,7]');
     const unsupported = await worker.handleImport(requestFor(1263, unsupportedText, 'json'));

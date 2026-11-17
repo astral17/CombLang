@@ -256,13 +256,23 @@ function defaultFromDescription(description = '') {
   return unquoted.includes('.') ? unquoted.split('.').at(-1) : unquoted;
 }
 
-function flattenDefines(defines, nativeDefineValues = {}) {
+function flattenDefines(defines, nativeDefineValues = {}, nativeIntegerDefines = []) {
   const result = new Map();
   const remaining = new Set(Object.keys(nativeDefineValues));
+  const remainingInteger = new Set(nativeIntegerDefines);
+  assert.equal(
+    remainingInteger.size,
+    nativeIntegerDefines.length,
+    'Duplicate native integer define review.',
+  );
   function visit(entry, prefix) {
     if (entry.values !== undefined) {
       const nativeValues = nativeDefineValues[prefix];
       if (nativeValues !== undefined) {
+        assert(
+          !remainingInteger.has(prefix),
+          `${prefix} cannot have both exact values and an integer-domain review.`,
+        );
         assert.deepEqual(
           Object.keys(nativeValues).sort(),
           entry.values.map(({ name }) => name).sort(),
@@ -270,16 +280,26 @@ function flattenDefines(defines, nativeDefineValues = {}) {
         assert(Object.values(nativeValues).every(Number.isSafeInteger));
         remaining.delete(prefix);
       }
-      const values = sortedByName(entry.values).map((value) => ({
-        kind: 'literal',
-        value: nativeValues === undefined ? value.name : nativeValues[value.name],
-      }));
-      result.set(prefix, values.length === 1 ? values[0] : { kind: 'union', options: values });
+      if (nativeIntegerDefines.includes(prefix)) {
+        remainingInteger.delete(prefix);
+        result.set(prefix, { kind: 'scalar', name: 'int32' });
+      } else {
+        const values = sortedByName(entry.values).map((value) => ({
+          kind: 'literal',
+          value: nativeValues === undefined ? value.name : nativeValues[value.name],
+        }));
+        result.set(prefix, values.length === 1 ? values[0] : { kind: 'union', options: values });
+      }
     }
     for (const child of entry.subkeys ?? []) visit(child, `${prefix}.${child.name}`);
   }
   for (const entry of defines) visit(entry, `defines.${entry.name}`);
   assert.equal(remaining.size, 0, 'Reviewed native defines must exist in the API snapshot');
+  assert.equal(
+    remainingInteger.size,
+    0,
+    'Reviewed native integer defines must exist in the API snapshot',
+  );
   return result;
 }
 
@@ -557,7 +577,11 @@ export async function generateSchemaCatalog({ fixtureDirectory, review } = {}) {
   const concepts = new Map(runtimeApi.concepts.map((entry) => [entry.name, entry]));
   const blueprintEntity = concepts.get('BlueprintEntity');
   assert.equal(blueprintEntity?.type?.complex_type, 'table');
-  const defineDescriptors = flattenDefines(runtimeApi.defines, selectedReview.nativeDefineValues);
+  const defineDescriptors = flattenDefines(
+    runtimeApi.defines,
+    selectedReview.nativeDefineValues,
+    selectedReview.nativeIntegerDefines,
+  );
   const { descriptorFor, conceptDescriptor } = schemaDescriptorFactory(concepts, defineDescriptors);
 
   const common = descriptorFor(blueprintEntity.type, 'BlueprintEntity.type', false);
@@ -679,6 +703,20 @@ export async function generateSchemaCatalog({ fixtureDirectory, review } = {}) {
     }
   }
   references.sort((left, right) => codeUnitCompare(left.name, right.name));
+  const reviewedNumericDefines = new Set([
+    ...Object.keys(selectedReview.nativeDefineValues),
+    ...selectedReview.nativeIntegerDefines,
+  ]);
+  for (const reference of references) {
+    if (!reference.name.startsWith('defines.')) continue;
+    assert(
+      reviewedNumericDefines.has(reference.name),
+      `Active Blueprint define ${reference.name} needs an explicit native integer-domain or exact-value review.`,
+    );
+    if (selectedReview.nativeIntegerDefines.includes(reference.name)) {
+      assert.deepEqual(reference.type, { kind: 'scalar', name: 'int32' });
+    }
+  }
   assert.deepEqual(
     [...referenceNames].sort(codeUnitCompare),
     [...processedReferences].sort(codeUnitCompare),

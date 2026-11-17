@@ -4,8 +4,9 @@ Blueprint source import turns one supported native blueprint JSON document—or
 its Factorio exchange string—into literal CombLang source. The result is
 verified by ordinary source compilation and a structural native-JSON round trip
 before it can replace the source editor. Import is intentionally narrower than
-the full blueprint format: unsupported or unknown fields are refusals, not data
-that the importer silently strips.
+the full blueprint format: unsupported roots, compiler-owned topology, and
+unrepresentable values are refusals. Representable ordinary Entity configuration
+is preserved even when the checked schema catalog cannot validate it.
 
 ## Web workbench
 
@@ -108,15 +109,18 @@ every field of the native blueprint format can be reconstructed.
 | [Decider](api/decider.md)       | Native `decider-combinator` / trusted key `entity:decider-combinator`. Explicit ordered condition groups, true-output rows, and supported else-output rows. Omitted native condition/input masks default to both colors; omitted comparator, grouping connector, right-hand constant, copy-count mode, and output masks use their documented Factorio defaults. Constant operands/outputs with explicit masks cannot be converted to source. An empty explicit else branch or a configuration with no output rows is refused. Constant-count wildcard outputs support `Each`, `Anything`, and `Everything`.                                                                                                                                                                          |
 | [Selector](api/selector.md)     | Native `selector-combinator` / trusted key `entity:selector-combinator`. The pinned local Factorio 2.1.21 API documents absent `operation` as `"select"`, absent Select `select_max` as `true`, absent index fields as numeric index `0`, and absent `index_comparator` as `"="`. Import applies those defaults only to absent fields on an existing `control_behavior`; it accepts an absent or exact `"="` Select comparator and normalizes equality away. Count is never inferred from `count_signal` and still requires an explicit `operation: "count"` plus `count_signal`. Non-equality comparators, malformed present values, both index fields, newer operations, and unknown/cross-operation fields are refused.                                                           |
 
-Ordinary Entity configuration is emitted as a direct checked configuration,
-`Entity(name, configuration)`; identity, placement, and topology are handled
-separately. The selected prototype's Blueprint schema validates every supplied
-field and nested value. Unknown, undocumented, or schema-invalid fields are
-refused at their native JSON path, without falling back to raw configuration.
-Explicit false, zero, empty strings, arrays, and nested objects are retained
-when the schema admits them. Property keys are emitted as computed keys, and
-numbers that are not exactly representable by the source compiler are refused
-at their native JSON path.
+Ordinary Entity configuration uses the checked form
+`Entity(name, configuration)` when the selected prototype's Blueprint schema
+accepts the complete fragment. Otherwise, representable configuration uses the
+bounded raw form `Entity(name, { raw: configuration })`. Raw preserves unknown,
+newer, and schema-invalid fields exactly; it records a structural round trip and
+does not claim Factorio accepts those fields. Manual checked `Entity` source still
+validates against the selected schema. Identity, placement, and topology remain
+on their compiler-owned paths and are never taken from the raw object. Both forms
+retain false, zero, empty strings, arrays, nested objects, and special property
+keys. Source generation enforces the same byte and cancellation budgets for
+either form, and numbers that are not exactly representable by the source
+compiler are refused at their native JSON path.
 Physically wired endpoints are mapped only through the exact selected profile's
 native connector IDs and an existing callable attachment capability. One
 ordinary Entity produces no semantic producer unless the source language

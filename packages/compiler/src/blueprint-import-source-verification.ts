@@ -739,6 +739,43 @@ function rootSourceForEntity(entity: BlueprintSourceEntityCorrespondence): Sourc
   return entity.constructionSpan;
 }
 
+function verifyOrdinaryConfigurationRepresentation(
+  assembled: Extract<CanonicalBlueprintSourceResult, { state: 'complete' }>,
+  imported: Extract<CanonicalBlueprintImportEntity, { family: 'ordinary' }>,
+  correspondence: BlueprintSourceEntityCorrespondence,
+  diagnostics: CanonicalBlueprintSourceVerificationDiagnostic[],
+): void {
+  const representation = correspondence.configurationRepresentation;
+  const span = correspondence.configurationSpan;
+  const hasConfiguration = imported.configuration.entries.length > 0;
+  let matches = representation === 'checked' || representation === 'raw';
+  if (representation === 'raw') {
+    matches =
+      matches &&
+      span !== undefined &&
+      spanWithin(span, correspondence.constructionSpan) &&
+      assembled.source.text.slice(span.start, span.end).startsWith('{raw:') &&
+      assembled.source.text.slice(span.start, span.end).endsWith('}');
+  } else if (representation === 'checked') {
+    matches =
+      matches &&
+      (span === undefined
+        ? !hasConfiguration
+        : spanWithin(span, correspondence.constructionSpan) &&
+          assembled.source.text.slice(span.start, span.end).startsWith('{') &&
+          !assembled.source.text.slice(span.start, span.end).startsWith('{raw:'));
+  }
+  if (!matches) {
+    appendMismatch(
+      diagnostics,
+      correspondence.path,
+      'Ordinary configuration representation does not match its recorded checked/raw source form.',
+      correspondence.constructionSpan,
+      correspondence.entityNumber,
+    );
+  }
+}
+
 function verifyEntityAndNetworkCorrespondence(
   assembled: Extract<CanonicalBlueprintSourceResult, { state: 'complete' }>,
   bridgeEntities: readonly CanonicalBlueprintImportEntity[],
@@ -773,6 +810,20 @@ function verifyEntityAndNetworkCorrespondence(
         correspondence.entityNumber,
       );
       continue;
+    }
+    if (imported.family === 'ordinary') {
+      verifyOrdinaryConfigurationRepresentation(assembled, imported, correspondence, diagnostics);
+    } else if (
+      correspondence.configurationRepresentation !== undefined ||
+      correspondence.configurationSpan !== undefined
+    ) {
+      appendMismatch(
+        diagnostics,
+        correspondence.path,
+        'Semantic combinator correspondence cannot carry an ordinary configuration representation.',
+        correspondence.constructionSpan,
+        correspondence.entityNumber,
+      );
     }
     if (expectedByNumber.has(correspondence.entityNumber)) {
       appendMismatch(

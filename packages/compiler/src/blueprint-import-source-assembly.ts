@@ -42,6 +42,14 @@ export interface GenerateCanonicalBlueprintSourceOptions {
   readonly signal?: AbortSignal;
   readonly maxEndpoints?: number;
   readonly maxSourceBytes?: number;
+  readonly configurationRepresentations?: readonly BlueprintSourceConfigurationSelection[];
+}
+
+export type BlueprintSourceConfigurationRepresentation = 'checked' | 'raw';
+
+export interface BlueprintSourceConfigurationSelection {
+  readonly entityNumber: number;
+  readonly representation: BlueprintSourceConfigurationRepresentation;
 }
 
 export interface BlueprintSourceAssemblyDiagnostic {
@@ -70,6 +78,8 @@ export interface BlueprintSourceEntityCorrespondence {
   readonly path: string;
   readonly name: string;
   readonly family: 'constant' | 'arithmetic' | 'decider' | 'selector' | 'ordinary';
+  readonly configurationRepresentation?: BlueprintSourceConfigurationRepresentation;
+  readonly configurationSpan?: SourceSpan;
   readonly constructionSpan: SourceSpan;
   readonly placementSpan: SourceSpan;
   readonly attachmentSpans: readonly SourceSpan[];
@@ -109,6 +119,8 @@ interface ResolvedOptions {
   readonly signal: AbortSignal | undefined;
   readonly maxEndpoints: number | undefined;
   readonly maxSourceBytes: number;
+  readonly configurationRepresentations:
+    ReadonlyMap<number, BlueprintSourceConfigurationRepresentation> | undefined;
 }
 
 interface Placement {
@@ -119,7 +131,13 @@ interface Placement {
   readonly direction: number;
 }
 
-const allowedOptionNames = new Set(['path', 'signal', 'maxEndpoints', 'maxSourceBytes']);
+const allowedOptionNames = new Set([
+  'path',
+  'signal',
+  'maxEndpoints',
+  'maxSourceBytes',
+  'configurationRepresentations',
+]);
 const allowedRootNames = new Set([
   'entities',
   'wires',
@@ -173,6 +191,8 @@ function resolveOptions(options: GenerateCanonicalBlueprintSourceOptions): Resol
   let signal: AbortSignal | undefined;
   let maxEndpoints: number | undefined;
   let maxSourceBytes = DEFAULT_BLUEPRINT_CODEC_LIMITS.maxEmittedBytes;
+  let configurationRepresentations:
+    ReadonlyMap<number, BlueprintSourceConfigurationRepresentation> | undefined;
   for (const key of Reflect.ownKeys(options)) {
     if (typeof key !== 'string' || !allowedOptionNames.has(key)) {
       throw new TypeError(`Unknown blueprint source assembly option: ${String(key)}.`);
@@ -200,6 +220,58 @@ function resolveOptions(options: GenerateCanonicalBlueprintSourceOptions): Resol
         throw new RangeError('maxSourceBytes must be a positive safe integer.');
       }
       maxSourceBytes = descriptor.value;
+    } else if (key === 'configurationRepresentations') {
+      if (!Array.isArray(descriptor.value)) {
+        throw new TypeError('configurationRepresentations must be an array.');
+      }
+      const rows = new Map<number, BlueprintSourceConfigurationRepresentation>();
+      for (let index = 0; index < descriptor.value.length; index += 1) {
+        const candidate: unknown = descriptor.value[index];
+        if (
+          typeof candidate !== 'object' ||
+          candidate === null ||
+          Array.isArray(candidate) ||
+          (Object.getPrototypeOf(candidate) !== Object.prototype &&
+            Object.getPrototypeOf(candidate) !== null)
+        ) {
+          throw new TypeError(`configurationRepresentations[${index}] must be a plain object.`);
+        }
+        const keys = Reflect.ownKeys(candidate);
+        if (
+          keys.length !== 2 ||
+          !keys.includes('entityNumber') ||
+          !keys.includes('representation')
+        ) {
+          throw new TypeError(`configurationRepresentations[${index}] has invalid fields.`);
+        }
+        const entityNumberProperty = Object.getOwnPropertyDescriptor(candidate, 'entityNumber');
+        const representationProperty = Object.getOwnPropertyDescriptor(candidate, 'representation');
+        if (
+          entityNumberProperty === undefined ||
+          !('value' in entityNumberProperty) ||
+          representationProperty === undefined ||
+          !('value' in representationProperty)
+        ) {
+          throw new TypeError(`configurationRepresentations[${index}] must use data properties.`);
+        }
+        const entityNumber: unknown = entityNumberProperty.value;
+        const representation: unknown = representationProperty.value;
+        if (!positiveSafeInteger(entityNumber)) {
+          throw new RangeError(
+            `configurationRepresentations[${index}].entityNumber must be positive.`,
+          );
+        }
+        if (representation !== 'checked' && representation !== 'raw') {
+          throw new TypeError(
+            `configurationRepresentations[${index}].representation must be checked or raw.`,
+          );
+        }
+        if (rows.has(entityNumber)) {
+          throw new TypeError(`Duplicate configuration representation for entity ${entityNumber}.`);
+        }
+        rows.set(entityNumber, representation);
+      }
+      configurationRepresentations = rows;
     } else if (descriptor.value !== undefined) {
       const candidate: unknown = descriptor.value;
       if (
@@ -213,7 +285,36 @@ function resolveOptions(options: GenerateCanonicalBlueprintSourceOptions): Resol
     }
   }
   if (path === undefined) throw new TypeError('path is required.');
-  return { path, signal, maxEndpoints, maxSourceBytes };
+  return { path, signal, maxEndpoints, maxSourceBytes, configurationRepresentations };
+}
+
+function resolveConfigurationRepresentations(
+  entities: readonly CanonicalBlueprintImportEntity[],
+  selected: ResolvedOptions['configurationRepresentations'],
+): ReadonlyMap<number, BlueprintSourceConfigurationRepresentation> {
+  const ordinaryNumbers = new Set(
+    entities
+      .filter((entity) => entity.family === 'ordinary')
+      .map(({ entityNumber }) => entityNumber),
+  );
+  if (selected === undefined) {
+    return new Map([...ordinaryNumbers].map((entityNumber) => [entityNumber, 'checked'] as const));
+  }
+  for (const entityNumber of selected.keys()) {
+    if (!ordinaryNumbers.has(entityNumber)) {
+      throw new TypeError(
+        `Configuration representation references non-ordinary or unknown entity ${entityNumber}.`,
+      );
+    }
+  }
+  for (const entityNumber of ordinaryNumbers) {
+    if (!selected.has(entityNumber)) {
+      throw new TypeError(
+        `Configuration representation is missing ordinary entity ${entityNumber}.`,
+      );
+    }
+  }
+  return selected;
 }
 
 function checkAborted(signal: AbortSignal | undefined): void {
@@ -567,13 +668,18 @@ function appendOrdinaryConfigurationSource(
 function appendOrdinaryEntityConstructor(
   builder: BoundedSourceBuilder,
   entity: Extract<CanonicalBlueprintImportEntity, { family: 'ordinary' }>,
+  representation: BlueprintSourceConfigurationRepresentation,
+  fileId: SourceSpan['fileId'],
   diagnostics: BlueprintSourceAssemblyDiagnostic[],
   signal: AbortSignal | undefined,
-): boolean {
+): { readonly completed: boolean; readonly configurationSpan?: SourceSpan } {
   builder.append('Entity(');
   appendJsonStringSource(builder, entity.nativeName, signal);
-  if (entity.configuration.entries.length > 0) {
+  let configurationSpan: SourceSpan | undefined;
+  if (entity.configuration.entries.length > 0 || representation === 'raw') {
     builder.append(',');
+    const configurationStart = builder.offset;
+    if (representation === 'raw') builder.append('{raw:');
     if (
       !appendOrdinaryConfigurationSource(
         builder,
@@ -584,11 +690,16 @@ function appendOrdinaryEntityConstructor(
         signal,
       )
     ) {
-      return false;
+      return { completed: false };
     }
+    if (representation === 'raw') builder.append('}');
+    configurationSpan = builder.span(fileId, configurationStart);
   }
   builder.append(')');
-  return true;
+  return {
+    completed: true,
+    ...(configurationSpan === undefined ? {} : { configurationSpan }),
+  };
 }
 
 class BoundedSourceBuilder {
@@ -878,6 +989,10 @@ export function generateCanonicalBlueprintSource(
       retainedMetadata: retained,
     });
   }
+  const configurationRepresentations = resolveConfigurationRepresentations(
+    bridge.entities,
+    resolved.configurationRepresentations,
+  );
 
   const sourceNetworkNames = new Map(
     bridge.networks.map(({ network }, index) => [network, `import_network_${index + 1}`] as const),
@@ -999,15 +1114,17 @@ export function generateCanonicalBlueprintSource(
     entityNames.set(entity.entityNumber, name);
     builder.append(`const ${name} = `);
     const constructionStart = builder.offset;
+    let configurationSpan: SourceSpan | undefined;
     if (entity.family === 'ordinary') {
-      if (
-        !appendOrdinaryEntityConstructor(
-          builder,
-          entity,
-          representabilityDiagnostics,
-          resolved.signal,
-        )
-      ) {
+      const emitted = appendOrdinaryEntityConstructor(
+        builder,
+        entity,
+        configurationRepresentations.get(entity.entityNumber)!,
+        fileId,
+        representabilityDiagnostics,
+        resolved.signal,
+      );
+      if (!emitted.completed) {
         return Object.freeze({
           state: 'blocked',
           analysis,
@@ -1017,6 +1134,7 @@ export function generateCanonicalBlueprintSource(
           retainedMetadata: retained,
         });
       }
+      configurationSpan = emitted.configurationSpan;
     } else {
       let expression: string;
       try {
@@ -1059,6 +1177,12 @@ export function generateCanonicalBlueprintSource(
       path: entity.path,
       name,
       family: entity.family,
+      ...(entity.family === 'ordinary'
+        ? {
+            configurationRepresentation: configurationRepresentations.get(entity.entityNumber)!,
+            ...(configurationSpan === undefined ? {} : { configurationSpan }),
+          }
+        : {}),
       constructionSpan,
       placementSpan: sourceSpan(fileId, 0, 0),
       attachmentSpans: Object.freeze([]),

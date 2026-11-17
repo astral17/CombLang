@@ -5,7 +5,12 @@ import {
   syntheticZeroPortEntityProfile,
 } from '@comblang/compiler';
 import type { EntityProfile, EntityProfileId } from '@comblang/compiler/entity';
-import { loadPrototypeDatabase, syntheticPrototypeDatabase } from '@comblang/prototypes';
+import {
+  loadPrototypeDatabase,
+  resolveBlueprintEntitySchema,
+  syntheticPrototypeDatabase,
+  validateBlueprintEntityFragmentAgainstSchema,
+} from '@comblang/prototypes';
 import type { Diagnostic } from '@comblang/shared';
 import * as sourceCompilation from './source-compilation.js';
 import { importCanonicalBlueprintSource } from './blueprint-source-import.js';
@@ -595,44 +600,97 @@ describe('host-neutral canonical blueprint source import', () => {
     expect(machineResult.verification).toMatchObject({ state: 'verified', entityCount: 1 });
   });
 
-  test('rejects unknown ordinary configuration fields and refuses inexact numbers', () => {
+  test('preserves unchecked ordinary configuration and keeps manual checked validation strict', () => {
     const unknown = importCanonicalBlueprintSource(
       '{"blueprint":{"entities":[{"entity_number":91,"name":"assembling-machine-3","position":{"x":0,"y":0},"control_behavior":{"__proto__":{"enabled":true}}}],"wires":[]}}',
       { path: 'ordinary-special-key.factorio.ts' },
       host.environment,
     );
-    expect(unknown.state).toBe('blocked');
-    expect(unknown).not.toHaveProperty('source');
-    expect(unknown.diagnostics).toContainEqual(
-      expect.objectContaining({
-        path: '$.blueprint.entities[0].control_behavior.__proto__',
-      }),
+    expect(unknown.state, JSON.stringify(unknown.diagnostics)).toBe('verified');
+    if (unknown.state !== 'verified') throw new Error('Expected raw configuration preservation.');
+    expect(unknown.source.text).toContain('{raw:');
+    const specialKeyCompilation = sourceCompilation.compileSourceProgram(
+      unknown.source,
+      host.environment,
     );
+    const specialKeyConfiguration =
+      specialKeyCompilation.resolvedCircuit?.ir.entities[0]?.configuration;
+    if (specialKeyConfiguration?.mode !== 'raw') {
+      throw new Error('Expected special-key config to compile through raw preservation.');
+    }
+    const specialBehavior = specialKeyConfiguration.payload.control_behavior;
+    expect(specialBehavior).toBeDefined();
+    expect(Object.hasOwn(specialBehavior as object, '__proto__')).toBe(true);
+    expect((specialBehavior as Record<string, unknown>)['__proto__']).toEqual({ enabled: true });
 
     const reviewerUnknownField = importCanonicalBlueprintSource(
       '{"blueprint":{"entities":[{"entity_number":93,"name":"small-lamp","position":{"x":0,"y":0},"control_behavior":{"color_mode":2,"use_colors":true},"definitely_not_a_blueprint_field":true}],"wires":[]}}',
       { path: 'ordinary-unknown-field.factorio.ts' },
       host.environment,
     );
-    expect(reviewerUnknownField.state).toBe('blocked');
-    expect(reviewerUnknownField).not.toHaveProperty('source');
-    expect(reviewerUnknownField.diagnostics).toContainEqual(
-      expect.objectContaining({
-        path: '$.blueprint.entities[0].definitely_not_a_blueprint_field',
-      }),
+    expect(reviewerUnknownField.state, JSON.stringify(reviewerUnknownField.diagnostics)).toBe(
+      'verified',
     );
+    if (reviewerUnknownField.state !== 'verified') {
+      throw new Error('Expected future ordinary field preservation.');
+    }
+    expect(reviewerUnknownField.source.text).toContain('{raw:');
+    expect(reviewerUnknownField.source.text).toContain('["definitely_not_a_blueprint_field"]:true');
 
     const invalidNestedConfiguration = importCanonicalBlueprintSource(
       '{"blueprint":{"entities":[{"entity_number":94,"name":"small-lamp","position":{"x":0,"y":0},"control_behavior":{"color_mode":2,"use_colors":"true"}}],"wires":[]}}',
       { path: 'ordinary-invalid-nested-field.factorio.ts' },
       host.environment,
     );
-    expect(invalidNestedConfiguration.state).toBe('blocked');
-    expect(invalidNestedConfiguration).not.toHaveProperty('source');
-    expect(invalidNestedConfiguration.diagnostics).toContainEqual(
-      expect.objectContaining({
-        path: '$.blueprint.entities[0].control_behavior.use_colors',
-      }),
+    expect(invalidNestedConfiguration.state).toBe('verified');
+    if (invalidNestedConfiguration.state !== 'verified') {
+      throw new Error('Expected schema-invalid but representable configuration preservation.');
+    }
+    expect(invalidNestedConfiguration.source.text).toContain('{raw:');
+    const invalidNestedCompilation = sourceCompilation.compileSourceProgram(
+      invalidNestedConfiguration.source,
+      host.environment,
+    );
+    expect(invalidNestedCompilation.resolvedCircuit?.ir.entities[0]?.configuration).toMatchObject({
+      mode: 'raw',
+      payload: { control_behavior: { color_mode: 2, use_colors: 'true' } },
+    });
+
+    const inventoryPrototype = host.environment.prototypes?.getEntity('small-lamp');
+    if (inventoryPrototype === undefined) throw new Error('Expected the Lamp prototype fixture.');
+    const inventorySchema = resolveBlueprintEntitySchema(inventoryPrototype);
+    const inventoryPosition = (inventory: unknown) => ({
+      items: [
+        {
+          id: { name: 'wood' },
+          items: { in_inventory: [{ inventory, stack: 1 }] },
+        },
+      ],
+    });
+    expect(
+      validateBlueprintEntityFragmentAgainstSchema(inventoryPosition(1), inventorySchema).status,
+    ).toBe('valid');
+    for (const invalidInventory of ['agricultural_tower_input', 1.5, Number.POSITIVE_INFINITY]) {
+      expect(
+        validateBlueprintEntityFragmentAgainstSchema(
+          inventoryPosition(invalidInventory),
+          inventorySchema,
+        ),
+      ).toMatchObject({
+        status: 'invalid',
+        path: '$.items[0].items.in_inventory[0].inventory',
+      });
+    }
+
+    const manualChecked = sourceCompilation.compileSourceProgram(
+      {
+        path: 'manual-checked-entity.ts',
+        text: 'Entity("small-lamp",{items:[{id:{name:"wood"},items:{in_inventory:[{inventory:"agricultural_tower_input",stack:1}]}}]});',
+      },
+      host.environment,
+    );
+    expect(manualChecked.pipelineDiagnostics).toContainEqual(
+      expect.objectContaining({ code: 'RT2027', message: expect.stringContaining('inventory') }),
     );
 
     const inexact = importCanonicalBlueprintSource(
