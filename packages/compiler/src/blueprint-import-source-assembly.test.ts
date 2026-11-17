@@ -32,12 +32,21 @@ const profile = canonicalProfile('constant');
 const arithmeticProfile = canonicalProfile('arithmetic');
 const deciderProfile = canonicalProfile('decider');
 const selectorProfile = canonicalProfile('selector');
+const ordinaryProfile: EntityProfile = {
+  ...syntheticZeroPortEntityProfile,
+  ref: {
+    ...syntheticZeroPortEntityProfile.ref,
+    prototypeKey: 'entity:assembling-machine-3',
+    profileId: 'profile:ordinary-source-assembly' as EntityProfileId,
+  },
+  prototypeType: 'assembling-machine',
+};
 const context = createTrustedEntityReplayContext({
   database: profile.ref.database,
   source: 'synthetic',
   evidenceIdentity: 'blueprint-source-assembly-test-evidence',
   policyIdentity: 'blueprint-source-assembly-test-policy',
-  profiles: [profile, arithmeticProfile, deciderProfile, selectorProfile],
+  profiles: [profile, arithmeticProfile, deciderProfile, selectorProfile, ordinaryProfile],
 });
 
 function constantEntity(
@@ -78,7 +87,9 @@ function prepareSource(source: string) {
           ? deciderProfile.ref
           : name === 'selector-combinator'
             ? selectorProfile.ref
-            : profile.ref,
+            : name === 'assembling-machine-3'
+              ? ordinaryProfile.ref
+              : profile.ref,
   }));
   return { analysis, selections };
 }
@@ -1050,6 +1061,93 @@ describe('canonical blueprint full-source assembly', () => {
     expect(Object.isFrozen(complete)).toBe(true);
     expect(Object.isFrozen(complete.correspondence.entities[0])).toBe(true);
     expect(complete.analysis.document).toBe(analysis.document);
+  });
+
+  test('streams ordinary checked configuration through the UTF-8 source budget', () => {
+    const unicodeSource = JSON.stringify({
+      blueprint: {
+        entities: [
+          {
+            entity_number: 1,
+            name: 'assembling-machine-3',
+            position: { x: 0, y: 0 },
+            recipe: 'iron-gear-wheel-🧪',
+          },
+        ],
+        wires: [],
+      },
+    });
+    const prepared = prepareSource(unicodeSource);
+    const complete = generateCanonicalBlueprintSource(
+      prepared.analysis,
+      prepared.selections,
+      context,
+      { path: 'ordinary-unicode.ts' },
+    );
+    expect(complete.state).toBe('complete');
+    if (complete.state !== 'complete') throw new Error('Expected ordinary source to complete.');
+    expect(complete.source.text).toContain(
+      'Entity("assembling-machine-3",{["recipe"]:"iron-gear-wheel-🧪"})',
+    );
+    const byteLength = new TextEncoder().encode(complete.source.text).byteLength;
+    expect(
+      generateCanonicalBlueprintSource(prepared.analysis, prepared.selections, context, {
+        path: 'ordinary-unicode.ts',
+        maxSourceBytes: byteLength,
+      }).state,
+    ).toBe('complete');
+    expect(() =>
+      generateCanonicalBlueprintSource(prepared.analysis, prepared.selections, context, {
+        path: 'ordinary-unicode.ts',
+        maxSourceBytes: byteLength - 1,
+      }),
+    ).toThrow(RangeError);
+
+    const largeSource = JSON.stringify({
+      blueprint: {
+        entities: [
+          {
+            entity_number: 2,
+            name: 'assembling-machine-3',
+            position: { x: 0, y: 0 },
+            large_array: Array.from({ length: 10_000 }, (_, index) => index),
+          },
+        ],
+        wires: [],
+      },
+    });
+    const large = prepareSource(largeSource);
+    let budgetChecks = 0;
+    const budgetSignal = {
+      get aborted() {
+        budgetChecks += 1;
+        return budgetChecks > 512;
+      },
+    } as AbortSignal;
+    expect(() =>
+      generateCanonicalBlueprintSource(large.analysis, large.selections, context, {
+        path: 'ordinary-budget.ts',
+        maxSourceBytes: 256,
+        signal: budgetSignal,
+      }),
+    ).toThrow(RangeError);
+    expect(budgetChecks).toBeLessThan(512);
+
+    let cancellationChecks = 0;
+    const cancellationSignal = {
+      get aborted() {
+        cancellationChecks += 1;
+        return cancellationChecks > 128;
+      },
+    } as AbortSignal;
+    expect(() =>
+      generateCanonicalBlueprintSource(large.analysis, large.selections, context, {
+        path: 'ordinary-cancelled.ts',
+        maxSourceBytes: 1_000_000,
+        signal: cancellationSignal,
+      }),
+    ).toThrowError(expect.objectContaining({ code: 'BPI1002' }));
+    expect(cancellationChecks).toBe(129);
   });
 
   test('propagates cancellation and validates required host options', () => {

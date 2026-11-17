@@ -24,6 +24,7 @@ export interface ReturnOwnedValuePolicyContext {
   isPair(value: unknown): value is PairValue;
   isPairSelection(value: unknown): value is PairSelectedValue;
   isSelected(value: unknown): value is SelectedValue;
+  assertSelectedReturnable?(value: SelectedValue): void;
   assertReturnable(network: NetworkValue): void;
   assertReadable(network: NetworkValue): void;
   ownershipOf(network: NetworkValue): NetworkOwnershipState;
@@ -109,11 +110,15 @@ export function returnOwnedValue(
       );
     }
     if (context.isSelected(handle)) {
-      throw new ElaborationExecutionError(
-        'A NetworkSignal selection cannot escape its function.',
-        source,
-        'RT2017',
-      );
+      if (context.assertSelectedReturnable === undefined) {
+        throw new ElaborationExecutionError(
+          'A NetworkSignal selection cannot escape its function.',
+          source,
+          'RT2017',
+        );
+      }
+      context.assertSelectedReturnable(handle);
+      continue;
     }
     if (context.isCombinator(handle)) {
       if (seenCombinators.has(handle.identity)) continue;

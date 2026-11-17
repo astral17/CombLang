@@ -31,7 +31,11 @@ import type {
   LogicalDeciderCondition,
   SelectorProducerConfig,
 } from './ir.js';
-import type { TrustedEntityReplayContext } from './entity-replay-context.js';
+import {
+  resolveEntityReplayProfile,
+  type TrustedEntityReplayContext,
+} from './entity-replay-context.js';
+import type { EntityLaneEndpoint, EntityProfile } from './entity.js';
 
 export interface GenerateCanonicalBlueprintSourceOptions {
   readonly path: string;
@@ -65,7 +69,7 @@ export interface BlueprintSourceEntityCorrespondence {
   readonly entityNumber: number;
   readonly path: string;
   readonly name: string;
-  readonly family: 'constant' | 'arithmetic' | 'decider' | 'selector';
+  readonly family: 'constant' | 'arithmetic' | 'decider' | 'selector' | 'ordinary';
   readonly constructionSpan: SourceSpan;
   readonly placementSpan: SourceSpan;
   readonly attachmentSpans: readonly SourceSpan[];
@@ -132,6 +136,20 @@ const allowedEntityNames = new Set([
   'position',
   'direction',
   'control_behavior',
+]);
+const combinatorEntityNames = new Set([
+  'constant-combinator',
+  'arithmetic-combinator',
+  'decider-combinator',
+  'selector-combinator',
+]);
+const unsupportedPhysicalEntityNames = new Set([
+  'entity_id',
+  'prototype',
+  'placement',
+  'connections',
+  'connectors',
+  'wires',
 ]);
 const coordinateNames = ['x', 'y'] as const;
 const utf8Encoder = new TextEncoder();
@@ -306,7 +324,11 @@ function validateOuterCoverage(
         : undefined);
     for (const [key] of node.entries) {
       checkAborted(signal);
-      if (!allowedEntityNames.has(key)) {
+      const ordinaryConfigurationField =
+        inventoryEntity !== undefined &&
+        !combinatorEntityNames.has(inventoryEntity.name) &&
+        !unsupportedPhysicalEntityNames.has(key);
+      if (!allowedEntityNames.has(key) && !ordinaryConfigurationField) {
         diagnostics.push(
           sourceDiagnostic(
             'unsupported-source-field',
@@ -417,6 +439,158 @@ function numericLiteral(value: number): string {
   return Object.is(value, -0) ? '-0' : String(value);
 }
 
+function appendJsonStringSource(
+  builder: BoundedSourceBuilder,
+  value: string,
+  signal: AbortSignal | undefined,
+): void {
+  const escapes = new Map<number, string>([
+    [0x08, '\\b'],
+    [0x09, '\\t'],
+    [0x0a, '\\n'],
+    [0x0c, '\\f'],
+    [0x0d, '\\r'],
+  ]);
+  builder.append('"');
+  let chunk = '';
+  for (let index = 0; index < value.length; index += 1) {
+    if ((index & 0xff) === 0) checkAborted(signal);
+    const code = value.charCodeAt(index);
+    if (code === 0x22) chunk += '\\"';
+    else if (code === 0x5c) chunk += '\\\\';
+    else if (code < 0x20) chunk += escapes.get(code) ?? `\\u${code.toString(16).padStart(4, '0')}`;
+    else if (code >= 0xd800 && code <= 0xdbff) {
+      const low = value.charCodeAt(index + 1);
+      if (low >= 0xdc00 && low <= 0xdfff) {
+        chunk += value[index]! + value[index + 1]!;
+        index += 1;
+      } else chunk += `\\u${code.toString(16).padStart(4, '0')}`;
+    } else if (code >= 0xdc00 && code <= 0xdfff) {
+      chunk += `\\u${code.toString(16).padStart(4, '0')}`;
+    } else chunk += value[index]!;
+    if (chunk.length >= 256) {
+      builder.append(chunk);
+      chunk = '';
+    }
+  }
+  if (chunk.length > 0) builder.append(chunk);
+  builder.append('"');
+}
+
+function appendOrdinaryConfigurationSource(
+  builder: BoundedSourceBuilder,
+  value: LosslessJsonValue,
+  path: string,
+  entityNumber: number,
+  diagnostics: BlueprintSourceAssemblyDiagnostic[],
+  signal: AbortSignal | undefined,
+): boolean {
+  checkAborted(signal);
+  if (value === null) {
+    builder.append('null');
+    return true;
+  }
+  if (typeof value === 'boolean') {
+    builder.append(String(value));
+    return true;
+  }
+  if (typeof value === 'string') {
+    appendJsonStringSource(builder, value, signal);
+    return true;
+  }
+  if (value instanceof LosslessJsonNumber) {
+    const exact = exactFiniteNumber(value);
+    if (exact === undefined) {
+      diagnostics.push(
+        sourceDiagnostic(
+          'unsupported-source-configuration',
+          path,
+          'Ordinary Entity configuration contains a number that is not exactly representable by the source compiler.',
+          entityNumber,
+        ),
+      );
+      return false;
+    }
+    builder.append(numericLiteral(exact));
+    return true;
+  }
+  if (value instanceof LosslessJsonArray) {
+    builder.append('[');
+    for (let index = 0; index < value.items.length; index += 1) {
+      checkAborted(signal);
+      if (index > 0) builder.append(',');
+      if (
+        !appendOrdinaryConfigurationSource(
+          builder,
+          value.items[index]!,
+          `${path}[${index}]`,
+          entityNumber,
+          diagnostics,
+          signal,
+        )
+      )
+        return false;
+    }
+    builder.append(']');
+    return true;
+  }
+  if (value instanceof LosslessJsonObject) {
+    builder.append('{');
+    for (let index = 0; index < value.entries.length; index += 1) {
+      checkAborted(signal);
+      if (index > 0) builder.append(',');
+      const [key, child] = value.entries[index]!;
+      const childPath = identifierKeyPattern.test(key)
+        ? `${path}.${key}`
+        : `${path}[${JSON.stringify(key)}]`;
+      builder.append('[');
+      appendJsonStringSource(builder, key, signal);
+      builder.append(']:');
+      if (
+        !appendOrdinaryConfigurationSource(
+          builder,
+          child,
+          childPath,
+          entityNumber,
+          diagnostics,
+          signal,
+        )
+      )
+        return false;
+    }
+    builder.append('}');
+    return true;
+  }
+  return false;
+}
+
+function appendOrdinaryEntityConstructor(
+  builder: BoundedSourceBuilder,
+  entity: Extract<CanonicalBlueprintImportEntity, { family: 'ordinary' }>,
+  diagnostics: BlueprintSourceAssemblyDiagnostic[],
+  signal: AbortSignal | undefined,
+): boolean {
+  builder.append('Entity(');
+  appendJsonStringSource(builder, entity.nativeName, signal);
+  if (entity.configuration.entries.length > 0) {
+    builder.append(',');
+    if (
+      !appendOrdinaryConfigurationSource(
+        builder,
+        entity.configuration,
+        `${entity.path}.configuration`,
+        entity.entityNumber,
+        diagnostics,
+        signal,
+      )
+    ) {
+      return false;
+    }
+  }
+  builder.append(')');
+  return true;
+}
+
 class BoundedSourceBuilder {
   readonly #parts: string[] = [];
   readonly #maxBytes: number;
@@ -461,6 +635,9 @@ function constructorExpression(
   deciderPrinter: ((configuration: DeciderProducerConfig) => string) | undefined,
   selectorPrinter: ((configuration: SelectorProducerConfig) => string) | undefined,
 ): string {
+  if (entity.family === 'ordinary') {
+    throw new Error('Ordinary Entity construction must use its lossless native configuration.');
+  }
   if (entity.family === 'constant') return printBlueprintConstantExpression(entity.configuration);
   if (entity.family === 'arithmetic') {
     if (arithmeticPrinter === undefined) {
@@ -478,6 +655,108 @@ function constructorExpression(
     throw new Error('Selector source printer was not prepared for a Selector entity.');
   }
   return selectorPrinter(entity.configuration);
+}
+
+function nativeConnectorId(
+  profile: EntityProfile,
+  endpoint: EntityLaneEndpoint,
+): number | undefined {
+  const connector = profile.connectors.find(({ key }) => key === endpoint.connector);
+  return connector?.lanes.find(({ key }) => key === endpoint.lane)?.nativeEndpoint
+    ?.nativeWireConnectorId;
+}
+
+function ordinaryAttachmentStatement(
+  entity: Extract<CanonicalBlueprintImportEntity, { family: 'ordinary' }>,
+  profile: EntityProfile,
+  entityName: string,
+  networkNames: ReadonlyMap<NetworkId, string>,
+): { readonly statement?: string; readonly path?: string; readonly message?: string } {
+  if (entity.endpoints.length === 0) return {};
+  const laneByConnectorId = new Map<number, EntityLaneEndpoint>();
+  for (const connector of profile.connectors) {
+    for (const lane of connector.lanes) {
+      if (lane.nativeEndpoint !== undefined) {
+        laneByConnectorId.set(lane.nativeEndpoint.nativeWireConnectorId, {
+          connector: connector.key,
+          lane: lane.key,
+          color: lane.color,
+        });
+      }
+    }
+  }
+  const rows = entity.endpoints.map((endpoint) => ({
+    ...endpoint,
+    lane: laneByConnectorId.get(endpoint.connectorId),
+    networkName: networkNames.get(endpoint.network),
+  }));
+  if (rows.some(({ lane, networkName }) => lane === undefined || networkName === undefined)) {
+    return {
+      path: `${entity.path}.connections`,
+      message: 'A physically wired endpoint has no exact callable Entity source mapping.',
+    };
+  }
+
+  if (profile.sharedCallConnector !== undefined) {
+    const networksByColor = new Map<'red' | 'green', string>();
+    for (const row of rows) {
+      if (row.lane!.connector !== profile.sharedCallConnector) {
+        return {
+          path: row.path,
+          message: 'The trusted callable projection does not cover this physical endpoint.',
+        };
+      }
+      const existing = networksByColor.get(row.color);
+      if (existing !== undefined && existing !== row.networkName) {
+        return {
+          path: row.path,
+          message:
+            'One callable Entity invocation cannot represent two distinct Networks on the same color.',
+        };
+      }
+      networksByColor.set(row.color, row.networkName!);
+    }
+    const args = (['red', 'green'] as const)
+      .map((color) => networksByColor.get(color))
+      .filter((name): name is string => name !== undefined);
+    return { statement: `${entityName}(${args.join(',')});` };
+  }
+
+  if (profile.callProjection !== undefined) {
+    const inputId = nativeConnectorId(profile, profile.callProjection.input);
+    const outputId = nativeConnectorId(profile, profile.callProjection.output);
+    if (inputId === undefined || outputId === undefined) {
+      return {
+        path: `${entity.path}.name`,
+        message:
+          'The trusted callable projection lacks exact native endpoints required for import.',
+      };
+    }
+    const input = rows.find(({ connectorId }) => connectorId === inputId);
+    const output = rows.find(({ connectorId }) => connectorId === outputId);
+    const inputName = input?.networkName;
+    const outputName = output?.networkName;
+    if (
+      input === undefined ||
+      output === undefined ||
+      inputName === undefined ||
+      outputName === undefined ||
+      rows.some(({ connectorId }) => connectorId !== inputId && connectorId !== outputId)
+    ) {
+      return {
+        path: rows[0]!.path,
+        message:
+          'The wired endpoints do not contain the complete input/output callable projection.',
+      };
+    }
+    return { statement: `${outputName} += ${entityName}(${inputName});` };
+  }
+
+  return {
+    path: rows[0]!.path,
+    message:
+      'The trusted Entity profile does not authorize an existing callable attachment for its wired endpoints.',
+  };
 }
 
 function selectorRepresentabilityRefusal(
@@ -600,9 +879,34 @@ export function generateCanonicalBlueprintSource(
     });
   }
 
+  const sourceNetworkNames = new Map(
+    bridge.networks.map(({ network }, index) => [network, `import_network_${index + 1}`] as const),
+  );
   const representabilityDiagnostics: BlueprintSourceAssemblyDiagnostic[] = [];
-  for (const entity of bridge.entities) {
+  const ordinaryAttachments = new Map<number, string | undefined>();
+  for (const [index, entity] of bridge.entities.entries()) {
     checkAborted(resolved.signal);
+    if (entity.family === 'ordinary') {
+      const profile = resolveEntityReplayProfile(entity.profile, context);
+      const attachment = ordinaryAttachmentStatement(
+        entity,
+        profile,
+        `import_entity_${index + 1}`,
+        sourceNetworkNames,
+      );
+      ordinaryAttachments.set(entity.entityNumber, attachment.statement);
+      if (attachment.message !== undefined) {
+        representabilityDiagnostics.push(
+          sourceDiagnostic(
+            'unsupported-source-configuration',
+            attachment.path ?? `${entity.path}.connections`,
+            attachment.message,
+            entity.entityNumber,
+          ),
+        );
+      }
+      continue;
+    }
     const refusal =
       entity.family === 'decider'
         ? deciderRepresentabilityRefusal(entity)
@@ -695,39 +999,59 @@ export function generateCanonicalBlueprintSource(
     entityNames.set(entity.entityNumber, name);
     builder.append(`const ${name} = `);
     const constructionStart = builder.offset;
-    let expression: string;
-    try {
-      expression = constructorExpression(
-        entity,
-        arithmeticPrinter,
-        deciderPrinter,
-        selectorPrinter,
-      );
-    } catch (error) {
+    if (entity.family === 'ordinary') {
       if (
-        (entity.family !== 'decider' && entity.family !== 'selector') ||
-        !(error instanceof TypeError)
+        !appendOrdinaryEntityConstructor(
+          builder,
+          entity,
+          representabilityDiagnostics,
+          resolved.signal,
+        )
       ) {
-        throw error;
+        return Object.freeze({
+          state: 'blocked',
+          analysis,
+          source: undefined,
+          correspondence: undefined,
+          diagnostics: Object.freeze(representabilityDiagnostics),
+          retainedMetadata: retained,
+        });
       }
-      const family = entity.family === 'selector' ? 'Selector' : 'Decider';
-      return Object.freeze({
-        state: 'blocked',
-        analysis,
-        source: undefined,
-        correspondence: undefined,
-        diagnostics: Object.freeze([
-          sourceDiagnostic(
-            'unsupported-source-configuration',
-            `${entity.path}.control_behavior`,
-            `${family} configuration is not representable in literal source: ${error.message}`,
-            entity.entityNumber,
-          ),
-        ]),
-        retainedMetadata: retained,
-      });
+    } else {
+      let expression: string;
+      try {
+        expression = constructorExpression(
+          entity,
+          arithmeticPrinter,
+          deciderPrinter,
+          selectorPrinter,
+        );
+      } catch (error) {
+        if (
+          (entity.family !== 'decider' && entity.family !== 'selector') ||
+          !(error instanceof TypeError)
+        ) {
+          throw error;
+        }
+        const family = entity.family === 'selector' ? 'Selector' : 'Decider';
+        return Object.freeze({
+          state: 'blocked',
+          analysis,
+          source: undefined,
+          correspondence: undefined,
+          diagnostics: Object.freeze([
+            sourceDiagnostic(
+              'unsupported-source-configuration',
+              `${entity.path}.control_behavior`,
+              `${family} configuration is not representable in literal source: ${error.message}`,
+              entity.entityNumber,
+            ),
+          ]),
+          retainedMetadata: retained,
+        });
+      }
+      builder.append(expression);
     }
-    builder.append(expression);
     const constructionSpan = builder.span(fileId, constructionStart);
     builder.append(';\n');
     entityRows.push({
@@ -762,6 +1086,22 @@ export function generateCanonicalBlueprintSource(
     checkAborted(resolved.signal);
     const entity = bridge.entities[index]!;
     const name = entityNames.get(entity.entityNumber)!;
+    if (entity.family === 'ordinary') {
+      const statement = ordinaryAttachments.get(entity.entityNumber);
+      const spans: SourceSpan[] = [];
+      if (statement !== undefined) {
+        const start = builder.offset;
+        builder.append(statement);
+        spans.push(builder.span(fileId, start));
+        builder.append('\n');
+      }
+      const existing = entityRows[index]!;
+      entityRows[index] = Object.freeze({
+        ...existing,
+        attachmentSpans: Object.freeze(spans),
+      });
+      continue;
+    }
     const outputs = entity.outputNetworks;
     const redName = outputs.red === undefined ? undefined : networkNames.get(outputs.red);
     const greenName = outputs.green === undefined ? undefined : networkNames.get(outputs.green);

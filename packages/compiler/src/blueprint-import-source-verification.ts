@@ -6,8 +6,10 @@ import {
   type BlueprintImportEntity,
 } from '@comblang/blueprint/import-analysis';
 import {
+  LosslessJsonArray,
   LosslessJsonNumber,
   LosslessJsonObject,
+  type LosslessJsonValue,
   parseLosslessJson,
 } from '@comblang/blueprint/document';
 import { BlueprintJsonError } from './blueprint-native-config.js';
@@ -50,7 +52,7 @@ import type {
   SelectorProducerConfig,
 } from './ir.js';
 import type { DirectElaborationPlan } from './direct-plan-schema.js';
-import type { EntityId, EntityPhysicalRecord, EntityProfileRef } from './entity.js';
+import type { EntityId, EntityPhysicalRecord, EntityProfile, EntityProfileRef } from './entity.js';
 import type { ResolvedCircuit } from './resolved-circuit.js';
 import {
   resolvedCircuitPlanFingerprint,
@@ -80,7 +82,7 @@ export type CanonicalBlueprintSourceVerificationDiagnostic =
 
 export interface CanonicalBlueprintSourceEntityVerification {
   readonly entityNumber: number;
-  readonly producerId: ProducerId;
+  readonly producerId?: ProducerId;
   readonly entityId: EntityId;
   readonly nativeEntityNumber: number;
 }
@@ -112,10 +114,15 @@ interface ExpectedEntity {
 }
 
 interface MatchedEntity extends ExpectedEntity {
-  readonly producer: CircuitProducerNode;
+  readonly producer?: CircuitProducerNode;
   readonly physical: EntityPhysicalRecord;
   readonly nativeEntityNumber: number;
 }
+
+type ProducerBlueprintImportEntity = Exclude<
+  CanonicalBlueprintImportEntity,
+  { family: 'ordinary' }
+>;
 
 function snapshotDiagnostic<T extends object>(diagnostic: T): T {
   const copy = Object.assign({}, diagnostic) as Record<string, unknown>;
@@ -222,11 +229,106 @@ function sameProfileRef(left: EntityProfileRef, right: EntityProfileRef): boolea
   );
 }
 
-function canonicalPrototypeName(family: CanonicalBlueprintImportEntity['family']): string {
-  if (family === 'constant') return 'constant-combinator';
-  if (family === 'arithmetic') return 'arithmetic-combinator';
-  if (family === 'decider') return 'decider-combinator';
+function canonicalPrototypeName(entity: CanonicalBlueprintImportEntity): string {
+  if (entity.family === 'ordinary') return entity.nativeName;
+  if (entity.family === 'constant') return 'constant-combinator';
+  if (entity.family === 'arithmetic') return 'arithmetic-combinator';
+  if (entity.family === 'decider') return 'decider-combinator';
   return 'selector-combinator';
+}
+
+function sameLosslessJson(left: LosslessJsonValue, right: LosslessJsonValue): boolean {
+  if (left === null || typeof left === 'string' || typeof left === 'boolean') return left === right;
+  if (left instanceof LosslessJsonNumber) {
+    if (!(right instanceof LosslessJsonNumber)) return false;
+    const leftNumber = left.toNumberIfExact();
+    const rightNumber = right.toNumberIfExact();
+    return (
+      leftNumber !== undefined && rightNumber !== undefined && Object.is(leftNumber, rightNumber)
+    );
+  }
+  if (left instanceof LosslessJsonArray) {
+    return (
+      right instanceof LosslessJsonArray &&
+      left.items.length === right.items.length &&
+      left.items.every((item, index) => sameLosslessJson(item, right.items[index]!))
+    );
+  }
+  if (!(right instanceof LosslessJsonObject)) return false;
+  if (left.entries.length !== right.entries.length) return false;
+  const rightEntries = new Map(right.entries);
+  return left.entries.every(
+    ([key, value]) => rightEntries.has(key) && sameLosslessJson(value, rightEntries.get(key)!),
+  );
+}
+
+function sameImportedOrdinaryEndpoints(
+  actual: Extract<CanonicalBlueprintImportEntity, { family: 'ordinary' }>['endpoints'],
+  expected: Extract<CanonicalBlueprintImportEntity, { family: 'ordinary' }>['endpoints'],
+  remap: ReadonlyMap<NetworkId, NetworkId>,
+): boolean {
+  if (actual.length !== expected.length) return false;
+  return expected.every((endpoint) => {
+    const mappedNetwork = remap.get(endpoint.network);
+    return (
+      mappedNetwork !== undefined &&
+      actual.filter(
+        (candidate) =>
+          candidate.connectorId === endpoint.connectorId &&
+          candidate.color === endpoint.color &&
+          candidate.network === mappedNetwork,
+      ).length === 1
+    );
+  });
+}
+
+function sameOrdinaryEndpoints(
+  imported: Extract<CanonicalBlueprintImportEntity, { family: 'ordinary' }>,
+  physical: EntityPhysicalRecord,
+  profile: EntityProfile,
+  networkMap: ReadonlyMap<NetworkId, NetworkId>,
+): boolean {
+  if (physical.connectorBindings.length !== imported.endpoints.length) return false;
+  const expectedById = new Map(
+    imported.endpoints.map((endpoint) => [endpoint.connectorId, endpoint] as const),
+  );
+  const lanesByNativeId = new Map<
+    number,
+    { readonly connector: string; readonly lane: string; readonly color: 'red' | 'green' }
+  >();
+  for (const connector of profile.connectors) {
+    for (const lane of connector.lanes) {
+      if (lane.nativeEndpoint !== undefined) {
+        lanesByNativeId.set(lane.nativeEndpoint.nativeWireConnectorId, {
+          connector: connector.key,
+          lane: lane.key,
+          color: lane.color,
+        });
+      }
+    }
+  }
+  const used = new Set<number>();
+  for (const binding of physical.connectorBindings) {
+    const nativeId = binding.nativeWireConnectorId;
+    const expected = nativeId === undefined ? undefined : expectedById.get(nativeId);
+    const lane = nativeId === undefined ? undefined : lanesByNativeId.get(nativeId);
+    if (
+      nativeId === undefined ||
+      expected === undefined ||
+      lane === undefined ||
+      binding.network === undefined ||
+      networkMap.get(expected.network) !== binding.network ||
+      binding.endpoint.connector !== lane.connector ||
+      binding.endpoint.lane !== lane.lane ||
+      binding.endpoint.color !== expected.color ||
+      lane.color !== expected.color ||
+      used.has(nativeId)
+    ) {
+      return false;
+    }
+    used.add(nativeId);
+  }
+  return used.size === expectedById.size;
 }
 
 function sameNumber(left: number, right: number): boolean {
@@ -561,7 +663,7 @@ function samePlacement(
 
 function containsRequiredDestinations(
   actual: readonly NetworkId[],
-  expected: CanonicalBlueprintImportEntity['outputNetworks'],
+  expected: ProducerBlueprintImportEntity['outputNetworks'],
   remap: ReadonlyMap<NetworkId, NetworkId>,
 ): boolean {
   // Imported physical attachments are required; additional compiler-owned unused output views
@@ -580,8 +682,8 @@ function containsRequiredDestinations(
 }
 
 function sameImportedOutputs(
-  actual: CanonicalBlueprintImportEntity['outputNetworks'],
-  expected: CanonicalBlueprintImportEntity['outputNetworks'],
+  actual: ProducerBlueprintImportEntity['outputNetworks'],
+  expected: ProducerBlueprintImportEntity['outputNetworks'],
   remap: ReadonlyMap<NetworkId, NetworkId>,
 ): boolean {
   for (const color of ['red', 'green'] as const) {
@@ -805,6 +907,10 @@ function verifyEntityAndNetworkCorrespondence(
     ir.producers,
     (producer) => sourceKey(producer.provenance.source) ?? '',
   );
+  const physicalBySource = indexBy(
+    ir.entities,
+    (entity) => sourceKey(entity.provenance.source) ?? '',
+  );
   const physicalById = new Map(ir.entities.map((entity) => [entity.id, entity] as const));
   if (physicalById.size !== ir.entities.length) {
     appendMismatch(
@@ -820,11 +926,14 @@ function verifyEntityAndNetworkCorrespondence(
       'Resolved circuit contains extra or missing physical Entities.',
     );
   }
-  if (ir.producers.length !== assembled.correspondence.entities.length) {
+  const expectedProducerCount = [...expectedByNumber.values()].filter(
+    ({ imported }) => imported.family !== 'ordinary',
+  ).length;
+  if (ir.producers.length !== expectedProducerCount) {
     appendMismatch(
       diagnostics,
       '$.resolvedCircuit.ir.producers',
-      'Resolved circuit contains extra or missing producers.',
+      'Resolved circuit contains extra or missing semantic producers.',
     );
   }
 
@@ -834,70 +943,20 @@ function verifyEntityAndNetworkCorrespondence(
   for (const expected of expectedByNumber.values()) {
     const { imported, correspondence, inventory } = expected;
     const source = correspondence.constructionSpan;
-    const candidates = producersBySource.get(sourceKey(source) ?? '') ?? [];
-    if (candidates.length !== 1) {
+    const physicalCandidates = physicalBySource.get(sourceKey(source) ?? '') ?? [];
+    if (physicalCandidates.length !== 1) {
       appendMismatch(
         diagnostics,
         correspondence.path,
-        candidates.length === 0
-          ? 'No producer has the exact constructor source span.'
-          : 'Multiple producers have the same constructor source span.',
+        physicalCandidates.length === 0
+          ? 'No physical Entity has the exact constructor source span.'
+          : 'Multiple physical Entities have the same constructor source span.',
         source,
         correspondence.entityNumber,
       );
       continue;
     }
-    const producer = candidates[0]!;
-    if (
-      !sameSpan(producer.provenance.source, source) ||
-      !rootInstance(producer.provenance.instancePath)
-    ) {
-      appendMismatch(
-        diagnostics,
-        correspondence.path,
-        'Generated constructor provenance must match exactly at the root source instance.',
-        source,
-        correspondence.entityNumber,
-      );
-      continue;
-    }
-    if (producer.kind !== imported.family) {
-      appendMismatch(
-        diagnostics,
-        correspondence.path,
-        'Producer family does not match the imported constructor family.',
-        source,
-        correspondence.entityNumber,
-      );
-      continue;
-    }
-    if (producer.entityId === undefined) {
-      appendMismatch(
-        diagnostics,
-        correspondence.path,
-        'Generated producer is not linked to a physical Entity.',
-        source,
-        correspondence.entityNumber,
-      );
-      continue;
-    }
-    const physical = physicalById.get(producer.entityId);
-    if (
-      physical === undefined ||
-      usedProducerIds.has(producer.id) ||
-      usedEntityIds.has(producer.entityId)
-    ) {
-      appendMismatch(
-        diagnostics,
-        correspondence.path,
-        'Producer-to-Entity association is missing, duplicated, or not one-to-one.',
-        source,
-        correspondence.entityNumber,
-      );
-      continue;
-    }
-    usedProducerIds.add(producer.id);
-    usedEntityIds.add(producer.entityId);
+    const physical = physicalCandidates[0]!;
     if (
       !sameSpan(physical.provenance.source, source) ||
       !rootInstance(physical.provenance.instancePath)
@@ -905,18 +964,81 @@ function verifyEntityAndNetworkCorrespondence(
       appendMismatch(
         diagnostics,
         correspondence.path,
-        'Linked physical Entity provenance must match the exact root constructor source span.',
+        'Physical Entity construction provenance must match exactly at the root source instance.',
         source,
         correspondence.entityNumber,
       );
+      continue;
     }
-    matchedEntities.push({ ...expected, producer, physical, nativeEntityNumber: 0 });
+    if (usedEntityIds.has(physical.id)) {
+      appendMismatch(
+        diagnostics,
+        correspondence.path,
+        'One compiled physical Entity cannot satisfy multiple imported source sites.',
+        source,
+        correspondence.entityNumber,
+      );
+      continue;
+    }
+    usedEntityIds.add(physical.id);
+
+    const candidates = producersBySource.get(sourceKey(source) ?? '') ?? [];
+    let producer: CircuitProducerNode | undefined;
+    if (imported.family === 'ordinary') {
+      if (candidates.length > 0) {
+        appendMismatch(
+          diagnostics,
+          correspondence.path,
+          'A physical-only ordinary Entity constructor must not create a semantic producer.',
+          source,
+          correspondence.entityNumber,
+        );
+      }
+    } else {
+      if (candidates.length !== 1) {
+        appendMismatch(
+          diagnostics,
+          correspondence.path,
+          candidates.length === 0
+            ? 'No semantic producer has the exact constructor source span.'
+            : 'Multiple semantic producers have the same constructor source span.',
+          source,
+          correspondence.entityNumber,
+        );
+        continue;
+      }
+      producer = candidates[0]!;
+      if (
+        !sameSpan(producer.provenance.source, source) ||
+        !rootInstance(producer.provenance.instancePath) ||
+        producer.kind !== imported.family ||
+        producer.entityId !== physical.id ||
+        usedProducerIds.has(producer.id) ||
+        physicalById.get(producer.entityId) !== physical
+      ) {
+        appendMismatch(
+          diagnostics,
+          correspondence.path,
+          'Semantic producer family, source provenance, and physical Entity association must match exactly.',
+          source,
+          correspondence.entityNumber,
+        );
+        continue;
+      }
+      usedProducerIds.add(producer.id);
+    }
+    matchedEntities.push({
+      ...expected,
+      ...(producer === undefined ? {} : { producer }),
+      physical,
+      nativeEntityNumber: 0,
+    });
   }
   if (usedProducerIds.size !== ir.producers.length || usedEntityIds.size !== ir.entities.length) {
     appendMismatch(
       diagnostics,
       '$.resolvedCircuit.ir',
-      'Every producer and physical Entity must belong to exactly one imported source site.',
+      'Every semantic producer and physical Entity must belong to exactly one imported source site.',
     );
   }
 
@@ -1028,7 +1150,7 @@ export function verifyCanonicalBlueprintSourceRoundTrip(
     }
     const expectedProfile = resolveEntityReplayProfile(selected.profile, context);
     if (
-      physical.prototypeName !== canonicalPrototypeName(imported.family) ||
+      physical.prototypeName !== canonicalPrototypeName(imported) ||
       !sameProfileRef(physical.profile, expectedProfile.ref)
     ) {
       appendMismatch(
@@ -1040,11 +1162,47 @@ export function verifyCanonicalBlueprintSourceRoundTrip(
       );
     }
 
+    if (imported.family === 'ordinary') {
+      if (!sameOrdinaryEndpoints(imported, physical, expectedProfile, matched.networkMap)) {
+        appendMismatch(
+          diagnostics,
+          correspondence.path,
+          'Compiled ordinary Entity endpoints differ from the exact imported connector IDs, colors, or Network partitions.',
+          source,
+          correspondence.entityNumber,
+        );
+      }
+      const exactPlacement = expectedPlacement(inventory);
+      if (exactPlacement === undefined || !samePlacement(physical.placement, exactPlacement)) {
+        appendMismatch(
+          diagnostics,
+          `${inventory.path}.position`,
+          'Linked physical Entity placement/direction differs from the exact source placement.',
+          source,
+          correspondence.entityNumber,
+        );
+      }
+      finalEntities.push(matchedEntity);
+      continue;
+    }
+
+    const semanticProducer = producer;
+    if (semanticProducer === undefined) {
+      appendMismatch(
+        diagnostics,
+        correspondence.path,
+        'A semantic combinator source site has no matched producer.',
+        source,
+        correspondence.entityNumber,
+      );
+      continue;
+    }
+
     if (imported.family === 'constant') {
       if (
-        producer.kind !== 'constant' ||
-        !('configuration' in producer.config) ||
-        !sameConstantConfiguration(imported.configuration, producer.config.configuration)
+        semanticProducer.kind !== 'constant' ||
+        !('configuration' in semanticProducer.config) ||
+        !sameConstantConfiguration(imported.configuration, semanticProducer.config.configuration)
       ) {
         appendMismatch(
           diagnostics,
@@ -1068,8 +1226,12 @@ export function verifyCanonicalBlueprintSourceRoundTrip(
       }
     } else if (imported.family === 'arithmetic') {
       if (
-        producer.kind !== 'arithmetic' ||
-        !sameArithmeticConfiguration(imported.configuration, producer.config, matched.networkMap)
+        semanticProducer.kind !== 'arithmetic' ||
+        !sameArithmeticConfiguration(
+          imported.configuration,
+          semanticProducer.config,
+          matched.networkMap,
+        )
       ) {
         appendMismatch(
           diagnostics,
@@ -1080,9 +1242,9 @@ export function verifyCanonicalBlueprintSourceRoundTrip(
         );
       }
       if (
-        producer.kind !== 'arithmetic' ||
+        semanticProducer.kind !== 'arithmetic' ||
         physical.configuration?.mode !== 'arithmetic' ||
-        !sameArithmeticPhysicalConfiguration(producer.config, physical.configuration)
+        !sameArithmeticPhysicalConfiguration(semanticProducer.config, physical.configuration)
       ) {
         appendMismatch(
           diagnostics,
@@ -1094,8 +1256,12 @@ export function verifyCanonicalBlueprintSourceRoundTrip(
       }
     } else if (imported.family === 'decider') {
       if (
-        producer.kind !== 'decider' ||
-        !sameDeciderConfiguration(imported.configuration, producer.config, matched.networkMap)
+        semanticProducer.kind !== 'decider' ||
+        !sameDeciderConfiguration(
+          imported.configuration,
+          semanticProducer.config,
+          matched.networkMap,
+        )
       ) {
         appendMismatch(
           diagnostics,
@@ -1106,9 +1272,9 @@ export function verifyCanonicalBlueprintSourceRoundTrip(
         );
       }
       if (
-        producer.kind !== 'decider' ||
+        semanticProducer.kind !== 'decider' ||
         physical.configuration?.mode !== 'decider' ||
-        !sameDeciderPhysicalConfiguration(producer.config, physical.configuration)
+        !sameDeciderPhysicalConfiguration(semanticProducer.config, physical.configuration)
       ) {
         appendMismatch(
           diagnostics,
@@ -1120,8 +1286,12 @@ export function verifyCanonicalBlueprintSourceRoundTrip(
       }
     } else {
       if (
-        producer.kind !== 'selector' ||
-        !sameSelectorConfiguration(imported.configuration, producer.config, matched.networkMap)
+        semanticProducer.kind !== 'selector' ||
+        !sameSelectorConfiguration(
+          imported.configuration,
+          semanticProducer.config,
+          matched.networkMap,
+        )
       ) {
         appendMismatch(
           diagnostics,
@@ -1132,9 +1302,9 @@ export function verifyCanonicalBlueprintSourceRoundTrip(
         );
       }
       if (
-        producer.kind !== 'selector' ||
+        semanticProducer.kind !== 'selector' ||
         physical.configuration?.mode !== 'selector' ||
-        !sameSelectorPhysicalConfiguration(producer.config, physical.configuration)
+        !sameSelectorPhysicalConfiguration(semanticProducer.config, physical.configuration)
       ) {
         appendMismatch(
           diagnostics,
@@ -1148,7 +1318,7 @@ export function verifyCanonicalBlueprintSourceRoundTrip(
 
     if (
       !containsRequiredDestinations(
-        producer.destinations,
+        semanticProducer.destinations,
         imported.outputNetworks,
         matched.networkMap,
       )
@@ -1156,7 +1326,7 @@ export function verifyCanonicalBlueprintSourceRoundTrip(
       appendMismatch(
         diagnostics,
         correspondence.path,
-        'Producer is missing an imported output Network destination.',
+        'Semantic producer is missing an imported output Network destination.',
         source,
         correspondence.entityNumber,
       );
@@ -1220,6 +1390,7 @@ export function verifyCanonicalBlueprintSourceRoundTrip(
       );
       continue;
     }
+
     const nativeEntityNumber = candidates[0]!.entityNumber;
     const originalEntityNumber = expected.correspondence.entityNumber;
     if (nativeByOriginal.has(originalEntityNumber) || originalByNative.has(nativeEntityNumber)) {
@@ -1389,47 +1560,61 @@ export function verifyCanonicalBlueprintSourceRoundTrip(
       continue;
     }
     const configurationMatches =
-      expected.family === 'constant' && actual.family === 'constant'
-        ? sameConstantConfiguration(expected.configuration, actual.configuration)
-        : expected.family === 'arithmetic' && actual.family === 'arithmetic'
-          ? sameArithmeticConfiguration(
-              expected.configuration,
-              actual.configuration,
-              reprojectedNetworkMap,
-            )
-          : expected.family === 'decider' && actual.family === 'decider'
-            ? sameDeciderConfiguration(
+      expected.family === 'ordinary' && actual.family === 'ordinary'
+        ? sameLosslessJson(expected.configuration, actual.configuration)
+        : expected.family === 'constant' && actual.family === 'constant'
+          ? sameConstantConfiguration(expected.configuration, actual.configuration)
+          : expected.family === 'arithmetic' && actual.family === 'arithmetic'
+            ? sameArithmeticConfiguration(
                 expected.configuration,
                 actual.configuration,
                 reprojectedNetworkMap,
               )
-            : expected.family === 'selector' && actual.family === 'selector'
-              ? sameSelectorConfiguration(
+            : expected.family === 'decider' && actual.family === 'decider'
+              ? sameDeciderConfiguration(
                   expected.configuration,
                   actual.configuration,
                   reprojectedNetworkMap,
                 )
-              : false;
+              : expected.family === 'selector' && actual.family === 'selector'
+                ? sameSelectorConfiguration(
+                    expected.configuration,
+                    actual.configuration,
+                    reprojectedNetworkMap,
+                  )
+                : false;
     if (!configurationMatches) {
       appendMismatch(
         diagnostics,
         expected.path,
-        expected.family === 'decider'
-          ? 'Reprojected native Decider configuration or input masks differ from the imported source.'
-          : expected.family === 'selector'
-            ? 'Reprojected native Selector operation, index/output quality, or input Network pair differs from the imported source.'
-            : 'Reprojected native configuration or Arithmetic input mask differs from the imported source.',
+        expected.family === 'ordinary'
+          ? 'Reprojected native ordinary Entity configuration differs from the imported checked configuration.'
+          : expected.family === 'decider'
+            ? 'Reprojected native Decider configuration or input masks differ from the imported source.'
+            : expected.family === 'selector'
+              ? 'Reprojected native Selector operation, index/output quality, or input Network pair differs from the imported source.'
+              : 'Reprojected native configuration or Arithmetic input mask differs from the imported source.',
         correspondenceByNumber.get(expected.entityNumber)?.constructionSpan,
         expected.entityNumber,
       );
     }
-    if (
-      !sameImportedOutputs(actual.outputNetworks, expected.outputNetworks, reprojectedNetworkMap)
-    ) {
+    const endpointMatches =
+      expected.family === 'ordinary' && actual.family === 'ordinary'
+        ? sameImportedOrdinaryEndpoints(actual.endpoints, expected.endpoints, reprojectedNetworkMap)
+        : expected.family !== 'ordinary' && actual.family !== 'ordinary'
+          ? sameImportedOutputs(
+              actual.outputNetworks,
+              expected.outputNetworks,
+              reprojectedNetworkMap,
+            )
+          : false;
+    if (!endpointMatches) {
       appendMismatch(
         diagnostics,
         expected.path,
-        'Reprojected native output endpoints differ from the imported output participation.',
+        expected.family === 'ordinary'
+          ? 'Reprojected ordinary Entity endpoints differ from the imported connector IDs, colors, or Network partitions.'
+          : 'Reprojected native output endpoints differ from the imported output participation.',
         correspondenceByNumber.get(expected.entityNumber)?.constructionSpan,
         expected.entityNumber,
       );
@@ -1443,7 +1628,7 @@ export function verifyCanonicalBlueprintSourceRoundTrip(
   const verifiedEntities: CanonicalBlueprintSourceEntityVerification[] = finalEntities.map(
     ({ correspondence, producer, physical, nativeEntityNumber }) => ({
       entityNumber: correspondence.entityNumber,
-      producerId: producer.id,
+      ...(producer === undefined ? {} : { producerId: producer.id }),
       entityId: physical.id,
       nativeEntityNumber,
     }),

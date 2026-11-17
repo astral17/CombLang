@@ -11,10 +11,15 @@ import {
   type BlueprintConnectivityDiagnostic,
   type BlueprintEndpointMapping,
 } from '@comblang/blueprint/import-connectivity';
-import type { LosslessJsonValue } from '@comblang/blueprint/document';
+import {
+  LosslessJsonArray,
+  LosslessJsonNumber,
+  LosslessJsonObject,
+  type LosslessJsonValue,
+} from '@comblang/blueprint/document';
 import type { ConstantConfiguration } from '@comblang/factorio';
 import type { NetworkId } from '@comblang/shared';
-import type { EntityProfileRef } from './entity.js';
+import type { EntityProfile, EntityProfileRef } from './entity.js';
 
 import {
   decodeBlueprintArithmeticControlBehavior,
@@ -62,7 +67,9 @@ export interface CanonicalBlueprintImportCoverageDiagnostic {
     | 'canonical-family-mismatch'
     | 'ambiguous-canonical-profile'
     | 'unsupported-unread-arithmetic-input'
-    | 'unsupported-unread-decider-input';
+    | 'unsupported-unread-decider-input'
+    | 'unsupported-ordinary-field'
+    | 'unsupported-ordinary-configuration';
   readonly message: string;
   readonly path: string;
   readonly entityNumber: number;
@@ -119,11 +126,29 @@ export interface CanonicalSelectorBlueprintImportEntity {
   readonly outputNetworks: Readonly<{ readonly red?: NetworkId; readonly green?: NetworkId }>;
 }
 
+export interface CanonicalOrdinaryBlueprintImportEntity {
+  readonly entityNumber: number;
+  readonly path: string;
+  readonly family: 'ordinary';
+  readonly nativeName: string;
+  readonly profile: EntityProfileRef;
+  /** Bounded native configuration with compiler-owned identity and placement removed. */
+  readonly configuration: LosslessJsonObject;
+  /** Only exact, physically wired profile endpoints are listed. */
+  readonly endpoints: readonly {
+    readonly connectorId: number;
+    readonly color: 'red' | 'green';
+    readonly network: NetworkId;
+    readonly path: string;
+  }[];
+}
+
 export type CanonicalBlueprintImportEntity =
   | CanonicalConstantBlueprintImportEntity
   | CanonicalArithmeticBlueprintImportEntity
   | CanonicalDeciderBlueprintImportEntity
-  | CanonicalSelectorBlueprintImportEntity;
+  | CanonicalSelectorBlueprintImportEntity
+  | CanonicalOrdinaryBlueprintImportEntity;
 
 export interface CanonicalBlueprintImportResult {
   readonly state: 'complete' | 'blocked';
@@ -141,7 +166,9 @@ interface ResolvedOptions {
 
 interface SelectedFamily {
   readonly entity: BlueprintImportEntity;
-  readonly family: 'constant' | 'arithmetic' | 'decider' | 'selector';
+  readonly family: 'constant' | 'arithmetic' | 'decider' | 'selector' | 'ordinary';
+  readonly profile: EntityProfile;
+  readonly ordinaryConfiguration?: LosslessJsonObject;
 }
 
 const defaultMaxEndpoints = 100_000;
@@ -150,6 +177,15 @@ const allowedSelectionNames = new Set(['entityNumber', 'profile']);
 const emptyComponents: readonly BlueprintConnectivityComponent[] = Object.freeze([]);
 const emptyNetworks: readonly CanonicalBlueprintImportNetwork[] = Object.freeze([]);
 const emptyEntities: readonly CanonicalBlueprintImportEntity[] = Object.freeze([]);
+const sourceIdentityFields = new Set(['entity_number', 'name', 'position', 'direction']);
+const unsupportedPhysicalFields = new Set([
+  'entity_id',
+  'prototype',
+  'placement',
+  'connections',
+  'connectors',
+  'wires',
+]);
 
 function positiveSafeInteger(value: unknown): value is number {
   return typeof value === 'number' && Number.isSafeInteger(value) && value > 0;
@@ -368,7 +404,7 @@ function addMapping(
 }
 
 function selectedEndpointMappings(
-  family: SelectedFamily['family'],
+  family: Exclude<SelectedFamily['family'], 'ordinary'>,
   entityNumber: number,
   maxEndpoints: number,
   mappings: BlueprintEndpointMapping[],
@@ -384,9 +420,35 @@ function selectedEndpointMappings(
   }
 }
 
+function ordinaryConfiguration(
+  entity: BlueprintImportEntity,
+  diagnostics: CanonicalBlueprintImportDiagnostic[],
+  signal: AbortSignal | undefined,
+): LosslessJsonObject {
+  const entries: [string, LosslessJsonValue][] = [];
+  for (const [key, value] of entity.node.entries) {
+    checkAborted(signal);
+    if (sourceIdentityFields.has(key)) continue;
+    if (unsupportedPhysicalFields.has(key)) {
+      diagnostics.push(
+        coverage(
+          'unsupported-ordinary-field',
+          `Entity field ${key} contains compiler-owned identity or physical topology and cannot be reconstructed as ordinary configuration.`,
+          `${entity.path}.${key}`,
+          entity.entityNumber,
+        ),
+      );
+      continue;
+    }
+    entries.push([key, value]);
+  }
+  const configuration = new LosslessJsonObject(entries);
+  return configuration;
+}
+
 function profileFamily(entity: BlueprintImportEntity):
   | {
-      readonly family: SelectedFamily['family'];
+      readonly family: Exclude<SelectedFamily['family'], 'ordinary'>;
       readonly prototypeKey: string;
       readonly prototypeType: string;
     }
@@ -524,23 +586,32 @@ export function analyzeCanonicalBlueprintImport(
     selectedByNumber.set(selection.entityNumber, { profile: selection.profile, index });
   }
 
-  const canonicalProfileCounts = new Map<string, number>();
+  const profileCounts = new Map<string, number>();
   for (const profile of context.profiles) {
     checkAborted(resolvedOptions.signal);
     const prototypeKey = profile.ref.prototypeKey;
-    if (
-      prototypeKey === 'entity:constant-combinator' ||
-      prototypeKey === 'entity:arithmetic-combinator' ||
-      prototypeKey === 'entity:decider-combinator' ||
-      prototypeKey === 'entity:selector-combinator'
-    ) {
-      canonicalProfileCounts.set(prototypeKey, (canonicalProfileCounts.get(prototypeKey) ?? 0) + 1);
-    }
+    profileCounts.set(prototypeKey, (profileCounts.get(prototypeKey) ?? 0) + 1);
   }
 
   const diagnostics: CanonicalBlueprintImportDiagnostic[] = [];
   const selectedFamilies: SelectedFamily[] = [];
   const mappings: BlueprintEndpointMapping[] = [];
+  const wiredEndpoints = new Set<string>();
+  const wireEndpointPaths = new Map<string, string>();
+  for (const wire of analysis.wires) {
+    checkAborted(resolvedOptions.signal);
+    for (const endpoint of [wire.endpointA, wire.endpointB]) {
+      const key = endpointKey(endpoint.entityNumber, endpoint.connectorId);
+      wiredEndpoints.add(key);
+      addWireEndpointPath(
+        wireEndpointPaths,
+        endpoint.entityNumber,
+        endpoint.connectorId,
+        endpoint.connectorPath,
+      );
+    }
+  }
+
   for (const entity of analysis.entities) {
     checkAborted(resolvedOptions.signal);
     const selected = selectedByNumber.get(entity.entityNumber);
@@ -559,19 +630,63 @@ export function analyzeCanonicalBlueprintImport(
     const profile = resolveEntityReplayProfile(selected.profile, context);
     const family = profileFamily(entity);
     if (family === undefined) {
-      diagnostics.push(
-        coverage(
-          'unsupported-canonical-family',
-          `Blueprint prototype ${entity.name} is outside the Constant/Arithmetic/Decider/Selector bridge.`,
-          `${entity.path}.name`,
-          entity.entityNumber,
-          `$.entries[${selected.index}].profile.prototypeKey`,
-        ),
-      );
+      const prototypeKey = `entity:${entity.name}`;
+      if ((profileCounts.get(prototypeKey) ?? 0) > 1) {
+        diagnostics.push(
+          coverage(
+            'ambiguous-canonical-profile',
+            `The trusted replay context contains multiple profiles with the exact key ${prototypeKey}.`,
+            `${entity.path}.name`,
+            entity.entityNumber,
+            `$.entries[${selected.index}].profile`,
+          ),
+        );
+        continue;
+      }
+      if (profile.ref.prototypeKey !== prototypeKey) {
+        diagnostics.push(
+          coverage(
+            'canonical-family-mismatch',
+            `The selected trusted profile must have the exact prototype key ${prototypeKey}.`,
+            `${entity.path}.name`,
+            entity.entityNumber,
+            `$.entries[${selected.index}].profile`,
+          ),
+        );
+        continue;
+      }
+      const configuration = ordinaryConfiguration(entity, diagnostics, resolvedOptions.signal);
+      selectedFamilies.push({
+        entity,
+        family: 'ordinary',
+        profile,
+        ordinaryConfiguration: configuration,
+      });
+      for (const connector of profile.connectors) {
+        checkAborted(resolvedOptions.signal);
+        for (const lane of connector.lanes) {
+          checkAborted(resolvedOptions.signal);
+          const nativeEndpoint = lane.nativeEndpoint;
+          if (
+            nativeEndpoint !== undefined &&
+            wiredEndpoints.has(
+              endpointKey(entity.entityNumber, nativeEndpoint.nativeWireConnectorId),
+            )
+          ) {
+            addMapping(
+              mappings,
+              entity.entityNumber,
+              nativeEndpoint.nativeWireConnectorId,
+              nativeEndpoint.endpoint.color,
+              resolvedOptions.maxEndpoints,
+            );
+          }
+        }
+      }
       continue;
     }
 
-    if ((canonicalProfileCounts.get(family.prototypeKey) ?? 0) > 1) {
+    if ((profileCounts.get(family.prototypeKey) ?? 0) > 1) {
       diagnostics.push(
         coverage(
           'ambiguous-canonical-profile',
@@ -600,7 +715,7 @@ export function analyzeCanonicalBlueprintImport(
       continue;
     }
 
-    selectedFamilies.push({ entity, family: family.family });
+    selectedFamilies.push({ entity, family: family.family, profile });
     selectedEndpointMappings(
       family.family,
       entity.entityNumber,
@@ -627,32 +742,55 @@ export function analyzeCanonicalBlueprintImport(
     }
   }
 
-  const wiredEndpoints = new Set<string>();
-  const wireEndpointPaths = new Map<string, string>();
-  for (const wire of analysis.wires) {
-    checkAborted(resolvedOptions.signal);
-    const endpointAKey = endpointKey(wire.endpointA.entityNumber, wire.endpointA.connectorId);
-    const endpointBKey = endpointKey(wire.endpointB.entityNumber, wire.endpointB.connectorId);
-    wiredEndpoints.add(endpointAKey);
-    wiredEndpoints.add(endpointBKey);
-    addWireEndpointPath(
-      wireEndpointPaths,
-      wire.endpointA.entityNumber,
-      wire.endpointA.connectorId,
-      wire.endpointA.connectorPath,
-    );
-    addWireEndpointPath(
-      wireEndpointPaths,
-      wire.endpointB.entityNumber,
-      wire.endpointB.connectorId,
-      wire.endpointB.connectorPath,
-    );
-  }
-
   const projectedEntities: CanonicalBlueprintImportEntity[] = [];
   for (const selected of selectedFamilies) {
     checkAborted(resolvedOptions.signal);
     const { entity, family } = selected;
+    if (family === 'ordinary') {
+      const endpoints: CanonicalOrdinaryBlueprintImportEntity['endpoints'][number][] = [];
+      for (const connector of selected.profile.connectors) {
+        checkAborted(resolvedOptions.signal);
+        for (const lane of connector.lanes) {
+          checkAborted(resolvedOptions.signal);
+          const nativeEndpoint = lane.nativeEndpoint;
+          if (
+            nativeEndpoint === undefined ||
+            !wiredEndpoints.has(
+              endpointKey(entity.entityNumber, nativeEndpoint.nativeWireConnectorId),
+            )
+          ) {
+            continue;
+          }
+          endpoints.push(
+            Object.freeze({
+              connectorId: nativeEndpoint.nativeWireConnectorId,
+              color: nativeEndpoint.endpoint.color,
+              network: networkRef(
+                entity.entityNumber,
+                nativeEndpoint.nativeWireConnectorId,
+                endpointNetworks,
+              ),
+              path:
+                wireEndpointPaths.get(
+                  endpointKey(entity.entityNumber, nativeEndpoint.nativeWireConnectorId),
+                ) ?? `${entity.path}.name`,
+            }),
+          );
+        }
+      }
+      projectedEntities.push(
+        Object.freeze({
+          entityNumber: entity.entityNumber,
+          path: entity.path,
+          family,
+          nativeName: entity.name,
+          profile: selected.profile.ref,
+          configuration: selected.ordinaryConfiguration ?? new LosslessJsonObject([]),
+          endpoints: Object.freeze(endpoints),
+        }),
+      );
+      continue;
+    }
     const controlBehavior: LosslessJsonValue | undefined = entity.node.get('control_behavior');
     const path = `${entity.path}.control_behavior`;
     const outputNetworks: { red?: NetworkId; green?: NetworkId } = {};

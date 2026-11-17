@@ -472,13 +472,30 @@ const output = Scale(input[Signal('virtual', 'signal-A')]);
 `.signal` is the current session's nominal Signal handle. `.network` is a
 readonly view of the same logical Network and does not allocate hardware or a
 second wire. Binding a `NetworkSignal` parameter creates one readonly borrow;
-the selected value remains valid only during that function call. `NetworkSignal`
-does not include bare Networks, Signals, wildcard selections, pair selections,
-producers, or ordinary objects. A union such as `NetworkSignal | number` checks
-the branch at execution time, including values reached through arrays and
-objects. The selection and its readonly view cannot be returned or stored for
-later use; stale or moved uses retain the normal RT2012/RT2017 ownership
-diagnostics.
+that parameter selection remains valid only during the call. A concrete
+selection can also be returned when recorder-owned state confirms its Network
+is owned outside the returning function and any borrow remains live. The
+selection keeps the same identity and access token; returning it does not move
+the Network. For example, an external inventory can be selected inside a
+callback and used afterward:
+
+```ts
+const IRON = Signal('item', 'iron-plate');
+const inventory = new Network();
+const selections = [IRON].map((signal) => inventory[signal]);
+const output = new Network();
+output[IRON] += selections[0] * 2;
+```
+
+A selection backed by a Network created in the returning function, or by a
+borrow created there, still cannot escape. A nested callback may return a
+selection backed by an ancestor's live borrow for use inside that ancestor;
+the ancestor cannot return it past its own borrow boundary. Pair and wildcard
+selections remain non-returnable, and later reads still reject moved Networks
+and expired borrows with the usual RT2012/RT2017 diagnostics. `NetworkSignal`
+does not include bare Networks, Signals, producers, or ordinary objects. A
+union such as `NetworkSignal | number` checks the branch at execution time,
+including values reached through arrays and objects.
 
 Compact decider conditions also support native quantifiers:
 
@@ -1026,7 +1043,7 @@ function Connect(output: Ref<Network<G>>, input: Readonly<Network<R>>): void {
 }
 ```
 
-The annotations create runtime views over the actual Network identity; they do not copy topology. Aliases and containers therefore cannot bypass the operation matrix. Multiple `Readonly` parameter borrows may overlap, while a `Ref` is exclusive and currently cannot overlap either another `Ref` or a `Readonly` borrow. Call-scoped parameter views expire on function return. An explicitly annotated single `Readonly<Network>` return may instead create a fresh readonly alias of a live Network owned at top level or by an active ancestor function. It retains the same ownership, generation, color and Network identity without adding hardware, a tick or a logical Network. Only the returning frame's borrow link is removed from the new view; the original parameter still expires. Ancestor borrow links remain until that ancestor's own return boundary. The original owner may write once call-scoped borrows finish, while the returned alias cannot write or consume and is invalidated if the owner is moved or consumed. Returning a readonly input as owned, an unannotated readonly input or a Ref borrow directly still reports `CL1040`; a borrow hidden in an executed array/object return reports `RT2017`. Pair/selection values and expired parameter closures gain no escape permission. `<R>`/`<G>` inside a capability or return annotation is a real color requirement and a conflict reports `RT2018`.
+The annotations create runtime views over the actual Network identity; they do not copy topology. Aliases and containers therefore cannot bypass the operation matrix. Multiple `Readonly` parameter borrows may overlap, while a `Ref` is exclusive and currently cannot overlap either another `Ref` or a `Readonly` borrow. Call-scoped parameter views expire on function return. An explicitly annotated single `Readonly<Network>` return may instead create a fresh readonly alias of a live Network owned at top level or by an active ancestor function. It retains the same ownership, generation, color and Network identity without adding hardware, a tick or a logical Network. Only the returning frame's borrow link is removed from the new view; the original parameter still expires. Ancestor borrow links remain until that ancestor's own return boundary. The original owner may write once call-scoped borrows finish, while the returned alias cannot write or consume and is invalidated if the owner is moved or consumed. Returning a readonly input as owned, an unannotated readonly input or a Ref borrow directly still reports `CL1040`; a borrow hidden in an executed array/object return reports `RT2017`. A concrete NetworkSignal selection backed by an external owner can cross a return by identity while its access token remains live. A selection backed by a local Network or the returning frame's own borrow still reports `RT2017`; pair selections and expired parameter closures remain restricted. `<R>`/`<G>` inside a capability or return annotation is a real color requirement and a conflict reports `RT2018`.
 
 Every successfully executed capability boundary is serialized in the direct plan as a `capabilityUses` audit descriptor. It records the concrete Network, capability, parameter, optional fixed-color requirement, source span, and dynamic instance path. Direct-plan validation preserves this metadata beside the lowered EG/NCIR circuit; it is visible in CLI JSON and the browser result model but deliberately creates no Factorio entity or wire by itself. Physical effects remain represented by the Network color requirements, `networkTransfers`, `networkPairs`, and producer inputs/attachments.
 

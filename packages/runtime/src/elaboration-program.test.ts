@@ -7920,6 +7920,134 @@ const output = selected + 0;`;
     );
   });
 
+  test('returns the owner NetworkSignal map repro and keeps it usable by a later combinator', () => {
+    const parsed = parseFile({
+      path: 'network-signal-map-external-return.factorio.ts',
+      text: `const inventory = new Network();
+const signals = [Signal('item', 'iron-plate')];
+const selections = signals.map((signal) => inventory[signal]);
+inventory += CC(5 * signals[0]);
+const output = new Network();
+output[signals[0]] += selections[0] * 2;`,
+    });
+    expect(validateDslSemantics(parsed)).toEqual([]);
+    const plan = executeElaborationProgram(transformElaborationModule(parsed));
+
+    expect(plan.capabilityUses).toEqual([]);
+    expect(plan.networkTransfers).toHaveLength(2);
+    expect(plan.networkTransfers?.every(({ destination }) => destination !== 'selected')).toBe(
+      true,
+    );
+    expect(plan.producers).toMatchObject([
+      { kind: 'constant', outputs: [{ signal: { type: 'item', name: 'iron-plate' }, value: 5 }] },
+      {
+        kind: 'arithmetic',
+        left: {
+          kind: 'signal',
+          network: 'inventory',
+          signal: { type: 'item', name: 'iron-plate' },
+        },
+        operation: 'multiply',
+        right: { kind: 'constant', value: 2 },
+      },
+    ]);
+    expect(() => elaborateDirectPlan(plan)).not.toThrow();
+  });
+
+  test('returns an external selection through ordinary functions and nested aliased containers', () => {
+    const parsed = parseFile({
+      path: 'network-signal-external-function-return.factorio.ts',
+      text: `const IRON = Signal('item', 'iron-plate');
+const inventory = new Network();
+function Pick(input: Network) {
+  const selection = input[IRON];
+  return { direct: selection, nested: [{ selection }] };
+}
+const selected = Pick(inventory);
+const output = new Network();
+output[IRON] += selected.direct * 2;
+output[IRON] += selected.nested[0].selection * 3;`,
+    });
+    expect(validateDslSemantics(parsed)).toEqual([]);
+    const plan = executeElaborationProgram(transformElaborationModule(parsed));
+
+    expect(plan.capabilityUses).toEqual([]);
+    expect(plan.networkTransfers).toHaveLength(2);
+    expect(plan.networkTransfers?.every(({ destination }) => destination === 'output')).toBe(true);
+    expect(plan.producers).toHaveLength(2);
+    expect(plan.producers).toMatchObject([
+      {
+        kind: 'arithmetic',
+        left: { kind: 'signal', network: 'inventory' },
+        right: { kind: 'constant', value: 2 },
+      },
+      {
+        kind: 'arithmetic',
+        left: { kind: 'signal', network: 'inventory' },
+        right: { kind: 'constant', value: 3 },
+      },
+    ]);
+  });
+
+  test('lets an ancestor borrow selection pass through a nested callback only while it is live', () => {
+    const valid = parseFile({
+      path: 'network-signal-ancestor-borrow-map.factorio.ts',
+      text: `const IRON = Signal('item', 'iron-plate');
+function Use(input: Readonly<Network>): Network {
+  const selection = [IRON].map((signal) => input[signal])[0];
+  const output = new Network();
+  output[IRON] += selection * 2;
+  return output;
+}
+const inventory = new Network();
+const output = Use(inventory);`,
+    });
+    expect(validateDslSemantics(valid)).toEqual([]);
+    expect(() => executeElaborationProgram(transformElaborationModule(valid))).not.toThrow();
+
+    const escaped = parseFile({
+      path: 'network-signal-borrowed-selection-escape.factorio.ts',
+      text: `const IRON = Signal('item', 'iron-plate');
+function Leak(input: Readonly<Network>) {
+  return [IRON].map((signal) => input[signal]);
+}
+const inventory = new Network();
+const selections = Leak(inventory);
+const output = new Network();
+output[IRON] += selections[0] * 2;`,
+    });
+    expect(() => executeElaborationProgram(transformElaborationModule(escaped))).toThrowError(
+      expect.objectContaining({ code: 'RT2017' }),
+    );
+  });
+
+  test('permits closure capture of an external selection and still rejects local-owner escape', () => {
+    const valid = parseFile({
+      path: 'network-signal-external-capture.factorio.ts',
+      text: `const IRON = Signal('item', 'iron-plate');
+const inventory = new Network();
+function Pick() { return inventory[IRON]; }
+const selected = Pick();
+const output = new Network();
+output[IRON] += selected * 2;`,
+    });
+    expect(validateDslSemantics(valid)).toEqual([]);
+    expect(() => executeElaborationProgram(transformElaborationModule(valid))).not.toThrow();
+
+    const local = parseFile({
+      path: 'network-signal-local-owner-escape.factorio.ts',
+      text: `const IRON = Signal('item', 'iron-plate');
+function Leak() {
+  const inventory = new Network();
+  return inventory[IRON];
+}
+const selected = Leak();`,
+    });
+    expect(() => executeElaborationProgram(transformElaborationModule(local))).toThrowError(
+      expect.objectContaining({ code: 'RT2017' }),
+    );
+  });
+
   test.each([
     { label: 'Network', setup: 'const bad = input;', expression: 'bad', source: 'bad' },
     {

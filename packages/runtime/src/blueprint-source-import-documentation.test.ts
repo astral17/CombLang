@@ -4,6 +4,7 @@ import { fileURLToPath } from 'node:url';
 import { classifyBlueprintDocument, parseLosslessJson } from '@comblang/blueprint';
 import {
   createTrustedEntityReplayContext,
+  syntheticSharedTwoColorEntityProfile,
   syntheticZeroPortEntityProfile,
 } from '@comblang/compiler';
 import type { EntityProfile, EntityProfileId } from '@comblang/compiler/entity';
@@ -30,7 +31,7 @@ function fencedExample(guide: string, heading: string, language: string): string
   return section.slice(contentStart, end).trimEnd();
 }
 
-async function trustedConstantEnvironment() {
+async function trustedExampleEnvironment() {
   const database = structuredClone(syntheticPrototypeDatabase()) as {
     entities: Array<Record<string, unknown>>;
   };
@@ -38,6 +39,25 @@ async function trustedConstantEnvironment() {
     key: 'entity:constant-combinator',
     name: 'constant-combinator',
     type: 'constant-combinator',
+    blueprintEligible: true,
+    tileWidth: 1,
+    tileHeight: 1,
+    circuit: {
+      read: false,
+      enableDisable: false,
+      readContents: false,
+      setFilters: false,
+      setRequests: false,
+      setRecipe: false,
+      readRecipe: false,
+      readFinishedCraft: false,
+      outputSignals: false,
+    },
+  });
+  database.entities.push({
+    key: 'entity:small-lamp',
+    name: 'small-lamp',
+    type: 'lamp',
     blueprintEligible: true,
     tileWidth: 1,
     tileHeight: 1,
@@ -65,27 +85,44 @@ async function trustedConstantEnvironment() {
     },
     prototypeType: 'constant-combinator',
   };
+  const lampBase = structuredClone(syntheticSharedTwoColorEntityProfile);
+  const { callProjection: _callProjection, ...lampWithoutProjection } = lampBase;
+  const lampProfile: EntityProfile = {
+    ...lampWithoutProjection,
+    ref: {
+      ...lampBase.ref,
+      database: databaseRef,
+      prototypeKey: 'entity:small-lamp',
+      profileId: 'profile:blueprint-source-import-documentation-lamp' as EntityProfileId,
+    },
+    prototypeType: 'lamp',
+    sharedCallConnector: 'circuit' as NonNullable<EntityProfile['sharedCallConnector']>,
+  };
   const trustedEntityReplayContext = createTrustedEntityReplayContext({
     database: databaseRef,
     source: 'synthetic',
     evidenceIdentity: 'blueprint-source-import-documentation-test-evidence',
     policyIdentity: 'blueprint-source-import-documentation-test-policy',
-    profiles: [profile],
+    profiles: [profile, lampProfile],
   });
   return { prototypes, trustedEntityReplayContext };
 }
 
-test('the documented native JSON example imports and matches its generated source fence', async () => {
+test('the documented Constant example imports and matches its generated source fence', async () => {
   const guide = readFileSync(guidePath, 'utf8');
   const nativeJson = fencedExample(guide, '## Minimal supported document', 'json');
-  const documentedSource = fencedExample(guide, '### Generated source', 'ts');
+  const documentedSource = fencedExample(
+    guide,
+    '### Generated source for the minimal example',
+    'ts',
+  );
   const classification = classifyBlueprintDocument(parseLosslessJson(nativeJson));
   expect(classification.kind).toBe('blueprint');
 
   const result = importCanonicalBlueprintSource(
     nativeJson,
     { path: 'guide/constant.factorio.ts' },
-    await trustedConstantEnvironment(),
+    await trustedExampleEnvironment(),
   );
 
   expect(result.state).toBe('verified');
@@ -98,4 +135,34 @@ test('the documented native JSON example imports and matches its generated sourc
   expect(result.source.text).toContain('signal-A');
   expect(result.source.text).toContain('value:5');
   expect(result.source.text).toContain('.at(0,0,0)');
+});
+
+test('the documented mixed Lamp example imports and matches its generated source fence', async () => {
+  const guide = readFileSync(guidePath, 'utf8');
+  const nativeJson = fencedExample(
+    guide,
+    '## Mixed combinator and ordinary Entity example',
+    'json',
+  );
+  const documentedSource = fencedExample(guide, '### Generated source for the mixed example', 'ts');
+  const classification = classifyBlueprintDocument(parseLosslessJson(nativeJson));
+  expect(classification.kind).toBe('blueprint');
+
+  const result = importCanonicalBlueprintSource(
+    nativeJson,
+    { path: 'guide/mixed.factorio.ts' },
+    await trustedExampleEnvironment(),
+  );
+
+  expect(result.state).toBe('verified');
+  if (result.state !== 'verified') throw new Error('Expected the mixed guide example to verify.');
+  expect(result.verification).toEqual({ state: 'verified', entityCount: 2, networkCount: 2 });
+  expect(result.correspondence.entities).toMatchObject([
+    { entityNumber: 10, family: 'constant', placementSpan: expect.any(Object) },
+    { entityNumber: 20, family: 'ordinary', attachmentSpans: [expect.any(Object)] },
+  ]);
+  expect(result.source.text.trimEnd()).toBe(documentedSource);
+  expect(result.source.text).toContain('Entity("small-lamp",');
+  expect(result.source.text).not.toContain('{raw:');
+  expect(result.source.text).toContain('import_entity_2(import_network_1);');
 });

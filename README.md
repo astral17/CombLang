@@ -57,7 +57,7 @@ and native game acceptance remain separate from this support. See the
 
 - [ ] Phase 9 — browser workbench, interactive schematic inspection, and source-linked editing.
   - [x] Omit unused source Network declarations during blueprint import while verifying every physical object and native endpoint component.
-  - [ ] Extend verified blueprint-to-source import to profile-backed ordinary Entities, including mixed combinator/lamp circuits, without introducing simulated producers for physical-only objects.
+  - [x] Extend verified blueprint-to-source import to exact profile-backed ordinary Entities, including mixed combinator/Lamp circuits, with schema-checked configuration, incremental bounded source emission, and no semantic producers for physical-only objects. Native Factorio acceptance and exact wire-edge fidelity remain unverified.
   - [x] Run interactive simulation in a dedicated Worker with cancellable runs, session freshness, bounded history/value pages and safe snapshot editing. Local browser smoke is recorded; large RAM and Android performance remain unverified.
   - [x] Remove repeated full-input aggregation and quadratic candidate deduplication during EACH simulation; preserve circuit values, quality identity and tick latency.
   - [x] Unify interface/editor text defaults and keep simulation controls visible above one scrolling data region on desktop and narrow screens. Fixed readable sizes are implemented; user text-size preferences are not included.

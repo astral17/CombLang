@@ -11,6 +11,7 @@ import {
   createTrustedEntityReplayContext,
   entityReplayContextIdentity,
   entityReplayContextTransport,
+  syntheticSharedTwoColorEntityProfile,
   syntheticZeroPortEntityProfile,
 } from '@comblang/compiler';
 import type { EntityProfile, EntityProfileId } from '@comblang/compiler/entity';
@@ -484,6 +485,19 @@ async function pinnedCanonicalHost() {
     },
     prototypeType: family,
   }));
+  const lampBase = structuredClone(syntheticSharedTwoColorEntityProfile);
+  const { callProjection: _callProjection, ...lampWithoutProjection } = lampBase;
+  profiles.push({
+    ...lampWithoutProjection,
+    ref: {
+      ...lampBase.ref,
+      database,
+      prototypeKey: 'entity:small-lamp',
+      profileId: 'profile:web-pinned-blueprint-import-small-lamp' as EntityProfileId,
+    },
+    prototypeType: 'lamp',
+    sharedCallConnector: 'circuit' as NonNullable<EntityProfile['sharedCallConnector']>,
+  });
   const trustedEntityReplayContext = createTrustedEntityReplayContext({
     database,
     source: 'synthetic',
@@ -1097,6 +1111,125 @@ describe('compiler Worker blueprint import endpoint', () => {
       throw new Error('Expected omitted-default Decider import to verify.');
     }
     expect(compile.mock.calls[2]?.[0]).toEqual(omittedDefaults.result.source);
+  });
+
+  test('imports a packed-RGB Lamp in a mixed circuit through pinned JSON and whitespace-padded exchange', async () => {
+    const pinned = await pinnedCanonicalHost();
+    const documentText = JSON.stringify({
+      blueprint: {
+        entities: [
+          {
+            entity_number: 10,
+            name: 'constant-combinator',
+            position: { x: 0, y: 0 },
+            control_behavior: {
+              is_on: true,
+              sections: { sections: [] },
+            },
+          },
+          {
+            entity_number: 20,
+            name: 'small-lamp',
+            position: { x: 2, y: 1 },
+            direction: 4,
+            control_behavior: {
+              color_mode: 2,
+              use_colors: true,
+              rgb_signal: { type: 'virtual', name: 'signal-A' },
+              circuit_condition: {
+                first_signal: { type: 'virtual', name: 'signal-A' },
+                comparator: '>',
+                constant: 0,
+              },
+            },
+          },
+        ],
+        wires: [[10, 1, 20, 1]],
+      },
+    });
+    const exchange = await blueprintExchangeCodec.encodeBlueprintExchange(
+      parseLosslessJson(documentText),
+    );
+    const paddedExchange = `\n  ${exchange}  \n`;
+    const compile = vi.spyOn(sourceCompilation, 'compileSourceProgram');
+    const worker = new CompilerWorkerRuntime({
+      resolveEntityReplayContext(transport) {
+        return entityReplayContextIdentity(transport) ===
+          entityReplayContextIdentity(pinned.entityReplayContext)
+          ? { trustedEntityReplayContext: pinned.trustedEntityReplayContext }
+          : undefined;
+      },
+    });
+    const requestFor = (revision: number, text: string, format: 'json' | 'exchange') =>
+      ({
+        ...request(revision),
+        document: { text, format },
+        prototypeProfile: {
+          source: pinned.providerSource,
+          assetManifest: pinned.assetManifest,
+          expectedIdentity: pinned.prototypes.identity,
+        },
+        entityReplayContext: pinned.entityReplayContext,
+        sourcePath: 'mixed-lamp.factorio.ts',
+      }) as CompilerWorkerImportRequest;
+
+    const json = await worker.handleImport(requestFor(1260, documentText, 'json'));
+    expect(json.result.state, JSON.stringify(json.result)).toBe('verified');
+    if (json.result.state !== 'verified') throw new Error('Expected mixed Lamp JSON import.');
+    expect(json.result).toMatchObject({
+      verification: { state: 'verified', entityCount: 2, networkCount: 2 },
+      correspondence: {
+        entities: [
+          { entityNumber: 10, family: 'constant' },
+          { entityNumber: 20, family: 'ordinary', name: 'import_entity_2' },
+        ],
+      },
+    });
+    expect(json.result.source.text).toContain('["color_mode"]:2');
+    expect(json.result.source.text).toContain('import_entity_2(import_network_1);');
+    expect(json.result.source.text).not.toContain('{raw:');
+    const compilation = compile.mock.results[0]?.value as ReturnType<
+      typeof sourceCompilation.compileSourceProgram
+    >;
+    expect(compilation.resolvedCircuit?.ir.entities).toHaveLength(2);
+    expect(compilation.resolvedCircuit?.ir.producers).toHaveLength(1);
+    expect(
+      compilation.resolvedCircuit?.ir.entities.find(
+        ({ profile }) => profile.prototypeKey === 'entity:small-lamp',
+      )?.configuration,
+    ).toMatchObject({ mode: 'raw', payload: { control_behavior: { color_mode: 2 } } });
+
+    const encoded = await worker.handleImport(requestFor(1261, paddedExchange, 'exchange'));
+    expect(encoded.result.state, JSON.stringify(encoded.result)).toBe('verified');
+    if (encoded.result.state !== 'verified')
+      throw new Error('Expected mixed Lamp exchange import.');
+    expect(encoded.result.source.text).toBe(json.result.source.text);
+    expect(encoded.result.correspondence.networks).toEqual(json.result.correspondence.networks);
+    expect(compile).toHaveBeenCalledTimes(2);
+    expect(compile.mock.calls[0]?.[0]).toEqual(json.result.source);
+    expect(compile.mock.calls[1]?.[0]).toEqual(encoded.result.source);
+
+    const unknownFieldText = documentText.replace(
+      '"direction":4,',
+      '"direction":4,"definitely_not_a_blueprint_field":true,',
+    );
+    const unknownField = await worker.handleImport(requestFor(1262, unknownFieldText, 'json'));
+    expect(unknownField.result.state).toBe('blocked');
+    expect(unknownField.result).not.toHaveProperty('source');
+    expect(unknownField.result.diagnostics).toContainEqual(
+      expect.objectContaining({
+        path: '$.blueprint.entities[1].definitely_not_a_blueprint_field',
+      }),
+    );
+
+    const unsupportedText = documentText.replace('[10,1,20,1]', '[10,1,20,7]');
+    const unsupported = await worker.handleImport(requestFor(1263, unsupportedText, 'json'));
+    expect(unsupported.result.state).toBe('blocked');
+    expect(unsupported.result).not.toHaveProperty('source');
+    expect(unsupported.result.diagnostics).toContainEqual(
+      expect.objectContaining({ path: '$.blueprint.wires[0][3]' }),
+    );
+    expect(compile).toHaveBeenCalledTimes(3);
   });
 
   test('imports documented Arithmetic defaults through JSON and exchange with exact topology', async () => {

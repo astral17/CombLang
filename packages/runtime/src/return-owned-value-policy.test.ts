@@ -118,6 +118,31 @@ describe('return-owned value policy', () => {
     );
   });
 
+  test('preserves a validated external selection by identity without transferring its Network', () => {
+    const backing = network('external', 1);
+    const selection = { kind: 'selected' } as SelectedValue;
+    const assertSelectedReturnable = vi.fn();
+    const chargeTransfer = vi.fn();
+    const returnNetwork = vi.fn((value: NetworkValue) => value);
+    const owner = ownership();
+    const root = { selection, nested: [selection] };
+    const result = returnOwnedValue(
+      root,
+      source,
+      policy(new Map([[backing, owner]]), {
+        assertSelectedReturnable,
+        chargeTransfer,
+        returnNetwork,
+      }),
+    ) as typeof root;
+
+    expect(assertSelectedReturnable).toHaveBeenCalledTimes(2);
+    expect(result.selection).toBe(selection);
+    expect(result.nested[0]).toBe(selection);
+    expect(chargeTransfer).not.toHaveBeenCalled();
+    expect(returnNetwork).not.toHaveBeenCalled();
+  });
+
   test('rejects two handles for the same physical ownership before charging transfers', () => {
     const first = network('first', 1);
     const alias = network('first-alias', 2);

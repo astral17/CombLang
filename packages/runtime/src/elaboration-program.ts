@@ -7088,6 +7088,34 @@ class ElaborationRecorder {
       isPair: (item): item is PairValue => this.#isPair(item),
       isPairSelection: (item): item is PairSelectedValue => this.#isPairSelection(item),
       isSelected: (item): item is SelectedValue => this.#isSelected(item),
+      assertSelectedReturnable: (selected) => {
+        const selectedState = this.#selectedState(selected);
+        if (selectedState.kind !== 'concrete') {
+          throw new ElaborationExecutionError(
+            'Only a concrete single-Network Signal selection can cross a function return.',
+            source,
+            'RT2017',
+          );
+        }
+        const network = selectedState.network;
+        this.#assertReadableNetworkAt(network, source, 'NetworkSignal source');
+        const networkState = this.#networkState(network);
+        if (
+          (frame !== undefined && networkState.ownership.owner === frame.owner) ||
+          (frame !== undefined &&
+            networkState.borrow !== undefined &&
+            frame.borrows.includes(networkState.borrow))
+        ) {
+          throw new ElaborationExecutionError(
+            'A NetworkSignal selection cannot outlive a Network or borrow created in its function.',
+            source,
+            'RT2017',
+            networkState.borrow === undefined
+              ? [{ message: 'Network declared here.', span: network.declaration }]
+              : [{ message: 'Borrow created here.', span: networkState.borrow.source }],
+          );
+        }
+      },
       assertReturnable: (network) => this.#ownership.assertReturnable(network, source, frame),
       assertReadable: (network) => this.#ownership.assertReadable(network, source),
       ownershipOf: (network) => this.#networkState(network).ownership,

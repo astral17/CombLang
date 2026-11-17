@@ -1,6 +1,7 @@
 import { DEFAULT_BLUEPRINT_CODEC_LIMITS } from '@comblang/blueprint';
 import {
   createTrustedEntityReplayContext,
+  syntheticSharedTwoColorEntityProfile,
   syntheticZeroPortEntityProfile,
 } from '@comblang/compiler';
 import type { EntityProfile, EntityProfileId } from '@comblang/compiler/entity';
@@ -396,9 +397,54 @@ async function canonicalHost() {
       },
     })),
   );
+  const ordinaryNameHeuristicCases = ['custom-device', 'custom-combinator'] as const;
+  database.entities.push(
+    ...ordinaryNameHeuristicCases.map((name) => ({
+      key: `entity:${name}`,
+      name,
+      type: 'assembling-machine',
+      blueprintEligible: true,
+      tileWidth: 1,
+      tileHeight: 1,
+      circuit: {
+        read: false,
+        enableDisable: false,
+        readContents: false,
+        setFilters: false,
+        setRequests: false,
+        setRecipe: false,
+        readRecipe: false,
+        readFinishedCraft: false,
+        outputSignals: false,
+      },
+    })),
+  );
+  if (
+    !database.entities.some(({ name, key }) => name === 'small-lamp' || key === 'entity:small-lamp')
+  ) {
+    database.entities.push({
+      key: 'entity:small-lamp',
+      name: 'small-lamp',
+      type: 'lamp',
+      blueprintEligible: true,
+      tileWidth: 1,
+      tileHeight: 1,
+      circuit: {
+        read: false,
+        enableDisable: false,
+        readContents: false,
+        setFilters: false,
+        setRequests: false,
+        setRecipe: false,
+        readRecipe: false,
+        readFinishedCraft: false,
+        outputSignals: false,
+      },
+    });
+  }
   const { prototypes } = await loadPrototypeDatabase(database);
   const databaseRef = { schemaVersion: prototypes.schemaVersion, identity: prototypes.identity };
-  const profiles = families.map((family, index): EntityProfile => ({
+  const profiles: EntityProfile[] = families.map((family, index): EntityProfile => ({
     ...structuredClone(syntheticZeroPortEntityProfile),
     ref: {
       ...syntheticZeroPortEntityProfile.ref,
@@ -408,6 +454,41 @@ async function canonicalHost() {
     },
     prototypeType: family,
   }));
+  const lampBase = structuredClone(syntheticSharedTwoColorEntityProfile);
+  const { callProjection: _callProjection, ...lampWithoutProjection } = lampBase;
+  profiles.push({
+    ...lampWithoutProjection,
+    ref: {
+      ...lampBase.ref,
+      database: databaseRef,
+      prototypeKey: 'entity:small-lamp' as EntityProfile['ref']['prototypeKey'],
+      profileId: 'profile:blueprint-source-import-small-lamp' as EntityProfileId,
+    },
+    prototypeType: 'lamp',
+    sharedCallConnector: 'circuit' as NonNullable<EntityProfile['sharedCallConnector']>,
+  });
+  profiles.push({
+    ...structuredClone(syntheticZeroPortEntityProfile),
+    ref: {
+      ...syntheticZeroPortEntityProfile.ref,
+      database: databaseRef,
+      prototypeKey: 'entity:assembling-machine-3' as EntityProfile['ref']['prototypeKey'],
+      profileId: 'profile:blueprint-source-import-assembling-machine' as EntityProfileId,
+    },
+    prototypeType: 'assembling-machine',
+  });
+  profiles.push(
+    ...ordinaryNameHeuristicCases.map((name, index): EntityProfile => ({
+      ...structuredClone(syntheticZeroPortEntityProfile),
+      ref: {
+        ...syntheticZeroPortEntityProfile.ref,
+        database: databaseRef,
+        prototypeKey: `entity:${name}` as EntityProfile['ref']['prototypeKey'],
+        profileId: `profile:blueprint-source-import-${name}-${index}` as EntityProfileId,
+      },
+      prototypeType: 'assembling-machine',
+    })),
+  );
   const trustedEntityReplayContext = createTrustedEntityReplayContext({
     database: databaseRef,
     source: 'synthetic',
@@ -427,6 +508,299 @@ const host = await canonicalHost();
 afterEach(() => vi.restoreAllMocks());
 
 describe('host-neutral canonical blueprint source import', () => {
+  test('imports physical-only Lamp and other ordinary Entity configurations without fake producers', () => {
+    const lampDocument = JSON.stringify({
+      blueprint: {
+        entities: [
+          {
+            entity_number: 10,
+            name: 'constant-combinator',
+            position: { x: 0, y: 0 },
+            control_behavior: constantBehavior(),
+          },
+          {
+            entity_number: 20,
+            name: 'small-lamp',
+            position: { x: 2, y: 1 },
+            direction: 4,
+            control_behavior: {
+              color_mode: 2,
+              use_colors: true,
+              rgb_signal: { type: 'virtual', name: 'signal-A', quality: 'rare' },
+              circuit_enabled: false,
+              circuit_condition: {
+                first_signal: { type: 'virtual', name: 'signal-A', quality: 'rare' },
+                comparator: '>',
+                constant: 0,
+              },
+            },
+          },
+        ],
+        wires: [[10, 1, 20, 1]],
+      },
+    });
+    const lampResult = importCanonicalBlueprintSource(
+      lampDocument,
+      { path: 'mixed/lamp.factorio.ts' },
+      host.environment,
+    );
+
+    expect(lampResult.state, JSON.stringify(lampResult.diagnostics)).toBe('verified');
+    if (lampResult.state !== 'verified') {
+      throw new Error(`Expected imported Lamp: ${JSON.stringify(lampResult.diagnostics)}`);
+    }
+    expect(lampResult.correspondence.entities.map(({ family }) => family)).toEqual([
+      'constant',
+      'ordinary',
+    ]);
+    expect(lampResult.correspondence.entities[1]?.attachmentSpans).toHaveLength(1);
+    expect(lampResult.source.text).toContain('Entity("small-lamp",{');
+    expect(lampResult.source.text).not.toContain('{raw:');
+    expect(lampResult.source.text).toContain('["color_mode"]:2');
+    expect(lampResult.source.text).toContain('["rgb_signal"]');
+    expect(lampResult.source.text).toContain('import_entity_2(import_network_1);');
+    expect(lampResult.verification).toMatchObject({ state: 'verified', entityCount: 2 });
+
+    const machineResult = importCanonicalBlueprintSource(
+      JSON.stringify({
+        blueprint: {
+          entities: [
+            {
+              entity_number: 90,
+              name: 'assembling-machine-3',
+              position: { x: 4, y: 5 },
+              direction: 8,
+              recipe: 'iron-gear-wheel',
+              recipe_quality: 'rare',
+              control_behavior: { read_contents: false },
+            },
+          ],
+          wires: [],
+        },
+      }),
+      { path: 'mixed/machine.factorio.ts' },
+      host.environment,
+    );
+    expect(machineResult.state, JSON.stringify(machineResult.diagnostics)).toBe('verified');
+    if (machineResult.state !== 'verified') {
+      throw new Error(`Expected imported machine: ${JSON.stringify(machineResult.diagnostics)}`);
+    }
+    expect(machineResult.correspondence.entities).toMatchObject([
+      { entityNumber: 90, family: 'ordinary', attachmentSpans: [] },
+    ]);
+    expect(machineResult.source.text).toContain('["recipe"]:"iron-gear-wheel"');
+    expect(machineResult.source.text).toContain('["recipe_quality"]:"rare"');
+    expect(machineResult.source.text).toContain('["read_contents"]:false');
+    expect(machineResult.source.text).not.toContain('{raw:');
+    expect(machineResult.verification).toMatchObject({ state: 'verified', entityCount: 1 });
+  });
+
+  test('rejects unknown ordinary configuration fields and refuses inexact numbers', () => {
+    const unknown = importCanonicalBlueprintSource(
+      '{"blueprint":{"entities":[{"entity_number":91,"name":"assembling-machine-3","position":{"x":0,"y":0},"control_behavior":{"__proto__":{"enabled":true}}}],"wires":[]}}',
+      { path: 'ordinary-special-key.factorio.ts' },
+      host.environment,
+    );
+    expect(unknown.state).toBe('blocked');
+    expect(unknown).not.toHaveProperty('source');
+    expect(unknown.diagnostics).toContainEqual(
+      expect.objectContaining({
+        path: '$.blueprint.entities[0].control_behavior.__proto__',
+      }),
+    );
+
+    const reviewerUnknownField = importCanonicalBlueprintSource(
+      '{"blueprint":{"entities":[{"entity_number":93,"name":"small-lamp","position":{"x":0,"y":0},"control_behavior":{"color_mode":2,"use_colors":true},"definitely_not_a_blueprint_field":true}],"wires":[]}}',
+      { path: 'ordinary-unknown-field.factorio.ts' },
+      host.environment,
+    );
+    expect(reviewerUnknownField.state).toBe('blocked');
+    expect(reviewerUnknownField).not.toHaveProperty('source');
+    expect(reviewerUnknownField.diagnostics).toContainEqual(
+      expect.objectContaining({
+        path: '$.blueprint.entities[0].definitely_not_a_blueprint_field',
+      }),
+    );
+
+    const invalidNestedConfiguration = importCanonicalBlueprintSource(
+      '{"blueprint":{"entities":[{"entity_number":94,"name":"small-lamp","position":{"x":0,"y":0},"control_behavior":{"color_mode":2,"use_colors":"true"}}],"wires":[]}}',
+      { path: 'ordinary-invalid-nested-field.factorio.ts' },
+      host.environment,
+    );
+    expect(invalidNestedConfiguration.state).toBe('blocked');
+    expect(invalidNestedConfiguration).not.toHaveProperty('source');
+    expect(invalidNestedConfiguration.diagnostics).toContainEqual(
+      expect.objectContaining({
+        path: '$.blueprint.entities[0].control_behavior.use_colors',
+      }),
+    );
+
+    const inexact = importCanonicalBlueprintSource(
+      '{"blueprint":{"entities":[{"entity_number":92,"name":"assembling-machine-3","position":{"x":0,"y":0},"large_count":9007199254740993}],"wires":[]}}',
+      { path: 'ordinary-inexact-number.factorio.ts' },
+      host.environment,
+    );
+    expect(inexact.state).toBe('blocked');
+    expect(inexact).not.toHaveProperty('source');
+    expect(inexact.diagnostics).toContainEqual(
+      expect.objectContaining({
+        path: '$.blueprint.entities[0].configuration.large_count',
+        message: expect.stringContaining('not exactly representable'),
+      }),
+    );
+  });
+
+  test('ordinary trusted profiles ending with -combinator keep their name-independent outcomes', () => {
+    const result = importCanonicalBlueprintSource(
+      JSON.stringify({
+        blueprint: {
+          entities: [
+            { entity_number: 101, name: 'custom-device', position: { x: 1, y: 2 } },
+            { entity_number: 102, name: 'custom-combinator', position: { x: 4, y: 2 } },
+          ],
+          wires: [],
+        },
+      }),
+      { path: 'ordinary-name-suffix.factorio.ts' },
+      host.environment,
+    );
+
+    expect(result.state, JSON.stringify(result.diagnostics)).toBe('verified');
+    if (result.state !== 'verified')
+      throw new Error('Expected trusted ordinary profiles to import.');
+    expect(result.correspondence.entities.map(({ family }) => family)).toEqual([
+      'ordinary',
+      'ordinary',
+    ]);
+    expect(result.source.text).toContain('Entity("custom-device")');
+    expect(result.source.text).toContain('Entity("custom-combinator")');
+    const compilation = sourceCompilation.compileSourceProgram(result.source, host.environment);
+    expect(compilation.resolvedCircuit?.ir.entities).toHaveLength(2);
+    expect(compilation.resolvedCircuit?.ir.producers).toHaveLength(0);
+  });
+
+  test.each([
+    {
+      label: 'green connector',
+      entities: [
+        { entity_number: 10, name: 'constant-combinator', position: { x: 0, y: 0 } },
+        { entity_number: 20, name: 'small-lamp', position: { x: 2, y: 0 } },
+      ],
+      wires: [[10, 2, 20, 2]],
+      expectedCall: /import_entity_2\(import_network_\d+\);/,
+      lampCount: 1,
+    },
+    {
+      label: 'both colors in one callable invocation',
+      entities: [
+        { entity_number: 10, name: 'constant-combinator', position: { x: 0, y: 0 } },
+        { entity_number: 11, name: 'constant-combinator', position: { x: 0, y: 2 } },
+        { entity_number: 20, name: 'small-lamp', position: { x: 2, y: 1 } },
+      ],
+      wires: [
+        [10, 1, 20, 1],
+        [11, 2, 20, 2],
+      ],
+      expectedCall: /import_entity_3\(import_network_\d+,import_network_\d+\);/,
+      lampCount: 1,
+    },
+    {
+      label: 'two Lamps on one Network',
+      entities: [
+        { entity_number: 10, name: 'constant-combinator', position: { x: 0, y: 0 } },
+        { entity_number: 20, name: 'small-lamp', position: { x: 2, y: 0 } },
+        { entity_number: 30, name: 'small-lamp', position: { x: 2, y: 2 } },
+      ],
+      wires: [
+        [10, 1, 20, 1],
+        [10, 1, 30, 1],
+      ],
+      expectedCall: /import_entity_3\(import_network_\d+\);/,
+      lampCount: 2,
+    },
+    {
+      label: 'disconnected Lamp',
+      entities: [{ entity_number: 20, name: 'small-lamp', position: { x: 2, y: 0 } }],
+      wires: [],
+      expectedCall: undefined,
+      lampCount: 1,
+    },
+  ])(
+    'maps ordinary physical endpoint participation for $label',
+    ({ entities, wires, expectedCall, lampCount }) => {
+      const result = importCanonicalBlueprintSource(
+        JSON.stringify({ blueprint: { entities, wires } }),
+        { path: 'ordinary-endpoint-matrix.factorio.ts' },
+        host.environment,
+      );
+      expect(result.state, JSON.stringify(result.diagnostics)).toBe('verified');
+      if (result.state !== 'verified') throw new Error('Expected ordinary endpoint import.');
+      expect(
+        result.correspondence.entities.filter(({ family }) => family === 'ordinary'),
+      ).toHaveLength(lampCount);
+      if (expectedCall === undefined) {
+        expect(
+          result.correspondence.entities.find(({ family }) => family === 'ordinary')
+            ?.attachmentSpans,
+        ).toEqual([]);
+      } else {
+        expect(result.source.text).toMatch(expectedCall);
+        expect(
+          result.correspondence.entities
+            .filter(({ family }) => family === 'ordinary')
+            .flatMap(({ attachmentSpans }) => attachmentSpans),
+        ).toHaveLength(lampCount);
+      }
+    },
+  );
+
+  test.each([
+    { family: 'Arithmetic', build: blueprintDocument },
+    { family: 'Decider', build: mixedFamilyDeciderDocument },
+  ])('verifies a mixed $family and Lamp circuit without a Lamp producer', ({ family, build }) => {
+    const document = JSON.parse(build()) as {
+      blueprint: { entities: Array<Record<string, unknown>>; wires: number[][] };
+    };
+    const lampNumber = 99;
+    const sourceNumber = family === 'Arithmetic' ? 12 : 11;
+    document.blueprint.entities.push({
+      entity_number: lampNumber,
+      name: 'small-lamp',
+      position: { x: 18, y: 4 },
+      control_behavior: {
+        color_mode: 2,
+        use_colors: true,
+        rgb_signal: { type: 'virtual', name: 'signal-A' },
+        circuit_condition: {
+          first_signal: { type: 'virtual', name: 'signal-A' },
+          comparator: '>',
+          constant: 0,
+        },
+      },
+    });
+    document.blueprint.wires.push([sourceNumber, 3, lampNumber, 1]);
+    const result = importCanonicalBlueprintSource(
+      JSON.stringify(document),
+      { path: `mixed-${family.toLowerCase()}-lamp.factorio.ts` },
+      host.environment,
+    );
+    expect(result.state, JSON.stringify(result.diagnostics)).toBe('verified');
+    if (result.state !== 'verified') throw new Error(`Expected mixed ${family}/Lamp import.`);
+    expect(
+      result.correspondence.entities.find(({ family: kind }) => kind === 'ordinary'),
+    ).toMatchObject({ family: 'ordinary', attachmentSpans: [expect.any(Object)] });
+    expect(result.source.text).toContain('Entity("small-lamp",{');
+    expect(result.source.text).not.toContain('{raw:');
+    expect(result.source.text).toContain('["color_mode"]:2');
+    const compilation = sourceCompilation.compileSourceProgram(result.source, host.environment);
+    expect(compilation.resolvedCircuit?.ir.entities).toHaveLength(
+      document.blueprint.entities.length,
+    );
+    expect(compilation.resolvedCircuit?.ir.producers).toHaveLength(
+      document.blueprint.entities.length - 1,
+    );
+  });
+
   test('imports native Constant defaults omitted by Factorio and verifies the original device', () => {
     const compile = vi.spyOn(sourceCompilation, 'compileSourceProgram');
     const sourceText = nativeOmittedConstantDefaultsDocument();
@@ -528,7 +902,7 @@ describe('host-neutral canonical blueprint source import', () => {
     );
     expect(selector).toMatchObject({
       state: 'blocked',
-      diagnostics: [expect.objectContaining({ category: 'unsupported-canonical-family' })],
+      diagnostics: [expect.objectContaining({ category: 'missing-profile-selection' })],
     });
     expect(selector).not.toHaveProperty('source');
     expect(selector).not.toHaveProperty('correspondence');
@@ -702,7 +1076,7 @@ describe('host-neutral canonical blueprint source import', () => {
     expect(modded).toMatchObject({
       state: 'blocked',
       diagnostics: expect.arrayContaining([
-        expect.objectContaining({ category: 'unsupported-canonical-family' }),
+        expect.objectContaining({ category: 'missing-profile-selection' }),
       ]),
     });
     for (const refusal of [missing, ambiguous, wrongType, modded]) {
@@ -947,7 +1321,7 @@ describe('host-neutral canonical blueprint source import', () => {
     );
     expect(modded).toMatchObject({
       state: 'blocked',
-      diagnostics: [expect.objectContaining({ category: 'unsupported-canonical-family' })],
+      diagnostics: expect.arrayContaining([expect.objectContaining({ code: 'RT2027' })]),
     });
 
     const missingDeciderContext = createTrustedEntityReplayContext({
@@ -1012,6 +1386,7 @@ describe('host-neutral canonical blueprint source import', () => {
       policyIdentity: 'modded-decider-blueprint-import-profile-policy',
       profiles: [sameTypeModdedDecider],
     });
+    compile.mockClear();
     const moddedDecider = importCanonicalBlueprintSource(
       deciderDocument().replace('decider-combinator', moddedDeciderName),
       { path: 'modded-decider.ts' },
@@ -1019,7 +1394,9 @@ describe('host-neutral canonical blueprint source import', () => {
     );
     expect(moddedDecider).toMatchObject({
       state: 'blocked',
-      diagnostics: [expect.objectContaining({ category: 'unsupported-canonical-family' })],
+      diagnostics: expect.arrayContaining([
+        expect.objectContaining({ category: 'unresolved-endpoint' }),
+      ]),
     });
     expect(compile).not.toHaveBeenCalled();
   });

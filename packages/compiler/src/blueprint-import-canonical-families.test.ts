@@ -2,7 +2,10 @@ import { analyzeBlueprintImport } from '@comblang/blueprint/import-analysis';
 import { classifyBlueprintDocument } from '@comblang/blueprint/classification';
 import { parseLosslessJson, stringifyLosslessJson } from '@comblang/blueprint/document';
 import type { EntityProfile, EntityProfileId } from './entity.js';
-import { syntheticZeroPortEntityProfile } from './entity-fixtures.js';
+import {
+  syntheticSharedTwoColorEntityProfile,
+  syntheticZeroPortEntityProfile,
+} from './entity-fixtures.js';
 import {
   createTrustedEntityReplayContext,
   EntityReplayContextError,
@@ -36,6 +39,25 @@ const constantProfile = canonicalProfile('constant');
 const arithmeticProfile = canonicalProfile('arithmetic');
 const deciderProfile = canonicalProfile('decider');
 const selectorProfile = canonicalProfile('selector');
+
+function ordinaryProfile(name: string, profileId: string, shared = false): EntityProfile {
+  const base = shared
+    ? structuredClone(syntheticSharedTwoColorEntityProfile)
+    : structuredClone(syntheticZeroPortEntityProfile);
+  const { callProjection: _callProjection, ...withoutProjection } = base;
+  return {
+    ...withoutProjection,
+    ref: {
+      ...base.ref,
+      prototypeKey: `entity:${name}`,
+      profileId: profileId as EntityProfileId,
+    },
+    prototypeType: name,
+    ...(shared
+      ? { sharedCallConnector: 'circuit' as NonNullable<EntityProfile['sharedCallConnector']> }
+      : {}),
+  };
+}
 
 function contextFor(
   profiles: readonly EntityProfile[] = [
@@ -206,6 +228,127 @@ function idsFor(result: ReturnType<typeof analyzeCanonicalBlueprintImport>) {
 }
 
 describe('canonical blueprint family bridge', () => {
+  test('retains trusted ordinary physical entities and maps only exact wired profile endpoints', () => {
+    const lamp = ordinaryProfile('small-lamp', 'profile:ordinary-small-lamp', true);
+    const machine = ordinaryProfile('assembling-machine-3', 'profile:ordinary-machine');
+    const context = contextFor([
+      constantProfile,
+      arithmeticProfile,
+      deciderProfile,
+      selectorProfile,
+      lamp,
+      machine,
+    ]);
+    const source = JSON.stringify({
+      blueprint: {
+        entities: [
+          {
+            entity_number: 7,
+            name: 'small-lamp',
+            position: { x: 1, y: 2 },
+            direction: 0,
+            control_behavior: { color_mode: 2, circuit_enabled: false },
+          },
+          {
+            entity_number: 9,
+            name: 'assembling-machine-3',
+            position: { x: 4, y: 5 },
+            recipe: '',
+            control_behavior: { read_contents: false, limit: 0 },
+          },
+        ],
+        wires: [],
+      },
+    });
+    const analysis = analysisFrom(source);
+    const imported = analyzeCanonicalBlueprintImport(
+      analysis,
+      [
+        { entityNumber: 7, profile: lamp.ref },
+        { entityNumber: 9, profile: machine.ref },
+      ],
+      context,
+    );
+
+    expect(imported.state).toBe('complete');
+    expect(imported.entities).toMatchObject([
+      { entityNumber: 7, family: 'ordinary', nativeName: 'small-lamp', endpoints: [] },
+      { entityNumber: 9, family: 'ordinary', nativeName: 'assembling-machine-3', endpoints: [] },
+    ]);
+    expect(imported.networks).toEqual([]);
+    const importedLamp = imported.entities[0];
+    if (importedLamp?.family !== 'ordinary') throw new Error('Expected ordinary Lamp import.');
+    expect(stringifyLosslessJson(importedLamp.configuration)).toBe(
+      '{"control_behavior":{"color_mode":2,"circuit_enabled":false}}',
+    );
+
+    const wired = analyzeCanonicalBlueprintImport(
+      analysisFrom(
+        JSON.stringify({
+          blueprint: {
+            entities: [
+              {
+                entity_number: 10,
+                name: 'constant-combinator',
+                position: { x: 0, y: 0 },
+                control_behavior: constantBehavior(),
+              },
+              {
+                entity_number: 20,
+                name: 'small-lamp',
+                position: { x: 2, y: 0 },
+                control_behavior: { color_mode: 2 },
+              },
+            ],
+            wires: [[10, 1, 20, 1]],
+          },
+        }),
+      ),
+      [
+        { entityNumber: 10, profile: constantProfile.ref },
+        { entityNumber: 20, profile: lamp.ref },
+      ],
+      context,
+    );
+    expect(wired.state).toBe('complete');
+    const wiredLamp = wired.entities.find(
+      (entity) => entity.entityNumber === 20 && entity.family === 'ordinary',
+    );
+    if (wiredLamp?.family !== 'ordinary') throw new Error('Expected wired ordinary Lamp.');
+    expect(wiredLamp.endpoints).toMatchObject([{ connectorId: 1, color: 'red' }]);
+    expect(wiredLamp.endpoints[0]?.network).toBe(
+      wired.entities[0]?.family === 'constant' ? wired.entities[0].outputNetworks.red : undefined,
+    );
+
+    const wrongConnector = analyzeCanonicalBlueprintImport(
+      analysisFrom(
+        JSON.stringify({
+          blueprint: {
+            entities: [
+              {
+                entity_number: 10,
+                name: 'constant-combinator',
+                position: { x: 0, y: 0 },
+                control_behavior: constantBehavior(),
+              },
+              { entity_number: 20, name: 'small-lamp', position: { x: 2, y: 0 } },
+            ],
+            wires: [[10, 1, 20, 7]],
+          },
+        }),
+      ),
+      [
+        { entityNumber: 10, profile: constantProfile.ref },
+        { entityNumber: 20, profile: lamp.ref },
+      ],
+      context,
+    );
+    expect(wrongConnector.state).toBe('blocked');
+    expect(wrongConnector.diagnostics).toContainEqual(
+      expect.objectContaining({ category: 'unresolved-endpoint', connectorId: 7 }),
+    );
+  });
+
   test('requires a unique trusted canonical selection and accepts zero-port canonical profiles', () => {
     const entities = [constantEntity(1)];
     const analysis = analysisFrom(fixtureSource(entities));
@@ -275,7 +418,7 @@ describe('canonical blueprint family bridge', () => {
     );
     expect(unsupported.diagnostics).toContainEqual(
       expect.objectContaining({
-        category: 'unsupported-canonical-family',
+        category: 'canonical-family-mismatch',
         path: '$.blueprint.entities[0].name',
       }),
     );
@@ -953,10 +1096,26 @@ describe('canonical blueprint family bridge', () => {
     expect(ids.get('10:2')).toBe(ids.get('40:2'));
     expect(ids.get('40:4')).toBe(ids.get('30:2'));
 
-    const constant10 = first.entities.find((candidate) => candidate.entityNumber === 10);
-    const constant99 = first.entities.find((candidate) => candidate.entityNumber === 99);
-    const arithmetic40 = first.entities.find((candidate) => candidate.entityNumber === 40);
-    const arithmetic30 = first.entities.find((candidate) => candidate.entityNumber === 30);
+    const constant10 = first.entities.find(
+      (candidate) => candidate.entityNumber === 10 && candidate.family === 'constant',
+    );
+    const constant99 = first.entities.find(
+      (candidate) => candidate.entityNumber === 99 && candidate.family === 'constant',
+    );
+    const arithmetic40 = first.entities.find(
+      (candidate) => candidate.entityNumber === 40 && candidate.family === 'arithmetic',
+    );
+    const arithmetic30 = first.entities.find(
+      (candidate) => candidate.entityNumber === 30 && candidate.family === 'arithmetic',
+    );
+    if (
+      constant10?.family !== 'constant' ||
+      constant99?.family !== 'constant' ||
+      arithmetic40?.family !== 'arithmetic' ||
+      arithmetic30?.family !== 'arithmetic'
+    ) {
+      throw new Error('Expected each bridge fixture to retain its specialized family.');
+    }
     expect(constant10?.outputNetworks.red).toBe(ids.get('10:1'));
     expect(constant10?.outputNetworks.green).toBe(ids.get('10:2'));
     expect(constant99?.outputNetworks).toEqual({});
@@ -1091,7 +1250,10 @@ describe('canonical blueprint family bridge', () => {
     expect(Object.isFrozen(result.networks[0])).toBe(true);
     expect(Object.isFrozen(result.entities)).toBe(true);
     expect(Object.isFrozen(result.entities[0])).toBe(true);
-    expect(Object.isFrozen(result.entities[0]?.outputNetworks)).toBe(true);
+    expect(
+      result.entities[0]?.family === 'constant' &&
+        Object.isFrozen(result.entities[0].outputNetworks),
+    ).toBe(true);
     expect(Object.isFrozen(result.diagnostics)).toBe(true);
     expect(stringifyLosslessJson(analysis.document)).toBe(before);
     expect(JSON.stringify(context)).toBe(contextBefore);

@@ -11,6 +11,7 @@ import {
 import { signal } from '@comblang/factorio';
 import {
   createTrustedEntityReplayContext,
+  syntheticSharedTwoColorEntityProfile,
   syntheticZeroPortEntityProfile,
 } from '@comblang/compiler';
 import type { BlueprintSourceCorrespondence } from '@comblang/compiler/blueprint-import-source-assembly';
@@ -346,9 +347,28 @@ async function canonicalHost() {
       },
     })),
   );
+  database.entities.push({
+    key: 'entity:small-lamp',
+    name: 'small-lamp',
+    type: 'lamp',
+    blueprintEligible: true,
+    tileWidth: 1,
+    tileHeight: 1,
+    circuit: {
+      read: false,
+      enableDisable: false,
+      readContents: false,
+      setFilters: false,
+      setRequests: false,
+      setRecipe: false,
+      readRecipe: false,
+      readFinishedCraft: false,
+      outputSignals: false,
+    },
+  });
   const { prototypes } = await loadPrototypeDatabase(database);
   const databaseRef = { schemaVersion: prototypes.schemaVersion, identity: prototypes.identity };
-  const profiles = families.map((family, index): EntityProfile => ({
+  const profiles: EntityProfile[] = families.map((family, index): EntityProfile => ({
     ...structuredClone(syntheticZeroPortEntityProfile),
     ref: {
       ...syntheticZeroPortEntityProfile.ref,
@@ -358,6 +378,19 @@ async function canonicalHost() {
     },
     prototypeType: family,
   }));
+  const lampBase = structuredClone(syntheticSharedTwoColorEntityProfile);
+  const { callProjection: _callProjection, ...lampWithoutProjection } = lampBase;
+  profiles.push({
+    ...lampWithoutProjection,
+    ref: {
+      ...lampBase.ref,
+      database: databaseRef,
+      prototypeKey: 'entity:small-lamp' as EntityProfile['ref']['prototypeKey'],
+      profileId: 'profile:pinned-blueprint-import-small-lamp' as EntityProfileId,
+    },
+    prototypeType: 'lamp',
+    sharedCallConnector: 'circuit' as NonNullable<EntityProfile['sharedCallConnector']>,
+  });
   const trustedEntityReplayContext = createTrustedEntityReplayContext({
     database: databaseRef,
     source: 'synthetic',
@@ -396,6 +429,19 @@ async function pinnedCanonicalHost() {
     },
     prototypeType: family,
   }));
+  const lampBase = structuredClone(syntheticSharedTwoColorEntityProfile);
+  const { callProjection: _callProjection, ...lampWithoutProjection } = lampBase;
+  profiles.push({
+    ...lampWithoutProjection,
+    ref: {
+      ...lampBase.ref,
+      database,
+      prototypeKey: 'entity:small-lamp' as EntityProfile['ref']['prototypeKey'],
+      profileId: 'profile:pinned-blueprint-import-small-lamp' as EntityProfileId,
+    },
+    prototypeType: 'lamp',
+    sharedCallConnector: 'circuit' as NonNullable<EntityProfile['sharedCallConnector']>,
+  });
   const trustedEntityReplayContext = createTrustedEntityReplayContext({
     database,
     source: 'synthetic',
@@ -584,6 +630,127 @@ describe('blueprint source import CLI', () => {
     );
     expect(arithmetic?.kind).toBe('arithmetic');
     expect(arithmetic?.provenance.source).toBeDefined();
+  });
+
+  test('imports a packed-RGB Lamp in a mixed circuit with pinned profiles and preserves input', async () => {
+    const pinned = await pinnedCanonicalHost();
+    const documentText = JSON.stringify({
+      blueprint: {
+        entities: [
+          {
+            entity_number: 10,
+            name: 'constant-combinator',
+            position: { x: 0, y: 0 },
+            control_behavior: { is_on: true, sections: { sections: [] } },
+          },
+          {
+            entity_number: 20,
+            name: 'small-lamp',
+            position: { x: 2, y: 1 },
+            direction: 4,
+            control_behavior: {
+              color_mode: 2,
+              use_colors: true,
+              rgb_signal: { type: 'virtual', name: 'signal-A' },
+              circuit_condition: {
+                first_signal: { type: 'virtual', name: 'signal-A' },
+                comparator: '>',
+                constant: 0,
+              },
+            },
+          },
+        ],
+        wires: [[10, 1, 20, 1]],
+      },
+    });
+    const input = await temporaryFile('mixed-lamp.json', documentText);
+    const provider = await temporaryFile('space-age-2.1.24.json', pinned.providerSource);
+    const jsonOutput = join(dirname(input), 'mixed-lamp.factorio.ts');
+    const { log, error } = capture();
+    const compile = vi.spyOn(sourceApi, 'compileSourceProgram');
+
+    const jsonExitCode = await run(
+      [
+        'blueprint',
+        'import',
+        '--json',
+        '--prototypes',
+        provider,
+        '--prototype-identity',
+        pinned.prototypes.identity,
+        '--output',
+        jsonOutput,
+        input,
+      ],
+      { trustedEntityReplayContext: pinned.trustedEntityReplayContext },
+    );
+    expect(jsonExitCode, JSON.stringify({ log: log.mock.calls, errors: error.mock.calls })).toBe(0);
+    const jsonReport = reportAt(log);
+    expect(error).not.toHaveBeenCalled();
+    expect(jsonReport).toMatchObject({
+      ok: true,
+      verification: { state: 'verified', entityCount: 2, networkCount: 2 },
+      correspondence: {
+        entities: [
+          { entityNumber: 10, family: 'constant' },
+          { entityNumber: 20, family: 'ordinary', name: 'import_entity_2' },
+        ],
+      },
+    });
+    expect(jsonReport.source.text).toContain('["color_mode"]:2');
+    expect(jsonReport.source.text).toContain('import_entity_2(import_network_1);');
+    expect(jsonReport.source.text).not.toContain('{raw:');
+    expect(await readFile(input, 'utf8')).toBe(documentText);
+    expect(await readFile(jsonOutput, 'utf8')).toBe(jsonReport.source.text);
+    const jsonCompilation = compile.mock.results[0]?.value as ReturnType<
+      typeof sourceApi.compileSourceProgram
+    >;
+    expect(jsonCompilation.resolvedCircuit?.ir.entities).toHaveLength(2);
+    expect(jsonCompilation.resolvedCircuit?.ir.producers).toHaveLength(1);
+    expect(
+      jsonCompilation.resolvedCircuit?.ir.entities.find(
+        ({ profile }) => profile.prototypeKey === 'entity:small-lamp',
+      )?.configuration,
+    ).toMatchObject({ mode: 'raw', payload: { control_behavior: { color_mode: 2 } } });
+
+    const exchange = `  ${await encodeBlueprintExchange(parseLosslessJson(documentText))}  \n`;
+    const exchangeInput = await temporaryFile('mixed-lamp.exchange', exchange);
+    const exchangeOutput = join(dirname(input), 'mixed-lamp-exchange.factorio.ts');
+    log.mockClear();
+    expect(
+      await run(
+        [
+          'blueprint',
+          'import',
+          '--json',
+          '--prototypes',
+          provider,
+          '--prototype-identity',
+          pinned.prototypes.identity,
+          '--output',
+          exchangeOutput,
+          exchangeInput,
+        ],
+        { trustedEntityReplayContext: pinned.trustedEntityReplayContext },
+      ),
+    ).toBe(0);
+    const exchangeReport = reportAt(log);
+    expect(error).not.toHaveBeenCalled();
+    expect(exchangeReport.source.text).toBe(jsonReport.source.text);
+    expect(exchangeReport.verification).toEqual(jsonReport.verification);
+    expect(
+      exchangeReport.correspondence.networks.map(
+        ({ network, name }: { network: string; name: string }) => [network, name],
+      ),
+    ).toEqual(
+      jsonReport.correspondence.networks.map(
+        ({ network, name }: { network: string; name: string }) => [network, name],
+      ),
+    );
+    expect(await readFile(exchangeInput, 'utf8')).toBe(exchange);
+    expect(compile).toHaveBeenCalledTimes(2);
+    expect(compile.mock.calls[0]?.[0]).toEqual(jsonReport.source);
+    expect(compile.mock.calls[1]?.[0]).toEqual(exchangeReport.source);
   });
 
   test('imports and recompiles the complete placed native capture through JSON and exchange with the pinned provider', async () => {
@@ -1852,8 +2019,8 @@ describe('blueprint source import CLI', () => {
       }),
     ).toBe(2);
     expect(reportAt(log)).toMatchObject({
-      error: { code: 'CLIBP1006', path: '$.blueprint.entities[0].name' },
-      diagnostics: [expect.objectContaining({ category: 'unsupported-canonical-family' })],
+      error: { code: 'RT2027' },
+      diagnostics: expect.arrayContaining([expect.objectContaining({ code: 'RT2027' })]),
     });
   });
 
@@ -1993,6 +2160,52 @@ describe('blueprint source import CLI', () => {
       diagnostics: [expect.objectContaining({ category: 'unsupported-source-field' })],
     });
     await expect(stat(assemblyOutput)).rejects.toMatchObject({ code: 'ENOENT' });
+
+    const invalidEntityFieldInput = await temporaryFile(
+      'invalid-entity-field.json',
+      JSON.stringify({
+        blueprint: {
+          entities: [
+            {
+              entity_number: 94,
+              name: 'small-lamp',
+              position: { x: 0, y: 0 },
+              control_behavior: { color_mode: 2, use_colors: true },
+              definitely_not_a_blueprint_field: true,
+            },
+          ],
+          wires: [],
+        },
+      }),
+    );
+    const invalidEntityFieldOutput = join(dirname(invalidEntityFieldInput), 'invalid-field.ts');
+    log.mockClear();
+    expect(
+      await run(
+        [
+          'blueprint',
+          'import',
+          '--json',
+          '--output',
+          invalidEntityFieldOutput,
+          invalidEntityFieldInput,
+        ],
+        host.environment,
+      ),
+    ).toBe(2);
+    expect(reportAt(log)).toMatchObject({
+      ok: false,
+      error: {
+        code: 'RT2027',
+        path: '$.blueprint.entities[0].definitely_not_a_blueprint_field',
+      },
+      diagnostics: expect.arrayContaining([
+        expect.objectContaining({
+          path: '$.blueprint.entities[0].definitely_not_a_blueprint_field',
+        }),
+      ]),
+    });
+    await expect(stat(invalidEntityFieldOutput)).rejects.toMatchObject({ code: 'ENOENT' });
 
     const negativeZeroInput = await temporaryFile(
       'negative-zero.json',

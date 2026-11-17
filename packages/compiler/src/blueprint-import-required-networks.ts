@@ -15,6 +15,13 @@ export function requiredBlueprintSourceNetworks(
   const required = new Set<NetworkId>();
   for (const entity of entities) {
     visit();
+    if (entity.family === 'ordinary') {
+      for (const endpoint of entity.endpoints) {
+        visit();
+        required.add(endpoint.network);
+      }
+      continue;
+    }
     const inputNetworks =
       entity.family === 'arithmetic'
         ? producerInputNetworkIdsFromConfiguration(

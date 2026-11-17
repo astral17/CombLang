@@ -12,7 +12,9 @@ that the importer silently strips.
 1. Under **Prototype environment**, wait for the selected environment to be
    validated. The workbench selects the bundled environment by default; use
    **Load prototype JSON** for a different modpack. The importer needs a trusted
-   exact profile for each canonical device family in the blueprint.
+   exact trusted `entity:<native-name>` profile for every device in the
+   blueprint. The four canonical combinators use specialized profiles; other
+   physical Entities use their exact ordinary Entity profile.
 2. Paste one blueprint JSON document or one unwrapped Factorio exchange string
    into **Paste blueprint JSON or a Factorio exchange string**. Do not add a
    code fence or alter the exchange marker and payload.
@@ -91,10 +93,13 @@ surrounding whitespace.
 
 ## Supported source subset
 
-The importer supports these four exact canonical device names and reconstructs
-only fields represented by the current CombLang source constructors. The links
-describe the source APIs; they do not imply that every field of the native
-blueprint format can be reconstructed.
+The importer has specialized decoders for the four canonical combinators and a
+profile-backed path for ordinary physical Entities. Ordinary support is limited
+to the exact native prototype and the construction, configuration, placement,
+and callable connector capabilities in its selected trusted profile. It does
+not infer profile data from a familiar prototype type or preserve unsupported
+topology by guessing. The links describe source APIs; they do not imply that
+every field of the native blueprint format can be reconstructed.
 
 | Family                          | Imported form and important limits                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                   |
 | ------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
@@ -102,6 +107,28 @@ blueprint format can be reconstructed.
 | [Arithmetic](api/arithmetic.md) | Native `arithmetic-combinator` / trusted key `entity:arithmetic-combinator`. Inside a present `arithmetic_conditions`, absent operation defaults to `*`; each absent constant operand defaults to `0`; absent Signal masks and omitted red/green flags default independently to `true`. Explicit output is required. Both signal and constant forms, masks on constants (including implicit zero), malformed present values, selected missing host Networks, and unknown fields remain refused.                                                                                                                                                                                                                                                                                      |
 | [Decider](api/decider.md)       | Native `decider-combinator` / trusted key `entity:decider-combinator`. Explicit ordered condition groups, true-output rows, and supported else-output rows. Omitted native condition/input masks default to both colors; omitted comparator, grouping connector, right-hand constant, copy-count mode, and output masks use their documented Factorio defaults. Constant operands/outputs with explicit masks cannot be converted to source. An empty explicit else branch or a configuration with no output rows is refused. Constant-count wildcard outputs support `Each`, `Anything`, and `Everything`.                                                                                                                                                                          |
 | [Selector](api/selector.md)     | Native `selector-combinator` / trusted key `entity:selector-combinator`. The pinned local Factorio 2.1.21 API documents absent `operation` as `"select"`, absent Select `select_max` as `true`, absent index fields as numeric index `0`, and absent `index_comparator` as `"="`. Import applies those defaults only to absent fields on an existing `control_behavior`; it accepts an absent or exact `"="` Select comparator and normalizes equality away. Count is never inferred from `count_signal` and still requires an explicit `operation: "count"` plus `count_signal`. Non-equality comparators, malformed present values, both index fields, newer operations, and unknown/cross-operation fields are refused.                                                           |
+
+Ordinary Entity configuration is emitted as a direct checked configuration,
+`Entity(name, configuration)`; identity, placement, and topology are handled
+separately. The selected prototype's Blueprint schema validates every supplied
+field and nested value. Unknown, undocumented, or schema-invalid fields are
+refused at their native JSON path, without falling back to raw configuration.
+Explicit false, zero, empty strings, arrays, and nested objects are retained
+when the schema admits them. Property keys are emitted as computed keys, and
+numbers that are not exactly representable by the source compiler are refused
+at their native JSON path.
+Physically wired endpoints are mapped only through the exact selected profile's
+native connector IDs and an existing callable attachment capability. One
+ordinary Entity produces no semantic producer unless the source language
+constructor itself creates one; in particular, an imported Lamp is one
+physical Entity and zero producers.
+
+Root `blueprint.parameters`, copper connections, legacy per-entity connection
+shapes, unsupported native fields, and endpoints without an exact profile
+mapping remain unsupported. A refusal does not publish partial source. The
+verification is a source-compiler and structural native JSON round trip; it
+does not establish Factorio runtime acceptance, circuit behavior, or exact
+wire-edge fidelity.
 
 For Deciders, constant-count wildcard outputs support `Each`, `Anything`, and
 `Everything`. Unmasked rows import as `count * EACH`, `count * ANYTHING`, or
@@ -232,10 +259,9 @@ remove the device.
 }
 ```
 
-### Generated source
+### Generated source for the minimal example
 
-This is the exact generated CombLang source for the JSON above, not native
-Factorio JSON:
+This is the exact generated CombLang source for the Constant-only document:
 
 <!-- prettier-ignore -->
 ```ts
@@ -244,9 +270,76 @@ import_entity_1.at(0,0,0);
 ```
 
 The example is structurally checked by the runtime's ordinary import pipeline
-using a synthetic trusted Constant profile. It demonstrates the documented
-source reconstruction path only; it is not a native Factorio compatibility
-test.
+using a synthetic trusted Constant profile. It demonstrates source
+reconstruction only; it is not a native Factorio compatibility test.
+
+## Mixed combinator and ordinary Entity example
+
+This complete blueprint connects one Constant output to one ordinary Lamp
+endpoint. The Lamp's packed-RGB configuration is emitted as a direct checked
+Entity configuration; its circuit condition does not create a simulated Lamp
+producer.
+
+```json
+{
+  "blueprint": {
+    "entities": [
+      {
+        "entity_number": 10,
+        "name": "constant-combinator",
+        "position": { "x": 0, "y": 0 },
+        "control_behavior": {
+          "is_on": true,
+          "sections": { "sections": [] }
+        }
+      },
+      {
+        "entity_number": 20,
+        "name": "small-lamp",
+        "position": { "x": 2, "y": 1 },
+        "direction": 4,
+        "control_behavior": {
+          "color_mode": 2,
+          "use_colors": true,
+          "rgb_signal": { "type": "virtual", "name": "signal-A" },
+          "circuit_condition": {
+            "first_signal": { "type": "virtual", "name": "signal-A" },
+            "comparator": ">",
+            "constant": 0
+          }
+        }
+      }
+    ],
+    "wires": [[10, 1, 20, 1]]
+  }
+}
+```
+
+The verified source contains a `Constant(...)`, an `Entity("small-lamp", {...})`
+configuration checked against the selected prototype schema, explicit `.at(...)`
+placement, and one callable Lamp attachment to the imported Network. This
+example demonstrates structural import only; it is not a claim about native
+Lamp behavior.
+
+### Generated source for the mixed example
+
+This is the exact generated CombLang source for the mixed JSON above, not native
+Factorio JSON:
+
+<!-- prettier-ignore -->
+```ts
+const import_network_1 = new Network<R>();
+const import_entity_1 = Constant({isOn:true,sections:[]});
+const import_entity_2 = Entity("small-lamp",{["control_behavior"]:{["color_mode"]:2,["use_colors"]:true,["rgb_signal"]:{["type"]:"virtual",["name"]:"signal-A"},["circuit_condition"]:{["first_signal"]:{["type"]:"virtual",["name"]:"signal-A"},["comparator"]:">",["constant"]:0}}});
+import_entity_1.at(0,0,0);
+import_entity_2.at(2,1,4);
+import_network_1 += import_entity_1;
+import_entity_2(import_network_1);
+```
+
+The example is structurally checked by the runtime's ordinary import pipeline
+using synthetic trusted Constant and Lamp profiles. It demonstrates source
+reconstruction only; it is not a native Factorio compatibility test.
 
 ## When a supported root is refused
 

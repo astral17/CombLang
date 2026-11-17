@@ -7,7 +7,10 @@ import {
   type BlueprintSourceEntityCorrespondence,
 } from '@comblang/compiler/blueprint-import-source-assembly';
 import { verifyCanonicalBlueprintSourceRoundTrip } from '@comblang/compiler/blueprint-import-source-verification';
-import { syntheticZeroPortEntityProfile } from '@comblang/compiler/entity-fixtures';
+import {
+  syntheticSharedTwoColorEntityProfile,
+  syntheticZeroPortEntityProfile,
+} from '@comblang/compiler/entity-fixtures';
 import type {
   EntityPhysicalRecord,
   EntityProfile,
@@ -34,7 +37,7 @@ function trustedCanonicalHost(): {
     ['constant-combinator', 'constant-combinator'],
     ['arithmetic-combinator', 'arithmetic-combinator'],
   ] as const;
-  const profiles = families.map(([name, prototypeType], index) => ({
+  const profiles: EntityProfile[] = families.map(([name, prototypeType], index) => ({
     ...syntheticZeroPortEntityProfile,
     prototypeType,
     ref: {
@@ -43,11 +46,22 @@ function trustedCanonicalHost(): {
       profileId: `profile:source-verification-${index}` as EntityProfileId,
     },
   }));
-  const prototypes = families.map(([name, type]) => ({
-    key: `entity:${name}`,
-    name,
-    type,
-  })) as EntityPrototype[];
+  const lampBase = structuredClone(syntheticSharedTwoColorEntityProfile);
+  const { callProjection: _callProjection, ...lampWithoutProjection } = lampBase;
+  profiles.push({
+    ...lampWithoutProjection,
+    prototypeType: 'lamp',
+    ref: {
+      ...lampBase.ref,
+      prototypeKey: 'entity:small-lamp' as EntityProfile['ref']['prototypeKey'],
+      profileId: 'profile:source-verification-small-lamp' as EntityProfileId,
+    },
+    sharedCallConnector: 'circuit' as NonNullable<EntityProfile['sharedCallConnector']>,
+  });
+  const prototypes: EntityPrototype[] = [
+    ...families.map(([name, type]) => ({ key: `entity:${name}`, name, type }) as EntityPrototype),
+    { key: 'entity:small-lamp' as EntityPrototype['key'], name: 'small-lamp', type: 'lamp' },
+  ];
   const trustedEntityReplayContext = createTrustedEntityReplayContext({
     database: profiles[0]!.ref.database,
     source: 'synthetic',
@@ -169,7 +183,7 @@ function compileFixture(documentText = sourceDocument) {
   );
   const selections = (analysis.entities ?? []).map(({ entityNumber, name }) => ({
     entityNumber,
-    profile: host.profiles.find(({ prototypeType }) => prototypeType === name)!.ref,
+    profile: host.profiles.find(({ ref }) => ref.prototypeKey === `entity:${name}`)!.ref,
   }));
   const assembled = generateCanonicalBlueprintSource(
     analysis,
@@ -223,6 +237,167 @@ function sourceFor(entities: readonly BlueprintSourceEntityCorrespondence[], ent
 }
 
 describe('ordinary runtime compilation of assembled blueprints through round-trip verification', () => {
+  test('independently verifies an ordinary physical entity and rejects its mutations atomically', () => {
+    const fixture = compileFixture(
+      JSON.stringify({
+        blueprint: {
+          entities: [
+            {
+              entity_number: 10,
+              name: 'constant-combinator',
+              position: { x: 0, y: 0 },
+              control_behavior: { is_on: true, sections: { sections: [] } },
+            },
+            {
+              entity_number: 91,
+              name: 'small-lamp',
+              position: { x: 3, y: -2 },
+              direction: 4,
+              control_behavior: {
+                color_mode: 2,
+                use_colors: true,
+                rgb_signal: { type: 'virtual', name: 'signal-A' },
+              },
+            },
+          ],
+          wires: [
+            [10, 1, 91, 1],
+            [10, 2, 91, 2],
+          ],
+        },
+      }),
+    );
+    const verified = verify(fixture);
+    expect(verified.state, JSON.stringify(verified.diagnostics)).toBe('verified');
+    expect(fixture.compiled.resolvedCircuit?.ir.entities).toHaveLength(2);
+    expect(fixture.compiled.resolvedCircuit?.ir.producers).toHaveLength(1);
+
+    const resolved = fixture.compiled.resolvedCircuit;
+    const physical = resolved?.ir.entities.find(
+      ({ profile }) => profile.prototypeKey === 'entity:small-lamp',
+    );
+    if (resolved === undefined || physical?.configuration?.mode !== 'raw') {
+      throw new Error('Expected one compiled ordinary Lamp with raw native configuration.');
+    }
+
+    const changedConfiguration = withResolvedCircuit(fixture, (ir) => ({
+      ...ir,
+      entities: ir.entities.map((entity) =>
+        entity.id === physical.id && entity.configuration?.mode === 'raw'
+          ? {
+              ...entity,
+              configuration: {
+                ...entity.configuration,
+                payload: { ...entity.configuration.payload, control_behavior: { color_mode: 1 } },
+              },
+            }
+          : entity,
+      ),
+    }));
+    expect(verify(fixture, changedConfiguration)).toMatchObject({
+      state: 'blocked',
+      entities: [],
+      networks: [],
+      diagnostics: [
+        expect.objectContaining({
+          category: 'source-verification-mismatch',
+          entityNumber: 91,
+          message: expect.stringContaining('ordinary Entity configuration'),
+        }),
+      ],
+    });
+
+    const changedProfile = withResolvedCircuit(fixture, (ir) => ({
+      ...ir,
+      entities: ir.entities.map((entity) =>
+        entity.id === physical.id
+          ? {
+              ...entity,
+              profile: { ...entity.profile, profileId: 'profile:wrong-lamp' as EntityProfileId },
+            }
+          : entity,
+      ),
+    }));
+    expect(verify(fixture, changedProfile)).toMatchObject({
+      state: 'blocked',
+      entities: [],
+      networks: [],
+    });
+
+    const changedPlacement = withResolvedCircuit(fixture, (ir) => ({
+      ...ir,
+      entities: ir.entities.map((entity) =>
+        entity.id === physical.id && entity.placement !== undefined
+          ? { ...entity, placement: { ...entity.placement, x: entity.placement.x + 1 } }
+          : entity,
+      ),
+    }));
+    expect(verify(fixture, changedPlacement)).toMatchObject({
+      state: 'blocked',
+      entities: [],
+      networks: [],
+    });
+
+    const redBinding = physical.connectorBindings.find(
+      ({ nativeWireConnectorId }) => nativeWireConnectorId === 1,
+    );
+    const greenBinding = physical.connectorBindings.find(
+      ({ nativeWireConnectorId }) => nativeWireConnectorId === 2,
+    );
+    if (redBinding?.network === undefined)
+      throw new Error('Expected the Lamp red endpoint binding.');
+    if (greenBinding?.network === undefined || greenBinding.network === redBinding.network) {
+      throw new Error('Expected distinct physical red and green Network partitions.');
+    }
+    const otherNetwork = greenBinding.network;
+    const mergedPartitions = withResolvedCircuit(fixture, (ir) => ({
+      ...ir,
+      entities: ir.entities.map((entity) =>
+        entity.id === physical.id
+          ? {
+              ...entity,
+              connectorBindings: entity.connectorBindings.map((binding) =>
+                binding.nativeWireConnectorId === 1
+                  ? { ...binding, network: otherNetwork }
+                  : binding,
+              ),
+            }
+          : entity,
+      ),
+    }));
+    expect(verify(fixture, mergedPartitions)).toMatchObject({
+      state: 'blocked',
+      entities: [],
+      networks: [],
+    });
+
+    const canonicalConstant = resolved.ir.producers.find(({ kind }) => kind === 'constant');
+    if (canonicalConstant?.kind !== 'constant') {
+      throw new Error('Expected a Constant producer for the physical-only mutation.');
+    }
+    const { entityId: _entityId, ...unlinkedConstant } = canonicalConstant;
+    const extraProducer = {
+      ...unlinkedConstant,
+      id: 'producer:ordinary-source-verification-extra' as typeof canonicalConstant.id,
+      destinations: canonicalConstant.destinations,
+    };
+    const withProducer = withResolvedCircuit(fixture, (ir) => ({
+      ...ir,
+      producers: [...ir.producers, extraProducer],
+    }));
+    expect(verify(fixture, withProducer)).toMatchObject({
+      state: 'blocked',
+      entities: [],
+      networks: [],
+      diagnostics: expect.arrayContaining([
+        expect.objectContaining({
+          category: 'source-verification-mismatch',
+          path: '$.resolvedCircuit.ir.producers',
+        }),
+      ]),
+    });
+  });
+
   test('assembles and verifies an omitted native direction as explicit north in source', () => {
     const document = JSON.parse(sourceDocument) as {
       blueprint: { entities: Array<Record<string, unknown>> };
