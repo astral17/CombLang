@@ -25,7 +25,6 @@ export function liveValuesSnapshot(
     return {
       selectedNetwork: networkId !== '',
       rows: [],
-      emptyMessage: 'Compile a circuit to inspect its current values.',
     };
   }
 

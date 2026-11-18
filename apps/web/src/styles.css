@@ -553,6 +553,7 @@ code {
 .proof-empty {
   margin: 0;
   color: #8e6e69;
+  overflow-wrap: anywhere;
   font:
     var(--ui-font-size)/1.6 ui-monospace,
     SFMono-Regular,
@@ -1614,6 +1615,10 @@ body {
   flex: 0 0 auto;
 }
 
+.prototype-profile-load-more {
+  display: none;
+}
+
 .workspace-header .prototype-settings {
   position: relative;
   max-height: none;
@@ -2540,13 +2545,15 @@ body[data-workbench-resizing] * {
   border: 1px solid #34443a;
   border-radius: 7px;
   background: #151d18;
+  container-type: inline-size;
+  container-name: debug-workspace;
 }
 
 .debug-workspace-header {
   display: grid;
   grid-template-columns: auto minmax(0, 1fr) auto;
   min-width: 0;
-  align-items: start;
+  align-items: center;
   gap: 3px;
   padding: 2px 6px;
   border-bottom: 1px solid #34443a;
@@ -2611,7 +2618,7 @@ body[data-workbench-resizing] * {
   max-width: 100%;
   flex: 0 1 auto;
   flex-wrap: wrap;
-  align-items: flex-end;
+  align-items: center;
   gap: 3px;
   overflow: visible;
   margin: 0;
@@ -2626,6 +2633,18 @@ body[data-workbench-resizing] * {
   display: contents;
 }
 
+.debug-workspace-header .simulation-transport-cell {
+  display: flex;
+  min-width: 0;
+  flex: 0 0 auto;
+  align-items: center;
+  gap: 3px;
+}
+
+.debug-workspace-header .simulation-transport-cell > output {
+  align-self: center;
+}
+
 .debug-workspace-header .simulation-control-pair {
   display: flex;
   flex: 0 0 auto;
@@ -2635,7 +2654,8 @@ body[data-workbench-resizing] * {
 
 .debug-workspace-header .waveform-head {
   display: flex;
-  flex: 0 0 auto;
+  flex: 1 1 auto;
+  min-width: 0;
   align-items: center;
   gap: 3px;
 }
@@ -2676,10 +2696,13 @@ body[data-workbench-resizing] * {
 }
 
 .debug-workspace-header #simulation-status {
-  width: 48px;
-  max-width: 48px;
+  width: 56px;
+  min-width: 56px;
+  max-width: 56px;
+  flex: 0 0 56px;
   text-align: center;
   white-space: normal;
+  overflow-wrap: anywhere;
   line-height: 1.1;
 }
 
@@ -2705,16 +2728,24 @@ body[data-workbench-resizing] * {
   align-items: center;
 }
 
+.debug-workspace-header .waveform-head label.waveform-network {
+  min-width: 0;
+  flex: 1 1 auto;
+}
+
 .debug-workspace-header .waveform-head select {
   width: auto;
   height: var(--control-height);
   min-height: var(--control-height);
-  max-width: min(190px, 30vw);
+  min-width: 0;
+  max-width: 280px;
+  flex: 1 1 auto;
 }
 
 .debug-workspace-header .live-view-tabs {
   display: inline-flex;
   flex: 0 0 auto;
+  margin-left: auto;
   align-items: stretch;
   gap: 0;
   height: var(--control-height);
@@ -3102,6 +3133,11 @@ body[data-workbench-resizing] * {
 }
 
 @media (min-width: 861px) {
+  .debug-workspace-context .inspector-tabs {
+    gap: 0;
+    padding: 0;
+  }
+
   .workbench-shell[data-explorer-visible='false'] {
     --explorer-width: 0px;
   }
@@ -3139,6 +3175,129 @@ body[data-workbench-resizing] * {
   }
 }
 
+@media (min-width: 861px) {
+  @container debug-workspace (max-width: 1100px) {
+    .debug-workspace-header {
+      gap: 2px;
+    }
+
+    .debug-workspace-context .inspector-tabs button {
+      min-width: 44px;
+      padding: 2px;
+    }
+
+    .debug-workspace-header .simulation-toolbar {
+      gap: 3px;
+    }
+
+    .debug-workspace-header .waveform-head {
+      flex: 1 1 auto;
+      gap: 2px;
+    }
+
+    .debug-workspace-header .waveform-head label.waveform-network {
+      flex: 0 0 auto;
+    }
+
+    .debug-workspace-header .simulation-buttons label {
+      gap: 2px;
+    }
+
+    .debug-workspace-header .simulation-control-pair,
+    .debug-workspace-header .simulation-transport-controls {
+      gap: 1px;
+    }
+
+    .debug-workspace-header #simulation-status {
+      width: 56px;
+      min-width: 56px;
+      max-width: 56px;
+      flex: 0 0 56px;
+    }
+
+    .debug-workspace-header #simulation-tick {
+      width: 50px;
+    }
+
+    .debug-workspace-header #simulation-step-count {
+      width: 56px;
+    }
+
+    .debug-workspace-header #timeline-window {
+      width: 50px;
+    }
+
+    .debug-workspace-header .waveform-head select {
+      width: 150px;
+      max-width: 150px;
+      flex: 0 0 auto;
+    }
+
+    .debug-workspace-header .live-view-tabs button {
+      flex-basis: 56px;
+      min-width: 56px;
+      padding: 2px 3px;
+    }
+  }
+
+  @container debug-workspace (max-width: 620px) {
+    .debug-workspace-header {
+      grid-template-columns: 160px minmax(0, 1fr);
+    }
+
+    .debug-workspace-context {
+      width: 160px;
+    }
+
+    .debug-workspace-context .inspector-tabs {
+      width: 100%;
+    }
+
+    .debug-workspace-context .inspector-tabs button {
+      min-width: 0;
+      flex: 1 1 0;
+      padding: 3px 2px;
+      font-size: var(--ui-font-size);
+    }
+
+    .debug-workspace-header .waveform-head {
+      width: 100%;
+      min-width: 0;
+      flex-wrap: nowrap;
+      gap: 2px;
+      justify-self: stretch;
+    }
+
+    .debug-workspace-header .waveform-head label.waveform-network {
+      min-width: 0;
+      flex: 1 1 auto;
+    }
+
+    .debug-workspace-header .waveform-network select {
+      width: 100%;
+      min-width: 0;
+      max-width: 280px;
+      flex: 1 1 auto;
+    }
+
+    .debug-workspace-header .waveform-network > span {
+      position: absolute;
+      width: 1px;
+      height: 1px;
+      overflow: hidden;
+      clip-path: inset(50%);
+      white-space: nowrap;
+    }
+
+    .debug-workspace-header .live-view-tabs button {
+      flex-basis: 44px;
+      min-width: 44px;
+      padding: 2px;
+      font-size: 11px;
+    }
+  }
+}
+
 @media (max-width: 1050px) and (min-width: 861px) {
   body {
     --workspace-explorer-width: 178px;
@@ -3160,7 +3319,7 @@ body[data-workbench-resizing] * {
   }
 
   .workspace-header {
-    grid-template-columns: minmax(0, 1fr) auto;
+    grid-template-columns: max-content minmax(0, 1fr);
     grid-template-rows: 34px 38px;
     gap: 0 5px;
     padding: 0 7px;
@@ -3202,7 +3361,7 @@ body[data-workbench-resizing] * {
   }
 
   .prototype-profile-identity > strong {
-    max-width: min(24vw, 115px);
+    max-width: min(42vw, 180px);
     font-size: var(--ui-meta-font-size);
   }
 
@@ -3212,7 +3371,13 @@ body[data-workbench-resizing] * {
   }
 
   .prototype-profile-load {
-    min-width: 0;
+    display: none;
+  }
+
+  .prototype-settings-panel > .prototype-profile-load-more {
+    display: block;
+    justify-self: stretch;
+    min-height: 44px;
   }
 
   .workspace-brand {
@@ -3383,23 +3548,147 @@ body[data-workbench-resizing] * {
   }
 
   .debug-workspace-header {
+    display: grid;
+    grid-template-columns: 160px minmax(0, 1fr);
+    grid-template-rows: auto auto;
     gap: 3px;
     padding: 2px 4px;
-    align-items: start;
+    align-items: center;
+  }
+
+  .debug-workspace-context {
+    grid-column: 1;
+    grid-row: 1;
+    width: 160px;
+    min-width: 0;
+  }
+
+  .debug-workspace-context .inspector-tabs {
+    width: 100%;
+  }
+
+  .debug-workspace-context .inspector-tabs button {
+    min-width: 0;
+    flex: 1 1 0;
+    padding: 3px 2px;
+    font-size: var(--ui-font-size);
   }
 
   .debug-workspace-header .simulation-toolbar {
+    display: contents;
     gap: 3px;
-    flex-wrap: wrap;
+  }
+
+  .debug-workspace-header .simulation-buttons {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    grid-template-rows: repeat(2, minmax(var(--control-height), auto));
+    grid-column: 1 / -1;
+    grid-row: 2;
+    width: 100%;
+    min-width: 0;
+    gap: 3px;
+  }
+
+  .debug-workspace-header .simulation-buttons > * {
+    min-width: 0;
+  }
+
+  .debug-workspace-header .simulation-transport-controls {
+    min-width: 0;
+    flex: 1 1 auto;
+    gap: 2px;
+  }
+
+  .debug-workspace-header .simulation-transport-controls button {
+    min-width: 0;
+    flex: 1 1 0;
+    padding: 2px 1px;
+    font-size: var(--ui-meta-font-size);
+  }
+
+  .debug-workspace-header .simulation-control-pair {
+    display: flex;
+    min-width: 0;
+    align-items: center;
+    gap: 3px;
+  }
+
+  .debug-workspace-header .simulation-control-pair label,
+  .debug-workspace-header .simulation-buttons label.simulation-rows-control {
+    display: grid;
+    min-width: 0;
+    flex: 1 1 auto;
+    grid-template-columns: max-content minmax(0, 1fr);
+    align-items: center;
+    gap: 3px;
+  }
+
+  .debug-workspace-header .simulation-control-pair button {
+    width: 46px;
+    min-width: 46px;
+    flex: 0 0 46px;
+    padding: 2px;
+  }
+
+  .debug-workspace-header .simulation-control-pair input,
+  .debug-workspace-header .simulation-rows-control input {
+    width: 100%;
+    min-width: 0;
+  }
+
+  .debug-workspace-header #timeline-window {
+    width: 100%;
+  }
+
+  .debug-workspace-header .simulation-buttons label.simulation-rows-control {
+    width: 100%;
+  }
+
+  .debug-workspace-header .waveform-head {
+    width: 100%;
+    min-width: 0;
+    grid-column: 2;
+    grid-row: 1;
+    min-width: 0;
+    justify-self: end;
+    flex-direction: row;
+    flex-wrap: nowrap;
+    align-items: center;
+    gap: 2px;
+    margin: 0;
+  }
+
+  .debug-workspace-header .waveform-head label.waveform-network {
+    min-width: 0;
+    flex: 1 1 auto;
+  }
+
+  .debug-workspace-header .waveform-network select {
+    width: 100%;
+    min-width: 0;
+    max-width: 280px;
+    flex: 1 1 auto;
+  }
+
+  .debug-workspace-header .waveform-network > span {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    overflow: hidden;
+    clip-path: inset(50%);
+    white-space: nowrap;
+  }
+
+  .debug-workspace-header .live-view-tabs button {
+    flex-basis: 44px;
+    min-width: 44px;
+    padding: 2px;
+    font-size: 11px;
   }
 
   .debug-workspace-header .waveform-head label {
     width: auto;
-  }
-
-  .debug-workspace-header .waveform-head select {
-    width: auto;
-    max-width: min(122px, 34vw);
   }
 
   #test-inspector .trace-controls {
@@ -3417,6 +3706,14 @@ body:has(.workbench-shell[data-explorer-visible='false']) {
 }
 
 @media (max-width: 380px) {
+  .debug-workspace-header .simulation-transport-cell #simulation-status {
+    width: 52px;
+    min-width: 52px;
+    max-width: 52px;
+    flex-basis: 52px;
+    font-size: 11px;
+  }
+
   .brand-mark {
     width: 30px;
     height: 30px;
@@ -4353,6 +4650,10 @@ body:has(.workbench-shell[data-explorer-visible='false']) {
 .schematic-selection-fields > dd.schematic-field-wide {
   margin-top: -3px;
   color: #d9dbd0;
+}
+.schematic-selection-fields > dd.schematic-source-description {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
 }
 .schematic-inspector output {
   color: #e0b977;

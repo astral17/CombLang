@@ -100,6 +100,7 @@ describe('wide debugging workspace structure', () => {
     expect(header).toContain('id="prototype-profile-version"');
     expect(header).toContain('id="prototype-profile-state"');
     expect(header).toContain('Load prototype JSON');
+    expect(header).toContain('id="prototype-profile-load-more"');
     expect(header).not.toMatch(/\b(?:digest|sha256)\b/i);
     expect(header).not.toContain('Ready');
     expect(header.indexOf('class="prototype-profile-load"')).toBeLessThan(
@@ -109,12 +110,30 @@ describe('wide debugging workspace structure', () => {
     expect(header).toContain('<details class="advanced-settings">');
     expect(header).toContain('id="editor-input-diagnostics"');
     expect(main).toContain('function setPrototypeProfileStatus(');
+    expect(main).toContain(
+      "prototypeProfileLoadMore.addEventListener('click', () => prototypeProfileFile.click())",
+    );
     expect(main).toContain('workerPrototypeFactorioVersion.toLowerCase()');
     expect(main).toContain('prototypeProfileTitle.textContent = builtinPrototypeAsset.name');
     expect(css).toContain(
       'grid-template-columns: var(--workspace-explorer-width) minmax(0, 1fr) auto',
     );
     expect(css).toContain('--explorer-width: var(--workspace-explorer-width)');
+  });
+
+  test('moves the rarely used prototype loader into More on narrow screens', () => {
+    expect(html).toContain(
+      '<button id="prototype-profile-load-more" type="button">Load prototype JSON</button>',
+    );
+    expect(main).toContain(
+      "prototypeProfileLoadMore.addEventListener('click', () => prototypeProfileFile.click())",
+    );
+    expect(css).toMatch(/\.prototype-profile-load\s*\{\s*display:\s*none;/);
+    expect(css).toMatch(
+      /\.prototype-settings-panel > \.prototype-profile-load-more\s*\{\s*display:\s*block;/,
+    );
+    expect(css).toContain('grid-template-columns: max-content minmax(0, 1fr)');
+    expect(css).toContain('max-width: min(42vw, 180px)');
   });
 
   test('keeps the debug header grouped and the source chooser hidden until requested', () => {
@@ -250,8 +269,21 @@ describe('wide debugging workspace structure', () => {
     expect(normalizedCss).toContain(
       '.debug-workspace-header .waveform-head select, .debug-workspace-header .live-view-tabs, .debug-workspace-header .live-view-tabs button, .debug-workspace-header .waveform-head label > span { height: 44px; min-height: 44px; }',
     );
+    expect(normalizedCss).not.toContain(
+      '@container debug-workspace (max-width: 1100px) { .debug-workspace-header { grid-template-columns: max-content minmax(0, 1fr); grid-template-rows: auto auto;',
+    );
+    expect(normalizedCss).toContain('@container debug-workspace (max-width: 1100px)');
+    expect(normalizedCss).toContain(
+      '.debug-workspace-context .inspector-tabs button { min-width: 44px;',
+    );
     expect(normalizedCss).toMatch(
       /\.debug-workspace-header \.simulation-toolbar\s*\{[^}]*flex-wrap:\s*wrap;/,
+    );
+    expect(normalizedCss).toContain(
+      '.debug-workspace-header .simulation-toolbar { grid-column: 2; display: flex; width: 100%; min-width: 0; max-width: 100%; flex: 0 1 auto; flex-wrap: wrap; align-items: center;',
+    );
+    expect(normalizedCss).toContain(
+      '.debug-workspace-header .simulation-transport-cell > output { align-self: center; }',
     );
     expect(normalizedCss).toContain('.debug-workspace-header .simulation-control-pair {');
     expect(normalizedCss).toMatch(
@@ -289,6 +321,10 @@ describe('wide debugging workspace structure', () => {
     expect(html).toContain('id="inspector-output-tab"');
     expect(html).toContain('id="live-values-tab"');
     expect(html).toContain('id="live-history-tab"');
+    expect(html).not.toContain('T0 · paused');
+    expect(main).not.toContain(' · paused');
+    expect(main).not.toContain('No simulation');
+    expect(main).not.toContain('Compile a circuit to inspect its Network timeline.');
     expect(
       main.includes(
         "const simulationToolbar = requiredElement<HTMLElement>('.simulation-toolbar')",
@@ -310,12 +346,12 @@ describe('wide debugging workspace structure', () => {
     expect(main).toContain('nextEnabledTabIndex(');
     expect(
       normalizedCss.includes(
-        '.debug-workspace-header { display: grid; grid-template-columns: auto minmax(0, 1fr) auto; min-width: 0; align-items: start;',
+        '.debug-workspace-header { display: grid; grid-template-columns: auto minmax(0, 1fr) auto; min-width: 0; align-items: center;',
       ),
     ).toBe(true);
     expect(normalizedCss.includes('.debug-workspace-header .simulation-toolbar {')).toBe(true);
     expect(normalizedCss).toMatch(
-      /\.debug-workspace-header #simulation-status \{[^}]*width: 48px;[^}]*white-space: normal;/,
+      /\.debug-workspace-header #simulation-status \{[^}]*width: 56px;[^}]*white-space: normal;/,
     );
     expect(normalizedCss.includes('.debug-workspace-header .simulation-buttons')).toBe(true);
     expect(normalizedCss.includes('.debug-workspace-header .waveform-head')).toBe(true);
@@ -323,7 +359,13 @@ describe('wide debugging workspace structure', () => {
       '.debug-workspace-header .simulation-buttons { display: contents; }',
     );
     expect(normalizedCss).toContain(
-      '.debug-workspace-header .waveform-head { display: flex; flex: 0 0 auto; align-items: center; gap: 3px; }',
+      '.debug-workspace-header .waveform-head { display: flex; flex: 1 1 auto; min-width: 0; align-items: center; gap: 3px; }',
+    );
+    expect(normalizedCss).toContain(
+      '.debug-workspace-header .waveform-head label.waveform-network { min-width: 0; flex: 1 1 auto; }',
+    );
+    expect(normalizedCss).toContain(
+      '.debug-workspace-header .waveform-head select { width: 150px; max-width: 150px; flex: 0 0 auto; }',
     );
     expect(main).toContain('debugWorkspaceOutputControls.hidden = !showingOutput');
     expect(main).toContain('simulationToolbar.hidden = showingOutput || inTestContext');

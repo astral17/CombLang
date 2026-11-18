@@ -79,7 +79,8 @@ describe('current Network values', () => {
   it('provides a useful state before a circuit is compiled', () => {
     expect(liveValuesSnapshot([], 0, '')).toMatchObject({
       rows: [],
-      emptyMessage: 'Compile a circuit to inspect its current values.',
+      selectedNetwork: false,
     });
+    expect(liveValuesSnapshot([], 0, '')).not.toHaveProperty('emptyMessage');
   });
 });

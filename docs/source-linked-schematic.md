@@ -148,7 +148,10 @@ creation site's first token, not a later `.to`, `.at`, or closing bracket. Blank
 lines, intervening code, and block comments break association; do not collect an
 arbitrary preceding comment block or copy the nearest comment to every entity.
 If both permitted comments exist, join the preceding text and trailing text with
-one newline.
+one newline. On a single-line creation, only whitespace and an optional statement
+terminator may follow the source span before the trailing comment; a later chained
+`.at` or `.to` call makes that association unsafe. A multiline creation may have
+its trailing comment after the first token on the creation start line.
 
 For a unique producer site, its associated comment can describe every generated
 instance, including instances from a loop. Shared text does not make those
@@ -164,6 +167,12 @@ in inspection and verify the appropriate native entity description field through
 blueprint round trips before claiming Factorio export compatibility. Treat text as
 plain text in the UI. Automatic export also needs a visible opt-out so private
 source comments are not unknowingly included in shared blueprints.
+
+The current implementation is an inspector preview for the selected combinator.
+It reads comments from the exact current source compilation, displays them as
+plain text, and clears them when the source changes or the schematic becomes
+stale. The preview does not modify entity metadata, simulation behavior, or
+blueprint exports. Export support and its privacy control remain separate work.
 
 ## Source navigation and bounded placement editing
 

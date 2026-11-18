@@ -67,6 +67,10 @@ import { createSourceSchematicChooserView } from './source-schematic-chooser-vie
 import { SourceOriginQueryState } from './source-schematic-navigation.js';
 import { renderSchematicPortWindow } from './circuit-schematic-inspector.js';
 import {
+  sourceCommentPreviewByOwner,
+  sourceCommentPreviewForSelection,
+} from './source-comment-preview.js';
+import {
   isCircuitSchematicCurrent,
   type CircuitSchematicIdentity,
 } from './circuit-schematic-freshness.js';
@@ -459,6 +463,7 @@ const testStatus = requiredElement<HTMLOutputElement>('#test-status');
 const testResults = requiredElement<HTMLElement>('#test-results');
 let workbenchViewState = initialWorkbenchViewState;
 let selectedSchematicNode: SchematicNode | undefined;
+let sourceCommentPreviews: ReadonlyMap<string, string> = new Map();
 let placementEditController: PlacementEditController | undefined;
 let placementEditInputIdentity = '';
 let selectedNetworkParticipantNodeId: string | undefined;
@@ -500,6 +505,7 @@ blueprintToolHost.append(...Object.values(blueprintToolPanels));
 debugWorkspaceContent.append(inspectorViews.workspace, inspectorViews.test, outputDock);
 const addTest = requiredElement<HTMLButtonElement>('#add-test');
 const prototypeProfileFile = requiredElement<HTMLInputElement>('#prototype-profile-file');
+const prototypeProfileLoadMore = requiredElement<HTMLButtonElement>('#prototype-profile-load-more');
 const prototypeProfileClear = requiredElement<HTMLButtonElement>('#prototype-profile-clear');
 const prototypeProfileStatus = requiredElement<HTMLOutputElement>('#prototype-profile-status');
 const prototypeProfileTitle = requiredElement<HTMLElement>('#prototype-profile-title');
@@ -803,6 +809,15 @@ function appendSchematicDetail(label: string, value: string, wide = false): void
   schematicSelectionFields.append(term, description);
 }
 
+function appendSchematicDescription(value: string): void {
+  const term = document.createElement('dt');
+  term.textContent = 'Source comment';
+  const description = document.createElement('dd');
+  description.className = 'schematic-field-wide schematic-source-description';
+  description.textContent = value;
+  schematicSelectionFields.append(term, description);
+}
+
 function placementNumberText(value: number): string {
   return Object.is(value, -0) ? '-0' : String(value);
 }
@@ -939,16 +954,16 @@ function renderLiveValuesSnapshot(): void {
   liveValuesStatus.textContent = simulationReady ? `T${selectedSimulationTick}` : '';
   const snapshot = currentLiveValuesPage;
   let emptyMessage = '';
-  if (!simulationReady) emptyMessage = 'The simulation Worker is not ready.';
-  else if (snapshot === undefined) emptyMessage = 'Loading current Network values…';
-  else if (snapshot.state === 'unavailable')
+  if (simulationReady && snapshot === undefined) emptyMessage = 'Loading Network values…';
+  else if (snapshot?.state === 'unavailable')
     emptyMessage =
       snapshot.unavailableReason === 'tick'
         ? `No captured sample exists at T${selectedSimulationTick}.`
         : `The selected Network is not present at T${selectedSimulationTick}.`;
-  else if (snapshot.state === 'empty' && snapshot.observedSignalTotal === 0)
+  else if (snapshot?.state === 'empty' && snapshot.observedSignalTotal === 0)
     emptyMessage = `No non-zero signals at T${selectedSimulationTick}. Any absent signal reads as 0.`;
-  else if (snapshot.rows.length === 0) emptyMessage = 'No observed signals match this filter.';
+  else if (snapshot !== undefined && snapshot.rows.length === 0)
+    emptyMessage = 'No observed signals match this filter.';
   selectedNetworkEmpty.hidden = emptyMessage.length === 0;
   selectedNetworkEmpty.textContent = emptyMessage;
   liveValuesTable.replaceChildren();
@@ -1056,6 +1071,8 @@ function renderSchematicSelection(): void {
   const identity = circuitSchematic.currentIdentity();
   const fresh =
     identity !== undefined && isCircuitSchematicCurrent(identity, currentSchematicIdentity());
+  const sourceComment = sourceCommentPreviewForSelection(sourceCommentPreviews, node.id, fresh);
+  if (sourceComment !== undefined) appendSchematicDescription(sourceComment);
   const placement = node.placement;
   const liveWorkspace = workbenchViewState.inspectionContext.kind === 'workspace';
   placementEditControlsSection.hidden = placement === undefined;
@@ -1170,6 +1187,7 @@ function renderSchematicSelection(): void {
 }
 
 function clearCircuitSchematic(message: string): void {
+  sourceCommentPreviews = new Map();
   if (sourceOriginQueryState.captured !== undefined)
     clearSourceOriginQuery(SOURCE_ORIGIN_STALE_MESSAGE);
   invalidateSimulationWorker();
@@ -1349,8 +1367,10 @@ function bindTabList(
 
 function onSourceChanged(): void {
   sourceEditIdentity += 1;
+  sourceCommentPreviews = new Map();
   placementEditController?.sourceChanged();
   clearSourceOriginQuery();
+  renderSchematicSelection();
   scheduleRender();
 }
 
@@ -1929,7 +1949,7 @@ function refreshSimulationSummary(): void {
   simulationPlay.textContent =
     simulationRunState === 'running' || simulationRunState === 'pausing' ? 'Pause' : 'Play';
   if (!hasArtifact) {
-    simulationStatus.textContent = 'No simulation';
+    simulationStatus.textContent = '';
     proofTitle.textContent = 'Live circuit simulation';
     return;
   }
@@ -1937,16 +1957,16 @@ function refreshSimulationSummary(): void {
   simulationTick.value = String(selectedSimulationTick);
   simulationStatus.textContent =
     simulationRunState === 'starting'
-      ? 'Starting simulation Worker…'
+      ? 'Starting…'
       : simulationRunState === 'running'
-        ? `T${selectedSimulationTick} · running`
+        ? `T${selectedSimulationTick} running`
         : simulationRunState === 'pausing'
-          ? `T${selectedSimulationTick} · pausing`
+          ? `T${selectedSimulationTick} pausing`
           : simulationRunState === 'terminated'
-            ? 'Worker stopped; reset required'
+            ? 'Stopped'
             : simulationRunState === 'error'
-              ? 'Simulation Worker error'
-              : `T${selectedSimulationTick} · paused`;
+              ? 'Worker error'
+              : `T${selectedSimulationTick} paused`;
   proofTitle.textContent = `T${selectedSimulationTick} selected`;
   proofDescription.textContent =
     selectedSimulationTick === 0
@@ -2307,10 +2327,7 @@ function renderTimeline(): void {
   overviewNetworkPaging.hidden = true;
   detailSignalPaging.hidden = true;
   if (demo === undefined) {
-    const empty = document.createElement('p');
-    empty.className = 'proof-empty';
-    empty.textContent = 'Compile a circuit to inspect its Network timeline.';
-    waveform.replaceChildren(empty);
+    waveform.replaceChildren();
     return;
   }
   const selected = waveformNetwork.value;
@@ -2650,7 +2667,7 @@ function renderProofError(
   currentDemo = undefined;
   selectedSimulationTick = 0;
   setSimulationEnabled(false);
-  simulationStatus.textContent = 'No simulation';
+  simulationStatus.textContent = '';
   stateStatus.textContent = '';
   proof.dataset.state = 'invalid';
   proof.setAttribute('aria-busy', 'false');
@@ -2690,7 +2707,7 @@ function renderSymbolicProofWaiting(): void {
   currentDemo = undefined;
   selectedSimulationTick = 0;
   setSimulationEnabled(false);
-  simulationStatus.textContent = 'No simulation';
+  simulationStatus.textContent = '';
   stateStatus.textContent = 'Tests bind each case independently.';
   proof.dataset.state = 'valid';
   proof.setAttribute('aria-busy', 'false');
@@ -2724,10 +2741,16 @@ function renderSourceProof(
     resolvedCircuit === undefined
       ? createSourceCircuitArtifact(plan)
       : createSourceCircuitArtifact(plan, resolvedCircuit);
+  const sourceText = sourceEditor.getValue();
+  sourceCommentPreviews = sourceCommentPreviewByOwner(
+    sourceText,
+    sourceFileId('main.factorio.ts'),
+    artifact.execution.circuit.ir.producers,
+  );
   schematicBuildIdentity += 1;
   circuitSchematic.setArtifact(artifact, {
     sourceRevision: currentRevision,
-    sourceText: sourceEditor.getValue(),
+    sourceText,
     profileSelectionRevision,
     buildIdentity: schematicBuildIdentity,
   });
@@ -4057,6 +4080,8 @@ requiredElement<HTMLButtonElement>('#test-stop').addEventListener('click', () =>
   }
   cancelTestsForOperation('Test execution cancelled.');
 });
+
+prototypeProfileLoadMore.addEventListener('click', () => prototypeProfileFile.click());
 
 prototypeProfileFile.addEventListener('change', () => {
   const files = [...(prototypeProfileFile.files ?? [])];
