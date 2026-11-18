@@ -88,6 +88,13 @@ export type CanonicalBlueprintImportDiagnostic =
   | BlueprintSelectorImportDiagnostic
   | CanonicalBlueprintImportCoverageDiagnostic;
 
+export interface CanonicalBlueprintImportNotice {
+  readonly category: 'structural-configuration-preserved';
+  readonly message: string;
+  readonly path: string;
+  readonly entityNumber: number;
+}
+
 export interface CanonicalBlueprintImportNetwork {
   readonly network: NetworkId;
   readonly component: BlueprintConnectivityComponent;
@@ -134,6 +141,8 @@ export interface CanonicalOrdinaryBlueprintImportEntity {
   readonly family: 'ordinary';
   readonly nativeName: string;
   readonly profile: EntityProfileRef;
+  /** True only for an isolated sparse Constant retained as raw native configuration. */
+  readonly structuralConstant?: true;
   /** Bounded native configuration with compiler-owned identity and placement removed. */
   readonly configuration: LosslessJsonObject;
   /** Only exact, physically wired profile endpoints are listed. */
@@ -160,6 +169,7 @@ export interface CanonicalBlueprintImportResult {
   readonly networks: readonly CanonicalBlueprintImportNetwork[];
   readonly entities: readonly CanonicalBlueprintImportEntity[];
   readonly diagnostics: readonly CanonicalBlueprintImportDiagnostic[];
+  readonly notices: readonly CanonicalBlueprintImportNotice[];
 }
 
 interface ResolvedOptions {
@@ -172,6 +182,8 @@ interface SelectedFamily {
   readonly family: 'constant' | 'arithmetic' | 'decider' | 'selector' | 'ordinary';
   readonly profile: EntityProfile;
   readonly ordinaryConfiguration?: LosslessJsonObject;
+  readonly structuralConstant?: true;
+  readonly constantConfiguration?: ConstantConfiguration;
 }
 
 const defaultMaxEndpoints = 100_000;
@@ -181,6 +193,7 @@ const emptyComponents: readonly BlueprintConnectivityComponent[] = Object.freeze
 const emptyCopperEdges: readonly BlueprintCopperConnectivityEdge[] = Object.freeze([]);
 const emptyNetworks: readonly CanonicalBlueprintImportNetwork[] = Object.freeze([]);
 const emptyEntities: readonly CanonicalBlueprintImportEntity[] = Object.freeze([]);
+const emptyNotices: readonly CanonicalBlueprintImportNotice[] = Object.freeze([]);
 const sourceIdentityFields = new Set(['entity_number', 'name', 'position', 'direction']);
 const unsupportedPhysicalFields = new Set([
   'entity_id',
@@ -275,6 +288,7 @@ function blocked(
     networks: emptyNetworks,
     entities: emptyEntities,
     diagnostics: Object.freeze(diagnostics.slice()),
+    notices: emptyNotices,
   });
 }
 
@@ -284,6 +298,7 @@ function complete(
   copperEdges: readonly BlueprintCopperConnectivityEdge[],
   networks: readonly CanonicalBlueprintImportNetwork[],
   entities: readonly CanonicalBlueprintImportEntity[],
+  notices: readonly CanonicalBlueprintImportNotice[] = emptyNotices,
 ): CanonicalBlueprintImportResult {
   return Object.freeze({
     state: 'complete',
@@ -293,6 +308,7 @@ function complete(
     networks: Object.freeze(networks.slice()),
     entities: Object.freeze(entities.slice()),
     diagnostics: Object.freeze([]),
+    notices: Object.freeze(notices.slice()),
   });
 }
 
@@ -634,16 +650,21 @@ export function analyzeCanonicalBlueprintImport(
   }
 
   const diagnostics: CanonicalBlueprintImportDiagnostic[] = [];
+  const notices: CanonicalBlueprintImportNotice[] = [];
   const selectedFamilies: SelectedFamily[] = [];
   const mappings: BlueprintEndpointMapping[] = [];
   const copperMappings: BlueprintCopperEndpointMapping[] = [];
   const wiredEndpoints = new Set<string>();
   const wireEndpointPaths = new Map<string, string>();
+  const wiredEntityPaths = new Map<number, string>();
   for (const wire of analysis.wires) {
     checkAborted(resolvedOptions.signal);
     for (const endpoint of [wire.endpointA, wire.endpointB]) {
       const key = endpointKey(endpoint.entityNumber, endpoint.connectorId);
       wiredEndpoints.add(key);
+      if (!wiredEntityPaths.has(endpoint.entityNumber)) {
+        wiredEntityPaths.set(endpoint.entityNumber, endpoint.connectorPath);
+      }
       addWireEndpointPath(
         wireEndpointPaths,
         endpoint.entityNumber,
@@ -765,6 +786,81 @@ export function analyzeCanonicalBlueprintImport(
       continue;
     }
 
+    if (family.family === 'constant') {
+      const controlBehavior = entity.node.get('control_behavior');
+      const controlBehaviorPath = `${entity.path}.control_behavior`;
+      const decoded = decodeBlueprintConstantControlBehavior(controlBehavior, {
+        path: controlBehaviorPath,
+        ...(resolvedOptions.signal === undefined ? {} : { signal: resolvedOptions.signal }),
+      });
+      if (decoded.state === 'blocked') {
+        diagnostics.push(...decoded.diagnostics);
+        continue;
+      }
+      if (decoded.state === 'sparse') {
+        const wirePath = wiredEntityPaths.get(entity.entityNumber);
+        if (wirePath !== undefined) {
+          diagnostics.push(
+            coverage(
+              'unsupported-canonical-family',
+              'A sparse Constant with an incident native wire cannot be represented because source import cannot attach its physical output to a named Network.',
+              wirePath,
+              entity.entityNumber,
+              controlBehaviorPath,
+            ),
+          );
+          continue;
+        }
+        const configuration = ordinaryConfiguration(entity, diagnostics, resolvedOptions.signal);
+        selectedFamilies.push({
+          entity,
+          family: 'ordinary',
+          profile,
+          ordinaryConfiguration: configuration,
+          structuralConstant: true,
+        });
+        selectedEndpointMappings(
+          'constant',
+          entity.entityNumber,
+          resolvedOptions.maxEndpoints,
+          mappings,
+          copperMappings,
+        );
+        notices.push(
+          Object.freeze({
+            category: 'structural-configuration-preserved',
+            message:
+              'The original sparse Constant configuration is preserved; simulation of this Entity is unavailable.',
+            path: controlBehaviorPath,
+            entityNumber: entity.entityNumber,
+          }),
+        );
+        continue;
+      }
+      selectedFamilies.push({
+        entity,
+        family: 'constant',
+        profile,
+        constantConfiguration: decoded.configuration,
+      });
+      selectedEndpointMappings(
+        family.family,
+        entity.entityNumber,
+        resolvedOptions.maxEndpoints,
+        mappings,
+        copperMappings,
+      );
+      selectedCopperEndpointMappings(
+        entity.entityNumber,
+        profile,
+        wiredEndpoints,
+        resolvedOptions.maxEndpoints,
+        mappings,
+        copperMappings,
+      );
+      continue;
+    }
+
     selectedFamilies.push({ entity, family: family.family, profile });
     selectedEndpointMappings(
       family.family,
@@ -844,6 +940,7 @@ export function analyzeCanonicalBlueprintImport(
           family,
           nativeName: entity.name,
           profile: selected.profile.ref,
+          ...(selected.structuralConstant === true ? { structuralConstant: true as const } : {}),
           configuration: selected.ordinaryConfiguration ?? new LosslessJsonObject([]),
           endpoints: Object.freeze(endpoints),
         }),
@@ -867,20 +964,16 @@ export function analyzeCanonicalBlueprintImport(
     }
 
     if (family === 'constant') {
-      const decoded = decodeBlueprintConstantControlBehavior(controlBehavior, {
-        path,
-        ...(resolvedOptions.signal === undefined ? {} : { signal: resolvedOptions.signal }),
-      });
-      if (decoded.state === 'blocked') {
-        diagnostics.push(...decoded.diagnostics);
-        continue;
+      const configuration = selected.constantConfiguration;
+      if (configuration === undefined) {
+        throw new Error('A selected Constant is missing its validated configuration.');
       }
       projectedEntities.push(
         Object.freeze({
           entityNumber: entity.entityNumber,
           path: entity.path,
           family,
-          configuration: decoded.configuration,
+          configuration,
           outputNetworks: Object.freeze(outputNetworks),
         }),
       );
@@ -1008,5 +1101,6 @@ export function analyzeCanonicalBlueprintImport(
     connectivity.copperEdges,
     componentNetworks,
     projectedEntities,
+    notices,
   );
 }

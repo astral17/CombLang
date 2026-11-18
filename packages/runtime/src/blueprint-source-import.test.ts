@@ -12,6 +12,7 @@ import {
   syntheticPrototypeDatabase,
   validateBlueprintEntityFragmentAgainstSchema,
 } from '@comblang/prototypes';
+import { generateBlueprintJsonProjection } from '@comblang/compiler/blueprint-json';
 import type { Diagnostic } from '@comblang/shared';
 import * as sourceCompilation from './source-compilation.js';
 import { importCanonicalBlueprintSource } from './blueprint-source-import.js';
@@ -940,6 +941,121 @@ describe('host-neutral canonical blueprint source import', () => {
     });
     expect(invalid).not.toHaveProperty('source');
     expect(compile).toHaveBeenCalledOnce();
+  });
+
+  test('round-trips isolated sparse Constant slots as raw Entity beside a wired semantic circuit', () => {
+    const sparseBehavior = {
+      is_on: true,
+      sections: {
+        sections: [
+          {
+            index: 1,
+            active: true,
+            multiplier: 1,
+            filters: [
+              {
+                index: 1,
+                name: 'iron-plate',
+                type: 'item',
+                quality: 'normal',
+                comparator: '=',
+                count: 5,
+              },
+              {
+                index: 4,
+                name: 'copper-plate',
+                type: 'item',
+                quality: 'normal',
+                comparator: '=',
+                count: 9,
+              },
+            ],
+          },
+        ],
+      },
+    };
+    const sourceText = JSON.stringify({
+      blueprint: {
+        entities: [
+          {
+            entity_number: 1,
+            name: 'constant-combinator',
+            position: { x: 2.5, y: 3.5 },
+            direction: 4,
+            control_behavior: sparseBehavior,
+          },
+          {
+            entity_number: 2,
+            name: 'constant-combinator',
+            position: { x: 0, y: 0 },
+            direction: 0,
+            control_behavior: constantBehavior(),
+          },
+          {
+            entity_number: 3,
+            name: 'arithmetic-combinator',
+            position: { x: 3, y: 0 },
+            direction: 0,
+            control_behavior: arithmeticBehavior('signal-A', { red: true, green: false }),
+          },
+        ],
+        wires: [[2, 1, 3, 1]],
+      },
+    });
+    const result = importCanonicalBlueprintSource(
+      sourceText,
+      { path: 'native/sparse-constant.factorio.ts' },
+      host.environment,
+    );
+
+    expect(result.state, JSON.stringify(result.diagnostics)).toBe('verified');
+    if (result.state !== 'verified') throw new Error('Expected verified sparse Constant import.');
+    expect(result.source.text).toContain('Entity("constant-combinator", {\n  raw: {');
+    expect(result.source.text).toContain('["index"]: 4');
+    expect(result.diagnostics).toContainEqual(
+      expect.objectContaining({
+        category: 'structural-configuration-preserved',
+        path: '$.blueprint.entities[0].control_behavior',
+        message: expect.stringContaining('simulation of this Entity is unavailable'),
+      }),
+    );
+    expect(result.correspondence.entities).toMatchObject([
+      { entityNumber: 1, family: 'ordinary', configurationRepresentation: 'raw' },
+      { entityNumber: 2, family: 'constant' },
+      { entityNumber: 3, family: 'arithmetic' },
+    ]);
+
+    const compilation = sourceCompilation.compileSourceProgram(result.source, host.environment);
+    if (compilation.resolvedCircuit === undefined) throw new Error('Expected a resolved circuit.');
+    expect(compilation.resolvedCircuit.ir.entities).toHaveLength(3);
+    expect(compilation.resolvedCircuit.ir.producers).toHaveLength(2);
+    const exported = generateBlueprintJsonProjection(compilation.resolvedCircuit.ir, {
+      label: 'Sparse Constant structural round trip',
+    });
+    const nativeSparse = exported.blueprint.blueprint.entities.find(
+      (entity) =>
+        entity.name === 'constant-combinator' &&
+        JSON.stringify(entity.position) === JSON.stringify({ x: 2.5, y: 3.5 }),
+    );
+    expect(nativeSparse).toMatchObject({
+      direction: 4,
+      control_behavior: sparseBehavior,
+    });
+    expect(exported.blueprint.blueprint.wires).toHaveLength(1);
+
+    const reimported = importCanonicalBlueprintSource(
+      JSON.stringify(exported.blueprint),
+      { path: 'native/sparse-constant-roundtrip.factorio.ts' },
+      host.environment,
+    );
+    expect(reimported.state, JSON.stringify(reimported.diagnostics)).toBe('verified');
+    if (reimported.state !== 'verified') throw new Error('Expected exported sparse re-analysis.');
+    expect(reimported.correspondence.entities).toContainEqual(
+      expect.objectContaining({ family: 'ordinary', configurationRepresentation: 'raw' }),
+    );
+    expect(reimported.diagnostics).toContainEqual(
+      expect.objectContaining({ category: 'structural-configuration-preserved' }),
+    );
   });
 
   test('assembles, compiles exactly once, and verifies the exact source snapshot', () => {

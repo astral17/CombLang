@@ -65,6 +65,7 @@ export type BlueprintSourceImportDiagnostic =
   | BlueprintSourceImportProfileIssue
   | BlueprintSourceImportAuthorityIssue
   | BlueprintSourceRetainedMetadataNotice
+  | CompleteCanonicalBlueprintSource['notices'][number]
   | (Diagnostic & { readonly path: string })
   | CanonicalBlueprintSourceVerificationDiagnostic;
 
@@ -297,7 +298,11 @@ export function importCanonicalBlueprintSource(
     profileSelection.selections,
     context,
   );
-  const diagnostics = [...assembled.retainedMetadata, ...verification.diagnostics];
+  const diagnostics = [
+    ...assembled.retainedMetadata,
+    ...assembled.notices,
+    ...verification.diagnostics,
+  ];
   if (verification.state !== 'verified') return blocked(diagnostics, diagnosticContext);
 
   return Object.freeze({

@@ -397,7 +397,7 @@ describe('inverse Constant control_behavior conversion', () => {
     }
   });
 
-  test('blocks missing required fields and sparse or duplicate indices at native paths', () => {
+  test('blocks missing required fields and duplicate indices at native paths', () => {
     const missingSectionIndex = clone(behavior([section(1, [], { index: undefined })]));
     const missingFilterIndex = clone(behavior([section(1, [filter({ index: undefined })])]));
     const missingFilterName = clone(behavior([section(1, [filter({ name: undefined })])]));
@@ -412,7 +412,6 @@ describe('inverse Constant control_behavior conversion', () => {
       [missingCount, '$.sections.sections[0].filters[0].count'],
       [behavior([section(2)]), '$.sections.sections[0].index'],
       [behavior([section(1), section(1)]), '$.sections.sections[1].index'],
-      [behavior([section(1, [filter({ index: 2 })])]), '$.sections.sections[0].filters[0].index'],
       [
         behavior([section(1, [filter(), filter({ index: 1 })])]),
         '$.sections.sections[0].filters[1].index',
@@ -420,6 +419,45 @@ describe('inverse Constant control_behavior conversion', () => {
     ];
 
     for (const [value, path] of cases) expectBlocked(JSON.stringify(value), path);
+  });
+
+  test('validates every sparse row before returning a structural-only outcome', () => {
+    const sparse = decode(
+      JSON.stringify(
+        behavior([
+          section(1, [filter({ index: 1, name: 'iron-plate' }), filter({ index: 4 })]),
+          section(2, [filter({ index: 3, name: 'copper-plate' })]),
+        ]),
+      ),
+    );
+    expect(sparse).toMatchObject({
+      state: 'sparse',
+      configuration: undefined,
+      diagnostics: [],
+    });
+
+    const malformedAfterGap = decode(
+      JSON.stringify(
+        behavior([section(1, [filter({ index: 1 }), filter({ index: 4, quality: undefined })])]),
+      ),
+      { path: '$.blueprint.entities[0].control_behavior' },
+    );
+    expect(malformedAfterGap).toMatchObject({
+      state: 'blocked',
+      diagnostics: [
+        {
+          path: '$.blueprint.entities[0].control_behavior.sections.sections[0].filters[1].quality',
+        },
+      ],
+    });
+
+    const reorderedDense = decode(
+      JSON.stringify(behavior([section(1, [filter({ index: 2 }), filter({ index: 1 })])])),
+    );
+    expect(reorderedDense).toMatchObject({
+      state: 'blocked',
+      diagnostics: [{ path: '$.sections.sections[0].filters[0].index' }],
+    });
   });
 
   test('rejects fractional, unsafe, and out-of-int32 filter counts without wrapping', () => {

@@ -71,6 +71,73 @@ function constantBehavior(multiplier = 1) {
   };
 }
 
+function sparseConstantMixedBlueprintDocument(
+  options: {
+    readonly incidentWire?: boolean;
+    readonly duplicateSlot?: boolean;
+    readonly malformedAfterGap?: boolean;
+  } = {},
+) {
+  const sparseBehavior = {
+    is_on: true,
+    sections: {
+      sections: [
+        {
+          index: 1,
+          active: true,
+          multiplier: 1,
+          filters: [
+            {
+              index: 1,
+              name: 'iron-plate',
+              type: 'item',
+              quality: 'normal',
+              comparator: '=',
+              count: 5,
+            },
+            {
+              index: options.duplicateSlot ? 1 : 4,
+              name: 'copper-plate',
+              type: 'item',
+              quality: options.malformedAfterGap ? null : 'normal',
+              comparator: '=',
+              count: 9,
+            },
+          ],
+        },
+      ],
+    },
+  };
+  return JSON.stringify({
+    blueprint: {
+      entities: [
+        {
+          entity_number: 1,
+          name: 'constant-combinator',
+          position: { x: 2.5, y: 3.5 },
+          direction: 4,
+          control_behavior: sparseBehavior,
+        },
+        {
+          entity_number: 2,
+          name: 'constant-combinator',
+          position: { x: 0, y: 0 },
+          direction: 0,
+          control_behavior: constantBehavior(),
+        },
+        {
+          entity_number: 3,
+          name: 'arithmetic-combinator',
+          position: { x: 3, y: 0 },
+          direction: 0,
+          control_behavior: arithmeticBehavior('signal-A', { red: true, green: false }),
+        },
+      ],
+      wires: [[2, 1, 3, 1], ...(options.incidentWire ? [[1, 1, 2, 1]] : [])],
+    },
+  });
+}
+
 function blueprintDocument(
   options: { readonly multiplier?: number; readonly metadata?: boolean } = {},
 ) {
@@ -1725,6 +1792,155 @@ describe('blueprint source import CLI', () => {
       ),
     );
     expect(reports[1]?.verification).toEqual(reports[0]?.verification);
+  });
+
+  test('imports isolated sparse Constant slots beside a wired semantic Constant through the CLI', async () => {
+    const host = await canonicalHost();
+    const provider = await temporaryFile(
+      'sparse-constant-prototypes.json',
+      JSON.stringify(host.database),
+    );
+    const sourceText = sparseConstantMixedBlueprintDocument();
+    const input = await temporaryFile('sparse-constant.json', sourceText);
+    const output = join(dirname(input), 'sparse-constant.factorio.ts');
+    const compile = vi.spyOn(sourceApi, 'compileSourceProgram');
+    const { log, error } = capture();
+
+    expect(
+      await run(
+        [
+          'blueprint',
+          'import',
+          '--json',
+          '--prototypes',
+          provider,
+          '--prototype-identity',
+          host.environment.prototypes!.identity,
+          '--output',
+          output,
+          input,
+        ],
+        { trustedEntityReplayContext: host.trustedEntityReplayContext },
+      ),
+    ).toBe(0);
+    const report = reportAt(log);
+    expect(error).not.toHaveBeenCalled();
+    expect(report).toMatchObject({
+      ok: true,
+      source: { path: resolve(output), text: expect.stringContaining('raw: {') },
+      verification: { state: 'verified', entityCount: 3 },
+      correspondence: {
+        entities: [
+          { entityNumber: 1, family: 'ordinary', configurationRepresentation: 'raw' },
+          { entityNumber: 2, family: 'constant' },
+          { entityNumber: 3, family: 'arithmetic' },
+        ],
+      },
+    });
+    expect(report.diagnostics).toContainEqual(
+      expect.objectContaining({ category: 'structural-configuration-preserved' }),
+    );
+    expect(report.source.text).toContain('["index"]: 4');
+    expect(await readFile(output, 'utf8')).toBe(report.source.text);
+
+    const compilation = compile.mock.results[0]?.value as ReturnType<
+      typeof sourceApi.compileSourceProgram
+    >;
+    if (compilation.resolvedCircuit === undefined) {
+      throw new Error('Expected the CLI import to compile a resolved circuit.');
+    }
+    expect(compilation.resolvedCircuit.ir.entities).toHaveLength(3);
+    expect(compilation.resolvedCircuit.ir.producers).toHaveLength(2);
+    const exported = generateBlueprintJsonProjection(compilation.resolvedCircuit.ir, {
+      label: 'CLI sparse Constant import',
+    });
+    const nativeSparse = exported.blueprint.blueprint.entities.find(
+      (entity) =>
+        entity.name === 'constant-combinator' &&
+        JSON.stringify(entity.position) === JSON.stringify({ x: 2.5, y: 3.5 }),
+    );
+    expect(nativeSparse?.control_behavior).toEqual({
+      is_on: true,
+      sections: {
+        sections: [
+          {
+            index: 1,
+            active: true,
+            multiplier: 1,
+            filters: [
+              {
+                index: 1,
+                name: 'iron-plate',
+                type: 'item',
+                quality: 'normal',
+                comparator: '=',
+                count: 5,
+              },
+              {
+                index: 4,
+                name: 'copper-plate',
+                type: 'item',
+                quality: 'normal',
+                comparator: '=',
+                count: 9,
+              },
+            ],
+          },
+        ],
+      },
+    });
+    expect(exported.blueprint.blueprint.wires).toHaveLength(1);
+
+    const refusals = [
+      {
+        options: { incidentWire: true },
+        path: '$.blueprint.wires[1][1]',
+        category: 'unsupported-canonical-family',
+      },
+      {
+        options: { duplicateSlot: true },
+        path: '$.blueprint.entities[0].control_behavior.sections.sections[0].filters[1].index',
+        category: 'unsupported-constant-configuration',
+      },
+      {
+        options: { malformedAfterGap: true },
+        path: '$.blueprint.entities[0].control_behavior.sections.sections[0].filters[1].quality',
+        category: 'unsupported-constant-configuration',
+      },
+    ] as const;
+    for (const [index, refusal] of refusals.entries()) {
+      const refusalInput = await temporaryFile(
+        `sparse-constant-refusal-${index}.json`,
+        sparseConstantMixedBlueprintDocument(refusal.options),
+      );
+      const refusalOutput = join(dirname(refusalInput), `sparse-constant-refusal-${index}.ts`);
+      log.mockClear();
+      expect(
+        await run(
+          [
+            'blueprint',
+            'import',
+            '--json',
+            '--prototypes',
+            provider,
+            '--prototype-identity',
+            host.environment.prototypes!.identity,
+            '--output',
+            refusalOutput,
+            refusalInput,
+          ],
+          { trustedEntityReplayContext: host.trustedEntityReplayContext },
+        ),
+      ).toBe(2);
+      const blocked = reportAt(log);
+      expect(blocked).toMatchObject({
+        ok: false,
+        diagnostics: [expect.objectContaining({ category: refusal.category, path: refusal.path })],
+      });
+      expect(blocked).not.toHaveProperty('source');
+      await expect(stat(refusalOutput)).rejects.toThrow();
+    }
+    expect(compile).toHaveBeenCalledOnce();
   });
 
   test('imports verified Selector JSON and exchange exclusively and refuses a newer field', async () => {

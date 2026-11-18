@@ -36,6 +36,11 @@ export type BlueprintConstantImportResult =
       readonly diagnostics: readonly [];
     }
   | {
+      readonly state: 'sparse';
+      readonly configuration: undefined;
+      readonly diagnostics: readonly [];
+    }
+  | {
       readonly state: 'blocked';
       readonly configuration: undefined;
       readonly diagnostics: readonly [BlueprintConstantImportDiagnostic];
@@ -116,6 +121,15 @@ function complete(configuration: ConstantConfiguration): BlueprintConstantImport
   return Object.freeze({
     state: 'complete',
     configuration,
+    diagnostics,
+  });
+}
+
+function sparse(): BlueprintConstantImportResult {
+  const diagnostics: readonly [] = Object.freeze([]);
+  return Object.freeze({
+    state: 'sparse',
+    configuration: undefined,
     diagnostics,
   });
 }
@@ -247,6 +261,7 @@ export function decodeBlueprintConstantControlBehavior(
   checkHeaderNodeBudget(sectionRows.items.length, sectionRowsPath);
 
   const sections: ConstantConfigurationSection[] = [];
+  let hasSparseFilterSlots = false;
   for (let sectionIndex = 0; sectionIndex < sectionRows.items.length; sectionIndex += 1) {
     checkAborted(resolved.signal);
     const sectionPath = `${sectionRowsPath}[${sectionIndex}]`;
@@ -306,6 +321,8 @@ export function decodeBlueprintConstantControlBehavior(
     }
 
     const filters: ConstantConfigurationFilter[] = [];
+    const filterIndices = new Set<number>();
+    let firstOrderMismatchPath: string | undefined;
     for (let filterIndex = 0; filterIndex < filtersValue.items.length; filterIndex += 1) {
       checkAborted(resolved.signal);
       const filterPath = `${filtersPath}[${filterIndex}]`;
@@ -335,11 +352,16 @@ export function decodeBlueprintConstantControlBehavior(
       if (filterIndexValue === undefined) {
         return blocked('Required filter index is missing.', filterIndexPath);
       }
-      if (!expectedIndex(filterIndexValue, filterIndex + 1)) {
-        return blocked(
-          'Filter index must match its contiguous 1-based array position.',
-          filterIndexPath,
-        );
+      const nativeFilterIndex = exactSafeInteger(filterIndexValue);
+      if (nativeFilterIndex === undefined || nativeFilterIndex <= 0) {
+        return blocked('Filter index must be a positive exact integer.', filterIndexPath);
+      }
+      if (filterIndices.has(nativeFilterIndex)) {
+        return blocked('Filter index must be unique within its section.', filterIndexPath);
+      }
+      filterIndices.add(nativeFilterIndex);
+      if (nativeFilterIndex !== filterIndex + 1 && firstOrderMismatchPath === undefined) {
+        firstOrderMismatchPath = filterIndexPath;
       }
 
       const namePath = `${filterPath}.name`;
@@ -414,6 +436,20 @@ export function decodeBlueprintConstantControlBehavior(
       );
     }
 
+    const contiguousIndices =
+      filterIndices.size === filters.length &&
+      Array.from({ length: filters.length }, (_, index) => filterIndices.has(index + 1)).every(
+        Boolean,
+      );
+    if (!contiguousIndices) {
+      hasSparseFilterSlots = true;
+    } else if (firstOrderMismatchPath !== undefined) {
+      return blocked(
+        'Dense filter indices must match their ordered 1-based array positions.',
+        firstOrderMismatchPath,
+      );
+    }
+
     sections.push(
       Object.freeze({
         active,
@@ -424,5 +460,10 @@ export function decodeBlueprintConstantControlBehavior(
     );
   }
 
-  return complete(canonicalizeConstantConfiguration({ isOn, sections }, undefined, resolved.path));
+  const configuration = canonicalizeConstantConfiguration(
+    { isOn, sections },
+    undefined,
+    resolved.path,
+  );
+  return hasSparseFilterSlots ? sparse() : complete(configuration);
 }

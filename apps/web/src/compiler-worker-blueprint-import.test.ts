@@ -129,6 +129,94 @@ function blueprintDocument(multiplier = '0.5') {
   });
 }
 
+function sparseConstantMixedBlueprintDocument(
+  options: {
+    readonly incidentWire?: boolean;
+    readonly duplicateSlot?: boolean;
+    readonly malformedAfterGap?: boolean;
+  } = {},
+) {
+  const sparseBehavior = {
+    is_on: true,
+    sections: {
+      sections: [
+        {
+          index: 1,
+          active: true,
+          multiplier: 1,
+          filters: [
+            {
+              index: 1,
+              name: 'iron-plate',
+              type: 'item',
+              quality: 'normal',
+              comparator: '=',
+              count: 5,
+            },
+            {
+              index: options.duplicateSlot ? 1 : 4,
+              name: 'copper-plate',
+              type: 'item',
+              quality: options.malformedAfterGap ? null : 'normal',
+              comparator: '=',
+              count: 9,
+            },
+          ],
+        },
+      ],
+    },
+  };
+  return JSON.stringify({
+    blueprint: {
+      entities: [
+        {
+          entity_number: 1,
+          name: 'constant-combinator',
+          position: { x: 2.5, y: 3.5 },
+          direction: 4,
+          control_behavior: sparseBehavior,
+        },
+        {
+          entity_number: 2,
+          name: 'constant-combinator',
+          position: { x: 0, y: 0 },
+          direction: 0,
+          control_behavior: {
+            is_on: true,
+            sections: {
+              sections: [
+                {
+                  index: 1,
+                  active: true,
+                  multiplier: 1,
+                  filters: [
+                    {
+                      index: 1,
+                      name: 'signal-A',
+                      type: 'virtual',
+                      quality: 'normal',
+                      comparator: '=',
+                      count: 7,
+                    },
+                  ],
+                },
+              ],
+            },
+          },
+        },
+        {
+          entity_number: 3,
+          name: 'arithmetic-combinator',
+          position: { x: 3, y: 0 },
+          direction: 0,
+          control_behavior: arithmeticBehavior('signal-A', true, false),
+        },
+      ],
+      wires: [[2, 1, 3, 1], ...(options.incidentWire ? [[1, 1, 2, 1]] : [])],
+    },
+  });
+}
+
 // Synthetic omission fixture for the pinned API defaults, not a game export.
 function arithmeticDefaultsBlueprintDocument() {
   const signalConstant = (entity_number: number, y: number, count: number) => ({
@@ -1879,6 +1967,121 @@ describe('compiler Worker blueprint import endpoint', () => {
     );
     expect(response.result).not.toHaveProperty('diagnosticContext');
     expect(JSON.stringify(response)).not.toContain('trustedEntityReplayContext');
+  });
+
+  test('imports and round-trips sparse Constant slots through Worker while refusing malformed variants', async () => {
+    const worker = runtime();
+    const compile = vi.spyOn(sourceCompilation, 'compileSourceProgram');
+    const imported = await worker.handleImport(
+      request(2681, {
+        document: { text: sparseConstantMixedBlueprintDocument(), format: 'json' },
+        sourcePath: 'sparse-constant.factorio.ts',
+      }),
+    );
+
+    expect(structuredClone(imported)).toEqual(imported);
+    expect(imported.result).toMatchObject({
+      state: 'verified',
+      verification: { state: 'verified', entityCount: 3 },
+      correspondence: {
+        entities: [
+          { entityNumber: 1, family: 'ordinary', configurationRepresentation: 'raw' },
+          { entityNumber: 2, family: 'constant' },
+          { entityNumber: 3, family: 'arithmetic' },
+        ],
+      },
+    });
+    expect(imported.result.diagnostics).toContainEqual(
+      expect.objectContaining({ category: 'structural-configuration-preserved' }),
+    );
+    if (imported.result.state !== 'verified') {
+      throw new Error(`Expected Worker sparse import: ${JSON.stringify(imported.result)}`);
+    }
+    expect(imported.result.source.text).toContain('["index"]: 4');
+
+    const compilation = compile.mock.results[0]?.value as ReturnType<
+      typeof sourceCompilation.compileSourceProgram
+    >;
+    if (compilation.resolvedCircuit === undefined) {
+      throw new Error('Expected the Worker import to compile a resolved circuit.');
+    }
+    expect(compilation.resolvedCircuit.ir.entities).toHaveLength(3);
+    expect(compilation.resolvedCircuit.ir.producers).toHaveLength(2);
+    const exported = generateBlueprintJsonProjection(compilation.resolvedCircuit.ir, {
+      label: 'Worker sparse Constant import',
+    });
+    const nativeSparse = exported.blueprint.blueprint.entities.find(
+      (entity) =>
+        entity.name === 'constant-combinator' &&
+        JSON.stringify(entity.position) === JSON.stringify({ x: 2.5, y: 3.5 }),
+    );
+    expect(nativeSparse?.control_behavior).toMatchObject({
+      sections: {
+        sections: [
+          {
+            filters: [
+              { index: 1, name: 'iron-plate', count: 5 },
+              { index: 4, name: 'copper-plate', count: 9 },
+            ],
+          },
+        ],
+      },
+    });
+    expect(exported.blueprint.blueprint.wires).toHaveLength(1);
+
+    const reimported = await worker.handleImport(
+      request(2682, {
+        document: { text: JSON.stringify(exported.blueprint), format: 'json' },
+        sourcePath: 'sparse-constant-roundtrip.factorio.ts',
+        prototypeProfile: { identity: host.identity },
+      }),
+    );
+    expect(reimported.result.state).toBe('verified');
+    if (reimported.result.state !== 'verified') {
+      throw new Error('Expected Worker re-analysis of the exported blueprint.');
+    }
+    expect(reimported.result.correspondence.entities).toContainEqual(
+      expect.objectContaining({ family: 'ordinary', configurationRepresentation: 'raw' }),
+    );
+    expect(reimported.result.diagnostics).toContainEqual(
+      expect.objectContaining({ category: 'structural-configuration-preserved' }),
+    );
+
+    const refusals = [
+      {
+        options: { incidentWire: true },
+        path: '$.blueprint.wires[1][1]',
+        category: 'unsupported-canonical-family',
+      },
+      {
+        options: { duplicateSlot: true },
+        path: '$.blueprint.entities[0].control_behavior.sections.sections[0].filters[1].index',
+        category: 'unsupported-constant-configuration',
+      },
+      {
+        options: { malformedAfterGap: true },
+        path: '$.blueprint.entities[0].control_behavior.sections.sections[0].filters[1].quality',
+        category: 'unsupported-constant-configuration',
+      },
+    ] as const;
+    for (const [index, refusal] of refusals.entries()) {
+      const blocked = await worker.handleImport(
+        request(2683 + index, {
+          document: {
+            text: sparseConstantMixedBlueprintDocument(refusal.options),
+            format: 'json',
+          },
+          sourcePath: `sparse-constant-refusal-${index}.factorio.ts`,
+        }),
+      );
+      expect(structuredClone(blocked)).toEqual(blocked);
+      expect(blocked.result).toMatchObject({
+        state: 'blocked',
+        diagnostics: [expect.objectContaining({ category: refusal.category, path: refusal.path })],
+      });
+      expect(blocked.result).not.toHaveProperty('source');
+    }
+    expect(compile).toHaveBeenCalledTimes(2);
   });
 
   test('uses the same Worker cache for source then explicit identity reference', async () => {

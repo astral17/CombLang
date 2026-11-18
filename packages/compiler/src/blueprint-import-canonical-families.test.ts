@@ -855,6 +855,93 @@ describe('canonical blueprint family bridge', () => {
     );
   });
 
+  test('preserves an isolated sparse Constant structurally and refuses the same device when wired', () => {
+    const sparseBehavior = {
+      is_on: true,
+      sections: {
+        sections: [
+          {
+            index: 1,
+            active: true,
+            multiplier: 1,
+            filters: [
+              {
+                index: 1,
+                name: 'iron-plate',
+                type: 'item',
+                quality: 'normal',
+                comparator: '=',
+                count: 5,
+              },
+              {
+                index: 4,
+                name: 'copper-plate',
+                type: 'item',
+                quality: 'normal',
+                comparator: '=',
+                count: 9,
+              },
+            ],
+          },
+        ],
+      },
+    };
+    const sparseEntity: FixtureEntity = {
+      entity_number: 1,
+      name: 'constant-combinator',
+      control_behavior: sparseBehavior,
+    };
+    const isolated = analyzeCanonicalBlueprintImport(
+      analysisFrom(fixtureSource([sparseEntity])),
+      [entry(1)],
+      contextFor(),
+    );
+
+    expect(isolated.state).toBe('complete');
+    expect(isolated.components.map(({ endpoints }) => endpoints)).toEqual([
+      [{ entityNumber: 1, connectorId: 1 }],
+      [{ entityNumber: 1, connectorId: 2 }],
+    ]);
+    expect(isolated.entities).toMatchObject([
+      {
+        entityNumber: 1,
+        family: 'ordinary',
+        nativeName: 'constant-combinator',
+        structuralConstant: true,
+        endpoints: [],
+      },
+    ]);
+    const imported = isolated.entities[0];
+    if (imported?.family !== 'ordinary') throw new Error('Expected a structural Constant.');
+    expect(stringifyLosslessJson(imported.configuration)).toBe(
+      JSON.stringify({ control_behavior: sparseBehavior }),
+    );
+    expect(isolated.notices).toEqual([
+      expect.objectContaining({
+        category: 'structural-configuration-preserved',
+        path: '$.blueprint.entities[0].control_behavior',
+        message: expect.stringContaining('simulation of this Entity is unavailable'),
+      }),
+    ]);
+
+    const wiredRows = [sparseEntity, constantEntity(2)];
+    const wired = analyzeCanonicalBlueprintImport(
+      analysisFrom(fixtureSource(wiredRows, [[1, 1, 2, 1]])),
+      selectionsFor(wiredRows),
+      contextFor(),
+    );
+    expect(wired.state).toBe('blocked');
+    expect(wired.entities).toEqual([]);
+    expect(wired.diagnostics).toContainEqual(
+      expect.objectContaining({
+        category: 'unsupported-canonical-family',
+        entityNumber: 1,
+        path: '$.blueprint.wires[0][1]',
+        message: expect.stringContaining('sparse Constant'),
+      }),
+    );
+  });
+
   test('requires explicit trusted Decider authority and maps isolated input/output color lanes', () => {
     const rows = [deciderEntity(10)];
     const analysis = analysisFrom(fixtureSource(rows));

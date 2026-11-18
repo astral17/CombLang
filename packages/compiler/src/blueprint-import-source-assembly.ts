@@ -17,6 +17,7 @@ import {
   type CanonicalBlueprintImportResult,
   type CanonicalBlueprintImportDiagnostic,
   type CanonicalBlueprintImportEntity,
+  type CanonicalBlueprintImportNotice,
   type BlueprintImportProfileMappingEntry,
 } from './blueprint-import-canonical-families.js';
 import { requiredBlueprintSourceNetworks } from './blueprint-import-required-networks.js';
@@ -118,6 +119,7 @@ export interface CompleteCanonicalBlueprintSource {
   readonly correspondence: BlueprintSourceCorrespondence;
   readonly diagnostics: readonly [];
   readonly retainedMetadata: readonly BlueprintSourceRetainedMetadataNotice[];
+  readonly notices: readonly CanonicalBlueprintImportNotice[];
 }
 
 export interface BlockedCanonicalBlueprintSource {
@@ -330,29 +332,39 @@ function resolveConfigurationRepresentations(
   entities: readonly CanonicalBlueprintImportEntity[],
   selected: ResolvedOptions['configurationRepresentations'],
 ): ReadonlyMap<number, BlueprintSourceConfigurationRepresentation> {
-  const ordinaryNumbers = new Set(
-    entities
-      .filter((entity) => entity.family === 'ordinary')
-      .map(({ entityNumber }) => entityNumber),
+  const ordinary = entities.filter(
+    (entity): entity is Extract<CanonicalBlueprintImportEntity, { family: 'ordinary' }> =>
+      entity.family === 'ordinary',
   );
-  if (selected === undefined) {
-    return new Map([...ordinaryNumbers].map((entityNumber) => [entityNumber, 'checked'] as const));
-  }
-  for (const entityNumber of selected.keys()) {
+  const ordinaryNumbers = new Set(ordinary.map(({ entityNumber }) => entityNumber));
+  for (const entityNumber of selected?.keys() ?? []) {
     if (!ordinaryNumbers.has(entityNumber)) {
       throw new TypeError(
         `Configuration representation references non-ordinary or unknown entity ${entityNumber}.`,
       );
     }
   }
-  for (const entityNumber of ordinaryNumbers) {
-    if (!selected.has(entityNumber)) {
+  const representations = new Map<number, BlueprintSourceConfigurationRepresentation>();
+  for (const entity of ordinary) {
+    const requested = selected?.get(entity.entityNumber);
+    if (entity.structuralConstant === true) {
+      if (requested === 'checked') {
+        throw new TypeError(
+          `Structural Constant entity ${entity.entityNumber} requires raw configuration.`,
+        );
+      }
+      representations.set(entity.entityNumber, 'raw');
+    } else if (requested !== undefined) {
+      representations.set(entity.entityNumber, requested);
+    } else if (selected === undefined) {
+      representations.set(entity.entityNumber, 'checked');
+    } else {
       throw new TypeError(
-        `Configuration representation is missing ordinary entity ${entityNumber}.`,
+        `Configuration representation is missing ordinary entity ${entity.entityNumber}.`,
       );
     }
   }
-  return selected;
+  return representations;
 }
 
 function checkAborted(signal: AbortSignal | undefined): void {
@@ -1592,5 +1604,6 @@ export function generateCanonicalBlueprintSource(
     correspondence,
     diagnostics,
     retainedMetadata: retained,
+    notices: bridge.notices,
   });
 }
