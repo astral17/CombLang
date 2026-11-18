@@ -595,9 +595,9 @@ describe('host-neutral canonical blueprint source import', () => {
       'ordinary',
     ]);
     expect(lampResult.correspondence.entities[1]?.attachmentSpans).toHaveLength(1);
-    expect(lampResult.source.text).toContain('Entity("small-lamp",{');
-    expect(lampResult.source.text).not.toContain('{raw:');
-    expect(lampResult.source.text).toContain('["color_mode"]:2');
+    expect(lampResult.source.text).toContain('Entity("small-lamp", {');
+    expect(lampResult.source.text).not.toContain('raw: {');
+    expect(lampResult.source.text).toContain('["color_mode"]: 2');
     expect(lampResult.source.text).toContain('["rgb_signal"]');
     expect(lampResult.source.text).toContain('import_entity_2(import_network_1);');
     expect(lampResult.verification).toMatchObject({ state: 'verified', entityCount: 2 });
@@ -629,10 +629,10 @@ describe('host-neutral canonical blueprint source import', () => {
     expect(machineResult.correspondence.entities).toMatchObject([
       { entityNumber: 90, family: 'ordinary', attachmentSpans: [] },
     ]);
-    expect(machineResult.source.text).toContain('["recipe"]:"iron-gear-wheel"');
-    expect(machineResult.source.text).toContain('["recipe_quality"]:"rare"');
-    expect(machineResult.source.text).toContain('["read_contents"]:false');
-    expect(machineResult.source.text).not.toContain('{raw:');
+    expect(machineResult.source.text).toContain('["recipe"]: "iron-gear-wheel"');
+    expect(machineResult.source.text).toContain('["recipe_quality"]: "rare"');
+    expect(machineResult.source.text).toContain('["read_contents"]: false');
+    expect(machineResult.source.text).not.toContain('raw: {');
     expect(machineResult.verification).toMatchObject({ state: 'verified', entityCount: 1 });
   });
 
@@ -644,7 +644,7 @@ describe('host-neutral canonical blueprint source import', () => {
     );
     expect(unknown.state, JSON.stringify(unknown.diagnostics)).toBe('verified');
     if (unknown.state !== 'verified') throw new Error('Expected raw configuration preservation.');
-    expect(unknown.source.text).toContain('{raw:');
+    expect(unknown.source.text).toContain('raw: {');
     const specialKeyCompilation = sourceCompilation.compileSourceProgram(
       unknown.source,
       host.environment,
@@ -670,8 +670,10 @@ describe('host-neutral canonical blueprint source import', () => {
     if (reviewerUnknownField.state !== 'verified') {
       throw new Error('Expected future ordinary field preservation.');
     }
-    expect(reviewerUnknownField.source.text).toContain('{raw:');
-    expect(reviewerUnknownField.source.text).toContain('["definitely_not_a_blueprint_field"]:true');
+    expect(reviewerUnknownField.source.text).toContain('raw: {');
+    expect(reviewerUnknownField.source.text).toContain(
+      '["definitely_not_a_blueprint_field"]: true',
+    );
 
     const invalidNestedConfiguration = importCanonicalBlueprintSource(
       '{"blueprint":{"entities":[{"entity_number":94,"name":"small-lamp","position":{"x":0,"y":0},"control_behavior":{"color_mode":2,"use_colors":"true"}}],"wires":[]}}',
@@ -682,7 +684,7 @@ describe('host-neutral canonical blueprint source import', () => {
     if (invalidNestedConfiguration.state !== 'verified') {
       throw new Error('Expected schema-invalid but representable configuration preservation.');
     }
-    expect(invalidNestedConfiguration.source.text).toContain('{raw:');
+    expect(invalidNestedConfiguration.source.text).toContain('raw: {');
     const invalidNestedCompilation = sourceCompilation.compileSourceProgram(
       invalidNestedConfiguration.source,
       host.environment,
@@ -883,9 +885,9 @@ describe('host-neutral canonical blueprint source import', () => {
     expect(
       result.correspondence.entities.find(({ family: kind }) => kind === 'ordinary'),
     ).toMatchObject({ family: 'ordinary', attachmentSpans: [expect.any(Object)] });
-    expect(result.source.text).toContain('Entity("small-lamp",{');
-    expect(result.source.text).not.toContain('{raw:');
-    expect(result.source.text).toContain('["color_mode"]:2');
+    expect(result.source.text).toContain('Entity("small-lamp", {');
+    expect(result.source.text).not.toContain('raw: {');
+    expect(result.source.text).toContain('["color_mode"]: 2');
     const compilation = sourceCompilation.compileSourceProgram(result.source, host.environment);
     expect(compilation.resolvedCircuit?.ir.entities).toHaveLength(
       document.blueprint.entities.length,
@@ -908,11 +910,11 @@ describe('host-neutral canonical blueprint source import', () => {
     if (result.state !== 'verified') throw new Error('Expected verified native Constant source.');
     expect(compile).toHaveBeenCalledOnce();
     expect(compile.mock.calls[0]?.[0]).toEqual(result.source);
-    expect(result.source.text).toContain('Constant({isOn:true,sections:[{active:true,multiplier:1');
+    expect(result.source.text).toContain('Constant({\n  isOn: true,\n  sections: [');
     expect(result.source.text).toContain('Signal("virtual","signal-A","normal")');
-    expect(result.source.text).toContain('value:16');
+    expect(result.source.text).toContain('value: 16');
     expect(result.source.text).toContain('Signal("virtual","signal-B","normal")');
-    expect(result.source.text).toContain('value:2');
+    expect(result.source.text).toContain('value: 2');
     expect(result.source.text).toContain('.at(2.5,-1.5,4);');
     expect(result.source.text).not.toContain('new Network<');
     expect(result.correspondence.networks).toEqual([]);
@@ -1033,7 +1035,9 @@ describe('host-neutral canonical blueprint source import', () => {
       unwiredCount.constructionSpan.start,
       unwiredCount.constructionSpan.end,
     );
-    const inputPair = countSource.match(/input:pair\((import_network_\d+),(import_network_\d+)\)/);
+    const inputPair = countSource.match(
+      /input:\s*pair\((import_network_\d+),(import_network_\d+)\)/,
+    );
     if (inputPair === null) throw new Error('Expected both reconstructed Count input lanes.');
     const inputLaneColors = inputPair.slice(1).map((networkName) => {
       const row = result.correspondence.networks.find(({ name }) => name === networkName);

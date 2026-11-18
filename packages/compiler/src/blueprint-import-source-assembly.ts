@@ -25,6 +25,7 @@ import {
   createBlueprintDeciderExpressionPrinter,
   createBlueprintSelectorExpressionPrinter,
   printBlueprintConstantExpression,
+  type BlueprintImportSourcePrintOptions,
 } from './blueprint-import-source.js';
 import type {
   ArithmeticProducerConfig,
@@ -577,6 +578,52 @@ function numericLiteral(value: number): string {
   return Object.is(value, -0) ? '-0' : String(value);
 }
 
+function appendOrdinaryFragment(
+  builder: BoundedSourceBuilder,
+  value: string,
+  signal: AbortSignal | undefined,
+): void {
+  checkAborted(signal);
+  builder.append(value);
+}
+
+function appendOrdinaryContainerStart(
+  builder: BoundedSourceBuilder,
+  opening: string,
+  count: number,
+  signal: AbortSignal | undefined,
+): void {
+  appendOrdinaryFragment(builder, opening, signal);
+  if (count > 0) {
+    appendOrdinaryFragment(builder, '\n', signal);
+    builder.increaseIndent();
+  }
+}
+
+function appendOrdinaryEntryStart(
+  builder: BoundedSourceBuilder,
+  index: number,
+  signal: AbortSignal | undefined,
+): void {
+  if (index > 0) appendOrdinaryFragment(builder, ',', signal);
+  if (index > 0) appendOrdinaryFragment(builder, '\n', signal);
+  builder.appendIndent(signal);
+}
+
+function appendOrdinaryContainerEnd(
+  builder: BoundedSourceBuilder,
+  closing: string,
+  count: number,
+  signal: AbortSignal | undefined,
+): void {
+  if (count > 0) {
+    appendOrdinaryFragment(builder, '\n', signal);
+    builder.decreaseIndent();
+    builder.appendIndent(signal);
+  }
+  appendOrdinaryFragment(builder, closing, signal);
+}
+
 function appendJsonStringSource(
   builder: BoundedSourceBuilder,
   value: string,
@@ -589,7 +636,7 @@ function appendJsonStringSource(
     [0x0c, '\\f'],
     [0x0d, '\\r'],
   ]);
-  builder.append('"');
+  appendOrdinaryFragment(builder, '"', signal);
   let chunk = '';
   for (let index = 0; index < value.length; index += 1) {
     if ((index & 0xff) === 0) checkAborted(signal);
@@ -607,12 +654,12 @@ function appendJsonStringSource(
       chunk += `\\u${code.toString(16).padStart(4, '0')}`;
     } else chunk += value[index]!;
     if (chunk.length >= 256) {
-      builder.append(chunk);
+      appendOrdinaryFragment(builder, chunk, signal);
       chunk = '';
     }
   }
-  if (chunk.length > 0) builder.append(chunk);
-  builder.append('"');
+  if (chunk.length > 0) appendOrdinaryFragment(builder, chunk, signal);
+  appendOrdinaryFragment(builder, '"', signal);
 }
 
 function appendOrdinaryConfigurationSource(
@@ -625,11 +672,11 @@ function appendOrdinaryConfigurationSource(
 ): boolean {
   checkAborted(signal);
   if (value === null) {
-    builder.append('null');
+    appendOrdinaryFragment(builder, 'null', signal);
     return true;
   }
   if (typeof value === 'boolean') {
-    builder.append(String(value));
+    appendOrdinaryFragment(builder, String(value), signal);
     return true;
   }
   if (typeof value === 'string') {
@@ -649,14 +696,14 @@ function appendOrdinaryConfigurationSource(
       );
       return false;
     }
-    builder.append(numericLiteral(exact));
+    appendOrdinaryFragment(builder, numericLiteral(exact), signal);
     return true;
   }
   if (value instanceof LosslessJsonArray) {
-    builder.append('[');
+    appendOrdinaryContainerStart(builder, '[', value.items.length, signal);
     for (let index = 0; index < value.items.length; index += 1) {
       checkAborted(signal);
-      if (index > 0) builder.append(',');
+      appendOrdinaryEntryStart(builder, index, signal);
       if (
         !appendOrdinaryConfigurationSource(
           builder,
@@ -669,21 +716,21 @@ function appendOrdinaryConfigurationSource(
       )
         return false;
     }
-    builder.append(']');
+    appendOrdinaryContainerEnd(builder, ']', value.items.length, signal);
     return true;
   }
   if (value instanceof LosslessJsonObject) {
-    builder.append('{');
+    appendOrdinaryContainerStart(builder, '{', value.entries.length, signal);
     for (let index = 0; index < value.entries.length; index += 1) {
       checkAborted(signal);
-      if (index > 0) builder.append(',');
+      appendOrdinaryEntryStart(builder, index, signal);
       const [key, child] = value.entries[index]!;
       const childPath = identifierKeyPattern.test(key)
         ? `${path}.${key}`
         : `${path}[${JSON.stringify(key)}]`;
-      builder.append('[');
+      appendOrdinaryFragment(builder, '[', signal);
       appendJsonStringSource(builder, key, signal);
-      builder.append(']:');
+      appendOrdinaryFragment(builder, ']: ', signal);
       if (
         !appendOrdinaryConfigurationSource(
           builder,
@@ -696,7 +743,7 @@ function appendOrdinaryConfigurationSource(
       )
         return false;
     }
-    builder.append('}');
+    appendOrdinaryContainerEnd(builder, '}', value.entries.length, signal);
     return true;
   }
   return false;
@@ -710,14 +757,30 @@ function appendOrdinaryEntityConstructor(
   diagnostics: BlueprintSourceAssemblyDiagnostic[],
   signal: AbortSignal | undefined,
 ): { readonly completed: boolean; readonly configurationSpan?: SourceSpan } {
-  builder.append('Entity(');
+  appendOrdinaryFragment(builder, 'Entity(', signal);
   appendJsonStringSource(builder, entity.nativeName, signal);
   let configurationSpan: SourceSpan | undefined;
   if (entity.configuration.entries.length > 0 || representation === 'raw') {
-    builder.append(',');
+    appendOrdinaryFragment(builder, ', ', signal);
     const configurationStart = builder.offset;
-    if (representation === 'raw') builder.append('{raw:');
-    if (
+    if (representation === 'raw') {
+      appendOrdinaryContainerStart(builder, '{', 1, signal);
+      appendOrdinaryEntryStart(builder, 0, signal);
+      appendOrdinaryFragment(builder, 'raw: ', signal);
+      if (
+        !appendOrdinaryConfigurationSource(
+          builder,
+          entity.configuration,
+          `${entity.path}.configuration`,
+          entity.entityNumber,
+          diagnostics,
+          signal,
+        )
+      ) {
+        return { completed: false };
+      }
+      appendOrdinaryContainerEnd(builder, '}', 1, signal);
+    } else if (
       !appendOrdinaryConfigurationSource(
         builder,
         entity.configuration,
@@ -729,10 +792,9 @@ function appendOrdinaryEntityConstructor(
     ) {
       return { completed: false };
     }
-    if (representation === 'raw') builder.append('}');
     configurationSpan = builder.span(fileId, configurationStart);
   }
-  builder.append(')');
+  appendOrdinaryFragment(builder, ')', signal);
   return {
     completed: true,
     ...(configurationSpan === undefined ? {} : { configurationSpan }),
@@ -744,6 +806,7 @@ class BoundedSourceBuilder {
   readonly #maxBytes: number;
   #bytes = 0;
   #offset = 0;
+  #indentLevel = 0;
 
   constructor(maxBytes: number) {
     this.#maxBytes = maxBytes;
@@ -751,6 +814,21 @@ class BoundedSourceBuilder {
 
   get offset(): number {
     return this.#offset;
+  }
+
+  increaseIndent(): void {
+    this.#indentLevel += 1;
+  }
+
+  decreaseIndent(): void {
+    this.#indentLevel -= 1;
+  }
+
+  appendIndent(signal: AbortSignal | undefined): void {
+    if (this.#indentLevel > 0) {
+      checkAborted(signal);
+      this.append('  '.repeat(this.#indentLevel));
+    }
   }
 
   append(value: string): void {
@@ -782,11 +860,14 @@ function constructorExpression(
   arithmeticPrinter: ((configuration: ArithmeticProducerConfig) => string) | undefined,
   deciderPrinter: ((configuration: DeciderProducerConfig) => string) | undefined,
   selectorPrinter: ((configuration: SelectorProducerConfig) => string) | undefined,
+  printOptions: BlueprintImportSourcePrintOptions,
 ): string {
   if (entity.family === 'ordinary') {
     throw new Error('Ordinary Entity construction must use its lossless native configuration.');
   }
-  if (entity.family === 'constant') return printBlueprintConstantExpression(entity.configuration);
+  if (entity.family === 'constant') {
+    return printBlueprintConstantExpression(entity.configuration, printOptions);
+  }
   if (entity.family === 'arithmetic') {
     if (arithmeticPrinter === undefined) {
       throw new Error('Arithmetic source printer was not prepared for an Arithmetic entity.');
@@ -1282,14 +1363,18 @@ export function generateCanonicalBlueprintSource(
     if (entity.family === 'decider') hasDecider = true;
     if (entity.family === 'selector') hasSelector = true;
   }
+  const printOptions: BlueprintImportSourcePrintOptions = {
+    layout: 'multiline',
+    ...(resolved.signal === undefined ? {} : { signal: resolved.signal }),
+  };
   const arithmeticPrinter = hasArithmetic
-    ? createBlueprintArithmeticExpressionPrinter(networkOrder)
+    ? createBlueprintArithmeticExpressionPrinter(networkOrder, printOptions)
     : undefined;
   const deciderPrinter = hasDecider
-    ? createBlueprintDeciderExpressionPrinter(networkOrder)
+    ? createBlueprintDeciderExpressionPrinter(networkOrder, printOptions)
     : undefined;
   const selectorPrinter = hasSelector
-    ? createBlueprintSelectorExpressionPrinter(networkOrder)
+    ? createBlueprintSelectorExpressionPrinter(networkOrder, printOptions)
     : undefined;
 
   const builder = new BoundedSourceBuilder(resolved.maxSourceBytes);
@@ -1352,6 +1437,7 @@ export function generateCanonicalBlueprintSource(
           arithmeticPrinter,
           deciderPrinter,
           selectorPrinter,
+          printOptions,
         );
       } catch (error) {
         if (

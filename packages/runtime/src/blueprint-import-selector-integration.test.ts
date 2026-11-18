@@ -316,8 +316,8 @@ describe('compiler-side canonical Selector import integration', () => {
       'selector',
       'selector',
     ]);
-    expect(fixture.assembled.source.text).toContain('operation:"select"');
-    expect(fixture.assembled.source.text).toContain('operation:"count"');
+    expect(fixture.assembled.source.text).toContain('operation: "select"');
+    expect(fixture.assembled.source.text).toContain('operation: "count"');
 
     const bridge = analyzeCanonicalBlueprintImport(
       fixture.analysis,

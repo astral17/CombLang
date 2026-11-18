@@ -8,6 +8,7 @@ import {
   type SignalType,
 } from '@comblang/factorio';
 import { DEFAULT_BLUEPRINT_CODEC_LIMITS } from '@comblang/blueprint';
+import { BlueprintImportAnalysisError } from '@comblang/blueprint/import-analysis';
 import type { NetworkId } from '@comblang/shared';
 
 import type {
@@ -47,16 +48,53 @@ const deciderQuantifiers: ReadonlySet<string> = new Set(['each', 'anything', 'ev
 const maxDeciderOutputRows = 1024;
 const utf8Encoder = new TextEncoder();
 
+export interface BlueprintImportSourcePrintOptions {
+  readonly layout?: 'compact' | 'multiline';
+  readonly signal?: AbortSignal;
+}
+
+interface ResolvedPrintOptions {
+  readonly multiline: boolean;
+  readonly signal: AbortSignal | undefined;
+}
+
+function resolvePrintOptions(options?: BlueprintImportSourcePrintOptions): ResolvedPrintOptions {
+  if (options === undefined) return { multiline: false, signal: undefined };
+  if (typeof options !== 'object' || options === null || Array.isArray(options)) {
+    throw new TypeError('Blueprint source print options must be an object.');
+  }
+  const layout = options.layout ?? 'compact';
+  if (layout !== 'compact' && layout !== 'multiline') {
+    throw new TypeError('Blueprint source layout must be compact or multiline.');
+  }
+  return { multiline: layout === 'multiline', signal: options.signal };
+}
+
+function checkSourcePrintAborted(signal: AbortSignal | undefined): void {
+  if (signal?.aborted) {
+    throw new BlueprintImportAnalysisError('BPI1002', 'Blueprint source printing was cancelled.');
+  }
+}
+
 class BoundedSourceBuilder {
   readonly #parts: string[] = [];
   readonly #maxBytes: number;
+  readonly #multiline: boolean;
+  readonly #signal: AbortSignal | undefined;
+  #indentLevel = 0;
   #bytes = 0;
 
-  constructor(maxBytes = constantConfigurationLimits.maxBytes) {
+  constructor(
+    maxBytes = constantConfigurationLimits.maxBytes,
+    options: ResolvedPrintOptions = { multiline: false, signal: undefined },
+  ) {
     this.#maxBytes = maxBytes;
+    this.#multiline = options.multiline;
+    this.#signal = options.signal;
   }
 
   append(value: string): void {
+    checkSourcePrintAborted(this.#signal);
     const bytes = utf8Encoder.encode(value).byteLength;
     if (bytes > this.#maxBytes - this.#bytes) {
       throw new RangeError(
@@ -74,6 +112,39 @@ class BoundedSourceBuilder {
       );
     }
     this.append(JSON.stringify(value));
+  }
+
+  containerStart(opening: string, itemCount: number): void {
+    this.append(opening);
+    if (this.#multiline && itemCount > 0) {
+      this.append('\n');
+      this.#indentLevel += 1;
+    }
+  }
+
+  entryStart(index: number): void {
+    if (index > 0) this.append(',');
+    if (this.#multiline) {
+      if (index > 0) this.append('\n');
+      this.indent();
+    }
+  }
+
+  containerEnd(closing: string, itemCount: number): void {
+    if (this.#multiline && itemCount > 0) {
+      this.append('\n');
+      this.#indentLevel -= 1;
+      this.indent();
+    }
+    this.append(closing);
+  }
+
+  propertySeparator(): void {
+    this.append(this.#multiline ? ': ' : ':');
+  }
+
+  private indent(): void {
+    if (this.#multiline) this.append('  '.repeat(this.#indentLevel));
   }
 
   finish(): string {
@@ -127,41 +198,79 @@ function appendConstantConfiguration(
   builder: BoundedSourceBuilder,
   configuration: ConstantConfiguration,
 ): void {
-  builder.append('Constant({isOn:');
+  builder.append('Constant(');
+  builder.containerStart('{', 2);
+  builder.entryStart(0);
+  builder.append('isOn');
+  builder.propertySeparator();
   builder.append(configuration.isOn ? 'true' : 'false');
-  builder.append(',sections:[');
+  builder.entryStart(1);
+  builder.append('sections');
+  builder.propertySeparator();
+  builder.containerStart('[', configuration.sections.length);
   configuration.sections.forEach((section, sectionIndex) => {
-    if (sectionIndex !== 0) builder.append(',');
-    builder.append('{active:');
+    builder.entryStart(sectionIndex);
+    const sectionFieldCount = 3 + (section.group === undefined ? 0 : 1);
+    builder.containerStart('{', sectionFieldCount);
+    builder.entryStart(0);
+    builder.append('active');
+    builder.propertySeparator();
     builder.append(section.active ? 'true' : 'false');
     if (section.group !== undefined) {
-      builder.append(',group:');
+      builder.entryStart(1);
+      builder.append('group');
+      builder.propertySeparator();
       builder.appendString(section.group);
     }
-    builder.append(',multiplier:');
+    builder.entryStart(section.group === undefined ? 1 : 2);
+    builder.append('multiplier');
+    builder.propertySeparator();
     appendNumber(builder, section.multiplier);
-    builder.append(',filters:[');
+    builder.entryStart(section.group === undefined ? 2 : 3);
+    builder.append('filters');
+    builder.propertySeparator();
+    builder.containerStart('[', section.filters.length);
     section.filters.forEach((filter, filterIndex) => {
-      if (filterIndex !== 0) builder.append(',');
-      builder.append('{signal:');
+      builder.entryStart(filterIndex);
+      const filterFieldCount = filter.importFrom === undefined ? 2 : 3;
+      builder.containerStart('{', filterFieldCount);
+      builder.entryStart(0);
+      builder.append('signal');
+      builder.propertySeparator();
       appendSignal(builder, filter.signal);
-      builder.append(',value:');
+      builder.entryStart(1);
+      builder.append('value');
+      builder.propertySeparator();
       appendNumber(builder, filter.value);
       if (filter.importFrom !== undefined) {
-        builder.append(',importFrom:');
+        builder.entryStart(2);
+        builder.append('importFrom');
+        builder.propertySeparator();
         builder.appendString(filter.importFrom);
       }
-      builder.append('}');
+      builder.containerEnd('}', filterFieldCount);
     });
-    builder.append(']}');
+    builder.containerEnd(']', section.filters.length);
+    builder.containerEnd('}', sectionFieldCount);
   });
-  builder.append(']})');
+  builder.containerEnd(']', configuration.sections.length);
+  builder.containerEnd('}', 2);
+  builder.append(')');
 }
 
 /** Prints one bounded, literal DSL Constant constructor expression. */
-export function printBlueprintConstantExpression(configuration: ConstantConfiguration): string {
+export function printBlueprintConstantExpression(
+  configuration: ConstantConfiguration,
+  options?: BlueprintImportSourcePrintOptions,
+): string {
+  const resolved = resolvePrintOptions(options);
+  checkSourcePrintAborted(resolved.signal);
   const canonical = canonicalizeConstantConfiguration(configuration);
-  const builder = new BoundedSourceBuilder(DEFAULT_BLUEPRINT_CODEC_LIMITS.maxEmittedBytes);
+  checkSourcePrintAborted(resolved.signal);
+  const builder = new BoundedSourceBuilder(
+    DEFAULT_BLUEPRINT_CODEC_LIMITS.maxEmittedBytes,
+    resolved,
+  );
   appendConstantConfiguration(builder, canonical);
   return builder.finish();
 }
@@ -293,37 +402,52 @@ function validateArithmeticConfiguration(configuration: ArithmeticProducerConfig
 function printArithmeticExpression(
   configuration: ArithmeticProducerConfig,
   networks: ReadonlyMap<string, string>,
+  options: ResolvedPrintOptions = { multiline: false, signal: undefined },
 ): string {
   validateArithmeticConfiguration(configuration);
-  const builder = new BoundedSourceBuilder();
-  builder.append('Arithmetic({left:');
+  const builder = new BoundedSourceBuilder(constantConfigurationLimits.maxBytes, options);
+  builder.append('Arithmetic(');
+  builder.containerStart('{', 4);
+  builder.entryStart(0);
+  builder.append('left');
+  builder.propertySeparator();
   appendOperand(builder, configuration.left, networks);
-  builder.append(',operation:');
+  builder.entryStart(1);
+  builder.append('operation');
+  builder.propertySeparator();
   builder.appendString(configuration.operation as ArithmeticOperation);
-  builder.append(',right:');
+  builder.entryStart(2);
+  builder.append('right');
+  builder.propertySeparator();
   appendOperand(builder, configuration.right, networks);
-  builder.append(',output:');
+  builder.entryStart(3);
+  builder.append('output');
+  builder.propertySeparator();
   appendArithmeticOutput(builder, configuration);
-  builder.append('})');
+  builder.containerEnd('}', 4);
+  builder.append(')');
   return builder.finish();
 }
 
 /** Prepares one private positional network map for repeated bounded Arithmetic printing. */
 export function createBlueprintArithmeticExpressionPrinter(
   networkOrder: readonly NetworkId[],
+  options?: BlueprintImportSourcePrintOptions,
 ): (configuration: ArithmeticProducerConfig) => string {
   const networks = validateNetworkOrder(networkOrder);
-  return (configuration) => printArithmeticExpression(configuration, networks);
+  const resolved = resolvePrintOptions(options);
+  return (configuration) => printArithmeticExpression(configuration, networks, resolved);
 }
 
 /** Prints one bounded, literal DSL Arithmetic constructor expression. */
 export function printBlueprintArithmeticExpression(
   configuration: ArithmeticProducerConfig,
   networkOrder: readonly NetworkId[],
+  options?: BlueprintImportSourcePrintOptions,
 ): string {
   // Preserve validation order for the standalone API while using the same renderer.
   validateArithmeticConfiguration(configuration);
-  return createBlueprintArithmeticExpressionPrinter(networkOrder)(configuration);
+  return createBlueprintArithmeticExpressionPrinter(networkOrder, options)(configuration);
 }
 
 function readDataRecord(value: unknown, label: string): Record<string, unknown> {
@@ -534,42 +658,61 @@ function readSelectorConfiguration(value: unknown): SelectorProducerConfig {
 function printSelectorExpression(
   configuration: SelectorProducerConfig,
   networks: ReadonlyMap<string, string>,
+  options: ResolvedPrintOptions = { multiline: false, signal: undefined },
 ): string {
-  const builder = new BoundedSourceBuilder();
-  builder.append('Selector({input:');
+  const fieldCount = configuration.operation === 'select' ? 4 : 3;
+  const builder = new BoundedSourceBuilder(constantConfigurationLimits.maxBytes, options);
+  builder.append('Selector(');
+  builder.containerStart('{', fieldCount);
+  builder.entryStart(0);
+  builder.append('input');
+  builder.propertySeparator();
   appendNetworkReference(builder, configuration.input, networks);
-  builder.append(',operation:');
+  builder.entryStart(1);
+  builder.append('operation');
+  builder.propertySeparator();
   builder.appendString(configuration.operation);
   if (configuration.operation === 'select') {
-    builder.append(',selectMax:');
+    builder.entryStart(2);
+    builder.append('selectMax');
+    builder.propertySeparator();
     builder.append(configuration.selectMax ? 'true' : 'false');
-    builder.append(',index:');
+    builder.entryStart(3);
+    builder.append('index');
+    builder.propertySeparator();
     if (typeof configuration.index === 'number') appendNumber(builder, configuration.index);
     else appendSignal(builder, configuration.index);
   } else {
-    builder.append(',output:');
+    builder.entryStart(2);
+    builder.append('output');
+    builder.propertySeparator();
     appendSignal(builder, configuration.output);
   }
-  builder.append('})');
+  builder.containerEnd('}', fieldCount);
+  builder.append(')');
   return builder.finish();
 }
 
 /** Prepares one private positional network map for repeated bounded Selector printing. */
 export function createBlueprintSelectorExpressionPrinter(
   networkOrder: readonly NetworkId[],
+  options?: BlueprintImportSourcePrintOptions,
 ): (configuration: SelectorProducerConfig) => string {
   const networks = validateNetworkOrder(networkOrder);
+  const resolved = resolvePrintOptions(options);
   return (configuration) =>
-    printSelectorExpression(readSelectorConfiguration(configuration), networks);
+    printSelectorExpression(readSelectorConfiguration(configuration), networks, resolved);
 }
 
 /** Prints one bounded, literal DSL Selector constructor expression. */
 export function printBlueprintSelectorExpression(
   configuration: SelectorProducerConfig,
   networkOrder: readonly NetworkId[],
+  options?: BlueprintImportSourcePrintOptions,
 ): string {
   const canonical = readSelectorConfiguration(configuration);
-  return printSelectorExpression(canonical, validateNetworkOrder(networkOrder));
+  const resolved = resolvePrintOptions(options);
+  return printSelectorExpression(canonical, validateNetworkOrder(networkOrder), resolved);
 }
 
 function appendDeciderInt32(builder: BoundedSourceBuilder, value: unknown, label: string): void {
@@ -862,17 +1005,18 @@ function appendDeciderOutputRows(
   values: readonly unknown[],
   networks: ReadonlyMap<string, string>,
 ): void {
-  builder.append('[');
+  builder.containerStart('[', values.length);
   for (let index = 0; index < values.length; index += 1) {
-    if (index !== 0) builder.append(',');
+    builder.entryStart(index);
     appendDeciderOutput(builder, readArrayEntry(values, index, 'Decider output rows'), networks);
   }
-  builder.append(']');
+  builder.containerEnd(']', values.length);
 }
 
 function printDeciderExpression(
   configuration: DeciderProducerConfig,
   networks: ReadonlyMap<string, string>,
+  options: ResolvedPrintOptions = { multiline: false, signal: undefined },
 ): string {
   const record = readDataRecord(configuration, 'Decider configuration');
   assertRecordKeys(
@@ -898,34 +1042,47 @@ function printDeciderExpression(
     );
   }
 
-  const builder = new BoundedSourceBuilder();
-  builder.append('Decider({condition:');
+  const fieldCount = 2 + (elseOutputs === undefined ? 0 : 1);
+  const builder = new BoundedSourceBuilder(constantConfigurationLimits.maxBytes, options);
+  builder.append('Decider(');
+  builder.containerStart('{', fieldCount);
+  builder.entryStart(0);
+  builder.append('condition');
+  builder.propertySeparator();
   appendDeciderCondition(builder, dataProperty(record, 'condition'), networks, {
     nodes: 0,
     ancestors: new Set(),
   });
-  builder.append(',outputs:');
+  builder.entryStart(1);
+  builder.append('outputs');
+  builder.propertySeparator();
   appendDeciderOutputRows(builder, outputs, networks);
   if (elseOutputs !== undefined) {
-    builder.append(',elseOutputs:');
+    builder.entryStart(2);
+    builder.append('elseOutputs');
+    builder.propertySeparator();
     appendDeciderOutputRows(builder, elseOutputs, networks);
   }
-  builder.append('})');
+  builder.containerEnd('}', fieldCount);
+  builder.append(')');
   return builder.finish();
 }
 
 /** Prepares one private positional network map for repeated bounded Decider printing. */
 export function createBlueprintDeciderExpressionPrinter(
   networkOrder: readonly NetworkId[],
+  options?: BlueprintImportSourcePrintOptions,
 ): (configuration: DeciderProducerConfig) => string {
   const networks = validateNetworkOrder(networkOrder);
-  return (configuration) => printDeciderExpression(configuration, networks);
+  const resolved = resolvePrintOptions(options);
+  return (configuration) => printDeciderExpression(configuration, networks, resolved);
 }
 
 /** Prints one bounded, literal DSL Decider constructor expression. */
 export function printBlueprintDeciderExpression(
   configuration: DeciderProducerConfig,
   networkOrder: readonly NetworkId[],
+  options?: BlueprintImportSourcePrintOptions,
 ): string {
-  return createBlueprintDeciderExpressionPrinter(networkOrder)(configuration);
+  return createBlueprintDeciderExpressionPrinter(networkOrder, options)(configuration);
 }

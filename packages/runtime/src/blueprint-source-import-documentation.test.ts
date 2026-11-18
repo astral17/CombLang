@@ -214,7 +214,7 @@ test('the documented Constant example imports and matches its generated source f
   ]);
   expect(result.source.text.trimEnd()).toBe(documentedSource);
   expect(result.source.text).toContain('signal-A');
-  expect(result.source.text).toContain('value:5');
+  expect(result.source.text).toContain('value: 5');
   expect(result.source.text).toContain('.at(0,0,0)');
 });
 
@@ -244,7 +244,7 @@ test('the documented mixed Lamp example imports and matches its generated source
   ]);
   expect(result.source.text.trimEnd()).toBe(documentedSource);
   expect(result.source.text).toContain('Entity("small-lamp",');
-  expect(result.source.text).not.toContain('{raw:');
+  expect(result.source.text).not.toContain('raw: {');
   expect(result.source.text).toContain('import_entity_2(import_network_1);');
 });
 

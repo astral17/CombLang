@@ -82,7 +82,7 @@ test('imports two native empty Constant sections wired to an Each-to-Each Decide
     { entityNumber: 2, family: 'constant' },
     { entityNumber: 3, family: 'decider' },
   ]);
-  expect(result.source.text.match(/filters:\[\]/g)).toHaveLength(2);
+  expect(result.source.text.match(/filters: \[\]/g)).toHaveLength(2);
 });
 
 test('imports omitted Constant envelopes as explicit zero-section configurations', async () => {
@@ -94,22 +94,23 @@ test('imports omitted Constant envelopes as explicit zero-section configurations
   }[] = [
     {
       label: 'omitted control_behavior',
-      expectedSource: 'Constant({isOn:true,sections:[]})',
+      expectedSource: 'Constant({\n  isOn: true,\n  sections: []\n})',
     },
     {
       label: 'omitted sections array',
       controlBehavior: { sections: {} },
-      expectedSource: 'Constant({isOn:true,sections:[]})',
+      expectedSource: 'Constant({\n  isOn: true,\n  sections: []\n})',
     },
     {
       label: 'explicit empty sections array',
       controlBehavior: { sections: { sections: [] } },
-      expectedSource: 'Constant({isOn:true,sections:[]})',
+      expectedSource: 'Constant({\n  isOn: true,\n  sections: []\n})',
     },
     {
       label: 'one empty indexed section',
       controlBehavior: { sections: { sections: [{ index: 1 }] } },
-      expectedSource: 'Constant({isOn:true,sections:[{active:true,multiplier:1,filters:[]}]})',
+      expectedSource:
+        'Constant({\n  isOn: true,\n  sections: [\n    {\n      active: true,\n      multiplier: 1,\n      filters: []\n    }\n  ]\n})',
     },
   ];
 
@@ -184,7 +185,7 @@ test('imports an omitted-envelope Constant wired to a configured Arithmetic devi
   ]);
   expect(result.correspondence.entities[0]?.attachmentSpans).toHaveLength(1);
   expect(result.correspondence.entities[1]?.attachmentSpans).toEqual([]);
-  expect(result.source.text).toContain('Constant({isOn:true,sections:[]})');
+  expect(result.source.text).toContain('Constant({\n  isOn: true,\n  sections: []\n})');
   expect(result.source.text).toContain('import_entity_1.at(8,-1,15);');
   expect(result.source.text).toContain('import_entity_2.at(-2,3,0);');
 });

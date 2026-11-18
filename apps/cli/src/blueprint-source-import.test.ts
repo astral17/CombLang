@@ -854,10 +854,13 @@ describe('blueprint source import CLI', () => {
         ],
       },
     });
-    expect(jsonReport.source.text).toContain('["color_mode"]:2');
+    expect(jsonReport.source.text).toContain('["color_mode"]: 2');
+    expect(jsonReport.source.text).toContain(
+      'Entity("small-lamp", {\n  ["control_behavior"]: {\n    ["color_mode"]: 2,',
+    );
     expect(jsonReport.source.text).toContain('import_entity_2(import_network_1);');
-    expect(jsonReport.source.text).toContain('["inventory"]:1');
-    expect(jsonReport.source.text).not.toContain('{raw:');
+    expect(jsonReport.source.text).toContain('["inventory"]: 1');
+    expect(jsonReport.source.text).not.toContain('raw: {');
     expect(await readFile(input, 'utf8')).toBe(documentText);
     expect(await readFile(jsonOutput, 'utf8')).toBe(jsonReport.source.text);
     const jsonCompilation = compile.mock.results[0]?.value as ReturnType<
@@ -979,8 +982,8 @@ describe('blueprint source import CLI', () => {
     });
     expect(report.correspondence.entities).toHaveLength(19);
     expect(report.source.text.match(/\.at\(/g)).toHaveLength(19);
-    expect(report.source.text).toContain('importFrom:"nauvis"');
-    expect(report.source.text).toContain('index:0');
+    expect(report.source.text).toContain('importFrom: "nauvis"');
+    expect(report.source.text).toContain('index: 0');
     expect(await readFile(output, 'utf8')).toBe(report.source.text);
     expect(compile).toHaveBeenCalledOnce();
     const compilation = compile.mock.results[0]?.value as ReturnType<
@@ -1108,7 +1111,7 @@ describe('blueprint source import CLI', () => {
     expect(report.source.text).toContain('Signal("item","engine-unit","normal")');
     expect(report.source.text).toContain('Signal("item","engine-unit","legendary")');
     for (const multiplier of [900001, 900002, 900003]) {
-      expect(report.source.text).toContain(`multiplier:${multiplier}`);
+      expect(report.source.text).toContain(`multiplier: ${multiplier}`);
     }
     expect(await readFile(output, 'utf8')).toBe(report.source.text);
 
@@ -1681,15 +1684,15 @@ describe('blueprint source import CLI', () => {
         output: resolve(output),
         source: {
           path: resolve(output),
-          text: expect.stringContaining('Constant({isOn:true,sections:[{active:true,multiplier:1'),
+          text: expect.stringContaining('Constant({\n  isOn: true,\n  sections: ['),
         },
         verification: { state: 'verified', entityCount: 1 },
         correspondence: { entities: [{ entityNumber: 73, family: 'constant' }] },
       });
       expect(report.source.text).toContain('Signal("virtual","signal-A","normal")');
-      expect(report.source.text).toContain('value:16');
+      expect(report.source.text).toContain('value: 16');
       expect(report.source.text).toContain('Signal("virtual","signal-B","normal")');
-      expect(report.source.text).toContain('value:2');
+      expect(report.source.text).toContain('value: 2');
       expect(report.source.text).toContain('.at(0.5,0.5,4);');
       expect(await readFile(output, 'utf8')).toBe(report.source.text);
     }
@@ -1815,11 +1818,15 @@ describe('blueprint source import CLI', () => {
           ],
         },
       });
-      expect(report.source.text).toMatch(/operation:"select",selectMax:true,index:7/);
       expect(report.source.text).toMatch(
-        /operation:"select",selectMax:false,index:Signal\("item","signal-index"\)/,
+        /operation:\s*"select",\s*selectMax:\s*true,\s*index:\s*7/,
       );
-      expect(report.source.text).toMatch(/operation:"select",selectMax:true,index:0/);
+      expect(report.source.text).toMatch(
+        /operation:\s*"select",\s*selectMax:\s*false,\s*index:\s*Signal\("item","signal-index"\)/,
+      );
+      expect(report.source.text).toMatch(
+        /operation:\s*"select",\s*selectMax:\s*true,\s*index:\s*0/,
+      );
       expect(report.source.text).not.toContain('index_comparator');
 
       const compilation = compile.mock.results.at(-1)?.value as ReturnType<
@@ -1916,7 +1923,7 @@ describe('blueprint source import CLI', () => {
           ],
         },
       });
-      expect(report.source.text.match(/operation:"multiply",right:0/g)).toHaveLength(2);
+      expect(report.source.text.match(/operation:\s*"multiply",\s*right:\s*0/g)).toHaveLength(2);
 
       const compilation = compile.mock.results.at(-1)?.value as ReturnType<
         typeof sourceApi.compileSourceProgram
@@ -2141,8 +2148,8 @@ describe('blueprint source import CLI', () => {
     expect(log).toHaveBeenCalledTimes(1);
     const generated = String(log.mock.calls[0]?.[0]);
     expect(generated).toContain('Constant(');
-    expect(generated).toContain('left:Each(pair(');
-    expect(generated).toContain('output:EACH');
+    expect(generated).toContain('left: Each(pair(');
+    expect(generated).toContain('output: EACH');
     expect(generated).not.toContain('ok":true');
     expect(error).toHaveBeenCalled();
     expect(error.mock.calls.some(([line]) => String(line).includes('CL2001'))).toBe(true);
@@ -2427,9 +2434,9 @@ describe('blueprint source import CLI', () => {
       ok: true,
       verification: { state: 'verified', entityCount: 1 },
     });
-    expect(preservedOrdinaryConfiguration.source.text).toContain('{raw:');
+    expect(preservedOrdinaryConfiguration.source.text).toContain('raw: {');
     expect(preservedOrdinaryConfiguration.source.text).toContain(
-      '["definitely_not_a_blueprint_field"]:true',
+      '["definitely_not_a_blueprint_field"]: true',
     );
     expect(await readFile(invalidEntityFieldOutput, 'utf8')).toBe(
       preservedOrdinaryConfiguration.source.text,

@@ -388,7 +388,7 @@ describe('canonical blueprint full-source assembly', () => {
       entity.constructionSpan.start,
       entity.constructionSpan.end,
     );
-    expect(expression).toMatch(/input:pair\(import_network_\d+,import_network_\d+\)/);
+    expect(expression).toMatch(/input: pair\(import_network_\d+,import_network_\d+\)/);
     for (const { name } of result.correspondence.networks) {
       expect(expression).toContain(name);
     }
@@ -544,7 +544,7 @@ describe('canonical blueprint full-source assembly', () => {
     });
     expect(result.state).toBe('complete');
     if (result.state !== 'complete') throw new Error(JSON.stringify(result.diagnostics));
-    expect(result.source.text).toContain('Decider({condition:');
+    expect(result.source.text).toContain('Decider({\n  condition:');
     expect(result.source.text).toContain('signal-🧪');
     expect(result.correspondence.entities.map(({ family }) => family)).toEqual([
       'constant',
@@ -724,7 +724,7 @@ describe('canonical blueprint full-source assembly', () => {
         entity.constructionSpan.start,
         entity.constructionSpan.end,
       );
-      expect(construction).toMatch(
+      expect(construction.replace(/\s/g, '')).toMatch(
         /^Arithmetic\(\{left:pair\(import_network_\d+,import_network_\d+\)\[Signal\("virtual","signal-[AB]"\)\],operation:"multiply",right:0,output:Signal\("virtual","signal-[BC]"\)\}\)$/,
       );
       expect(result.source.text.slice(entity.placementSpan.start, entity.placementSpan.end)).toBe(
@@ -791,7 +791,7 @@ describe('canonical blueprint full-source assembly', () => {
       select.constructionSpan.start,
       select.constructionSpan.end,
     );
-    expect(selectExpression).toMatch(
+    expect(selectExpression.replace(/\s/g, '')).toMatch(
       /^Selector\(\{input:pair\(import_network_\d+,import_network_\d+\),operation:"select",selectMax:true,index:Signal\("virtual","signal-🚀","rare"\)\}\)$/,
     );
     expect(result.source.text.slice(select.placementSpan.start, select.placementSpan.end)).toBe(
@@ -805,7 +805,7 @@ describe('canonical blueprint full-source assembly', () => {
       count.constructionSpan.start,
       count.constructionSpan.end,
     );
-    expect(countExpression).toMatch(
+    expect(countExpression.replace(/\s/g, '')).toMatch(
       /^Selector\(\{input:pair\(import_network_\d+,import_network_\d+\),operation:"count",output:Signal\("item","iron-plate","normal"\)\}\)$/,
     );
     expect(result.source.text.slice(count.placementSpan.start, count.placementSpan.end)).toBe(
@@ -835,13 +835,13 @@ describe('canonical blueprint full-source assembly', () => {
     }
     const expression = (entry: (typeof result.correspondence.entities)[number]) =>
       result.source.text.slice(entry.constructionSpan.start, entry.constructionSpan.end);
-    expect(expression(maximum)).toMatch(
+    expect(expression(maximum).replace(/\s/g, '')).toMatch(
       /^Selector\(\{input:pair\(import_network_\d+,import_network_\d+\),operation:"select",selectMax:true,index:7\}\)$/,
     );
-    expect(expression(minimum)).toMatch(
+    expect(expression(minimum).replace(/\s/g, '')).toMatch(
       /^Selector\(\{input:pair\(import_network_\d+,import_network_\d+\),operation:"select",selectMax:false,index:Signal\("item","signal-index"\)\}\)$/,
     );
-    expect(expression(defaulted)).toMatch(
+    expect(expression(defaulted).replace(/\s/g, '')).toMatch(
       /^Selector\(\{input:pair\(import_network_\d+,import_network_\d+\),operation:"select",selectMax:true,index:0\}\)$/,
     );
     expect(result.source.text.slice(maximum.placementSpan.start, maximum.placementSpan.end)).toBe(
@@ -1190,7 +1190,7 @@ describe('canonical blueprint full-source assembly', () => {
     expect(complete.state).toBe('complete');
     if (complete.state !== 'complete') throw new Error('Expected ordinary source to complete.');
     expect(complete.source.text).toContain(
-      'Entity("assembling-machine-3",{["recipe"]:"iron-gear-wheel-🧪"})',
+      'Entity("assembling-machine-3", {\n  ["recipe"]: "iron-gear-wheel-🧪"\n})',
     );
     const byteLength = new TextEncoder().encode(complete.source.text).byteLength;
     expect(
@@ -1253,20 +1253,87 @@ describe('canonical blueprint full-source assembly', () => {
     expect(cancellationChecks).toBe(129);
   });
 
+  test('keeps multiline configuration, later entity and copper bind spans exact after Unicode', () => {
+    const source = JSON.stringify({
+      blueprint: {
+        entities: [
+          {
+            entity_number: 1,
+            name: 'small-electric-pole',
+            position: { x: 0, y: 0 },
+            direction: 0,
+            label: 'recipe-🧪',
+            nested: { values: [false, 0] },
+          },
+          {
+            entity_number: 2,
+            name: 'small-electric-pole',
+            position: { x: 2, y: 0 },
+            direction: 0,
+          },
+        ],
+        wires: [[1, 5, 2, 5]],
+      },
+    });
+    const generated = generateSource(source, 'ordinary-span-after-unicode.ts');
+    expect(generated.state).toBe('complete');
+    if (generated.state !== 'complete') throw new Error('Expected source assembly to complete.');
+
+    const [configured, later] = generated.correspondence.entities;
+    expect(configured).toBeDefined();
+    expect(later).toBeDefined();
+    const configurationSpan = configured!.configurationSpan!;
+    expect(generated.source.text.slice(configurationSpan.start, configurationSpan.end)).toBe(
+      '{\n  ["label"]: "recipe-🧪",\n  ["nested"]: {\n    ["values"]: [\n      false,\n      0\n    ]\n  }\n}',
+    );
+    const laterConstruction = generated.source.text.slice(
+      later!.constructionSpan.start,
+      later!.constructionSpan.end,
+    );
+    expect(laterConstruction).toBe('Entity("small-electric-pole")');
+    expect(later!.constructionSpan.start).toBe(generated.source.text.indexOf(laterConstruction));
+
+    const wire = generated.correspondence.wires[0]!;
+    const bind = generated.source.text.slice(wire.bindSpan.start, wire.bindSpan.end);
+    expect(bind).toBe("import_entity_1.bind('pole_copper', import_entity_2.port('pole_copper'));");
+    expect(wire.bindSpan.start).toBe(generated.source.text.indexOf(bind));
+    expect(
+      new TextEncoder().encode(generated.source.text.slice(0, later!.constructionSpan.start))
+        .byteLength,
+    ).toBeGreaterThan(later!.constructionSpan.start);
+
+    const emittedBytes = new TextEncoder().encode(generated.source.text).byteLength;
+    expect(generateSource(source, 'ordinary-span-after-unicode.ts', emittedBytes).state).toBe(
+      'complete',
+    );
+    expect(() =>
+      generateSource(source, 'ordinary-span-after-unicode.ts', emittedBytes - 1),
+    ).toThrow(RangeError);
+  });
+
   test('streams exact raw ordinary configuration including special keys within the source budget', () => {
     const source =
-      '{"blueprint":{"entities":[{"entity_number":81,"name":"assembling-machine-3","position":{"x":0,"y":0},"future":{"enabled":false,"zero":0,"empty":"","nested":[1,{"__proto__":{"safe":true}}]}}],"wires":[]}}';
+      '{"blueprint":{"entities":[{"entity_number":81,"name":"assembling-machine-3","position":{"x":0,"y":0},"future":{"enabled":false,"zero":0,"empty":"","empty_array":[],"empty_object":{},"unicode":"🧪 line\\nnext","nested":[1,{"__proto__":{"safe":true}}]}}],"wires":[]}}';
     const generated = generateSource(source, 'ordinary-raw.ts', undefined, [
       { entityNumber: 81, representation: 'raw' },
     ]);
     expect(generated.state).toBe('complete');
     if (generated.state !== 'complete')
       throw new Error('Expected raw source assembly to complete.');
-    expect(generated.source.text).toContain('Entity("assembling-machine-3",{raw:{');
-    expect(generated.source.text).toContain('["enabled"]:false');
-    expect(generated.source.text).toContain('["zero"]:0');
-    expect(generated.source.text).toContain('["empty"]:""');
+    expect(generated.source.text).toContain(
+      'Entity("assembling-machine-3", {\n  raw: {\n    ["future"]: {',
+    );
+    expect(generated.source.text).toContain('["enabled"]: false');
+    expect(generated.source.text).toContain('["zero"]: 0');
+    expect(generated.source.text).toContain('["empty"]: ""');
+    expect(generated.source.text).toContain('["empty_array"]: []');
+    expect(generated.source.text).toContain('["empty_object"]: {}');
+    expect(generated.source.text).toContain('["unicode"]: "🧪 line\\nnext"');
     expect(generated.source.text).toContain('["__proto__"]');
+    const configurationSpan = generated.correspondence.entities[0]!.configurationSpan!;
+    expect(generated.source.text.slice(configurationSpan.start, configurationSpan.end)).toBe(
+      '{\n  raw: {\n    ["future"]: {\n      ["enabled"]: false,\n      ["zero"]: 0,\n      ["empty"]: "",\n      ["empty_array"]: [],\n      ["empty_object"]: {},\n      ["unicode"]: "🧪 line\\nnext",\n      ["nested"]: [\n        1,\n        {\n          ["__proto__"]: {\n            ["safe"]: true\n          }\n        }\n      ]\n    }\n  }\n}',
+    );
     expect(generated.correspondence.entities[0]).toMatchObject({
       configurationRepresentation: 'raw',
       configurationSpan: expect.objectContaining({
@@ -1316,6 +1383,32 @@ describe('canonical blueprint full-source assembly', () => {
       }),
     ).toThrowError(expect.objectContaining({ code: 'BPI1002' }));
     expect(cancellationChecks).toBe(129);
+  });
+
+  test('keeps an empty raw configuration wrapper multiline around its compact empty object', () => {
+    const source = JSON.stringify({
+      blueprint: {
+        entities: [
+          {
+            entity_number: 83,
+            name: 'assembling-machine-3',
+            position: { x: 0, y: 0 },
+          },
+        ],
+        wires: [],
+      },
+    });
+    const generated = generateSource(source, 'empty-ordinary-raw.ts', undefined, [
+      { entityNumber: 83, representation: 'raw' },
+    ]);
+    expect(generated.state).toBe('complete');
+    if (generated.state !== 'complete')
+      throw new Error('Expected raw source assembly to complete.');
+    expect(generated.source.text).toContain('Entity("assembling-machine-3", {\n  raw: {}\n})');
+    const configurationSpan = generated.correspondence.entities[0]!.configurationSpan!;
+    expect(generated.source.text.slice(configurationSpan.start, configurationSpan.end)).toBe(
+      '{\n  raw: {}\n}',
+    );
   });
 
   test('propagates cancellation and validates required host options', () => {

@@ -80,6 +80,63 @@ function deciderConfiguration(): DeciderProducerConfig {
 }
 
 describe('blueprint import source expressions', () => {
+  test('uses nested multiline layout for canonical configuration objects on request', () => {
+    const constant = decodeConstant(
+      String.raw`{"is_on":false,"sections":{"sections":[{"index":1,"active":false,"group":"row","multiplier":-0,"filters":[{"index":1,"name":"signal-A","type":"virtual","quality":"normal","comparator":"=","count":5,"import_from":"nauvis"}]},{"index":2,"active":true,"multiplier":1,"filters":[]}]}}`,
+    );
+    const constantSource = printBlueprintConstantExpression(constant, { layout: 'multiline' });
+    expect(constantSource).toContain(
+      'Constant({\n  isOn: false,\n  sections: [\n    {\n      active: false',
+    );
+    expect(constantSource).toContain(
+      '        {\n          signal: Signal("virtual","signal-A","normal"),\n          value: 5,',
+    );
+    expect(constantSource).toContain('          importFrom: "nauvis"');
+    expect(constantSource).toContain('      filters: []');
+    expect(constantSource.endsWith('})')).toBe(true);
+
+    const arithmetic = decodeArithmetic(bothConstantConditions('+'));
+    const arithmeticSource = printBlueprintArithmeticExpression(arithmetic, [], {
+      layout: 'multiline',
+    });
+    expect(arithmeticSource).toBe(
+      'Arithmetic({\n  left: -2147483648,\n  operation: "add",\n  right: 2147483647,\n  output: Signal("virtual","signal-result","legendary")\n})',
+    );
+
+    const selectorSource = printBlueprintSelectorExpression(
+      {
+        operation: 'select',
+        input: { refKind: 'single', network: red },
+        selectMax: false,
+        index: 3,
+      },
+      [red],
+      { layout: 'multiline' },
+    );
+    expect(selectorSource).toBe(
+      'Selector({\n  input: import_network_1,\n  operation: "select",\n  selectMax: false,\n  index: 3\n})',
+    );
+
+    const deciderSource = printBlueprintDeciderExpression(deciderConfiguration(), [red], {
+      layout: 'multiline',
+    });
+    expect(deciderSource).toBe(
+      'Decider({\n  condition: (import_network_1[Signal("virtual","signal-A")] >= 1),\n  outputs: [\n    import_network_1[Signal("virtual","signal-output")]\n  ]\n})',
+    );
+
+    let cancellationChecks = 0;
+    const signal = {
+      get aborted() {
+        cancellationChecks += 1;
+        return cancellationChecks > 5;
+      },
+    } as AbortSignal;
+    expect(() =>
+      printBlueprintConstantExpression(constant, { layout: 'multiline', signal }),
+    ).toThrowError(expect.objectContaining({ code: 'BPI1002' }));
+    expect(cancellationChecks).toBe(6);
+  });
+
   test('prints decoded Constant data literally without changing order, defaults, or -0', () => {
     const configuration = decodeConstant(
       String.raw`{"is_on":false,"sections":{"sections":[{"index":1,"active":false,"group":"group \"quoted\"\\ path\nnext","multiplier":-0,"filters":[{"index":1,"name":"signal-\"A\\path","type":"virtual","quality":"legendary","comparator":"=","count":0},{"index":2,"name":"iron-plate","quality":"normal","comparator":"=","count":-2147483648},{"index":3,"name":"signal-\"A\\path","type":"virtual","quality":"legendary","comparator":"=","count":0}]},{"index":2,"active":true,"multiplier":0.1,"filters":[]}]}}`,

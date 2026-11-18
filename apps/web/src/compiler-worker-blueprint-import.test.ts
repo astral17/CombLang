@@ -776,8 +776,8 @@ describe('compiler Worker blueprint import endpoint', () => {
     expect(result.result.verification).toMatchObject({ state: 'verified', entityCount: 19 });
     expect(result.result.correspondence.entities).toHaveLength(19);
     expect(result.result.source.text.match(/\.at\(/g)).toHaveLength(19);
-    expect(result.result.source.text).toContain('importFrom:"nauvis"');
-    expect(result.result.source.text).toContain('index:0');
+    expect(result.result.source.text).toContain('importFrom: "nauvis"');
+    expect(result.result.source.text).toContain('index: 0');
 
     const exchange = await blueprintExchangeCodec.encodeBlueprintExchange(
       parseLosslessJson(documentText),
@@ -860,7 +860,7 @@ describe('compiler Worker blueprint import endpoint', () => {
     expect(result.result.source.text).toContain('Signal("item","engine-unit","normal")');
     expect(result.result.source.text).toContain('Signal("item","engine-unit","legendary")');
     for (const multiplier of [900001, 900002, 900003]) {
-      expect(result.result.source.text).toContain(`multiplier:${multiplier}`);
+      expect(result.result.source.text).toContain(`multiplier: ${multiplier}`);
     }
     for (const x of [-16.5, -12.5, -4.5, 7.5, 17.5, -13, -1, 11]) {
       expect(result.result.source.text).toMatch(new RegExp(`\\.at\\(${x},`));
@@ -1126,13 +1126,13 @@ describe('compiler Worker blueprint import endpoint', () => {
       verification: { state: 'verified', entityCount: 1 },
       correspondence: { entities: [{ entityNumber: 73, family: 'constant' }] },
       source: {
-        text: expect.stringContaining('Constant({isOn:true,sections:[{active:true,multiplier:1'),
+        text: expect.stringContaining('Constant({\n  isOn: true,\n  sections: ['),
       },
     });
     expect(json.result.source.text).toContain('Signal("virtual","signal-A","normal")');
-    expect(json.result.source.text).toContain('value:16');
+    expect(json.result.source.text).toContain('value: 16');
     expect(json.result.source.text).toContain('Signal("virtual","signal-B","normal")');
-    expect(json.result.source.text).toContain('value:2');
+    expect(json.result.source.text).toContain('value: 2');
     expect(json.result.source.text).toContain('.at(0.5,0.5,4);');
 
     const encoded = await worker.handleImport({
@@ -1424,10 +1424,13 @@ describe('compiler Worker blueprint import endpoint', () => {
         ],
       },
     });
-    expect(json.result.source.text).toContain('["color_mode"]:2');
-    expect(json.result.source.text).toContain('["inventory"]:1');
+    expect(json.result.source.text).toContain('["color_mode"]: 2');
+    expect(json.result.source.text).toContain(
+      'Entity("small-lamp", {\n  ["control_behavior"]: {\n    ["color_mode"]: 2,',
+    );
+    expect(json.result.source.text).toContain('["inventory"]: 1');
     expect(json.result.source.text).toContain('import_entity_2(import_network_1);');
-    expect(json.result.source.text).not.toContain('{raw:');
+    expect(json.result.source.text).not.toContain('raw: {');
     const compilation = compile.mock.results[0]?.value as ReturnType<
       typeof sourceCompilation.compileSourceProgram
     >;
@@ -1477,8 +1480,8 @@ describe('compiler Worker blueprint import endpoint', () => {
     if (unknownField.result.state !== 'verified') {
       throw new Error('Expected unknown ordinary configuration to be preserved as raw.');
     }
-    expect(unknownField.result.source.text).toContain('{raw:');
-    expect(unknownField.result.source.text).toContain('["definitely_not_a_blueprint_field"]:true');
+    expect(unknownField.result.source.text).toContain('raw: {');
+    expect(unknownField.result.source.text).toContain('["definitely_not_a_blueprint_field"]: true');
 
     const unsupportedText = documentText.replace('[10,1,20,1]', '[10,1,20,7]');
     const unsupported = await worker.handleImport(requestFor(1263, unsupportedText, 'json'));
@@ -1519,7 +1522,9 @@ describe('compiler Worker blueprint import endpoint', () => {
         [10, 'arithmetic'],
         [11, 'arithmetic'],
       ]);
-      expect(response.result.source.text.match(/operation:"multiply",right:0/g)).toHaveLength(2);
+      expect(
+        response.result.source.text.match(/operation:\s*"multiply",\s*right:\s*0/g),
+      ).toHaveLength(2);
     }
     if (json.result.state !== 'verified' || encoded.result.state !== 'verified') {
       throw new Error('Expected both Arithmetic JSON and exchange imports to verify.');
@@ -1652,7 +1657,9 @@ describe('compiler Worker blueprint import endpoint', () => {
       unwiredCount.constructionSpan.start,
       unwiredCount.constructionSpan.end,
     );
-    const inputPair = countSource.match(/input:pair\((import_network_\d+),(import_network_\d+)\)/);
+    const inputPair = countSource.match(
+      /input:\s*pair\((import_network_\d+),(import_network_\d+)\)/,
+    );
     if (inputPair === null) throw new Error('Expected both reconstructed Count input lanes.');
     const inputLaneColors = inputPair.slice(1).map((networkName) => {
       const row = verifiedJson.correspondence.networks.find(({ name }) => name === networkName);
@@ -1766,11 +1773,15 @@ describe('compiler Worker blueprint import endpoint', () => {
         [21, 'selector'],
         [22, 'selector'],
       ]);
-      expect(response.result.source.text).toMatch(/operation:"select",selectMax:true,index:7/);
       expect(response.result.source.text).toMatch(
-        /operation:"select",selectMax:false,index:Signal\("item","signal-index"\)/,
+        /operation:\s*"select",\s*selectMax:\s*true,\s*index:\s*7/,
       );
-      expect(response.result.source.text).toMatch(/operation:"select",selectMax:true,index:0/);
+      expect(response.result.source.text).toMatch(
+        /operation:\s*"select",\s*selectMax:\s*false,\s*index:\s*Signal\("item","signal-index"\)/,
+      );
+      expect(response.result.source.text).toMatch(
+        /operation:\s*"select",\s*selectMax:\s*true,\s*index:\s*0/,
+      );
       expect(response.result.source.text).not.toContain('index_comparator');
     }
     if (json.result.state !== 'verified' || encoded.result.state !== 'verified') {

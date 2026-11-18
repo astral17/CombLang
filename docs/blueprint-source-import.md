@@ -126,6 +126,9 @@ mapping. Both forms retain false, zero, empty strings, arrays, nested objects, a
 keys. Source generation enforces the same byte and cancellation budgets for
 either form, and numbers that are not exactly representable by the source
 compiler are refused at their native JSON path.
+Nonempty imported configuration objects and arrays are emitted on multiple
+lines with two-space indentation. Empty containers and scalar values stay
+compact; property order, escaping, values, and computed keys remain intact.
 Physically wired endpoints are mapped only through the exact selected profile's
 native connector IDs and an existing callable attachment capability. One
 ordinary Entity produces no semantic producer unless the source language
@@ -278,7 +281,21 @@ This is the exact generated CombLang source for the Constant-only document:
 
 <!-- prettier-ignore -->
 ```ts
-const import_entity_1 = Constant({isOn:true,sections:[{active:true,multiplier:1,filters:[{signal:Signal("virtual","signal-A","normal"),value:5}]}]});
+const import_entity_1 = Constant({
+  isOn: true,
+  sections: [
+    {
+      active: true,
+      multiplier: 1,
+      filters: [
+        {
+          signal: Signal("virtual","signal-A","normal"),
+          value: 5
+        }
+      ]
+    }
+  ]
+});
 import_entity_1.at(0,0,0);
 ```
 
@@ -342,8 +359,28 @@ Factorio JSON:
 <!-- prettier-ignore -->
 ```ts
 const import_network_1 = new Network<R>();
-const import_entity_1 = Constant({isOn:true,sections:[]});
-const import_entity_2 = Entity("small-lamp",{["control_behavior"]:{["color_mode"]:2,["use_colors"]:true,["rgb_signal"]:{["type"]:"virtual",["name"]:"signal-A"},["circuit_condition"]:{["first_signal"]:{["type"]:"virtual",["name"]:"signal-A"},["comparator"]:">",["constant"]:0}}});
+const import_entity_1 = Constant({
+  isOn: true,
+  sections: []
+});
+const import_entity_2 = Entity("small-lamp", {
+  ["control_behavior"]: {
+    ["color_mode"]: 2,
+    ["use_colors"]: true,
+    ["rgb_signal"]: {
+      ["type"]: "virtual",
+      ["name"]: "signal-A"
+    },
+    ["circuit_condition"]: {
+      ["first_signal"]: {
+        ["type"]: "virtual",
+        ["name"]: "signal-A"
+      },
+      ["comparator"]: ">",
+      ["constant"]: 0
+    }
+  }
+});
 import_entity_1.at(0,0,0);
 import_entity_2.at(2,1,4);
 import_network_1 += import_entity_1;
@@ -427,8 +464,28 @@ the JSON above.
 <!-- prettier-ignore -->
 ```ts
 const import_network_1 = new Network<R>();
-const import_entity_1 = Constant({isOn:true,sections:[]});
-const import_entity_2 = Entity("small-lamp",{["control_behavior"]:{["color_mode"]:2,["use_colors"]:true,["rgb_signal"]:{["type"]:"virtual",["name"]:"signal-A"},["circuit_condition"]:{["first_signal"]:{["type"]:"virtual",["name"]:"signal-A"},["comparator"]:">",["constant"]:0}}});
+const import_entity_1 = Constant({
+  isOn: true,
+  sections: []
+});
+const import_entity_2 = Entity("small-lamp", {
+  ["control_behavior"]: {
+    ["color_mode"]: 2,
+    ["use_colors"]: true,
+    ["rgb_signal"]: {
+      ["type"]: "virtual",
+      ["name"]: "signal-A"
+    },
+    ["circuit_condition"]: {
+      ["first_signal"]: {
+        ["type"]: "virtual",
+        ["name"]: "signal-A"
+      },
+      ["comparator"]: ">",
+      ["constant"]: 0
+    }
+  }
+});
 const import_entity_3 = Entity("small-electric-pole");
 const import_entity_4 = Entity("power-switch");
 const import_entity_5 = Entity("small-electric-pole");

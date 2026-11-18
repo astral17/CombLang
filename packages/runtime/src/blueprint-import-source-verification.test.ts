@@ -520,7 +520,7 @@ describe('ordinary runtime compilation of assembled blueprints through round-tri
       [{ entityNumber: 99, representation: 'raw' }],
     );
     expect(verify(fixture).state).toBe('verified');
-    expect(fixture.assembled.source.text).toContain('Entity("small-lamp",{raw:{');
+    expect(fixture.assembled.source.text).toContain('Entity("small-lamp", {\n  raw: {');
     expect(fixture.compiled.resolvedCircuit?.ir.producers).toEqual([]);
     const physical = fixture.compiled.resolvedCircuit?.ir.entities[0];
     expect(physical?.configuration).toMatchObject({

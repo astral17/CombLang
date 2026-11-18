@@ -758,20 +758,24 @@ function verifyOrdinaryConfigurationRepresentation(
   const hasConfiguration = imported.configuration.entries.length > 0;
   let matches = representation === 'checked' || representation === 'raw';
   if (representation === 'raw') {
+    const configurationSource =
+      span === undefined ? '' : assembled.source.text.slice(span.start, span.end);
     matches =
       matches &&
       span !== undefined &&
       spanWithin(span, correspondence.constructionSpan) &&
-      assembled.source.text.slice(span.start, span.end).startsWith('{raw:') &&
-      assembled.source.text.slice(span.start, span.end).endsWith('}');
+      /^\{\s*raw\s*:/.test(configurationSource) &&
+      configurationSource.endsWith('}');
   } else if (representation === 'checked') {
+    const configurationSource =
+      span === undefined ? '' : assembled.source.text.slice(span.start, span.end);
     matches =
       matches &&
       (span === undefined
         ? !hasConfiguration
         : spanWithin(span, correspondence.constructionSpan) &&
-          assembled.source.text.slice(span.start, span.end).startsWith('{') &&
-          !assembled.source.text.slice(span.start, span.end).startsWith('{raw:'));
+          configurationSource.startsWith('{') &&
+          !/^\{\s*raw\s*:/.test(configurationSource));
   }
   if (!matches) {
     appendMismatch(
