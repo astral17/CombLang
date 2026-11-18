@@ -67,8 +67,7 @@ describe('wide debugging workspace structure', () => {
     expect(main).toContain('propertiesPanel.append(schematicSelectionPanel)');
     expect(html).toContain('class="debug-workspace-context"');
     expect(html).toContain('class="debug-workspace-output-controls"');
-    expect(main).toContain('debugWorkspaceContext.append(inspectorContext, inspectorTabs)');
-    expect(main).toContain('debugWorkspaceOutputControls.append(outputTabs, testStopButton)');
+    expect(main).toContain('debugWorkspaceContext.append(inspectorTabs)');
     expect(main).toContain(
       'debugWorkspaceContent.append(inspectorViews.workspace, inspectorViews.test, outputDock)',
     );
@@ -121,7 +120,7 @@ describe('wide debugging workspace structure', () => {
   test('keeps the debug header grouped and the source chooser hidden until requested', () => {
     expect(css).not.toMatch(/\.debug-workspace-header\s*\{[^}]*flex-wrap:\s*wrap/s);
     expect(css).toContain('.debug-workspace-context .inspector-tabs');
-    expect(css).toContain('.debug-workspace-output-controls .dock-tabs');
+    expect(css).not.toContain('.dock-tabs');
     expect(css).toContain('.source-origin-chooser[hidden]');
     expect(html).toContain('Find generated objects');
     expect(schematicView).toContain('function isCameraControlTarget');
@@ -176,6 +175,8 @@ describe('wide debugging workspace structure', () => {
       expect(handle?.[0]).toContain('role="separator"');
       expect(handle?.[0]).toContain(`aria-orientation="${axis}"`);
     }
+    expect(html).toMatch(/aria-valuemax="460"[^>]*data-panel-resizer="explorer"/);
+    expect(html).toMatch(/aria-valuemax="540"[^>]*data-panel-resizer="properties"/);
     expect(main).toContain("addEventListener('pointerdown'");
     expect(main).toContain("addEventListener('pointermove'");
     expect(main).toContain("addEventListener('pointercancel'");
@@ -202,7 +203,7 @@ describe('wide debugging workspace structure', () => {
     expect(css).toMatch(
       /\.document-toolbar\s*\{[^}]*grid-column:\s*1\s*\/\s*-1;[^}]*grid-row:\s*2;/s,
     );
-    expect(css).toMatch(/\.document-tabs,\s*\.dock-tabs\s*\{[^}]*overflow-x:\s*auto;/s);
+    expect(css).toMatch(/\.debug-workspace-context \.inspector-tabs\s*\{[^}]*overflow-x:\s*auto;/s);
     expect(css).toContain('grid-template-columns: repeat(3, minmax(0, 1fr))');
     expect(css).toMatch(/@media \(pointer: coarse\)\s*\{[^}]*min-height: 44px/s);
     expect(css).not.toMatch(/\.document-tabs[^}]*display:\s*none/s);
@@ -236,23 +237,23 @@ describe('wide debugging workspace structure', () => {
     expect(main).toContain("appendSchematicDetail('Configuration', node.configuration, true)");
     expect(main).toContain("term.className = 'schematic-field-wide'");
     const normalizedCss = css.replace(/\s+/g, ' ');
-    expect(normalizedCss).toContain('#live-inspector .simulation-toolbar {');
+    expect(normalizedCss).toContain('.debug-workspace-header .simulation-toolbar {');
     expect(normalizedCss).toMatch(
-      /#live-inspector \.live-view-tabs \{[^}]*height: var\(--control-height\);[^}]*padding: 0;[^}]*box-shadow: inset 0 0 0 1px var\(--control-border\);/,
+      /\.debug-workspace-header \.live-view-tabs \{[^}]*height: var\(--control-height\);[^}]*padding: 0;[^}]*box-shadow: inset 0 0 0 1px var\(--control-border\);/,
     );
     expect(normalizedCss).toMatch(
-      /#live-inspector \.live-view-tabs button \{[^}]*flex: 0 0 82px;[^}]*min-width: 82px;[^}]*height: var\(--control-height\);[^}]*min-height: var\(--control-height\);/,
+      /\.debug-workspace-header \.live-view-tabs button \{[^}]*height: var\(--control-height\);[^}]*min-height: var\(--control-height\);/,
     );
     expect(normalizedCss).toMatch(
-      /#live-inspector \.waveform-head select \{[^}]*height: var\(--control-height\);[^}]*min-height: var\(--control-height\);/,
+      /\.debug-workspace-header \.waveform-head select \{[^}]*height: var\(--control-height\);[^}]*min-height: var\(--control-height\);/,
     );
     expect(normalizedCss).toContain(
-      '#live-inspector .waveform-head select, #live-inspector .live-view-tabs, #live-inspector .live-view-tabs button, #live-inspector .waveform-head label > span { height: 44px; min-height: 44px; }',
+      '.debug-workspace-header .waveform-head select, .debug-workspace-header .live-view-tabs, .debug-workspace-header .live-view-tabs button, .debug-workspace-header .waveform-head label > span { height: 44px; min-height: 44px; }',
     );
-    expect(normalizedCss).toContain(
-      '#live-inspector .simulation-toolbar { flex-wrap: wrap; gap: 8px; overflow: visible; padding-bottom: 0; }',
+    expect(normalizedCss).toMatch(
+      /\.debug-workspace-header \.simulation-toolbar\s*\{[^}]*flex-wrap:\s*wrap;/,
     );
-    expect(normalizedCss).toContain('.simulation-control-pair {');
+    expect(normalizedCss).toContain('.debug-workspace-header .simulation-control-pair {');
     expect(normalizedCss).toMatch(
       /#live-inspector \.waveform \{[^}]*max-height: none;[^}]*overflow: visible;/,
     );
@@ -265,9 +266,89 @@ describe('wide debugging workspace structure', () => {
       'overviewNetworkPaging.hidden = model.networkTotal <= model.networks.length',
     );
     expect(normalizedCss).toContain(
-      '#live-inspector .simulation-transport-controls { display: flex; flex: 0 1 auto; flex-wrap: wrap; align-items: flex-end;',
+      '.debug-workspace-header .simulation-transport-controls { display: flex; flex: 0 0 auto; flex-wrap: nowrap; align-items: center;',
     );
-    expect(normalizedCss).toContain('.debug-workspace-output-controls .dock-tabs { display: none;');
+    expect(normalizedCss).not.toContain('.dock-tabs');
+  });
+
+  test('mounts live controls in the shared header and preserves mode context', () => {
+    const normalizedCss = css.replace(/\s+/g, ' ');
+    const debugTabs = html.match(/<nav class="inspector-tabs"[^>]*>([\s\S]*?)<\/nav>/)?.[1];
+    expect(debugTabs).toBeDefined();
+    expect(debugTabs).toMatch(
+      /data-debug-view="live"[\s\S]*data-debug-view="test"[\s\S]*data-debug-view="output"/,
+    );
+    expect(debugTabs).not.toContain('id="test-status"');
+    expect(html).not.toContain('class="dock-tabs"');
+    expect(html).not.toContain('id="inspector-context"');
+    expect(html).toMatch(
+      /class="debug-workspace-output-controls"[^>]*>[\s\S]*id="test-status"[\s\S]*id="test-stop"/,
+    );
+    expect(html).toContain('id="inspector-live-tab"');
+    expect(html).toContain('id="inspector-test-tab"');
+    expect(html).toContain('id="inspector-output-tab"');
+    expect(html).toContain('id="live-values-tab"');
+    expect(html).toContain('id="live-history-tab"');
+    expect(
+      main.includes(
+        "const simulationToolbar = requiredElement<HTMLElement>('.simulation-toolbar')",
+      ),
+    ).toBe(true);
+    expect(
+      main.includes(
+        'debugWorkspaceHeader.insertBefore(simulationToolbar, debugWorkspaceOutputControls)',
+      ),
+    ).toBe(true);
+    expect(main.includes('simulationToolbar.hidden = showingOutput || inTestContext')).toBe(true);
+    expect(main).toContain('debugWorkspaceOutputControls.hidden = !showingOutput');
+    expect(main).toContain('outputDock.hidden = !showingOutput');
+    expect(main).toContain("bindTabList(inspectorTabs, '[data-debug-view]', activateDebugView)");
+    expect(main).toContain('selectedWorkbenchDockView(workbenchViewState)');
+    expect(main).not.toContain("bindTabList(requiredElement<HTMLElement>('.dock-tabs')");
+    expect(main).not.toContain('[data-inspector-context]');
+    expect(main).not.toContain('[data-output-panel]');
+    expect(main).toContain('nextEnabledTabIndex(');
+    expect(
+      normalizedCss.includes(
+        '.debug-workspace-header { display: grid; grid-template-columns: auto minmax(0, 1fr) auto; min-width: 0; align-items: start;',
+      ),
+    ).toBe(true);
+    expect(normalizedCss.includes('.debug-workspace-header .simulation-toolbar {')).toBe(true);
+    expect(normalizedCss).toMatch(
+      /\.debug-workspace-header #simulation-status \{[^}]*width: 48px;[^}]*white-space: normal;/,
+    );
+    expect(normalizedCss.includes('.debug-workspace-header .simulation-buttons')).toBe(true);
+    expect(normalizedCss.includes('.debug-workspace-header .waveform-head')).toBe(true);
+    expect(normalizedCss).toContain(
+      '.debug-workspace-header .simulation-buttons { display: contents; }',
+    );
+    expect(normalizedCss).toContain(
+      '.debug-workspace-header .waveform-head { display: flex; flex: 0 0 auto; align-items: center; gap: 3px; }',
+    );
+    expect(main).toContain('debugWorkspaceOutputControls.hidden = !showingOutput');
+    expect(main).toContain('simulationToolbar.hidden = showingOutput || inTestContext');
+    expect(html).not.toContain('Test snapshot ·');
+    expect(normalizedCss).toMatch(
+      /\.debug-workspace-header \[hidden\]\s*\{[^}]*display:\s*none !important;/,
+    );
+    expect(normalizedCss).toMatch(
+      /\.debug-workspace-content \[hidden\][^}]*display:\s*none !important;/,
+    );
+    expect(normalizedCss).toMatch(
+      /#live-inspector \.waveform-card\s*\{[^}]*grid-template-rows:\s*minmax\(0,\s*1fr\);[^}]*gap:\s*0;/,
+    );
+    expect(normalizedCss).toMatch(
+      /#test-inspector \.test-panel-header > div \{[^}]*display: flex;[^}]*align-items: center;/,
+    );
+    expect(normalizedCss).toMatch(
+      /#test-inspector \.trace-controls \{[^}]*display: flex;[^}]*flex-wrap: wrap;/,
+    );
+    expect(normalizedCss).toMatch(
+      /\.debug-workspace-header \.simulation-buttons label \{[^}]*display: flex;[^}]*align-items: center;/,
+    );
+    expect(normalizedCss).toMatch(
+      /\.debug-workspace-output-controls #test-status \{[^}]*max-width: 180px;[^}]*text-overflow: ellipsis;/,
+    );
   });
 
   test('keeps the collapsed state editor in the wide workspace and opens a full mobile Values panel', () => {

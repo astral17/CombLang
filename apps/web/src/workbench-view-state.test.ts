@@ -12,12 +12,24 @@ import {
   isEditableDocumentSnapshotCurrent,
   isWorkbenchTestRunSnapshotCurrent,
   reconcileWorkbenchTestRun,
+  selectedWorkbenchDockView,
   selectWorkbenchTest,
   testCaseDisplayStatus,
   toggleWorkbenchPanel,
 } from './workbench-view-state.js';
 
 describe('workbench view state', () => {
+  test('derives the shared dock tab from bottom view and inspection context', () => {
+    expect(selectedWorkbenchDockView(initialWorkbenchViewState)).toBe('live');
+
+    const test = selectWorkbenchTest(initialWorkbenchViewState, 12, 1);
+    expect(selectedWorkbenchDockView(test)).toBe('test');
+
+    const output = activateWorkbenchOutput(test, 'tests');
+    expect(selectedWorkbenchDockView(output)).toBe('output');
+    expect(selectedWorkbenchDockView(activateWorkspaceInspection(output))).toBe('live');
+  });
+
   test('opens test output below the remembered code document and restores a collapsed dock', () => {
     const hidden = toggleWorkbenchPanel(initialWorkbenchViewState, 'debug');
     const opened = activateWorkbenchOutput(hidden, 'tests');

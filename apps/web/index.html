@@ -343,21 +343,12 @@
         </section>
 
         <section class="output-dock" aria-label="Test output">
-          <div class="dock-header">
-            <nav class="dock-tabs" role="tablist" aria-label="Test output">
-              <button
-                type="button"
-                role="tab"
-                data-output-panel="tests"
-                aria-selected="true"
-                aria-controls="test-output-view"
-              >
-                Test output <span id="test-status" data-state="pending">Waiting for compiler…</span>
-              </button>
-            </nav>
-            <button id="test-stop" type="button">Stop tests</button>
-          </div>
-          <section id="test-output-view" class="dock-view test-output-view" role="tabpanel">
+          <section
+            id="test-output-view"
+            class="dock-view test-output-view"
+            role="tabpanel"
+            aria-labelledby="inspector-output-tab"
+          >
             <div class="test-results-pane">
               <div class="pane-header">
                 <span>Results</span>
@@ -432,16 +423,15 @@
             <span class="section-kicker">Selected object</span>
             <h2>Properties</h2>
           </div>
-          <output id="inspector-context" data-context="workspace">Live workspace</output>
         </div>
 
         <div id="properties-panel" class="properties-panel"></div>
-        <nav class="inspector-tabs" role="tablist" aria-label="Value context">
+        <nav class="inspector-tabs" role="tablist" aria-label="Debug view">
           <button
             id="inspector-live-tab"
             type="button"
             role="tab"
-            data-inspector-context="workspace"
+            data-debug-view="live"
             aria-selected="true"
             aria-controls="live-inspector"
           >
@@ -451,7 +441,7 @@
             id="inspector-test-tab"
             type="button"
             role="tab"
-            data-inspector-context="test"
+            data-debug-view="test"
             aria-selected="false"
             aria-controls="test-inspector"
             disabled
@@ -459,9 +449,25 @@
           >
             Test
           </button>
+          <button
+            id="inspector-output-tab"
+            type="button"
+            role="tab"
+            data-debug-view="output"
+            aria-selected="false"
+            aria-controls="test-output-view"
+            tabindex="-1"
+          >
+            Output
+          </button>
         </nav>
         <div class="inspector-views">
-          <section id="live-inspector" role="tabpanel" aria-label="Live workspace values">
+          <section
+            id="live-inspector"
+            role="tabpanel"
+            aria-label="Live workspace values"
+            aria-labelledby="inspector-live-tab"
+          >
             <section id="schematic-selection-details" class="schematic-inspector" hidden>
               <div class="schematic-inspector-heading">
                 <div>
@@ -772,7 +778,13 @@
               </div>
             </section>
           </section>
-          <section id="test-inspector" role="tabpanel" aria-label="Selected test values" hidden>
+          <section
+            id="test-inspector"
+            role="tabpanel"
+            aria-label="Selected test values"
+            aria-labelledby="inspector-test-tab"
+            hidden
+          >
             <section id="test-trace" class="test-trace" aria-labelledby="test-trace-title">
               <div class="test-panel-header">
                 <div>
@@ -837,7 +849,12 @@
         <header id="debug-workspace-header" class="debug-workspace-header">
           <h2 class="visually-hidden">Debug workspace</h2>
           <div class="debug-workspace-context"></div>
-          <div class="debug-workspace-output-controls"></div>
+          <div class="debug-workspace-output-controls" hidden>
+            <output id="test-status" data-state="pending" aria-live="polite">
+              Waiting for compiler…
+            </output>
+            <button id="test-stop" type="button" hidden>Stop tests</button>
+          </div>
         </header>
         <div id="debug-workspace-content" class="debug-workspace-content"></div>
       </section>
@@ -850,7 +867,7 @@
         aria-orientation="vertical"
         aria-controls="explorer-panel"
         aria-valuemin="150"
-        aria-valuemax="380"
+        aria-valuemax="460"
         data-panel-resizer="explorer"
       ></div>
       <div
@@ -861,7 +878,7 @@
         aria-orientation="vertical"
         aria-controls="inspector-panel"
         aria-valuemin="220"
-        aria-valuemax="460"
+        aria-valuemax="540"
         data-panel-resizer="properties"
       ></div>
       <div

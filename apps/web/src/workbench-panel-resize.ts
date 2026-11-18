@@ -13,8 +13,8 @@ export function workbenchPanelDimensionBounds(
   const min = panel === 'properties' ? 220 : 150;
   const max =
     panel === 'debug'
-      ? Math.min(available * 0.55, available - 260)
-      : Math.min(panel === 'explorer' ? 380 : 460, available - adjacentPanel - 320);
+      ? Math.min(available * 0.68, available - 260)
+      : Math.min(panel === 'explorer' ? 460 : 540, available - adjacentPanel - 320);
   return { min, max: Math.max(min, Math.floor(max)) };
 }
 

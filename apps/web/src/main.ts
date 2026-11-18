@@ -83,6 +83,7 @@ import {
 import { ParameterPanel } from './parameter-panel.js';
 import { loadTestDraft, saveTestDraft } from './test-draft.js';
 import { TestTracePanel } from './test-trace-panel.js';
+import { nextEnabledTabIndex } from './tab-list-navigation.js';
 import {
   activateWorkbenchTestInspection,
   activateWorkbenchBlueprintTool,
@@ -96,6 +97,7 @@ import {
   isEditableDocumentSnapshotCurrent,
   isWorkbenchTestRunSnapshotCurrent,
   reconcileWorkbenchTestRun,
+  selectedWorkbenchDockView,
   selectWorkbenchTest,
   testCaseDisplayStatus,
   toggleWorkbenchPanel,
@@ -239,13 +241,11 @@ const outputDock = requiredElement<HTMLElement>('.output-dock');
 const blueprintToolHost = requiredElement<HTMLElement>('#blueprint-tool-host');
 const blueprintToolHeading = requiredElement<HTMLElement>('#blueprint-tool-heading-text');
 const blueprintToolClose = requiredElement<HTMLButtonElement>('#blueprint-tool-close');
-const outputTabs = requiredElement<HTMLElement>('.dock-tabs');
 const testStopButton = requiredElement<HTMLButtonElement>('#test-stop');
 const inspectorViews = {
   workspace: requiredElement<HTMLElement>('#live-inspector'),
   test: requiredElement<HTMLElement>('#test-inspector'),
 };
-const inspectorContext = requiredElement<HTMLOutputElement>('#inspector-context');
 const inspectorTestTab = requiredElement<HTMLButtonElement>('#inspector-test-tab');
 const inspectorTabs = requiredElement<HTMLElement>('.inspector-tabs');
 const propertiesPanel = requiredElement<HTMLElement>('#properties-panel');
@@ -254,6 +254,7 @@ const explorerPanel = requiredElement<HTMLElement>('#explorer-panel');
 const debugWorkspace = requiredElement<HTMLElement>('#debug-workspace');
 const debugWorkspaceHeader = requiredElement<HTMLElement>('#debug-workspace-header');
 const debugWorkspaceContent = requiredElement<HTMLElement>('#debug-workspace-content');
+const simulationToolbar = requiredElement<HTMLElement>('.simulation-toolbar');
 const debugWorkspaceContext = requiredElement<HTMLElement>('.debug-workspace-context');
 const debugWorkspaceOutputControls = requiredElement<HTMLElement>(
   '.debug-workspace-output-controls',
@@ -492,8 +493,8 @@ const testTracePanel = new TestTracePanel(
 // Move the existing live and recorded inspectors into one wide workspace. Controllers and IDs
 // remain singletons; compact source/placement properties stay in the right sidebar.
 propertiesPanel.append(schematicSelectionPanel);
-debugWorkspaceContext.append(inspectorContext, inspectorTabs);
-debugWorkspaceOutputControls.append(outputTabs, testStopButton);
+debugWorkspaceContext.append(inspectorTabs);
+debugWorkspaceHeader.insertBefore(simulationToolbar, debugWorkspaceOutputControls);
 outputDock.replaceChildren(...Object.values(outputPanels));
 blueprintToolHost.append(...Object.values(blueprintToolPanels));
 debugWorkspaceContent.append(inspectorViews.workspace, inspectorViews.test, outputDock);
@@ -736,23 +737,6 @@ function renderWorkbenchView(): void {
       String(button.dataset.blueprintTool === workbenchViewState.activeBlueprintTool),
     );
   }
-  for (const button of document.querySelectorAll<HTMLButtonElement>('[data-output-panel]')) {
-    const active =
-      workbenchViewState.bottomView === 'output' &&
-      button.dataset.outputPanel === workbenchViewState.activeOutput;
-    if (button.getAttribute('role') === 'tab') {
-      button.setAttribute('aria-selected', String(active));
-      button.tabIndex =
-        active ||
-        (workbenchViewState.bottomView !== 'output' && button.dataset.outputPanel === 'tests')
-          ? 0
-          : -1;
-    } else if (active) {
-      button.setAttribute('aria-current', 'page');
-    } else {
-      button.removeAttribute('aria-current');
-    }
-  }
   for (const button of document.querySelectorAll<HTMLButtonElement>('[data-mobile-panel]')) {
     button.setAttribute(
       'aria-pressed',
@@ -761,6 +745,8 @@ function renderWorkbenchView(): void {
   }
   const inTestContext = workbenchViewState.inspectionContext.kind === 'test';
   const showingOutput = workbenchViewState.bottomView === 'output';
+  simulationToolbar.hidden = showingOutput || inTestContext;
+  debugWorkspaceOutputControls.hidden = !showingOutput;
   outputDock.hidden = !showingOutput;
   testStopButton.hidden = !showingOutput || workbenchViewState.activeOutput !== 'tests';
   inspectorViews.workspace.hidden = showingOutput || inTestContext;
@@ -769,13 +755,11 @@ function renderWorkbenchView(): void {
     currentTestRun === undefined ||
     currentTestRun.results.length === 0 ||
     !testRunSnapshotIsCurrent();
-  for (const button of document.querySelectorAll<HTMLButtonElement>('[data-inspector-context]')) {
-    const active =
-      !showingOutput &&
-      button.dataset.inspectorContext === workbenchViewState.inspectionContext.kind;
+  const selectedDockView = selectedWorkbenchDockView(workbenchViewState);
+  for (const button of document.querySelectorAll<HTMLButtonElement>('[data-debug-view]')) {
+    const active = button.dataset.debugView === selectedDockView;
     button.setAttribute('aria-selected', String(active));
-    button.tabIndex =
-      active || (showingOutput && button.dataset.inspectorContext === 'workspace') ? 0 : -1;
+    button.tabIndex = active ? 0 : -1;
   }
   const selected = workbenchViewState.selectedTest;
   const selectedRunIsCurrent =
@@ -792,14 +776,6 @@ function renderWorkbenchView(): void {
         selectedRunIsCurrent && Number(button.dataset.testResultIndex) === selected.resultIndex,
       ),
     );
-  }
-  if (workbenchViewState.inspectionContext.kind === 'workspace') {
-    inspectorContext.textContent = 'Live workspace';
-    inspectorContext.dataset.context = 'workspace';
-  } else {
-    const result = selectedRunIsCurrent ? currentTestRun?.results[selected.resultIndex] : undefined;
-    inspectorContext.textContent = `Test snapshot · ${result?.name ?? 'selected case'}`;
-    inspectorContext.dataset.context = 'test';
   }
   clearStaleSourceOriginQuery();
   placementEditController?.refresh();
@@ -1234,6 +1210,7 @@ function activateMobilePanel(panel: WorkbenchMobilePanelId): void {
 }
 
 function activateLiveInspection(): void {
+  workbenchViewState = activateWorkbenchMobilePanel(workbenchViewState, 'values');
   workbenchViewState = activateWorkspaceInspection(workbenchViewState);
   renderWorkbenchView();
 }
@@ -1246,6 +1223,7 @@ function activateTestInspection(): void {
     renderWorkbenchView();
     return;
   }
+  workbenchViewState = activateWorkbenchMobilePanel(workbenchViewState, 'values');
   workbenchViewState = activateWorkbenchTestInspection(
     workbenchViewState,
     runSnapshot.runRevision,
@@ -1354,20 +1332,15 @@ function bindTabList(
   for (const [index, tab] of tabs.entries()) {
     tab.addEventListener('click', () => activate(tab));
     tab.addEventListener('keydown', (event) => {
-      const nextIndex =
-        event.key === 'ArrowRight'
-          ? (index + 1) % tabs.length
-          : event.key === 'ArrowLeft'
-            ? (index - 1 + tabs.length) % tabs.length
-            : event.key === 'Home'
-              ? 0
-              : event.key === 'End'
-                ? tabs.length - 1
-                : -1;
-      if (nextIndex < 0) return;
+      const nextIndex = nextEnabledTabIndex(
+        tabs.map((candidate) => candidate.disabled),
+        index,
+        event.key,
+      );
+      if (nextIndex === undefined) return;
       event.preventDefault();
       const next = tabs[nextIndex];
-      if (next === undefined || next.disabled) return;
+      if (next === undefined) return;
       next.focus();
       activate(next);
     });
@@ -1665,9 +1638,6 @@ for (const button of document.querySelectorAll<HTMLButtonElement>(
     if (documentId !== undefined) activateDocument(documentId);
   });
 }
-bindTabList(requiredElement<HTMLElement>('.dock-tabs'), '[role="tab"]', (button) =>
-  activateOutput(button.dataset.outputPanel as WorkbenchOutputPanelId),
-);
 for (const button of document.querySelectorAll<HTMLButtonElement>('[data-blueprint-tool]')) {
   button.addEventListener('click', () => {
     const tool = button.dataset.blueprintTool as Exclude<WorkbenchBlueprintToolId, 'closed'>;
@@ -1685,10 +1655,12 @@ for (const button of document.querySelectorAll<HTMLButtonElement>('[data-panel-t
     requestAnimationFrame(requestActiveEditorMeasure);
   });
 }
-bindTabList(requiredElement<HTMLElement>('.inspector-tabs'), '[role="tab"]', (button) => {
-  if (button.dataset.inspectorContext === 'workspace') activateLiveInspection();
-  else activateTestInspection();
-});
+function activateDebugView(button: HTMLButtonElement): void {
+  if (button.dataset.debugView === 'live') activateLiveInspection();
+  else if (button.dataset.debugView === 'test') activateTestInspection();
+  else if (button.dataset.debugView === 'output') activateOutput('tests');
+}
+bindTabList(inspectorTabs, '[data-debug-view]', activateDebugView);
 for (const button of document.querySelectorAll<HTMLButtonElement>(
   '.mobile-panel-switcher [data-mobile-panel]',
 )) {

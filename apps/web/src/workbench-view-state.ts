@@ -11,6 +11,7 @@ export interface WorkbenchTestSelection {
 }
 
 export type WorkbenchInspectionContext = { readonly kind: 'workspace' } | { readonly kind: 'test' };
+export type WorkbenchDockView = 'live' | 'test' | 'output';
 export type WorkbenchSchematicSelectionIntent = 'explicit' | 'refresh' | 'clear';
 
 export interface WorkbenchViewState {
@@ -48,6 +49,11 @@ export const initialWorkbenchViewState: WorkbenchViewState = {
   bottomView: 'inspection',
   panels: { explorer: true, properties: true, debug: true },
 };
+
+export function selectedWorkbenchDockView(state: WorkbenchViewState): WorkbenchDockView {
+  if (state.bottomView === 'output') return 'output';
+  return state.inspectionContext.kind === 'test' ? 'test' : 'live';
+}
 
 export function activateWorkbenchDocument(
   state: WorkbenchViewState,
