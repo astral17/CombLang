@@ -369,7 +369,7 @@ describe('wide debugging workspace structure', () => {
       '.debug-workspace-header .simulation-buttons { display: contents; }',
     );
     expect(normalizedCss).toContain(
-      '.debug-workspace-header .waveform-head { display: flex; flex: 1 1 auto; min-width: 0; align-items: center; gap: 3px; }',
+      '.debug-workspace-header .waveform-head { display: flex; flex: 1 1 auto; min-width: 0; align-items: center; gap: 3px; margin: 0; }',
     );
     expect(normalizedCss).toContain(
       '.debug-workspace-header .waveform-head label.waveform-network { min-width: 0; flex: 1 1 auto; }',

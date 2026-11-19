@@ -2658,6 +2658,7 @@ body[data-workbench-resizing] * {
   min-width: 0;
   align-items: center;
   gap: 3px;
+  margin: 0;
 }
 
 .debug-workspace-header .simulation-buttons input {
