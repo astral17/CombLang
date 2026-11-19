@@ -4,26 +4,30 @@ import type { SourceFileId } from '@comblang/shared';
 
 const SOURCE_PATH = 'main.factorio.ts';
 
+export function sourceCommentOwnerId(producer: CircuitProducerNode): string {
+  return producer.entityId === undefined
+    ? `producer:${String(producer.id)}`
+    : `entity:${String(producer.entityId)}`;
+}
+
 /** Prepares one immutable preview map from the current source artifact's producer provenance. */
 export function sourceCommentPreviewByOwner(
   sourceText: string,
   fileId: SourceFileId,
   producers: readonly CircuitProducerNode[],
+  path = SOURCE_PATH,
 ): ReadonlyMap<string, string> {
   const sites: SourceCommentSite[] = [];
   for (const producer of producers) {
     const source = producer.provenance.source;
     if (source === undefined) continue;
     sites.push({
-      ownerId:
-        producer.entityId === undefined
-          ? `producer:${String(producer.id)}`
-          : `entity:${String(producer.entityId)}`,
+      ownerId: sourceCommentOwnerId(producer),
       source,
       allowDeciderThenChain: producer.kind === 'decider',
     });
   }
-  return sourceCommentDescriptions({ path: SOURCE_PATH, text: sourceText }, fileId, sites);
+  return sourceCommentDescriptions({ path, text: sourceText }, fileId, sites);
 }
 
 export function sourceCommentPreviewForSelection(

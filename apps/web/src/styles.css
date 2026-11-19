@@ -2901,7 +2901,21 @@ body[data-workbench-resizing] * {
   width: 100%;
   min-width: 0;
   max-height: none;
-  overflow: visible;
+  overflow-x: auto;
+  overflow-y: hidden;
+  overscroll-behavior-x: contain;
+}
+
+#live-data-viewport {
+  overflow-x: clip;
+  overflow-y: auto;
+}
+
+#live-values-table {
+  min-width: 0;
+  max-width: 100%;
+  overflow-x: auto;
+  overscroll-behavior-x: contain;
 }
 
 #live-inspector .selected-network-live {
@@ -2986,7 +3000,7 @@ body[data-workbench-resizing] * {
 }
 
 .parameter-panel-details {
-  margin-top: 8px;
+  margin-top: 0;
   border-top: 1px solid #34352a;
 }
 

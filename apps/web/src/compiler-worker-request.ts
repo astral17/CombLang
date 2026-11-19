@@ -23,6 +23,7 @@ import { parseDiagnosticPolicy, type Diagnostic, type DiagnosticPolicy } from '@
 import type { EntityPrototypeResolver } from '@comblang/runtime/entity-registry';
 import type { SourceCompilationEnvironment } from '@comblang/runtime/source-compilation';
 import {
+  type LocalSourceCompilation,
   listSourceCompilationParameters,
   type BoundSourceCompilationCircuit,
 } from '@comblang/runtime/source-compilation';
@@ -47,6 +48,7 @@ import {
 } from './blueprint-import.js';
 import {
   BrowserBlueprintExportRequestError,
+  exportCompiledSourceBlueprint,
   readBlueprintExportOptions,
   type BlueprintExportOptions,
 } from './blueprint-export.js';
@@ -61,6 +63,8 @@ import type {
   BrowserPrototypeProfile,
   CompilerWorkerImportRequest,
   CompilerWorkerImportedResponse,
+  CompilerWorkerBlueprintExportRequest,
+  CompilerWorkerBlueprintExportResponse,
 } from './worker-protocol.js';
 
 class BrowserPrototypeSelectionError extends Error {
@@ -164,6 +168,13 @@ export class CompilerWorkerRuntime {
         readonly session: SourceParameterBindingSession;
       }
     | undefined;
+  #sourceExport:
+    | {
+        readonly revision: number;
+        readonly file: { readonly path: string; readonly text: string };
+        readonly compilation: LocalSourceCompilation;
+      }
+    | undefined;
   #parseEpoch = 0;
   #tokenNonce: string | undefined;
   #tokenSequence = 0;
@@ -181,6 +192,7 @@ export class CompilerWorkerRuntime {
   ): Promise<CompilerWorkerParsedResponse> {
     const epoch = ++this.#parseEpoch;
     this.#parameterSession = undefined;
+    this.#sourceExport = undefined;
     const revision = request.revision;
     const file = Object.freeze({ path: request.file.path, text: request.file.text });
     observe?.('receive');
@@ -558,6 +570,45 @@ export class CompilerWorkerRuntime {
     }
   }
 
+  handleBlueprintExport(
+    request: CompilerWorkerBlueprintExportRequest,
+  ): CompilerWorkerBlueprintExportResponse {
+    const retained = this.#sourceExport;
+    if (retained === undefined || retained.revision !== request.sourceRevision) {
+      return {
+        kind: 'blueprint-exported',
+        revision: request.revision,
+        sourceRevision: request.sourceRevision,
+        result: {
+          ok: false,
+          diagnostics: [
+            {
+              code: 'WP1009',
+              severity: 'error',
+              message: 'The owning source compilation is no longer available for export.',
+            },
+          ],
+        },
+      };
+    }
+    try {
+      const options = readBlueprintExportOptions(request) ?? {};
+      return {
+        kind: 'blueprint-exported',
+        revision: request.revision,
+        sourceRevision: request.sourceRevision,
+        result: exportCompiledSourceBlueprint(retained.compilation, options, retained.file),
+      };
+    } catch (error) {
+      return {
+        kind: 'blueprint-exported',
+        revision: request.revision,
+        sourceRevision: request.sourceRevision,
+        result: { ok: false, diagnostics: [profileFailure(error)] },
+      };
+    }
+  }
+
   #issueToken(): string {
     if (this.#tokenNonce === undefined) {
       const cryptoApi = globalThis.crypto;
@@ -581,6 +632,13 @@ export class CompilerWorkerRuntime {
       options.observe,
       options.blueprintExport,
     );
+    if (options.epoch === this.#parseEpoch) {
+      this.#sourceExport = {
+        revision: options.revision,
+        file: options.file,
+        compilation: owned.compilation,
+      };
+    }
     const response: CompilerWorkerParsedResponse = {
       kind: 'parsed',
       revision: options.revision,

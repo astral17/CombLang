@@ -46,7 +46,7 @@ export function compileOwnedSource(
   const exported =
     blueprintExport === undefined
       ? undefined
-      : exportCompiledSourceBlueprint(compilation, blueprintExport);
+      : exportCompiledSourceBlueprint(compilation, blueprintExport, file);
   const artifact = sourceCompilationArtifact(compilation);
   const result = exported === undefined ? artifact : { ...artifact, blueprintExport: exported };
   return { compilation, result };

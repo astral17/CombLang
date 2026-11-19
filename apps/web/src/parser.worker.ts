@@ -19,6 +19,10 @@ worker.addEventListener('message', (event: MessageEvent<CompilerWorkerMessageReq
     worker.postMessage(compiler.handleBinding(event.data));
     return;
   }
+  if (event.data.kind === 'export-blueprint') {
+    worker.postMessage(compiler.handleBlueprintExport(event.data));
+    return;
+  }
   if (event.data.kind === 'import-blueprint') {
     const revision = blueprintImportResponseRevision(event.data);
     const report = (stage: CompilerWorkerProgressStage): void => {

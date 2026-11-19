@@ -1,6 +1,8 @@
 import type {
   CompilerWorkerBindRequest,
   CompilerWorkerBoundResponse,
+  CompilerWorkerBlueprintExportRequest,
+  CompilerWorkerBlueprintExportResponse,
   CompilerWorkerImportedResponse,
   CompilerWorkerMessageRequest,
   CompilerWorkerParsedResponse,
@@ -46,6 +48,10 @@ export class CompilerWorkerScheduler {
     return this.#activeRequest;
   }
 
+  get queuedRequest(): CompilerWorkerMessageRequest | undefined {
+    return this.#queuedRequest;
+  }
+
   get bindingCapture(): CompilerWorkerBindingCapture | undefined {
     return this.#bindingCapture;
   }
@@ -62,7 +68,8 @@ export class CompilerWorkerScheduler {
     this.#bindingCapture = undefined;
     if (
       this.#queuedRequest?.kind === 'bind-parameters' ||
-      this.#queuedRequest?.kind === 'import-blueprint'
+      this.#queuedRequest?.kind === 'import-blueprint' ||
+      this.#queuedRequest?.kind === 'export-blueprint'
     ) {
       this.#queuedRequest = undefined;
     }
@@ -93,7 +100,8 @@ export class CompilerWorkerScheduler {
       !canQueue ||
       this.#currentWorkerId === undefined ||
       this.#queuedRequest?.kind === 'parse' ||
-      this.#queuedRequest?.kind === 'bind-parameters'
+      this.#queuedRequest?.kind === 'bind-parameters' ||
+      this.#queuedRequest?.kind === 'export-blueprint'
     ) {
       return false;
     }
@@ -105,7 +113,9 @@ export class CompilerWorkerScheduler {
     const capture = this.#bindingCapture;
     const canQueue =
       this.#phase === 'ready' ||
-      (this.#phase === 'busy' && this.#activeRequest?.kind === 'bind-parameters');
+      (this.#phase === 'busy' &&
+        (this.#activeRequest?.kind === 'bind-parameters' ||
+          this.#activeRequest?.kind === 'export-blueprint'));
     if (
       !canQueue ||
       this.#currentWorkerId === undefined ||
@@ -115,6 +125,23 @@ export class CompilerWorkerScheduler {
       capture.token !== request.token ||
       this.#queuedRequest?.kind === 'parse' ||
       this.#queuedRequest?.kind === 'import-blueprint'
+    ) {
+      return false;
+    }
+    this.#queuedRequest = request;
+    return true;
+  }
+
+  enqueueBlueprintExport(request: CompilerWorkerBlueprintExportRequest): boolean {
+    const canQueue =
+      this.#phase === 'ready' ||
+      (this.#phase === 'busy' &&
+        (this.#activeRequest?.kind === 'bind-parameters' ||
+          this.#activeRequest?.kind === 'export-blueprint'));
+    if (
+      !canQueue ||
+      this.#currentWorkerId === undefined ||
+      (this.#queuedRequest !== undefined && this.#queuedRequest.kind !== 'export-blueprint')
     ) {
       return false;
     }
@@ -144,7 +171,10 @@ export class CompilerWorkerScheduler {
   complete(
     workerId: number,
     response:
-      CompilerWorkerParsedResponse | CompilerWorkerBoundResponse | CompilerWorkerImportedResponse,
+      | CompilerWorkerParsedResponse
+      | CompilerWorkerBoundResponse
+      | CompilerWorkerBlueprintExportResponse
+      | CompilerWorkerImportedResponse,
   ): CompilerWorkerCompletionOutcome {
     const active = this.#activeRequest;
     if (
@@ -154,6 +184,9 @@ export class CompilerWorkerScheduler {
       active.revision !== response.revision ||
       (active.kind === 'parse' && response.kind !== 'parsed') ||
       (active.kind === 'import-blueprint' && response.kind !== 'blueprint-imported') ||
+      (active.kind === 'export-blueprint' &&
+        (response.kind !== 'blueprint-exported' ||
+          response.sourceRevision !== active.sourceRevision)) ||
       (active.kind === 'bind-parameters' &&
         (response.kind !== 'bound' || response.sourceRevision !== active.sourceRevision))
     ) {
@@ -175,7 +208,12 @@ export class CompilerWorkerScheduler {
       }
     }
 
-    if (this.#queuedRequest !== undefined) return 'stale';
+    if (
+      this.#queuedRequest !== undefined &&
+      !(response.kind === 'bound' && this.#queuedRequest.kind === 'export-blueprint')
+    ) {
+      return 'stale';
+    }
 
     if (response.kind === 'parsed') {
       const binding = response.parameterBinding;
@@ -199,7 +237,8 @@ export class CompilerWorkerScheduler {
     this.#bindingCapture = undefined;
     if (
       this.#queuedRequest?.kind === 'bind-parameters' ||
-      this.#queuedRequest?.kind === 'import-blueprint'
+      this.#queuedRequest?.kind === 'import-blueprint' ||
+      this.#queuedRequest?.kind === 'export-blueprint'
     ) {
       this.#queuedRequest = undefined;
     }

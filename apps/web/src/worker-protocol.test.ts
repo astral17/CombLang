@@ -31,6 +31,29 @@ describe('compiler Worker protocol', () => {
     });
   });
 
+  test('export-only response is cloneable and carries both request and source revisions', async () => {
+    const runtime = new CompilerWorkerRuntime();
+    const parsed = await runtime.handle({
+      kind: 'parse',
+      revision: 23,
+      file: { path: 'worker-export-only.factorio.ts', text: 'const output = new Network();' },
+    });
+    const response: CompilerWorkerResponse = runtime.handleBlueprintExport({
+      kind: 'export-blueprint',
+      revision: 24,
+      sourceRevision: parsed.revision,
+      blueprintExport: { includeSourceComments: true },
+    });
+
+    expect(structuredClone(response)).toEqual(response);
+    expect(response).toMatchObject({
+      kind: 'blueprint-exported',
+      revision: 24,
+      sourceRevision: 23,
+      result: { ok: true, document: { blueprint: { entities: [], wires: [] } } },
+    });
+  });
+
   test('keeps readiness as a payload-free control response', () => {
     const ready: CompilerWorkerResponse = { kind: 'ready' };
 

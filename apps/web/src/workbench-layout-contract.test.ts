@@ -252,6 +252,16 @@ describe('wide debugging workspace structure', () => {
       /\.debug-workspace-content\s*\{[^}]*display:\s*grid;[^}]*grid-template-rows:\s*minmax\(0,\s*1fr\);[^}]*overflow:\s*hidden;/s,
     );
     expect(css).toMatch(/\.debug-data-viewport\s*\{[^}]*min-height:\s*0;[^}]*overflow:\s*auto;/s);
+    expect(css).toMatch(
+      /#live-data-viewport\s*\{[^}]*overflow-x:\s*clip;[^}]*overflow-y:\s*auto;/s,
+    );
+    expect(css).toMatch(
+      /#live-inspector \.waveform\s*\{[^}]*overflow-x:\s*auto;[^}]*overflow-y:\s*hidden;[^}]*overscroll-behavior-x:\s*contain;/s,
+    );
+    expect(css).toMatch(/#live-values-table\s*\{[^}]*max-width:\s*100%;[^}]*overflow-x:\s*auto;/s);
+    expect(html).toMatch(
+      /id="waveform"\s+class="waveform debug-data-viewport"\s+role="region"\s+aria-label="Current circuit timeline"\s+tabindex="0"/,
+    );
     expect(html).not.toContain('schematic-selection-config');
     expect(main).toContain("appendSchematicDetail('Configuration', node.configuration, true)");
     expect(main).toContain("term.className = 'schematic-field-wide'");
@@ -287,7 +297,7 @@ describe('wide debugging workspace structure', () => {
     );
     expect(normalizedCss).toContain('.debug-workspace-header .simulation-control-pair {');
     expect(normalizedCss).toMatch(
-      /#live-inspector \.waveform \{[^}]*max-height: none;[^}]*overflow: visible;/,
+      /#live-inspector \.waveform \{[^}]*max-height: none;[^}]*overflow-x: auto;[^}]*overflow-y: hidden;/,
     );
     expect(css).toMatch(
       /\.timeline-table th:first-child,\s*\.timeline-table td:first-child\s*\{[^}]*position:\s*sticky;[^}]*left:\s*0;/s,

@@ -1,15 +1,27 @@
 import type { FactorioBlueprintJson } from '@comblang/compiler/blueprint-json';
 import type { Diagnostic } from '@comblang/shared';
 import type { BlueprintExportOptions, BlueprintExportResult } from './blueprint-export.js';
+import type { CompilerWorkerMessageRequest } from './worker-protocol.js';
 
-export function blueprintExportRequest(parameters: boolean): {
+export function blueprintExportRequest(
+  parameters: boolean,
+  includeSourceComments = false,
+): {
   readonly blueprintExport?: BlueprintExportOptions;
 } {
-  return parameters ? { blueprintExport: { parameters: true } } : {};
+  return parameters || includeSourceComments
+    ? {
+        blueprintExport: {
+          ...(parameters ? { parameters: true } : {}),
+          ...(includeSourceComments ? { includeSourceComments: true } : {}),
+        },
+      }
+    : {};
 }
 
 interface BlueprintPanelInput {
   readonly parameters: boolean;
+  readonly includeSourceComments?: boolean;
   readonly pending?: boolean;
   readonly error?: string;
   readonly concrete?: FactorioBlueprintJson;
@@ -21,6 +33,42 @@ export interface BlueprintPanelView {
   readonly status: string;
   readonly text: string;
   readonly copyPayload?: string;
+}
+
+interface BlueprintExportRequestOwner {
+  readonly revision: number;
+  readonly sourceRevision: number;
+  readonly profileRevision: number;
+  readonly parameters: boolean;
+}
+
+/** A Worker failure settles only the current opt-in export it actually discards. */
+export function blueprintExportWorkerFailureIsCurrent(
+  pending: BlueprintExportRequestOwner | undefined,
+  active: CompilerWorkerMessageRequest | undefined,
+  queued: CompilerWorkerMessageRequest | undefined,
+  current: {
+    readonly sourceRevision: number;
+    readonly profileRevision: number;
+    readonly parameters: boolean;
+    readonly includeSourceComments: boolean;
+  },
+): boolean {
+  if (
+    pending === undefined ||
+    !current.includeSourceComments ||
+    pending.sourceRevision !== current.sourceRevision ||
+    pending.profileRevision !== current.profileRevision ||
+    pending.parameters !== current.parameters
+  ) {
+    return false;
+  }
+  return [active, queued].some(
+    (request) =>
+      request?.kind === 'export-blueprint' &&
+      request.revision === pending.revision &&
+      request.sourceRevision === pending.sourceRevision,
+  );
 }
 
 /** Select display data only; export diagnostics never change compilation or simulation. */
@@ -37,14 +85,18 @@ export function selectBlueprintPanel(
       text: JSON.stringify({ error: input.error }, null, 2),
     };
   }
-  if (input.parameters && input.exported === undefined) {
+  const exportRequested = input.parameters || input.includeSourceComments === true;
+  if (exportRequested && input.exported === undefined) {
+    const status = input.parameters
+      ? 'Parameter export unavailable'
+      : 'Blueprint export unavailable';
     return {
       state: 'invalid',
-      status: 'Parameter export unavailable',
-      text: 'Parameter export unavailable: the compiler returned no blueprint export result.',
+      status,
+      text: `${status}: the compiler returned no blueprint export result.`,
     };
   }
-  if (input.parameters && input.exported?.ok === false) {
+  if (exportRequested && input.exported?.ok === false) {
     const text = input.exported.diagnostics
       .flatMap((diagnostic) => [
         formatDiagnostic(diagnostic),
@@ -60,12 +112,11 @@ export function selectBlueprintPanel(
       .join('\n');
     return {
       state: 'invalid',
-      status: 'Parameter export failed',
-      text: text || 'Parameter export failed without diagnostics.',
+      status: 'Blueprint export failed',
+      text: text || 'Blueprint export failed without diagnostics.',
     };
   }
-  const document =
-    input.parameters && input.exported?.ok ? input.exported.document : input.concrete;
+  const document = exportRequested && input.exported?.ok ? input.exported.document : input.concrete;
   if (document === undefined) return { state: 'invalid', status: 'No blueprint JSON', text: '{}' };
   const text = JSON.stringify(document, null, 2);
   return {
@@ -79,6 +130,7 @@ export function selectBlueprintPanel(
 interface BlueprintCopySnapshot {
   readonly revision: number;
   readonly parameters: boolean;
+  readonly includeSourceComments?: boolean;
   readonly json: string | undefined;
 }
 
@@ -91,6 +143,7 @@ export function blueprintCopyIsCurrent(
     current.json !== undefined &&
     captured.revision === current.revision &&
     captured.parameters === current.parameters &&
+    captured.includeSourceComments === current.includeSourceComments &&
     captured.json === current.json
   );
 }

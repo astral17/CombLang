@@ -11,6 +11,7 @@ import { runWebTests } from './web-test-runner.js';
 import type { CompilerWorkerParsedResponse, CompilerWorkerRequest } from './worker-protocol.js';
 import {
   blueprintExportRequest,
+  blueprintExportWorkerFailureIsCurrent,
   selectBlueprintPanel,
   blueprintCopyIsCurrent,
 } from './blueprint-panel.js';
@@ -39,6 +40,9 @@ describe('blueprint panel selection', () => {
   test('default OFF omits export request and preserves exact ordinary JSON bytes', () => {
     expect(blueprintExportRequest(false)).toEqual({});
     expect(blueprintExportRequest(true)).toEqual({ blueprintExport: { parameters: true } });
+    expect(blueprintExportRequest(false, true)).toEqual({
+      blueprintExport: { includeSourceComments: true },
+    });
     const panel = selectBlueprintPanel({
       parameters: false,
       concrete: document,
@@ -86,6 +90,87 @@ describe('blueprint panel selection', () => {
     ).toBe(JSON.stringify(document, null, 2));
   });
 
+  test('source-comment export uses the Worker payload and fails closed while it is unavailable', () => {
+    const annotated = {
+      blueprint: {
+        ...document.blueprint,
+        entities: [{ entity_number: 1, player_description: 'plain source note' }],
+      },
+    };
+    const success = selectBlueprintPanel({
+      parameters: false,
+      includeSourceComments: true,
+      concrete: document,
+      exported: { ok: true, document: annotated },
+    });
+    expect(success.copyPayload).toBe(JSON.stringify(annotated, null, 2));
+    expect(
+      selectBlueprintPanel({
+        parameters: false,
+        includeSourceComments: true,
+        concrete: document,
+      }).copyPayload,
+    ).toBeUndefined();
+    const failure = selectBlueprintPanel({
+      parameters: false,
+      includeSourceComments: true,
+      concrete: document,
+      exported: {
+        ok: false,
+        diagnostics: [{ code: 'WP1001', severity: 'error', message: 'Worker failed.' }],
+      },
+    });
+    expect(failure.state).toBe('invalid');
+    expect(failure.copyPayload).toBeUndefined();
+    expect(failure.text).toContain('Worker failed.');
+  });
+
+  test('Worker loss matches current active or queued opt-in exports', () => {
+    const pending = { revision: 82, sourceRevision: 80, profileRevision: 4, parameters: false };
+    const active = {
+      kind: 'bind-parameters' as const,
+      revision: 81,
+      sourceRevision: 80,
+      token: 'capture-80',
+    };
+    const queued = {
+      kind: 'export-blueprint' as const,
+      revision: 82,
+      sourceRevision: 80,
+      blueprintExport: { includeSourceComments: true },
+    };
+    const current = {
+      sourceRevision: 80,
+      profileRevision: 4,
+      parameters: false,
+      includeSourceComments: true,
+    };
+
+    expect(blueprintExportWorkerFailureIsCurrent(pending, active, queued, current)).toBe(true);
+    expect(blueprintExportWorkerFailureIsCurrent(pending, queued, undefined, current)).toBe(true);
+    expect(
+      blueprintExportWorkerFailureIsCurrent(pending, active, { ...queued, revision: 83 }, current),
+    ).toBe(false);
+    expect(
+      blueprintExportWorkerFailureIsCurrent(pending, active, queued, {
+        ...current,
+        sourceRevision: 81,
+      }),
+    ).toBe(false);
+    expect(
+      blueprintExportWorkerFailureIsCurrent(pending, active, queued, {
+        ...current,
+        profileRevision: 5,
+      }),
+    ).toBe(false);
+    expect(
+      blueprintExportWorkerFailureIsCurrent(pending, active, queued, {
+        ...current,
+        includeSourceComments: false,
+      }),
+    ).toBe(false);
+  });
+
   test('pending or compile/profile error clears display and copy even with previously successful data', () => {
     const pending = selectBlueprintPanel({
       parameters: true,
@@ -130,6 +215,9 @@ describe('blueprint panel selection', () => {
     expect(blueprintCopyIsCurrent(captured, { ...captured, parameters: false })).toBe(false);
     expect(blueprintCopyIsCurrent(captured, { ...captured, json: undefined })).toBe(false);
     expect(blueprintCopyIsCurrent(captured, { ...captured, json: 'new document' })).toBe(false);
+    expect(blueprintCopyIsCurrent(captured, { ...captured, includeSourceComments: true })).toBe(
+      false,
+    );
   });
 });
 
@@ -471,6 +559,55 @@ decided += Decider({ condition: input[A] > 0, outputs: [input[A]], elseOutputs: 
     expect(panel.copyPayload).toBe(JSON.stringify(parameterDocument, null, 2));
   });
 
+  test('turning source comments off invalidates an in-flight annotated Worker response', () => {
+    const scheduler = new CompilerWorkerScheduler();
+    const worker = scheduler.createWorker();
+    scheduler.markReady(worker);
+    const withComments: CompilerWorkerRequest = {
+      kind: 'parse',
+      revision: 1,
+      file: { path: 'main.factorio.ts', text: 'source' },
+      ...blueprintExportRequest(false, true),
+    };
+    const withoutComments: CompilerWorkerRequest = {
+      kind: 'parse',
+      revision: 2,
+      file: { path: 'main.factorio.ts', text: 'source' },
+      ...blueprintExportRequest(false, false),
+    };
+    scheduler.enqueue(withComments);
+    scheduler.takeForDispatch();
+    scheduler.enqueue(withoutComments);
+    let panel = selectBlueprintPanel({
+      parameters: false,
+      includeSourceComments: false,
+      pending: true,
+    });
+    const oldResponse = scheduler.complete(worker, {
+      kind: 'parsed',
+      revision: 1,
+      result: {} as CompilerWorkerParsedResponse['result'],
+    });
+    if (oldResponse === 'accepted') {
+      panel = selectBlueprintPanel({
+        parameters: false,
+        includeSourceComments: false,
+        exported: {
+          ok: true,
+          document: {
+            blueprint: {
+              ...document.blueprint,
+              entities: [{ entity_number: 1, player_description: 'stale comment' }],
+            },
+          },
+        },
+      });
+    }
+    expect(panel.state).toBe('pending');
+    expect(panel.copyPayload).toBeUndefined();
+    expect(scheduler.takeForDispatch()?.request).toEqual(withoutComments);
+  });
+
   test.each(['success', 'failure'] as const)(
     'late clipboard %s cannot mark a new mode/revision copied or failed',
     async (outcome) => {
@@ -518,18 +655,37 @@ describe('blueprint panel browser wiring contract', () => {
     expect(checkbox).not.toContain('checked');
     expect(html).toContain('for="blueprint-parameters"');
     expect(html).toContain('Include parameters');
+    const commentsCheckbox = html.match(/<input\b[^>]*id="blueprint-source-comments"[^>]*>/)?.[0];
+    expect(commentsCheckbox).toContain('type="checkbox"');
+    expect(commentsCheckbox).not.toContain('checked');
+    expect(html).toContain('for="blueprint-source-comments"');
+    expect(html).toContain('Include source comments');
     expect(css.match(/\.blueprint-actions\s*\{([^}]+)\}/)?.[1]).toContain('flex-wrap: wrap');
     expect(css).toContain('.blueprint-parameter-option');
   });
 
-  test('mode uses the existing scheduler, clears pending immediately and has no draft/storage mutation handler', () => {
+  test('parameter mode recompiles while comment mode refreshes only the current export', () => {
     const handler = main.match(
       /includeNumericParameters\.addEventListener\('change', \(\) => \{([\s\S]*?)\n\}\);/,
     )?.[1];
     expect(handler).toContain('scheduleRender(false)');
     expect(handler).not.toMatch(/setValue|save.*Draft|localStorage|sessionStorage|reload/);
-    expect(main).toContain('...blueprintExportRequest(includeNumericParameters.checked)');
+    const commentsHandler = main.match(
+      /includeSourceComments\.addEventListener\('change', \(\) => \{([\s\S]*?)\n\}\);/,
+    )?.[1];
+    expect(commentsHandler).toContain('refreshBlueprintExportPanel()');
+    expect(commentsHandler).not.toContain('scheduleRender');
+    expect(commentsHandler).not.toMatch(/setValue|save.*Draft|localStorage|sessionStorage|reload/);
+    expect(main).toMatch(/blueprintExportRequest\(includeNumericParameters\.checked\)/);
+    expect(main).toContain("kind: 'export-blueprint'");
+    expect(main).toContain('requested.profileRevision === profileSelectionRevision');
+    expect(main).toContain('requested.parameters === includeNumericParameters.checked');
     expect(main).toContain('event.data.revision !== currentRevision');
+    const preview = main.slice(
+      main.indexOf('function renderSourceProof('),
+      main.indexOf("copyBlueprint.addEventListener('click'"),
+    );
+    expect(preview).not.toContain('annotateBlueprintSourceComments');
     const schedule = main.slice(
       main.indexOf('function scheduleRender('),
       main.indexOf('function handleWorkerMessage('),
@@ -539,7 +695,7 @@ describe('blueprint panel browser wiring contract', () => {
   });
 
   test('export errors stay outside editor/compile state and clipboard callbacks guard the captured payload', () => {
-    expect(main).toContain('exported: parsed.blueprintExport');
+    expect(main).toContain('currentParsedBlueprintExport = parsed.blueprintExport');
     expect(main).toContain('sourceEditor.setDiagnostics(parsed.pipelineDiagnostics)');
     expect(main).not.toContain('setDiagnostics(parsed.blueprintExport');
     const copy = main.slice(
@@ -588,7 +744,7 @@ describe('parameter controls browser wiring contract', () => {
     expect(submit).toContain('sourceRevision !== currentRevision');
     expect(submit).toContain('includeNumericParameters.checked');
     expect(submit).toContain('enqueueBinding(request)');
-    expect(submit).toContain('renderProofPending()');
+    expect(submit).toContain('renderProofPending(false)');
     expect(submit).toContain('submitParameterBinding([])');
     expect(submit).not.toMatch(
       /\brender\(|\bscheduleRender\(|startCompilerWorker\(|ensureCompilerWorker\(/,
@@ -617,7 +773,9 @@ describe('parameter controls browser wiring contract', () => {
     expect(branch.indexOf('renderSourceProof(')).toBeLessThan(
       branch.indexOf('currentPlan = bound.plan'),
     );
-    expect(branch).toContain('parameters: false, concrete');
+    expect(branch).toContain('renderSourceProof(');
+    expect(branch).toContain('refreshBlueprintExportPanel()');
+    expect(branch).toContain('true,');
     expect(branch).toContain('scheduleTestRender()');
     expect(branch).toContain('renderProofError(message)');
     expect(branch).toContain('sourcePipelineDiagnostics');

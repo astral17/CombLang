@@ -1,5 +1,9 @@
 import type { DirectElaborationPlan } from '@comblang/compiler/direct-plan-schema';
-import type { FactorioBlueprintJson } from '@comblang/compiler/blueprint-json';
+import type {
+  BlueprintPresentationSidecar,
+  FactorioBlueprintJson,
+} from '@comblang/compiler/blueprint-json';
+import type { CircuitProducerNode } from '@comblang/compiler/ir';
 import type { SignalId } from '@comblang/factorio';
 import type { ResolvedCircuit } from '@comblang/compiler/resolved-circuit';
 import {
@@ -11,9 +15,15 @@ import {
 } from '@comblang/shared';
 import type { SourceParameterOverride } from '@comblang/runtime/source-parameter-binding';
 
+import {
+  blueprintExportFailure,
+  exportConcreteBlueprintWithSourceComments,
+  type BlueprintExportResult,
+} from './blueprint-export.js';
 import { blueprintJsonForArtifact } from './blueprint-demo.js';
 import {
   blueprintExportRequest,
+  blueprintExportWorkerFailureIsCurrent,
   selectBlueprintPanel,
   blueprintCopyIsCurrent,
   type BlueprintPanelView,
@@ -155,6 +165,7 @@ import {
 } from './workbench-panel-resize.js';
 import type {
   BrowserPrototypeProfile,
+  CompilerWorkerBlueprintExportResponse,
   CompilerWorkerBindRequest,
   CompilerWorkerImportRequest,
   CompilerWorkerMessageRequest,
@@ -352,6 +363,7 @@ const blueprintStatus = requiredElement<HTMLOutputElement>('#blueprint-status');
 const blueprintResult = requiredElement<HTMLPreElement>('#blueprint-result');
 const copyBlueprint = requiredElement<HTMLButtonElement>('#copy-blueprint');
 const includeNumericParameters = requiredElement<HTMLInputElement>('#blueprint-parameters');
+const includeSourceComments = requiredElement<HTMLInputElement>('#blueprint-source-comments');
 const schematicSelectionPanel = requiredElement<HTMLElement>('#schematic-selection-details');
 const schematicSelectionTitle = requiredElement<HTMLHeadingElement>('#schematic-selection-title');
 const schematicSelectionFields = requiredElement<HTMLElement>('#schematic-selection-fields');
@@ -542,6 +554,28 @@ let currentFoldedOperations = 0;
 let renderTimer: ReturnType<typeof setTimeout> | undefined;
 let copyResetTimer: ReturnType<typeof setTimeout> | undefined;
 let currentBlueprintJson: string | undefined;
+let currentParsedBlueprintExport: BlueprintExportResult | undefined;
+let currentParsedBlueprintExportRevision: number | undefined;
+let currentConcreteBlueprintExport:
+  | {
+      readonly document: FactorioBlueprintJson;
+      readonly presentation: BlueprintPresentationSidecar;
+      readonly producers: readonly CircuitProducerNode[];
+      readonly source: { readonly path: string; readonly text: string };
+      readonly fileId: ReturnType<typeof sourceFileId>;
+      readonly bound: boolean;
+    }
+  | undefined;
+let blueprintExportRequestCounter = 0;
+let activeBlueprintExportRequest:
+  | {
+      readonly revision: number;
+      readonly sourceRevision: number;
+      readonly profileRevision: number;
+      readonly parameters: boolean;
+    }
+  | undefined;
+let concretePreviewPending = false;
 const editorInputDiagnosticRecorder = new EditorInputDiagnosticRecorder();
 const sourceEditorDiagnostics = {
   recorder: editorInputDiagnosticRecorder,
@@ -2641,7 +2675,129 @@ function renderBlueprintPanel(view: BlueprintPanelView): void {
   resetCopyButton();
 }
 
-function renderProofPending(): void {
+function clearCurrentBlueprintExports(): void {
+  currentParsedBlueprintExport = undefined;
+  currentParsedBlueprintExportRevision = undefined;
+  currentConcreteBlueprintExport = undefined;
+  activeBlueprintExportRequest = undefined;
+}
+
+function requestSourceCommentBlueprintExport(parameters: boolean): void {
+  if (currentParsedBlueprintExportRevision !== currentRevision) {
+    renderBlueprintPanel(
+      selectBlueprintPanel({
+        parameters,
+        includeSourceComments: true,
+        pending: true,
+      }),
+    );
+    return;
+  }
+  const revision = ++blueprintExportRequestCounter;
+  activeBlueprintExportRequest = {
+    revision,
+    sourceRevision: currentRevision,
+    profileRevision: profileSelectionRevision,
+    parameters,
+  };
+  renderBlueprintPanel(
+    selectBlueprintPanel({
+      parameters,
+      includeSourceComments: true,
+      pending: true,
+    }),
+  );
+  const request = {
+    kind: 'export-blueprint' as const,
+    revision,
+    sourceRevision: currentRevision,
+    blueprintExport: {
+      ...(parameters ? { parameters: true } : {}),
+      includeSourceComments: true,
+    },
+  };
+  if (!compilerWorkerScheduler.enqueueBlueprintExport(request)) {
+    activeBlueprintExportRequest = undefined;
+    renderBlueprintPanel(
+      selectBlueprintPanel({
+        parameters,
+        includeSourceComments: true,
+        exported: blueprintExportFailure(
+          new Error('The current source compilation is not ready for blueprint export.'),
+        ),
+      }),
+    );
+    return;
+  }
+  pumpCompilerWorker();
+}
+
+function refreshBlueprintExportPanel(): void {
+  activeBlueprintExportRequest = undefined;
+  if (concretePreviewPending || currentParsedBlueprintExportRevision !== currentRevision) {
+    renderBlueprintPanel(
+      selectBlueprintPanel({
+        parameters: includeNumericParameters.checked,
+        includeSourceComments: includeSourceComments.checked,
+        pending: true,
+      }),
+    );
+    return;
+  }
+
+  if (includeSourceComments.checked) {
+    const concrete = currentConcreteBlueprintExport;
+    if (!includeNumericParameters.checked && concrete?.bound === true) {
+      const exported = exportConcreteBlueprintWithSourceComments(
+        concrete.document,
+        concrete.presentation,
+        concrete.producers,
+        concrete.source,
+        concrete.fileId,
+      );
+      renderBlueprintPanel(
+        selectBlueprintPanel(
+          { parameters: false, includeSourceComments: true, exported },
+          (diagnostic) => formatSourceDiagnostic(diagnostic, sourceEditor.getValue()),
+        ),
+      );
+      return;
+    }
+    requestSourceCommentBlueprintExport(includeNumericParameters.checked);
+    return;
+  }
+
+  activeBlueprintExportRequest = undefined;
+  if (includeNumericParameters.checked) {
+    renderBlueprintPanel(
+      selectBlueprintPanel(
+        {
+          parameters: true,
+          exported: currentParsedBlueprintExport,
+        },
+        (diagnostic) => formatSourceDiagnostic(diagnostic, sourceEditor.getValue()),
+      ),
+    );
+    return;
+  }
+
+  renderBlueprintPanel(
+    selectBlueprintPanel({
+      parameters: false,
+      ...(currentConcreteBlueprintExport === undefined
+        ? {}
+        : { concrete: currentConcreteBlueprintExport.document }),
+    }),
+  );
+}
+
+function renderProofPending(clearBlueprintExports = true): void {
+  concretePreviewPending = true;
+  if (clearBlueprintExports) clearCurrentBlueprintExports();
+  else {
+    currentConcreteBlueprintExport = undefined;
+    activeBlueprintExportRequest = undefined;
+  }
   clearCircuitSchematic('Compilation is pending; the previous workspace schematic was cleared.');
   setSimulationEnabled(false);
   refreshSimulationSummary();
@@ -2652,7 +2808,11 @@ function renderProofPending(): void {
   proof.dataset.state = 'pending';
   proof.setAttribute('aria-busy', 'true');
   renderBlueprintPanel(
-    selectBlueprintPanel({ parameters: includeNumericParameters.checked, pending: true }),
+    selectBlueprintPanel({
+      parameters: includeNumericParameters.checked,
+      includeSourceComments: includeSourceComments.checked,
+      pending: true,
+    }),
   );
 }
 
@@ -2661,6 +2821,8 @@ function renderProofError(
   compiledPlan?: DirectElaborationPlan,
   compiledResolvedCircuit?: ResolvedCircuit,
 ): void {
+  concretePreviewPending = false;
+  clearCurrentBlueprintExports();
   clearCircuitSchematic('No current concrete workspace artifact is available.');
   currentPlan = compiledPlan;
   currentResolvedCircuit = compiledResolvedCircuit;
@@ -2696,11 +2858,16 @@ function renderProofError(
   instancePaths.replaceChildren();
   networkColors.replaceChildren();
   renderBlueprintPanel(
-    selectBlueprintPanel({ parameters: includeNumericParameters.checked, error: message }),
+    selectBlueprintPanel({
+      parameters: includeNumericParameters.checked,
+      includeSourceComments: includeSourceComments.checked,
+      error: message,
+    }),
   );
 }
 
 function renderSymbolicProofWaiting(): void {
+  concretePreviewPending = false;
   clearCircuitSchematic('A concrete parameter binding is required for a workspace schematic.');
   currentPlan = undefined;
   currentResolvedCircuit = undefined;
@@ -2736,15 +2903,18 @@ function renderSourceProof(
   plan: DirectElaborationPlan,
   foldedOperations: number,
   resolvedCircuit?: ResolvedCircuit,
+  bound = false,
 ): FactorioBlueprintJson {
   const artifact =
     resolvedCircuit === undefined
       ? createSourceCircuitArtifact(plan)
       : createSourceCircuitArtifact(plan, resolvedCircuit);
+  concretePreviewPending = false;
   const sourceText = sourceEditor.getValue();
+  const sourceFile = { path: 'main.factorio.ts', text: sourceText };
   sourceCommentPreviews = sourceCommentPreviewByOwner(
     sourceText,
-    sourceFileId('main.factorio.ts'),
+    sourceFileId(sourceFile.path),
     artifact.execution.circuit.ir.producers,
   );
   schematicBuildIdentity += 1;
@@ -2787,7 +2957,16 @@ function renderSourceProof(
     }),
   );
   refreshSimulationSummary();
-  return blueprintJsonForArtifact(artifact);
+  const blueprint = blueprintJsonForArtifact(artifact);
+  currentConcreteBlueprintExport = {
+    document: blueprint,
+    presentation: artifact.blueprintProjection.presentation,
+    producers: artifact.execution.circuit.ir.producers,
+    source: sourceFile,
+    fileId: sourceFileId(sourceFile.path),
+    bound,
+  };
+  return blueprint;
 }
 
 copyBlueprint.addEventListener('click', () => {
@@ -2796,6 +2975,7 @@ copyBlueprint.addEventListener('click', () => {
   const captured = {
     revision: currentRevision,
     parameters: includeNumericParameters.checked,
+    includeSourceComments: includeSourceComments.checked,
     json: currentBlueprintJson,
   };
   const isCurrentCopy = () =>
@@ -2803,6 +2983,7 @@ copyBlueprint.addEventListener('click', () => {
     blueprintCopyIsCurrent(captured, {
       revision: currentRevision,
       parameters: includeNumericParameters.checked,
+      includeSourceComments: includeSourceComments.checked,
       json: currentBlueprintJson,
     });
   resetCopyButton();
@@ -3180,6 +3361,10 @@ includeNumericParameters.addEventListener('change', () => {
   scheduleRender(false);
 });
 
+includeSourceComments.addEventListener('change', () => {
+  refreshBlueprintExportPanel();
+});
+
 function selectedPrototypeProfileRequest(): BrowserPrototypeProfile | undefined {
   const profile = activePrototypeProfile;
   if (profile === undefined) return undefined;
@@ -3412,7 +3597,7 @@ function submitParameterBinding(overrides: readonly SourceParameterOverride[]): 
   if (testRenderTimer !== undefined) clearTimeout(testRenderTimer);
   testRenderTimer = undefined;
   clearTestExplorer('Test results are stale after parameter binding changed.');
-  renderProofPending();
+  renderProofPending(false);
   setTestsWaiting('Binding parameters; tests will rerun on the resulting circuit.');
   parameterPanel.setPending();
   pumpCompilerWorker();
@@ -3525,6 +3710,33 @@ function handleWorkerMessage(
     pumpCompilerWorker();
     return;
   }
+  if (event.data.kind === 'blueprint-exported') {
+    const requested = activeBlueprintExportRequest;
+    if (requested?.revision === event.data.revision) {
+      activeBlueprintExportRequest = undefined;
+      if (
+        requested.sourceRevision === currentRevision &&
+        requested.sourceRevision === event.data.sourceRevision &&
+        requested.profileRevision === profileSelectionRevision &&
+        requested.parameters === includeNumericParameters.checked &&
+        includeSourceComments.checked
+      ) {
+        const response: CompilerWorkerBlueprintExportResponse = event.data;
+        renderBlueprintPanel(
+          selectBlueprintPanel(
+            {
+              parameters: requested.parameters,
+              includeSourceComments: true,
+              exported: response.result,
+            },
+            (diagnostic) => formatSourceDiagnostic(diagnostic, sourceEditor.getValue()),
+          ),
+        );
+      }
+    }
+    pumpCompilerWorker();
+    return;
+  }
   if (event.data.kind === 'bound') {
     if (event.data.sourceRevision !== currentRevision) {
       pumpCompilerWorker();
@@ -3558,11 +3770,12 @@ function handleWorkerMessage(
           bound.plan,
           currentFoldedOperations,
           bound.resolvedCircuit,
+          true,
         );
         currentPlan = bound.plan;
         currentResolvedCircuit = bound.resolvedCircuit;
         sourceEditor.setDiagnostics(sourcePipelineDiagnostics);
-        renderBlueprintPanel(selectBlueprintPanel({ parameters: false, concrete }));
+        refreshBlueprintExportPanel();
         scheduleTestRender();
         status.textContent = 'Parameters applied';
         status.dataset.state = 'valid';
@@ -3587,6 +3800,8 @@ function handleWorkerMessage(
   }
 
   const parsed = event.data.result;
+  currentParsedBlueprintExport = parsed.blueprintExport;
+  currentParsedBlueprintExportRevision = event.data.revision;
   if (event.data.prototypeEnvironment !== undefined && activePrototypeProfile !== undefined) {
     workerPrototypeIdentity = event.data.prototypeEnvironment.identity;
     workerPrototypeFactorioVersion = event.data.prototypeEnvironment.factorioVersion;
@@ -3788,12 +4003,7 @@ function handleWorkerMessage(
     } else {
       renderSymbolicProofWaiting();
       scheduleTestRender();
-      renderBlueprintPanel(
-        selectBlueprintPanel(
-          { parameters: includeNumericParameters.checked, exported: parsed.blueprintExport },
-          (diagnostic) => formatSourceDiagnostic(diagnostic, sourceEditor.getValue()),
-        ),
-      );
+      refreshBlueprintExportPanel();
     }
   } else {
     const previewPlan = parsed.plan;
@@ -3817,18 +4027,7 @@ function handleWorkerMessage(
       // Preview failures do not turn a successfully compiled circuit into invalid source.
       scheduleTestRender();
     }
-    if (includeNumericParameters.checked || concrete !== undefined) {
-      renderBlueprintPanel(
-        selectBlueprintPanel(
-          {
-            parameters: includeNumericParameters.checked,
-            ...(concrete === undefined ? {} : { concrete }),
-            exported: parsed.blueprintExport,
-          },
-          (diagnostic) => formatSourceDiagnostic(diagnostic, sourceEditor.getValue()),
-        ),
-      );
-    }
+    if (concrete !== undefined) refreshBlueprintExportPanel();
   }
   pumpCompilerWorker();
 }
@@ -3843,6 +4042,19 @@ function handleWorkerBootstrapNotice(worker: Worker, workerId: number): void {
 function handleWorkerError(event: ErrorEvent, worker: Worker, workerId: number): void {
   if (parserWorker !== worker || !compilerWorkerScheduler.isCurrent(workerId)) return;
   const failedRequest = compilerWorkerScheduler.activeRequest;
+  const queuedRequest = compilerWorkerScheduler.queuedRequest;
+  const pendingBlueprintExport = activeBlueprintExportRequest;
+  const failedBlueprintExport = blueprintExportWorkerFailureIsCurrent(
+    pendingBlueprintExport,
+    failedRequest,
+    queuedRequest,
+    {
+      sourceRevision: currentRevision,
+      profileRevision: profileSelectionRevision,
+      parameters: includeNumericParameters.checked,
+      includeSourceComments: includeSourceComments.checked,
+    },
+  );
   const failedTestBinding =
     failedRequest?.kind === 'bind-parameters' &&
     testBindingController.ownsCompilerRevision(failedRequest.revision);
@@ -3860,6 +4072,23 @@ function handleWorkerError(event: ErrorEvent, worker: Worker, workerId: number):
   compilerWorkerScheduler.fail(workerId);
   testBindingController.clearCompilerRevisions();
   const failureMessage = event.message || 'the compiler Worker crashed.';
+  if (failedBlueprintExport && pendingBlueprintExport !== undefined) {
+    activeBlueprintExportRequest = undefined;
+    renderBlueprintPanel(
+      selectBlueprintPanel(
+        {
+          parameters: pendingBlueprintExport.parameters,
+          includeSourceComments: true,
+          exported: blueprintExportFailure(
+            new Error(
+              `Compiler Worker was lost before the comment export completed: ${failureMessage}`,
+            ),
+          ),
+        },
+        (diagnostic) => formatSourceDiagnostic(diagnostic, sourceEditor.getValue()),
+      ),
+    );
+  }
   const importFailed = failedRequest?.kind === 'import-blueprint';
   if (importFailed) {
     const pending = blueprintImportSession.activeSnapshot;

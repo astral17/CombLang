@@ -58,7 +58,16 @@ export interface CompilerWorkerBindRequest {
   readonly overrides?: unknown;
 }
 
-export type CompilerWorkerOperationRequest = CompilerWorkerRequest | CompilerWorkerBindRequest;
+export interface CompilerWorkerBlueprintExportRequest {
+  readonly kind: 'export-blueprint';
+  /** Request correlation ID; independent of the source compilation revision. */
+  readonly revision: number;
+  readonly sourceRevision: number;
+  readonly blueprintExport?: BlueprintExportOptions;
+}
+
+export type CompilerWorkerOperationRequest =
+  CompilerWorkerRequest | CompilerWorkerBindRequest | CompilerWorkerBlueprintExportRequest;
 
 /** Import-only request; it is deliberately not part of the page operation protocol. */
 export interface CompilerWorkerImportRequest {
@@ -119,6 +128,13 @@ export interface CompilerWorkerBoundResponse {
     | { readonly ok: false; readonly diagnostics: readonly Diagnostic[] };
 }
 
+export interface CompilerWorkerBlueprintExportResponse {
+  readonly kind: 'blueprint-exported';
+  readonly revision: number;
+  readonly sourceRevision: number;
+  readonly result: import('./blueprint-export.js').BlueprintExportResult;
+}
+
 export type CompilerWorkerParameterBindingResult =
   | {
       readonly ok: true;
@@ -131,7 +147,8 @@ export type CompilerWorkerResponse =
   | CompilerWorkerReadyResponse
   | CompilerWorkerProgressResponse
   | CompilerWorkerParsedResponse
-  | CompilerWorkerBoundResponse;
+  | CompilerWorkerBoundResponse
+  | CompilerWorkerBlueprintExportResponse;
 
 export interface CompilerWorkerBlueprintImportLocation {
   readonly path: string;

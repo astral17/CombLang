@@ -168,11 +168,21 @@ blueprint round trips before claiming Factorio export compatibility. Treat text 
 plain text in the UI. Automatic export also needs a visible opt-out so private
 source comments are not unknowingly included in shared blueprints.
 
-The current implementation is an inspector preview for the selected combinator.
-It reads comments from the exact current source compilation, displays them as
-plain text, and clears them when the source changes or the schematic becomes
-stale. The preview does not modify entity metadata, simulation behavior, or
-blueprint exports. Export support and its privacy control remain separate work.
+The inspector preview reads comments from the exact current source compilation,
+displays them as plain text, and clears them when the source changes or the
+schematic becomes stale. **Blueprint Export** also offers an unchecked-by-default
+**Include source comments** option. When enabled, it adds eligible text only to
+the exported entity's `player_description`; it does not change the schematic,
+simulation, tests, or bound values. Turning it off restores the ordinary current
+payload. The setting is temporary and comment text is not sent to telemetry.
+
+Template exports annotate inside the Worker from its retained source
+compilation. An already-bound concrete circuit uses its own projection to build
+a separate export document. An annotation or codec-limit failure stays in the
+Blueprint Export panel and disables Copy for that payload. Local checks cover
+default omission, explicit-description precedence, parameter/configuration/wire
+preservation, and JSON/exchange round trips. Acceptance in the native Factorio
+game remains pending.
 
 ## Source navigation and bounded placement editing
 

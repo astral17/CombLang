@@ -7,6 +7,7 @@ import {
 import type {
   CompilerWorkerBindRequest,
   CompilerWorkerBoundResponse,
+  CompilerWorkerBlueprintExportResponse,
   CompilerWorkerImportedResponse,
   CompilerWorkerParsedResponse,
   CompilerWorkerRequest,
@@ -80,6 +81,30 @@ function bound(
       code === undefined
         ? ({ ok: true } as CompilerWorkerBoundResponse['result'])
         : { ok: false, diagnostics: [{ code, severity: 'error', message: code }] },
+  };
+}
+
+function blueprintExported(
+  revision: number,
+  sourceRevision: number,
+): CompilerWorkerBlueprintExportResponse {
+  return {
+    kind: 'blueprint-exported',
+    revision,
+    sourceRevision,
+    result: {
+      ok: true,
+      document: {
+        blueprint: {
+          item: 'blueprint',
+          label: 'test',
+          version: 0,
+          icons: [],
+          entities: [],
+          wires: [],
+        },
+      },
+    },
   };
 }
 
@@ -392,6 +417,46 @@ describe('compiler Worker readiness scheduler', () => {
       );
       expect(current.bindingCapture).toBeUndefined();
     }
+  });
+
+  test('export-only requests preserve the parameter capture and are correlated to their source', () => {
+    const { scheduler, workerId, sourceRevision, token } = readyWithCapture(38, 'capture-38');
+    expect(
+      scheduler.enqueueBlueprintExport({
+        kind: 'export-blueprint',
+        revision: 39,
+        sourceRevision,
+        blueprintExport: { includeSourceComments: true },
+      }),
+    ).toBe(true);
+    expect(scheduler.takeForDispatch()?.request).toMatchObject({
+      kind: 'export-blueprint',
+      revision: 39,
+      sourceRevision,
+    });
+    expect(scheduler.complete(workerId, blueprintExported(39, sourceRevision))).toBe('accepted');
+    expect(scheduler.bindingCapture).toEqual({ workerId, sourceRevision, token });
+    expect(scheduler.enqueueBinding(bindingRequest(40, sourceRevision, token))).toBe(true);
+  });
+
+  test('exposes a queued export before Worker failure discards it', () => {
+    const { scheduler, workerId, sourceRevision, token } = readyWithCapture(43, 'capture-43');
+    expect(scheduler.enqueueBinding(bindingRequest(44, sourceRevision, token))).toBe(true);
+    expect(scheduler.takeForDispatch()?.request).toMatchObject({
+      kind: 'bind-parameters',
+      revision: 44,
+    });
+    const pendingExport = {
+      kind: 'export-blueprint' as const,
+      revision: 45,
+      sourceRevision,
+      blueprintExport: { includeSourceComments: true },
+    };
+    expect(scheduler.enqueueBlueprintExport(pendingExport)).toBe(true);
+    expect(scheduler.queuedRequest).toEqual(pendingExport);
+
+    expect(scheduler.fail(workerId)).toBe(true);
+    expect(scheduler.queuedRequest).toBeUndefined();
   });
 
   test('wrong response kind with the active correlation ID leaves the active parse untouched', () => {

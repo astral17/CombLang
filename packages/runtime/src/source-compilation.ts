@@ -1,6 +1,10 @@
 import { transformElaborationModule } from '@comblang/compiler/elaboration-transform';
 import type { DirectElaborationPlan } from '@comblang/compiler/direct-plan-schema';
-import type { LogicalDeciderCondition, NativeCircuitIr } from '@comblang/compiler/ir';
+import type {
+  CircuitProducerNode,
+  LogicalDeciderCondition,
+  NativeCircuitIr,
+} from '@comblang/compiler/ir';
 import { int32, signal, signalKey, type SignalId } from '@comblang/factorio';
 import {
   cloneEntityReplayContextTransport,
@@ -79,7 +83,8 @@ import {
   isRegisteredBlueprintNumericExpression,
 } from '../../compiler/src/blueprint-numeric-expression-bridge.js';
 import {
-  buildNativeBlueprintFcir,
+  buildNativeBlueprintProjection,
+  type BlueprintPresentationSidecar,
   type NativeBlueprintProjectionOptions,
 } from '../../compiler/src/native-blueprint-projector.js';
 import {
@@ -145,6 +150,13 @@ export interface SourceCompilationParameter {
   readonly defaultValue?: number | SignalId;
   readonly source: SourceSpan;
   readonly metadata?: BlueprintNumberParameterMetadata;
+}
+
+/** Internal export identity captured with the same projection as its native document. */
+export interface SourceCompilationNativeBlueprintProjection {
+  readonly fcir: NativeBlueprintFcir;
+  readonly presentation: BlueprintPresentationSidecar;
+  readonly producers: readonly CircuitProducerNode[];
 }
 
 type NativeFormulaDependencyDeclaration = Pick<
@@ -629,11 +641,11 @@ export function bindSourceCompilationParameters(
   );
 }
 
-/** Projects this exact compilation's supported native parameter slots into metadata. */
-export function exportSourceCompilationNativeBlueprint(
+/** Projects this exact compilation's native document, presentation owners and producers together. */
+export function exportSourceCompilationNativeBlueprintProjection(
   compilation: LocalSourceCompilation,
   options: NativeBlueprintProjectionOptions,
-): NativeBlueprintFcir {
+): SourceCompilationNativeBlueprintProjection {
   const state = capturedParametersByCompilation.get(compilation);
   if (state === undefined) {
     throw new TypeError('Compilation has no host-local source parameter declarations.');
@@ -2833,7 +2845,8 @@ export function exportSourceCompilationNativeBlueprint(
     // binding resolves item stack sizes separately in its retained context.
     () => undefined,
   );
-  const projected = buildNativeBlueprintFcir(replacement.circuit, options);
+  const projected = buildNativeBlueprintProjection(replacement.circuit, options);
+  const projectedFcir = projected.fcir;
   const relations = new Map(
     replacement.captureRelations.map((relation) => [relation.captureId, relation]),
   );
@@ -2939,7 +2952,7 @@ export function exportSourceCompilationNativeBlueprint(
     }
     boundArithmeticOutputProducerIndexes.add(relation.producerIndex);
   }
-  const entities = new Map(projected.entities.map((entity) => [entity.entityNumber, entity]));
+  const entities = new Map(projectedFcir.entities.map((entity) => [entity.entityNumber, entity]));
   const defaults = new Map(
     declarations.map((declaration) => [declaration.parameter, declaration.defaultValue]),
   );
@@ -3750,7 +3763,7 @@ export function exportSourceCompilationNativeBlueprint(
     }
     replacementsByOriginal.set(info.key, placeholder);
   }
-  const patchedByNumber = new Map<number, (typeof projected.entities)[number]['native']>();
+  const patchedByNumber = new Map<number, (typeof projectedFcir.entities)[number]['native']>();
   for (const [producerIndex, producer] of replacement.circuit.producers.entries()) {
     if (
       replacementsByOriginal.size === 0 &&
@@ -4035,7 +4048,7 @@ export function exportSourceCompilationNativeBlueprint(
           Object.freeze({
             ...entity.native,
             control_behavior: nextBehavior,
-          }) as (typeof projected.entities)[number]['native'],
+          }) as (typeof projectedFcir.entities)[number]['native'],
         );
       }
       continue;
@@ -4161,9 +4174,9 @@ export function exportSourceCompilationNativeBlueprint(
   }
   const projectedEntities =
     patchedByNumber.size === 0
-      ? projected.entities
+      ? projectedFcir.entities
       : Object.freeze(
-          projected.entities.map((entity) => {
+          projectedFcir.entities.map((entity) => {
             const nativeFields = patchedByNumber.get(entity.entityNumber);
             return nativeFields === undefined
               ? entity
@@ -4235,7 +4248,7 @@ export function exportSourceCompilationNativeBlueprint(
     }
   }
   const native = Object.freeze({
-    ...projected,
+    ...projectedFcir,
     entities: projectedEntities,
     parameters: Object.freeze(parameters),
   });
@@ -4375,7 +4388,19 @@ export function exportSourceCompilationNativeBlueprint(
       }
     }
   }
-  return native;
+  return Object.freeze({
+    fcir: native,
+    presentation: projected.presentation,
+    producers: replacement.circuit.producers,
+  });
+}
+
+/** Preserves the original FCIR-only API for CLI and runtime callers. */
+export function exportSourceCompilationNativeBlueprint(
+  compilation: LocalSourceCompilation,
+  options: NativeBlueprintProjectionOptions,
+): NativeBlueprintFcir {
+  return exportSourceCompilationNativeBlueprintProjection(compilation, options).fcir;
 }
 
 /** Immutable host-local pair of one compilation's concrete Plan and physical circuit. */

@@ -2,7 +2,11 @@ import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, describe, expect, test, vi } from 'vitest';
-import { decodeBlueprintExchange, encodeBlueprintExchange } from '@comblang/blueprint';
+import {
+  decodeBlueprintExchange,
+  encodeBlueprintExchange,
+  DEFAULT_BLUEPRINT_CODEC_LIMITS,
+} from '@comblang/blueprint';
 import { parseLosslessJson, stringifyLosslessJson } from '@comblang/blueprint/document';
 import {
   createTrustedEntityReplayContext,
@@ -10,7 +14,13 @@ import {
 } from '@comblang/compiler';
 import type { EntityProfile } from '@comblang/compiler/entity';
 import { entityReplayContextTransport } from '@comblang/compiler/entity-replay-context';
-import { generateBlueprintJson } from '@comblang/compiler/blueprint-json';
+import {
+  generateBlueprintJson,
+  generateBlueprintJsonProjection,
+  type BlueprintPresentationSidecar,
+  type FactorioBlueprintJson,
+} from '@comblang/compiler/blueprint-json';
+import type { CircuitProducerNode } from '@comblang/compiler/ir';
 import { loadPrototypeDatabase, syntheticPrototypeDatabase } from '@comblang/prototypes';
 import { executeResolvedDirectPlan } from '@comblang/runtime';
 import { entityPrototypeResolverFromProvider } from '@comblang/runtime/entity-registry';
@@ -20,7 +30,11 @@ import { signal } from '@comblang/factorio';
 import { emitNativeBlueprintJson } from '../../../packages/compiler/src/native-blueprint-emitter.js';
 import { compileSource } from './compile-source.js';
 import { CompilerWorkerRuntime } from './compiler-worker-request.js';
-import { readBlueprintExportOptions } from './blueprint-export.js';
+import {
+  annotateBlueprintSourceComments,
+  exportConcreteBlueprintWithSourceComments,
+  readBlueprintExportOptions,
+} from './blueprint-export.js';
 import { createSourceCircuitArtifact } from './source-circuit-artifact.js';
 import { blueprintJsonForArtifact } from './blueprint-demo.js';
 import { selectBlueprintPanel } from './blueprint-panel.js';
@@ -118,7 +132,7 @@ describe('Worker-local owning blueprint projection', () => {
     try {
       const file = { path: 'mixed.factorio.ts', text: `globalThis.${key} += 1;\n${mixedSource}` };
       const compile = vi.spyOn(sourceApi, 'compileSourceProgram');
-      const exportNative = vi.spyOn(sourceApi, 'exportSourceCompilationNativeBlueprint');
+      const exportNative = vi.spyOn(sourceApi, 'exportSourceCompilationNativeBlueprintProjection');
       const strip = vi.spyOn(sourceApi, 'sourceCompilationArtifact');
       const result = compileSource(file, environment, [], undefined, { parameters: true });
       expect(compile).toHaveBeenCalledTimes(1);
@@ -160,7 +174,7 @@ describe('Worker-local owning blueprint projection', () => {
         direction: 4,
       });
       expect(exported.document).toEqual(
-        emitNativeBlueprintJson(exportNative.mock.results[0]?.value),
+        emitNativeBlueprintJson(exportNative.mock.results[0]?.value.fcir),
       );
       expect(result.plan).toBe(compile.mock.results[0]?.value.plan);
       expect(result.resolvedCircuit).toBe(compile.mock.results[0]?.value.resolvedCircuit);
@@ -182,6 +196,424 @@ describe('Worker-local owning blueprint projection', () => {
       if (previous === undefined) delete globals[key];
       else globals[key] = previous;
     }
+  });
+
+  test('Worker source-comment export follows mixed device owners and repeated loop instances', async () => {
+    const { environment } = await parameterHost();
+    const runtime = new CompilerWorkerRuntime({
+      resolveEntityReplayContext: () => ({
+        ...environment,
+        entityPrototypeResolver: entityPrototypeResolverFromProvider(environment.prototypes),
+      }),
+    });
+    const file = {
+      path: 'comments.factorio.ts',
+      text: `const A = Signal('virtual', 'signal-A');
+const input = new Network();
+const output = new Network();
+input += CC(1 * A);
+for (const index of [0, 1]) {
+  // repeated constant note
+  output += Constant({ sections: [{ filters: [{ signal: A, value: index + 1 }] }] }).at(index * 2, 0);
+}
+// arithmetic note
+output += Arithmetic({ left: input[A], operation: 'add', right: 2, output: A });`,
+    };
+    const request = {
+      kind: 'parse' as const,
+      revision: 1,
+      file,
+      entityReplayContext: entityReplayContextTransport(environment.trustedEntityReplayContext),
+    };
+    const included = await runtime.handle({
+      ...request,
+      blueprintExport: { includeSourceComments: true },
+    });
+    expect(included.result.pipelineDiagnostics).toEqual([]);
+    const exported = included.result.blueprintExport;
+    if (exported?.ok !== true) throw new Error(JSON.stringify(exported));
+    const descriptions = exported.document.blueprint.entities
+      .filter((entity) => Object.prototype.hasOwnProperty.call(entity, 'player_description'))
+      .map((entity) => entity.player_description);
+    expect(descriptions).toEqual([
+      'repeated constant note',
+      'repeated constant note',
+      'arithmetic note',
+    ]);
+
+    const disabled = await runtime.handle({
+      ...request,
+      revision: 2,
+      blueprintExport: { includeSourceComments: false },
+    });
+    expect(disabled.result.blueprintExport?.ok).toBe(true);
+    if (disabled.result.blueprintExport?.ok !== true) throw new Error('Expected plain export.');
+    expect(disabled.result.blueprintExport.document.blueprint.entities).not.toEqual(
+      expect.arrayContaining([expect.objectContaining({ player_description: expect.any(String) })]),
+    );
+
+    const lossless = parseLosslessJson(JSON.stringify(exported.document));
+    const exchange = await encodeBlueprintExchange(lossless);
+    const decoded = await decodeBlueprintExchange(exchange);
+    expect(JSON.parse(stringifyLosslessJson(decoded!))).toEqual(exported.document);
+  });
+
+  test('parameterized Worker comments retain native parameter rows, configuration and wiring', async () => {
+    const { environment } = await parameterHost();
+    const runtime = new CompilerWorkerRuntime({
+      resolveEntityReplayContext: () => ({
+        ...environment,
+        entityPrototypeResolver: entityPrototypeResolverFromProvider(environment.prototypes),
+      }),
+    });
+    const file = {
+      path: 'parameter-comments.factorio.ts',
+      text: `const A = Signal('virtual', 'signal-A');
+const amount = Param.number('Amount', 5);
+const input = new Network();
+const output = new Network();
+input += CC(1 * A);
+// constant note
+output += Constant({ sections: [{ filters: [{ signal: A, value: amount }] }] });
+// arithmetic note
+output += Arithmetic({ left: input[A], operation: 'add', right: amount, output: A });`,
+    };
+    const request = {
+      kind: 'parse' as const,
+      revision: 10,
+      file,
+      entityReplayContext: entityReplayContextTransport(environment.trustedEntityReplayContext),
+    };
+    const [annotated, plain] = await Promise.all([
+      runtime.handle({
+        ...request,
+        blueprintExport: { parameters: true, includeSourceComments: true },
+      }),
+      runtime.handle({
+        ...request,
+        revision: 11,
+        blueprintExport: { parameters: true, includeSourceComments: false },
+      }),
+    ]);
+    expect(annotated.result.pipelineDiagnostics).toEqual([]);
+    expect(annotated.result.blueprintExport?.ok).toBe(true);
+    expect(plain.result.blueprintExport?.ok).toBe(true);
+    if (
+      annotated.result.blueprintExport?.ok !== true ||
+      plain.result.blueprintExport?.ok !== true
+    ) {
+      throw new Error('Parameterized Worker export failed.');
+    }
+    const annotatedBlueprint = annotated.result.blueprintExport.document.blueprint;
+    const plainBlueprint = plain.result.blueprintExport.document.blueprint;
+    expect(annotatedBlueprint.parameters).toEqual(plainBlueprint.parameters);
+    expect(annotatedBlueprint.parameters).toEqual([
+      { type: 'number', number: '5', name: 'Amount' },
+    ]);
+    expect(annotatedBlueprint.wires).toEqual(plainBlueprint.wires);
+    expect(
+      annotatedBlueprint.entities.map(({ player_description: _description, ...entity }) => entity),
+    ).toEqual(plainBlueprint.entities);
+    expect(
+      annotatedBlueprint.entities
+        .filter((entity) => 'player_description' in entity)
+        .map((entity) => entity.player_description),
+    ).toEqual(['constant note', 'arithmetic note']);
+  });
+
+  test('export-only comment requests reuse the owning compilation and keep parameter binding alive', async () => {
+    const { environment } = await parameterHost();
+    const runtime = new CompilerWorkerRuntime({
+      resolveEntityReplayContext: () => ({
+        ...environment,
+        entityPrototypeResolver: entityPrototypeResolverFromProvider(environment.prototypes),
+      }),
+    });
+    const parsed = await runtime.handle({
+      kind: 'parse',
+      revision: 41,
+      file: {
+        path: 'export-only-comments.factorio.ts',
+        text: `const A = Signal('virtual', 'signal-A');
+const amount = Param.number('Amount', 5);
+const output = new Network();
+// retained export note
+output += Constant({ sections: [{ filters: [{ signal: A, value: amount }] }] });`,
+      },
+      parameterBinding: true,
+      blueprintExport: { parameters: true },
+      entityReplayContext: entityReplayContextTransport(environment.trustedEntityReplayContext),
+    });
+    expect(parsed.result.blueprintExport?.ok).toBe(true);
+    expect(
+      parsed.result.blueprintExport?.ok &&
+        parsed.result.blueprintExport.document.blueprint.entities,
+    ).not.toEqual(
+      expect.arrayContaining([expect.objectContaining({ player_description: expect.any(String) })]),
+    );
+    const binding = parsed.parameterBinding;
+    if (binding?.ok !== true || binding.token === undefined) {
+      throw new Error('Expected the parameter binding capture to remain available.');
+    }
+
+    const exported = runtime.handleBlueprintExport({
+      kind: 'export-blueprint',
+      revision: 42,
+      sourceRevision: parsed.revision,
+      blueprintExport: { parameters: true, includeSourceComments: true },
+    });
+    expect(structuredClone(exported)).toEqual(exported);
+    expect(exported).toMatchObject({
+      kind: 'blueprint-exported',
+      revision: 42,
+      sourceRevision: 41,
+      result: {
+        ok: true,
+        document: {
+          blueprint: {
+            parameters: [{ type: 'number', number: '5', name: 'Amount' }],
+            entities: [expect.objectContaining({ player_description: 'retained export note' })],
+          },
+        },
+      },
+    });
+    if (exported.result.ok !== true) throw new Error('Expected the export-only payload.');
+    const exchange = await encodeBlueprintExchange(
+      parseLosslessJson(JSON.stringify(exported.result.document)),
+    );
+    const decoded = await decodeBlueprintExchange(exchange);
+    expect(JSON.parse(stringifyLosslessJson(decoded!))).toEqual(exported.result.document);
+
+    const bound = runtime.handleBinding({
+      kind: 'bind-parameters',
+      revision: 43,
+      sourceRevision: parsed.revision,
+      token: binding.token,
+      overrides: [{ id: 0, value: 9 }],
+    });
+    expect(bound.result.ok).toBe(true);
+  });
+
+  test('stale export-only requests fail without replacing the retained compilation', async () => {
+    const runtime = new CompilerWorkerRuntime();
+    await runtime.handle({
+      kind: 'parse',
+      revision: 51,
+      file: { path: 'stale-export.factorio.ts', text: 'const output = new Network();' },
+      blueprintExport: {},
+    });
+    const stale = runtime.handleBlueprintExport({
+      kind: 'export-blueprint',
+      revision: 52,
+      sourceRevision: 50,
+      blueprintExport: { includeSourceComments: true },
+    });
+    expect(stale).toMatchObject({
+      kind: 'blueprint-exported',
+      sourceRevision: 50,
+      result: { ok: false, diagnostics: [{ code: 'WP1009' }] },
+    });
+    const current = runtime.handleBlueprintExport({
+      kind: 'export-blueprint',
+      revision: 53,
+      sourceRevision: 51,
+      blueprintExport: {},
+    });
+    expect(current.result.ok).toBe(true);
+  });
+
+  test('oversized bound comments fail only as an isolated concrete export', () => {
+    const path = 'oversized-bound-comment.factorio.ts';
+    const statement = 'output += Constant()';
+    const text = `// ${'x'.repeat(DEFAULT_BLUEPRINT_CODEC_LIMITS.maxStringBytes + 1)}\n${statement};`;
+    const fileId = sourceFileId(path);
+    const producer = {
+      id: 'producer-1',
+      kind: 'constant',
+      provenance: {
+        source: sourceSpan(
+          fileId,
+          text.indexOf(statement),
+          text.indexOf(statement) + statement.length,
+        ),
+        instancePath: [],
+        expansionStack: [],
+      },
+    } as unknown as CircuitProducerNode;
+    const presentation = {
+      entities: [{ entityNumber: 1, owners: [{ kind: 'producer', producerId: 'producer-1' }] }],
+      contacts: [],
+      wires: [],
+    } as unknown as BlueprintPresentationSidecar;
+    const document: FactorioBlueprintJson = {
+      blueprint: {
+        item: 'blueprint',
+        label: 'bound',
+        version: 0,
+        icons: [],
+        entities: [{ entity_number: 1 }],
+        wires: [],
+      },
+    };
+    const before = structuredClone(document);
+
+    const result = exportConcreteBlueprintWithSourceComments(
+      document,
+      presentation,
+      [producer],
+      { path, text },
+      fileId,
+    );
+
+    expect(result).toMatchObject({
+      ok: false,
+      diagnostics: [
+        {
+          severity: 'error',
+          message: expect.stringContaining('player_description'),
+        },
+      ],
+    });
+    expect(document).toEqual(before);
+  });
+
+  test('preflights escaped comments repeated across loop instances before annotated JSON stringify', () => {
+    const path = 'repeated-large-loop-comment.factorio.ts';
+    const statement = 'Constant()';
+    const text = `// ${'\u0000'.repeat(850_000)}\nconst output = ${statement};\n`;
+    const fileId = sourceFileId(path);
+    const start = text.indexOf(statement);
+    const source = sourceSpan(fileId, start, start + statement.length);
+    const producers = Array.from({ length: 5 }, (_, index) => ({
+      id: `producer-${index}`,
+      kind: 'constant',
+      provenance: { source, instancePath: [String(index)], expansionStack: [] },
+    })) as unknown as CircuitProducerNode[];
+    const presentation = {
+      entities: producers.map((producer, index) => ({
+        entityNumber: index + 1,
+        owners: [{ kind: 'producer', producerId: String(producer.id) }],
+      })),
+      contacts: [],
+      wires: [],
+    } as unknown as BlueprintPresentationSidecar;
+    const document: FactorioBlueprintJson = {
+      blueprint: {
+        item: 'blueprint',
+        label: 'repeated comments',
+        version: 0,
+        icons: [],
+        entities: producers.map((_, index) => ({ entity_number: index + 1 })),
+        wires: [],
+      },
+    };
+    const stringify = vi.spyOn(JSON, 'stringify');
+
+    const result = exportConcreteBlueprintWithSourceComments(
+      document,
+      presentation,
+      producers,
+      { path, text },
+      fileId,
+    );
+
+    expect(result).toMatchObject({
+      ok: false,
+      diagnostics: [{ severity: 'error', message: expect.stringContaining('JSON document limit') }],
+    });
+    expect(
+      stringify.mock.calls.some(([value]) => {
+        if (typeof value !== 'object' || value === null) return false;
+        const candidate = value as FactorioBlueprintJson;
+        return candidate.blueprint?.entities?.some((entity) =>
+          Object.prototype.hasOwnProperty.call(entity, 'player_description'),
+        );
+      }),
+    ).toBe(false);
+    expect(document.blueprint.entities).not.toEqual(
+      expect.arrayContaining([expect.objectContaining({ player_description: expect.any(String) })]),
+    );
+  });
+
+  test('allows repeated escaped and Unicode comments within the aggregate codec budget', () => {
+    const path = 'repeated-small-loop-comment.factorio.ts';
+    const statement = 'Constant()';
+    const text = `// sends \"ready\" \\\\ café\nconst output = ${statement};\n`;
+    const fileId = sourceFileId(path);
+    const start = text.indexOf(statement);
+    const source = sourceSpan(fileId, start, start + statement.length);
+    const producers = Array.from({ length: 2 }, (_, index) => ({
+      id: `producer-${index}`,
+      kind: 'constant',
+      provenance: { source, instancePath: [String(index)], expansionStack: [] },
+    })) as unknown as CircuitProducerNode[];
+    const presentation = {
+      entities: producers.map((producer, index) => ({
+        entityNumber: index + 1,
+        owners: [{ kind: 'producer', producerId: String(producer.id) }],
+      })),
+      contacts: [],
+      wires: [],
+    } as unknown as BlueprintPresentationSidecar;
+    const document: FactorioBlueprintJson = {
+      blueprint: {
+        item: 'blueprint',
+        label: 'repeated comments',
+        version: 0,
+        icons: [],
+        entities: producers.map((_, index) => ({ entity_number: index + 1 })),
+        wires: [],
+      },
+    };
+
+    const result = exportConcreteBlueprintWithSourceComments(
+      document,
+      presentation,
+      producers,
+      { path, text },
+      fileId,
+    );
+
+    expect(result.ok).toBe(true);
+    if (!result.ok) throw new Error(JSON.stringify(result));
+    expect(result.document.blueprint.entities.map((entity) => entity.player_description)).toEqual([
+      'sends "ready" \\\\ café',
+      'sends "ready" \\\\ café',
+    ]);
+    expect(() =>
+      stringifyLosslessJson(parseLosslessJson(JSON.stringify(result.document))),
+    ).not.toThrow();
+  });
+
+  test('an explicit native description wins over an inferred source comment', async () => {
+    const { environment } = await parameterHost();
+    const file = {
+      path: 'explicit-description.factorio.ts',
+      text: `const A = Signal('virtual', 'signal-A');
+const output = new Network();
+// inferred note
+output += Constant({ sections: [{ filters: [{ signal: A, value: 5 }] }] });`,
+    };
+    const compilation = compileSource(file, environment);
+    expect(compilation.resolvedCircuit).toBeDefined();
+    const projection = generateBlueprintJsonProjection(compilation.resolvedCircuit!.ir);
+    const document = {
+      blueprint: {
+        ...projection.blueprint.blueprint,
+        entities: projection.blueprint.blueprint.entities.map((entity) => ({
+          ...entity,
+          player_description: 'manual description',
+        })),
+      },
+    };
+    const annotated = annotateBlueprintSourceComments(
+      document,
+      projection.presentation,
+      compilation.resolvedCircuit!.ir.producers,
+      file,
+      compilation.fileId,
+    );
+    expect(annotated.blueprint.entities[0]?.player_description).toBe('manual description');
   });
 
   test('Worker opt-in exports Constant Signal placeholders while ordinary requests keep concrete defaults', async () => {
@@ -443,7 +875,7 @@ const output = new Network(); output += Constant({ sections: [{ filters: [{ sign
       span: sourceSpan(id, 0, 1),
       related: [{ message: 'Origin.', span: sourceSpan(id, 2, 3) }],
     };
-    const native = vi.spyOn(sourceApi, 'exportSourceCompilationNativeBlueprint');
+    const native = vi.spyOn(sourceApi, 'exportSourceCompilationNativeBlueprintProjection');
     const file = { path: 'error.factorio.ts', text: "throw new Error('must not execute');" };
     const preflight = compileSource(file, {}, [warning, error], undefined, {});
     expect(preflight.pipelineDiagnostics).toEqual([warning, error]);
@@ -539,7 +971,7 @@ const output = new Network(); output += Constant({ sections: [{ filters: [{ sign
   ])(
     'requested export on preflight failure preserves $1 and never projects',
     async (input, code) => {
-      const native = vi.spyOn(sourceApi, 'exportSourceCompilationNativeBlueprint');
+      const native = vi.spyOn(sourceApi, 'exportSourceCompilationNativeBlueprintProjection');
       const result = (
         await new CompilerWorkerRuntime().handle({
           kind: 'parse',
@@ -653,14 +1085,16 @@ void extra;`,
     const { environment } = await parameterHost();
     const span = sourceSpan(sourceFileId('related.factorio.ts'), 0, 4);
     const related = [{ message: 'Original declaration.', span }];
-    vi.spyOn(sourceApi, 'exportSourceCompilationNativeBlueprint').mockImplementation(() => {
-      throw Object.assign(new Error('Rejected native field.'), {
-        code: 'CP1002',
-        path: '$.parameters[0]',
-        span,
-        related,
-      });
-    });
+    vi.spyOn(sourceApi, 'exportSourceCompilationNativeBlueprintProjection').mockImplementation(
+      () => {
+        throw Object.assign(new Error('Rejected native field.'), {
+          code: 'CP1002',
+          path: '$.parameters[0]',
+          span,
+          related,
+        });
+      },
+    );
     const result = compileSource(
       { path: 'related.factorio.ts', text: mixedSource },
       environment,
