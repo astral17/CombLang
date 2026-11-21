@@ -1,6 +1,7 @@
 import type { DirectElaborationPlan } from '@comblang/compiler/direct-plan-schema';
 import type {
   BlueprintExportAdvisory,
+  BlueprintJsonProjection,
   BlueprintPresentationSidecar,
   FactorioBlueprintJson,
 } from '@comblang/compiler/blueprint-json';
@@ -2924,11 +2925,12 @@ function renderSourceProof(
   resolvedCircuit?: ResolvedCircuit,
   bound = false,
   blueprintAdvisories?: readonly BlueprintExportAdvisory[],
+  projectedBlueprint?: BlueprintJsonProjection,
 ): FactorioBlueprintJson {
   const artifact =
     resolvedCircuit === undefined
-      ? createSourceCircuitArtifact(plan)
-      : createSourceCircuitArtifact(plan, resolvedCircuit);
+      ? createSourceCircuitArtifact(plan, undefined, projectedBlueprint)
+      : createSourceCircuitArtifact(plan, resolvedCircuit, projectedBlueprint);
   concretePreviewPending = false;
   const sourceText = sourceEditor.getValue();
   const sourceFile = { path: 'main.factorio.ts', text: sourceText };
@@ -3793,6 +3795,7 @@ function handleWorkerMessage(
           bound.resolvedCircuit,
           true,
           bound.blueprintAdvisories,
+          bound.blueprintProjection,
         );
         currentPlan = bound.plan;
         currentResolvedCircuit = bound.resolvedCircuit;
@@ -4040,6 +4043,7 @@ function handleWorkerMessage(
         previewResolvedCircuit,
         false,
         parsed.blueprintAdvisories,
+        event.data.blueprintProjection,
       );
       scheduleTestRender();
     } catch (error) {

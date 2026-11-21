@@ -8,7 +8,7 @@ import {
   compileSourceProgram,
   exportSourceCompilationNativeBlueprintProjection,
   listSourceCompilationParameters,
-  sourceCompilationCircuitWireReachProfiles,
+  sourceCompilationBlueprintProjection,
 } from '@comblang/runtime/source-compilation';
 import { createSourceParameterBindingSession } from '@comblang/runtime/source-parameter-binding';
 import type { Diagnostic, SourceSpan } from '@comblang/shared';
@@ -220,13 +220,9 @@ export async function runSourceBlueprintExport(
         format,
       );
     }
-    const reachProfiles = sourceCompilationCircuitWireReachProfiles(compilation);
     const projection = {
       label: options.label ?? 'CombLang generated circuit',
       maxDeciderConditionRows: 1024,
-      ...(reachProfiles === undefined || reachProfiles.length === 0
-        ? {}
-        : { circuitWireReachProfiles: reachProfiles }),
     };
     let blueprintAdvisories: readonly BlueprintExportAdvisory[] = [];
     const declarationCount =
@@ -248,7 +244,8 @@ export async function runSourceBlueprintExport(
             'Compilation has no concrete circuit; default-free Signal parameters require explicit --overrides values.',
           );
         }
-        const projected = generateBlueprintJsonProjection(
+        const projected = sourceCompilationBlueprintProjection(
+          compilation,
           compilation.resolvedCircuit.ir,
           projection,
         );
@@ -259,7 +256,11 @@ export async function runSourceBlueprintExport(
         ];
       } else {
         const bound = createSourceParameterBindingSession(compilation).bind(options.overrideValues);
-        const projected = generateBlueprintJsonProjection(bound.resolvedCircuit.ir, projection);
+        const projected = sourceCompilationBlueprintProjection(
+          compilation,
+          bound.resolvedCircuit.ir,
+          projection,
+        );
         document = projected.blueprint;
         blueprintAdvisories = [
           ...(projected.circuitWireReachAdvisories ?? []),
@@ -280,7 +281,11 @@ export async function runSourceBlueprintExport(
           'Compilation has no concrete circuit; use --parameters for native parameter metadata or provide explicit --overrides values.',
         );
       }
-      const projected = generateBlueprintJsonProjection(compilation.resolvedCircuit.ir, projection);
+      const projected = sourceCompilationBlueprintProjection(
+        compilation,
+        compilation.resolvedCircuit.ir,
+        projection,
+      );
       document = projected.blueprint;
       blueprintAdvisories = [
         ...(projected.circuitWireReachAdvisories ?? []),

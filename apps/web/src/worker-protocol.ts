@@ -7,7 +7,10 @@ import type {
   PrototypeEnvironment,
 } from '@comblang/prototypes';
 import type { Diagnostic, DiagnosticPolicy } from '@comblang/shared';
-import type { BlueprintExportAdvisory } from '@comblang/compiler/blueprint-json';
+import type {
+  BlueprintExportAdvisory,
+  BlueprintJsonProjection,
+} from '@comblang/compiler/blueprint-json';
 import type { BlueprintExportOptions } from './blueprint-export.js';
 import type { SourceParameterDescriptor } from '@comblang/runtime/source-parameter-binding';
 import type { BoundSourceCompilationCircuit } from '@comblang/runtime/source-compilation';
@@ -116,6 +119,7 @@ export interface CompilerWorkerParsedResponse {
   readonly kind: 'parsed';
   readonly revision: number;
   readonly result: CompiledSourceResult;
+  readonly blueprintProjection?: BlueprintJsonProjection;
   readonly prototypeEnvironment?: BrowserPrototypeEnvironmentReport;
   readonly parameterBinding?: CompilerWorkerParameterBindingResult;
 }
@@ -128,6 +132,7 @@ export interface CompilerWorkerBoundResponse {
     | (BoundSourceCompilationCircuit & {
         readonly ok: true;
         readonly blueprintAdvisories?: readonly BlueprintExportAdvisory[];
+        readonly blueprintProjection?: BlueprintJsonProjection;
       })
     | { readonly ok: false; readonly diagnostics: readonly Diagnostic[] };
 }

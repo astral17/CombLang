@@ -1,3 +1,5 @@
+import type { EntityProfileRef } from './entity.js';
+
 export interface CircuitWireGeometryEndpoint {
   readonly id: string;
   readonly position: { readonly x: number; readonly y: number };
@@ -103,8 +105,16 @@ export interface NativeBlueprintLayoutCandidate {
   readonly id: string;
   readonly prototypeName: string;
   readonly placement?: { readonly x: number; readonly y: number; readonly direction?: number };
+  /** Selected-provider dimensions for this explicitly placed profile, when known. */
+  readonly profiledFootprint?: { readonly width: number; readonly height: number };
   /** Existing fallback for unknown generic Entities, which have no known footprint. */
   readonly legacyPosition?: { readonly x: number; readonly y: number };
+}
+
+export interface NativeBlueprintEntityFootprintFact {
+  readonly profile: EntityProfileRef;
+  readonly width: number;
+  readonly height: number;
 }
 
 export interface NativeBlueprintFootprintOverlap {
@@ -467,13 +477,21 @@ export function analyzeCircuitWireReachability(
 }
 
 type Footprint = { readonly width: number; readonly height: number };
-type FootprintRectangle = {
-  readonly id: string;
+type TileRectangle = {
   readonly left: number;
   readonly right: number;
   readonly top: number;
   readonly bottom: number;
 };
+type FootprintRectangle = TileRectangle & { readonly id: string };
+type FootprintBounds = {
+  readonly left: number;
+  readonly right: number;
+  readonly top: number;
+  readonly bottom: number;
+};
+
+const maxInlineReservedFootprintTiles = 256;
 
 function knownFootprint(prototypeName: string, direction = 4): Footprint | undefined {
   if (prototypeName === 'constant-combinator') return { width: 1, height: 1 };
@@ -494,6 +512,77 @@ function knownFootprint(prototypeName: string, direction = 4): Footprint | undef
   return undefined;
 }
 
+function profiledFootprint(
+  footprint: { readonly width: number; readonly height: number } | undefined,
+  direction: number,
+): Footprint | undefined {
+  if (
+    footprint === undefined ||
+    !Number.isSafeInteger(footprint.width) ||
+    !Number.isSafeInteger(footprint.height) ||
+    footprint.width < 1 ||
+    footprint.height < 1
+  ) {
+    return undefined;
+  }
+  if (direction === 4 || direction === 12) {
+    return { width: footprint.width, height: footprint.height };
+  }
+  if (direction === 0 || direction === 8) {
+    return { width: footprint.height, height: footprint.width };
+  }
+  return undefined;
+}
+
+function candidateFootprint(
+  candidate: NativeBlueprintLayoutCandidate,
+  direction = candidate.placement?.direction ?? 4,
+): Footprint | undefined {
+  return (
+    profiledFootprint(candidate.profiledFootprint, direction) ??
+    knownFootprint(candidate.prototypeName, direction)
+  );
+}
+
+function tileRectangle(
+  position: { readonly x: number; readonly y: number },
+  footprint: Footprint,
+): TileRectangle | undefined {
+  const leftEdge = position.x - footprint.width / 2;
+  const rightEdge = position.x + footprint.width / 2;
+  const topEdge = position.y - footprint.height / 2;
+  const bottomEdge = position.y + footprint.height / 2;
+  if (![leftEdge, rightEdge, topEdge, bottomEdge].every(Number.isFinite)) return undefined;
+  const rectangle = {
+    left: Math.floor(leftEdge),
+    right: Math.ceil(rightEdge),
+    top: Math.floor(topEdge),
+    bottom: Math.ceil(bottomEdge),
+  };
+  return rectangle.right > rectangle.left && rectangle.bottom > rectangle.top
+    ? rectangle
+    : undefined;
+}
+
+function rectanglesOverlap(left: TileRectangle, right: TileRectangle): boolean {
+  return (
+    left.left < right.right &&
+    left.right > right.left &&
+    left.top < right.bottom &&
+    left.bottom > right.top
+  );
+}
+
+function canReserveInline(rectangle: TileRectangle): boolean {
+  return (
+    [rectangle.left, rectangle.right, rectangle.top, rectangle.bottom].every(
+      Number.isSafeInteger,
+    ) &&
+    (rectangle.right - rectangle.left) * (rectangle.bottom - rectangle.top) <=
+      maxInlineReservedFootprintTiles
+  );
+}
+
 function explicitFootprintRectangle(
   candidate: NativeBlueprintLayoutCandidate,
 ): FootprintRectangle | undefined {
@@ -503,14 +592,21 @@ function explicitFootprintRectangle(
   }
   const direction = placement.direction ?? 4;
   if (!Number.isInteger(direction) || ![0, 4, 8, 12].includes(direction)) return undefined;
-  const footprint = knownFootprint(candidate.prototypeName, direction);
+  const footprint = candidateFootprint(candidate, direction);
   if (footprint === undefined) return undefined;
+  const left = placement.x - footprint.width / 2;
+  const right = placement.x + footprint.width / 2;
+  const top = placement.y - footprint.height / 2;
+  const bottom = placement.y + footprint.height / 2;
+  if (![left, right, top, bottom].every(Number.isFinite) || right <= left || bottom <= top) {
+    return undefined;
+  }
   return {
     id: candidate.id,
-    left: placement.x - footprint.width / 2,
-    right: placement.x + footprint.width / 2,
-    top: placement.y - footprint.height / 2,
-    bottom: placement.y + footprint.height / 2,
+    left,
+    right,
+    top,
+    bottom,
   };
 }
 
@@ -518,11 +614,83 @@ function rectanglesOverlapWithPositiveArea(
   left: FootprintRectangle,
   right: FootprintRectangle,
 ): boolean {
+  return rectanglesOverlap(left, right);
+}
+
+interface FootprintIndexNode {
+  readonly bounds: FootprintBounds;
+  readonly rectangles?: readonly FootprintRectangle[];
+  readonly left?: FootprintIndexNode;
+  readonly right?: FootprintIndexNode;
+}
+
+function footprintBounds(rectangles: readonly FootprintRectangle[]): FootprintBounds {
+  return rectangles.reduce(
+    (bounds, rectangle) => ({
+      left: Math.min(bounds.left, rectangle.left),
+      right: Math.max(bounds.right, rectangle.right),
+      top: Math.min(bounds.top, rectangle.top),
+      bottom: Math.max(bounds.bottom, rectangle.bottom),
+    }),
+    {
+      left: Number.POSITIVE_INFINITY,
+      right: Number.NEGATIVE_INFINITY,
+      top: Number.POSITIVE_INFINITY,
+      bottom: Number.NEGATIVE_INFINITY,
+    },
+  );
+}
+
+function centerOf(start: number, end: number): number {
+  return start / 2 + end / 2;
+}
+
+function compareNumber(left: number, right: number): number {
+  return left < right ? -1 : left > right ? 1 : 0;
+}
+
+function buildFootprintIndex(rectangles: readonly FootprintRectangle[]): FootprintIndexNode {
+  const bounds = footprintBounds(rectangles);
+  if (rectangles.length <= 8) return { bounds, rectangles };
+  const splitHorizontal = bounds.right - bounds.left >= bounds.bottom - bounds.top;
+  const ordered = [...rectangles].sort(
+    (left, right) =>
+      compareNumber(
+        splitHorizontal ? centerOf(left.left, left.right) : centerOf(left.top, left.bottom),
+        splitHorizontal ? centerOf(right.left, right.right) : centerOf(right.top, right.bottom),
+      ) || compareText(left.id, right.id),
+  );
+  const middle = Math.floor(ordered.length / 2);
+  return {
+    bounds,
+    left: buildFootprintIndex(ordered.slice(0, middle)),
+    right: buildFootprintIndex(ordered.slice(middle)),
+  };
+}
+
+function queryFootprintIndex(
+  node: FootprintIndexNode,
+  target: FootprintRectangle,
+  targetIndex: number,
+  sortedIds: ReadonlyMap<string, number>,
+  overlaps: NativeBlueprintFootprintOverlap[],
+): boolean {
+  if (!rectanglesOverlap(node.bounds, target)) return false;
+  if (node.rectangles !== undefined) {
+    for (const candidate of node.rectangles) {
+      if ((sortedIds.get(candidate.id) ?? -1) <= targetIndex) continue;
+      if (!rectanglesOverlapWithPositiveArea(candidate, target)) continue;
+      if (overlaps.length === maxNativeBlueprintFootprintOverlapWitnesses) return true;
+      const [firstId, secondId] = canonicalPair(candidate.id, target.id);
+      overlaps.push(Object.freeze({ firstId, secondId }));
+    }
+    return false;
+  }
   return (
-    left.left < right.right &&
-    left.right > right.left &&
-    left.top < right.bottom &&
-    left.bottom > right.top
+    (node.left !== undefined &&
+      queryFootprintIndex(node.left, target, targetIndex, sortedIds, overlaps)) ||
+    (node.right !== undefined &&
+      queryFootprintIndex(node.right, target, targetIndex, sortedIds, overlaps))
   );
 }
 
@@ -537,38 +705,15 @@ export function analyzeExplicitFootprintOverlaps(
     return Object.freeze({ overlaps: Object.freeze([]), truncated: false });
 
   rectangles.sort((left, right) => compareText(left.id, right.id));
-  // Standard footprints span at most two tiles on either axis. A two-tile
-  // bucket keeps distant rectangles out of the candidate set on both axes.
-  const buckets = new Map<string, FootprintRectangle[]>();
+  const sortedIds = new Map(rectangles.map(({ id }, index) => [id, index] as const));
+  const index = buildFootprintIndex(rectangles);
   const overlaps: NativeBlueprintFootprintOverlap[] = [];
   let truncated = false;
-  for (const rectangle of rectangles) {
-    if (rectangle.left >= rectangle.right || rectangle.top >= rectangle.bottom) continue;
-    const columns = new Set([Math.floor(rectangle.left / 2), Math.floor(rectangle.right / 2)]);
-    const rows = new Set([Math.floor(rectangle.top / 2), Math.floor(rectangle.bottom / 2)]);
-    const nearby = new Set<FootprintRectangle>();
-    for (const column of columns) {
-      for (const row of rows) {
-        const key = `${column},${row}`;
-        const bucket = buckets.get(key);
-        if (bucket === undefined) {
-          buckets.set(key, [rectangle]);
-        } else {
-          for (const candidate of bucket) nearby.add(candidate);
-          bucket.push(rectangle);
-        }
-      }
+  for (const [targetIndex, rectangle] of rectangles.entries()) {
+    if (queryFootprintIndex(index, rectangle, targetIndex, sortedIds, overlaps)) {
+      truncated = true;
+      break;
     }
-    for (const candidate of nearby) {
-      if (!rectanglesOverlapWithPositiveArea(candidate, rectangle)) continue;
-      if (overlaps.length === maxNativeBlueprintFootprintOverlapWitnesses) {
-        truncated = true;
-        break;
-      }
-      const [firstId, secondId] = canonicalPair(candidate.id, rectangle.id);
-      overlaps.push(Object.freeze({ firstId, secondId }));
-    }
-    if (truncated) break;
   }
   overlaps.sort(
     (left, right) =>
@@ -619,6 +764,7 @@ export function placeNativeBlueprintEntities(
   }
 
   const occupied = new Set<string>();
+  const largeOccupied: TileRectangle[] = [];
   const result = new Map<string, NativeBlueprintPosition>();
   const reserve = (
     position: { readonly x: number; readonly y: number },
@@ -638,8 +784,19 @@ export function placeNativeBlueprintEntities(
     if (!Number.isFinite(position.x) || !Number.isFinite(position.y)) {
       throw new TypeError('Native blueprint layout positions must be finite.');
     }
-    const footprint = knownFootprint(candidate.prototypeName, position.direction);
-    reserve(position, footprint);
+    const footprint = candidateFootprint(candidate, position.direction);
+    if (footprint === undefined) {
+      reserve(position, undefined);
+    } else {
+      const rectangle = tileRectangle(position, footprint);
+      if (rectangle === undefined) {
+        reserve(position, undefined);
+      } else if (!canReserveInline(rectangle)) {
+        largeOccupied.push(rectangle);
+      } else {
+        reserve(position, footprint);
+      }
+    }
   }
 
   for (const [index, candidate] of candidates.entries()) {
@@ -687,6 +844,23 @@ export function placeNativeBlueprintEntities(
         y: row * rowStep + 0.5,
       };
       const tiles = coveredTiles(position, footprint);
+      const candidateRectangle = tileRectangle(position, footprint);
+      const largeCollision =
+        candidateRectangle === undefined
+          ? undefined
+          : largeOccupied.find((rectangle) => rectanglesOverlap(candidateRectangle, rectangle));
+      if (largeCollision !== undefined) {
+        if (
+          largeCollision.left < footprint.width &&
+          gridWidth - largeCollision.right < footprint.width
+        ) {
+          row = Math.max(row + 1, Math.ceil(largeCollision.bottom / rowStep));
+          column = 0;
+        } else {
+          column = Math.max(column + 1, Math.ceil(largeCollision.right));
+        }
+        continue;
+      }
       if (tiles.some((tile) => occupied.has(tile))) {
         column += 1;
         continue;

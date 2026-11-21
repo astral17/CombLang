@@ -1,6 +1,6 @@
 import {
   compileSourceProgram,
-  sourceCompilationBlueprintAdvisories,
+  sourceCompilationBlueprintProjection,
   sourceCompilationArtifact,
   type LocalSourceCompilation,
   type SourceCompilationArtifact,
@@ -9,7 +9,10 @@ import {
 } from '@comblang/runtime/source-compilation';
 import type { SourceFileSnapshot } from '@comblang/language';
 import type { Diagnostic } from '@comblang/shared';
-import type { BlueprintExportAdvisory } from '@comblang/compiler/blueprint-json';
+import type {
+  BlueprintExportAdvisory,
+  BlueprintJsonProjection,
+} from '@comblang/compiler/blueprint-json';
 import {
   exportCompiledSourceBlueprint,
   type BlueprintExportOptions,
@@ -23,6 +26,7 @@ export type CompiledSourceResult = SourceCompilationArtifact & {
 export interface OwnedCompiledSource {
   readonly compilation: LocalSourceCompilation;
   readonly result: CompiledSourceResult;
+  readonly blueprintProjection?: BlueprintJsonProjection;
 }
 export type { SourceCompilationEnvironment };
 export type { SourceCompilationObserver };
@@ -50,13 +54,36 @@ export function compileOwnedSource(
     blueprintExport?.includeCircuitWireReachAdvisories === true &&
     blueprintExport.parameters !== true &&
     blueprintExport.includeSourceComments !== true;
+  let blueprintProjection: BlueprintJsonProjection | undefined;
+  if (
+    compilation.resolvedCircuit !== undefined &&
+    !compilation.pipelineDiagnostics.some(({ severity }) => severity === 'error')
+  ) {
+    try {
+      blueprintProjection = sourceCompilationBlueprintProjection(
+        compilation,
+        compilation.resolvedCircuit.ir,
+        {
+          ...(blueprintExport?.label === undefined ? {} : { label: blueprintExport.label }),
+          ...(blueprintExport?.includeCircuitWireReachAdvisories === true
+            ? { reportUnknownReachStatus: true }
+            : {}),
+        },
+      );
+    } catch {
+      // Projection failures do not invalidate a successfully compiled source file.
+    }
+  }
   const exported =
     blueprintExport === undefined || advisoriesOnly
       ? undefined
-      : exportCompiledSourceBlueprint(compilation, blueprintExport, file);
+      : exportCompiledSourceBlueprint(compilation, blueprintExport, file, blueprintProjection);
   const blueprintAdvisories =
     advisoriesOnly && compilation.resolvedCircuit !== undefined
-      ? sourceCompilationBlueprintAdvisories(compilation, compilation.resolvedCircuit.ir)
+      ? [
+          ...(blueprintProjection?.circuitWireReachAdvisories ?? []),
+          ...(blueprintProjection?.placementAdvisories ?? []),
+        ]
       : undefined;
   const artifact = sourceCompilationArtifact(compilation);
   const result = {
@@ -64,5 +91,9 @@ export function compileOwnedSource(
     ...(exported === undefined ? {} : { blueprintExport: exported }),
     ...(blueprintAdvisories === undefined ? {} : { blueprintAdvisories }),
   };
-  return { compilation, result };
+  return {
+    compilation,
+    result,
+    ...(blueprintProjection === undefined ? {} : { blueprintProjection }),
+  };
 }

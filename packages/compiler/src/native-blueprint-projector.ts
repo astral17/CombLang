@@ -41,6 +41,7 @@ import {
   placeNativeBlueprintEntities,
   type CircuitWireReachEndpoint,
   type CircuitWireReachabilityAnalysis,
+  type NativeBlueprintEntityFootprintFact,
   type NativeBlueprintLayoutCandidate,
 } from './native-blueprint-geometry.js';
 import { mandatoryCircuitWireEndpointNetworks } from './mandatory-circuit-wires.js';
@@ -53,6 +54,8 @@ export interface NativeBlueprintProjectionOptions {
   readonly maxDeciderConditionRows: number;
   /** Trusted, detached facts from the selected compilation profile. */
   readonly circuitWireReachProfiles?: readonly CircuitWireReachProfileFact[];
+  /** Trusted, detached tile reservation dimensions from the selected provider. */
+  readonly placementFootprints?: readonly NativeBlueprintEntityFootprintFact[];
   /** Emits one Network-level unverified note when selected profiles have no reach facts. */
   readonly reportUnknownReachStatus?: boolean;
 }
@@ -282,6 +285,17 @@ function sameProfileRef(left: EntityProfileRef, right: EntityProfileRef): boolea
   );
 }
 
+function placementFootprint(
+  profile: EntityProfileRef | undefined,
+  options: NativeBlueprintProjectionOptions,
+): { readonly width: number; readonly height: number } | undefined {
+  if (profile === undefined) return undefined;
+  const fact = options.placementFootprints?.find((candidate) =>
+    sameProfileRef(candidate.profile, profile),
+  );
+  return fact === undefined ? undefined : { width: fact.width, height: fact.height };
+}
+
 function reachEndpoint(
   id: string,
   position: { readonly x: number; readonly y: number },
@@ -446,10 +460,13 @@ export function buildNativeBlueprintProjection(
     producerLayoutIds.set(producer.id, id);
     const placement = producer.placement ?? linked?.placement;
     const prototypeName = linked?.prototypeName ?? producerPrototypeName(producer);
+    const footprint =
+      placement === undefined ? undefined : placementFootprint(linked?.profile, options);
     layoutCandidates.push({
       id,
       prototypeName,
       ...(placement === undefined ? {} : { placement }),
+      ...(footprint === undefined ? {} : { profiledFootprint: footprint }),
     });
     if (placement !== undefined) {
       const placementSource =
@@ -476,10 +493,12 @@ export function buildNativeBlueprintProjection(
     if (linkedEntityIds.has(entity.id)) continue;
     const id = `entity:${entity.id}`;
     if (entity.placement !== undefined) {
+      const footprint = placementFootprint(entity.profile, options);
       layoutCandidates.push({
         id,
         prototypeName: entity.prototypeName,
         placement: entity.placement,
+        ...(footprint === undefined ? {} : { profiledFootprint: footprint }),
       });
       placementMetadata.set(id, {
         entityNumber: ir.producers.length + index + 1,

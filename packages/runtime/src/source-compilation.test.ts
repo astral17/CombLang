@@ -12,6 +12,7 @@ import {
   compileParsedSourceProgram,
   compileSourceProgram,
   sourceCompilationArtifact,
+  sourceCompilationPlacementFootprints,
   sourceCompilationCircuitWireReachProfiles,
   type SourceCompilationStage,
 } from './source-compilation.js';
@@ -193,6 +194,72 @@ describe('canonical source compilation', () => {
     expect(sourceCompilationCircuitWireReachProfiles(legacyCompilation)?.[0]).not.toHaveProperty(
       'circuitWireMaxDistance',
     );
+  });
+
+  test('captures only complete tile dimensions from exact provider-backed Entity profiles', async () => {
+    const database = syntheticPrototypeDatabase() as {
+      entities: Array<Record<string, unknown>>;
+    };
+    const noCircuitCapabilities = {
+      read: false,
+      enableDisable: false,
+      readContents: false,
+      setFilters: false,
+      setRequests: false,
+      setRecipe: false,
+      readRecipe: false,
+      readFinishedCraft: false,
+      outputSignals: false,
+    };
+    database.entities.push(
+      {
+        key: 'entity:big-machine',
+        name: 'big-machine',
+        type: 'assembling-machine',
+        blueprintEligible: true,
+        tileWidth: 3,
+        tileHeight: 2,
+        circuit: noCircuitCapabilities,
+      },
+      {
+        key: 'entity:old-machine',
+        name: 'old-machine',
+        type: 'assembling-machine',
+        blueprintEligible: true,
+        circuit: noCircuitCapabilities,
+      },
+    );
+    const { prototypes } = await loadPrototypeDatabase(database);
+    const provisioned = new EntityProvisioningService().provision(prototypes, {
+      evidenceIdentity: 'placement-facts-test-evidence',
+      policyIdentity: 'placement-facts-test-policy',
+    });
+    const compilation = compileSourceProgram(
+      {
+        path: 'placement-facts.factorio.ts',
+        text: `const big = Entity('big-machine').at(0, 0);
+const old = Entity('old-machine').at(4, 0);
+`,
+      },
+      {
+        prototypes,
+        trustedEntityReplayContext: provisioned.trustedEntityReplayContext,
+        entityPrototypeResolver: provisioned.entityPrototypeResolver,
+      },
+    );
+
+    expect(compilation.pipelineDiagnostics).toEqual([]);
+    expect(
+      sourceCompilationPlacementFootprints(compilation, compilation.resolvedCircuit!.ir)?.map(
+        ({ profile, width, height }) => [profile.prototypeKey, width, height],
+      ),
+    ).toEqual([['entity:big-machine', 3, 2]]);
+    expect(
+      sourceCompilationPlacementFootprints(
+        compileSourceProgram({ path: 'no-profile.factorio.ts', text: 'const output = CC(1);' }),
+        compilation.resolvedCircuit!.ir,
+      ),
+    ).toBeUndefined();
   });
 
   test('emits one version-free entity-free artifact and records pipeline stages', () => {

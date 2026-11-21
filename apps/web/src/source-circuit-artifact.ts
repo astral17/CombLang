@@ -54,9 +54,11 @@ export interface SourceCircuitSimulationSource {
 export function createSourceCircuitArtifact(
   plan: DirectElaborationPlan,
   resolvedCircuit?: ResolvedCircuit,
+  projectedBlueprint?: BlueprintJsonProjection,
 ): SourceCircuitArtifact {
   const simulation = createSourceCircuitSimulationSource(plan, resolvedCircuit);
-  const blueprintProjection = generateBlueprintJsonProjection(simulation.execution.circuit.ir);
+  const blueprintProjection =
+    projectedBlueprint ?? generateBlueprintJsonProjection(simulation.execution.circuit.ir);
   return Object.freeze({
     ...simulation,
     blueprintProjection,

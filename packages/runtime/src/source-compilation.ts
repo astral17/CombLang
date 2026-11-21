@@ -5,12 +5,18 @@ import type {
   LogicalDeciderCondition,
   NativeCircuitIr,
 } from '@comblang/compiler/ir';
+import {
+  generateBlueprintJsonProjection,
+  type BlueprintJsonOptions,
+  type BlueprintJsonProjection,
+} from '@comblang/compiler/blueprint-json';
 import { int32, signal, signalKey, type SignalId } from '@comblang/factorio';
 import {
   cloneEntityReplayContextTransport,
   entityReplayContextIdentity,
   entityReplayContextTransport,
   EntityReplayContextError,
+  resolveEntityReplayProfile,
   type EntityReplayContextTransport,
   type TrustedEntityReplayContext,
 } from '@comblang/compiler/entity-replay-context';
@@ -92,6 +98,7 @@ import {
   type CircuitWireReachAdvisory,
   type NativeBlueprintProjectionOptions,
 } from '../../compiler/src/native-blueprint-projector.js';
+import type { NativeBlueprintEntityFootprintFact } from '../../compiler/src/native-blueprint-geometry.js';
 import {
   validateNativeBlueprintFcir,
   type NativeBlueprintFcir,
@@ -411,6 +418,117 @@ export function sourceCompilationCircuitWireReachProfiles(
   return Object.freeze(profiles);
 }
 
+/** Returns provider-backed tile reservation estimates for the exact physical Entity profiles. */
+export function sourceCompilationPlacementFootprints(
+  compilation: LocalSourceCompilation,
+  circuit: NativeCircuitIr,
+): readonly NativeBlueprintEntityFootprintFact[] | undefined {
+  const context = nativeBlueprintProfileContextByCompilation.get(compilation);
+  const provider = context?.prototypes;
+  const trusted = context?.trustedEntityReplayContext;
+  if (
+    provider === undefined ||
+    trusted === undefined ||
+    trusted.source !== 'provider' ||
+    provider.capabilities.entities !== true ||
+    provider.identity !== trusted.database.identity ||
+    provider.schemaVersion !== trusted.database.schemaVersion
+  ) {
+    return undefined;
+  }
+
+  const facts = new Map<string, NativeBlueprintEntityFootprintFact>();
+  for (const entity of circuit.entities ?? []) {
+    let profile: ReturnType<typeof resolveEntityReplayProfile>;
+    try {
+      profile = resolveEntityReplayProfile(entity.profile, trusted);
+    } catch {
+      continue;
+    }
+    if (profile.synthetic) continue;
+    const prototype = provider.getEntity(profile.ref.prototypeKey);
+    if (
+      prototype === undefined ||
+      prototype.key !== profile.ref.prototypeKey ||
+      prototype.name !== entity.prototypeName ||
+      !Number.isSafeInteger(prototype.tileWidth) ||
+      !Number.isSafeInteger(prototype.tileHeight) ||
+      prototype.tileWidth! < 1 ||
+      prototype.tileHeight! < 1
+    ) {
+      continue;
+    }
+    const key = JSON.stringify([
+      profile.ref.database.identity,
+      profile.ref.database.schemaVersion,
+      profile.ref.prototypeKey,
+      profile.ref.profileId,
+    ]);
+    facts.set(
+      key,
+      Object.freeze({
+        profile: profile.ref,
+        width: prototype.tileWidth!,
+        height: prototype.tileHeight!,
+      }),
+    );
+  }
+  return Object.freeze(
+    [...facts.values()].sort(
+      (left, right) =>
+        (left.profile.prototypeKey < right.profile.prototypeKey
+          ? -1
+          : left.profile.prototypeKey > right.profile.prototypeKey
+            ? 1
+            : 0) ||
+        (left.profile.profileId < right.profile.profileId
+          ? -1
+          : left.profile.profileId > right.profile.profileId
+            ? 1
+            : 0),
+    ),
+  );
+}
+
+/** Merges provider-owned reach and placement estimates into one export projection. */
+export function sourceCompilationBlueprintProjectionOptions(
+  compilation: LocalSourceCompilation,
+  circuit: NativeCircuitIr,
+  options: NativeBlueprintProjectionOptions,
+): NativeBlueprintProjectionOptions {
+  const reachProfiles = sourceCompilationCircuitWireReachProfiles(compilation);
+  const placementFootprints = sourceCompilationPlacementFootprints(compilation, circuit);
+  return {
+    ...options,
+    ...(reachProfiles === undefined ? {} : { circuitWireReachProfiles: reachProfiles }),
+    ...(placementFootprints === undefined ? {} : { placementFootprints }),
+  };
+}
+
+/** Builds one concrete JSON and sidecar projection using only this compilation's selected profile. */
+export function sourceCompilationBlueprintProjection(
+  compilation: LocalSourceCompilation,
+  circuit: NativeCircuitIr,
+  options: BlueprintJsonOptions = {},
+): BlueprintJsonProjection {
+  return generateBlueprintJsonProjection(
+    circuit,
+    sourceCompilationBlueprintProjectionOptions(compilation, circuit, {
+      label: options.label ?? 'CombLang generated circuit',
+      maxDeciderConditionRows: options.maxDeciderConditionRows ?? 1024,
+      ...(options.reportUnknownReachStatus === undefined
+        ? {}
+        : { reportUnknownReachStatus: options.reportUnknownReachStatus }),
+      ...(options.circuitWireReachProfiles === undefined
+        ? {}
+        : { circuitWireReachProfiles: options.circuitWireReachProfiles }),
+      ...(options.placementFootprints === undefined
+        ? {}
+        : { placementFootprints: options.placementFootprints }),
+    }),
+  );
+}
+
 /** Returns reach advisories for one exact concrete circuit without emitting a native document. */
 export function sourceCompilationCircuitWireReachAdvisories(
   compilation: LocalSourceCompilation,
@@ -428,13 +546,10 @@ export function sourceCompilationBlueprintAdvisories(
   compilation: LocalSourceCompilation,
   circuit: NativeCircuitIr,
 ): readonly BlueprintExportAdvisory[] {
-  const reachProfiles = sourceCompilationCircuitWireReachProfiles(compilation);
-  const projection = buildNativeBlueprintProjection(circuit, {
-    label: 'CombLang generated circuit',
-    maxDeciderConditionRows: 1024,
-    ...(reachProfiles === undefined
+  const projection = sourceCompilationBlueprintProjection(compilation, circuit, {
+    ...(sourceCompilationCircuitWireReachProfiles(compilation) === undefined
       ? {}
-      : { circuitWireReachProfiles: reachProfiles, reportUnknownReachStatus: true }),
+      : { reportUnknownReachStatus: true }),
   });
   return Object.freeze([
     ...(projection.circuitWireReachAdvisories ?? []),
@@ -2944,11 +3059,11 @@ export function exportSourceCompilationNativeBlueprintProjection(
     // binding resolves item stack sizes separately in its retained context.
     () => undefined,
   );
-  const reachProfiles = sourceCompilationCircuitWireReachProfiles(compilation);
-  const projectionOptions =
-    reachProfiles === undefined || reachProfiles.length === 0
-      ? options
-      : { ...options, circuitWireReachProfiles: reachProfiles };
+  const projectionOptions = sourceCompilationBlueprintProjectionOptions(
+    compilation,
+    replacement.circuit,
+    options,
+  );
   const projected = buildNativeBlueprintProjection(replacement.circuit, projectionOptions);
   const projectedFcir = projected.fcir;
   const relations = new Map(

@@ -27,7 +27,8 @@ import {
   type LocalSourceCompilation,
   listSourceCompilationParameters,
   type BoundSourceCompilationCircuit,
-  sourceCompilationBlueprintAdvisories,
+  sourceCompilationBlueprintProjection,
+  sourceCompilationCircuitWireReachProfiles,
 } from '@comblang/runtime/source-compilation';
 import {
   createSourceParameterBindingSession,
@@ -176,6 +177,7 @@ export class CompilerWorkerRuntime {
         readonly revision: number;
         readonly file: { readonly path: string; readonly text: string };
         readonly compilation: LocalSourceCompilation;
+        readonly blueprintProjection?: ReturnType<typeof sourceCompilationBlueprintProjection>;
       }
     | undefined;
   #parseEpoch = 0;
@@ -561,12 +563,17 @@ export class CompilerWorkerRuntime {
         request.overrides,
       );
       const retained = this.#sourceExport;
-      let blueprintAdvisories: ReturnType<typeof sourceCompilationBlueprintAdvisories> | undefined;
+      let blueprintProjection: ReturnType<typeof sourceCompilationBlueprintProjection> | undefined;
       if (retained?.revision === request.sourceRevision) {
         try {
-          blueprintAdvisories = sourceCompilationBlueprintAdvisories(
+          blueprintProjection = sourceCompilationBlueprintProjection(
             retained.compilation,
             bound.resolvedCircuit.ir,
+            {
+              ...(sourceCompilationCircuitWireReachProfiles(retained.compilation) === undefined
+                ? {}
+                : { reportUnknownReachStatus: true }),
+            },
           );
         } catch {
           // Blueprint diagnostics are advisory and cannot invalidate an applied binding.
@@ -579,7 +586,15 @@ export class CompilerWorkerRuntime {
         result: {
           ok: true,
           ...bound,
-          ...(blueprintAdvisories === undefined ? {} : { blueprintAdvisories }),
+          ...(blueprintProjection === undefined
+            ? {}
+            : {
+                blueprintProjection,
+                blueprintAdvisories: [
+                  ...(blueprintProjection.circuitWireReachAdvisories ?? []),
+                  ...(blueprintProjection.placementAdvisories ?? []),
+                ],
+              }),
         },
       };
     } catch (error) {
@@ -637,7 +652,14 @@ export class CompilerWorkerRuntime {
         kind: 'blueprint-exported',
         revision: request.revision,
         sourceRevision: request.sourceRevision,
-        result: exportCompiledSourceBlueprint(retained.compilation, options, retained.file),
+        result: exportCompiledSourceBlueprint(
+          retained.compilation,
+          options,
+          retained.file,
+          options.includeCircuitWireReachAdvisories === true
+            ? undefined
+            : retained.blueprintProjection,
+        ),
       };
     } catch (error) {
       return {
@@ -677,12 +699,18 @@ export class CompilerWorkerRuntime {
         revision: options.revision,
         file: options.file,
         compilation: owned.compilation,
+        ...(owned.blueprintProjection === undefined
+          ? {}
+          : { blueprintProjection: owned.blueprintProjection }),
       };
     }
     const response: CompilerWorkerParsedResponse = {
       kind: 'parsed',
       revision: options.revision,
       result: owned.result,
+      ...(owned.blueprintProjection === undefined
+        ? {}
+        : { blueprintProjection: owned.blueprintProjection }),
       ...(options.prototypeEnvironment === undefined
         ? {}
         : { prototypeEnvironment: options.prototypeEnvironment }),

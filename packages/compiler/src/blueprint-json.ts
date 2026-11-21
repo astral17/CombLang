@@ -8,6 +8,7 @@ import {
   type CircuitWireReachProfileFact,
   type BlueprintPresentationSidecar,
 } from './native-blueprint-projector.js';
+import type { NativeBlueprintEntityFootprintFact } from './native-blueprint-geometry.js';
 
 export type {
   BlueprintExportAdvisory,
@@ -21,6 +22,7 @@ export type {
   BlueprintPresentationWire,
   NativeBlueprintProjection,
 } from './native-blueprint-projector.js';
+export type { NativeBlueprintEntityFootprintFact } from './native-blueprint-geometry.js';
 
 export { BlueprintJsonError } from './blueprint-native-config.js';
 
@@ -45,6 +47,8 @@ export interface BlueprintJsonOptions {
   readonly maxDeciderConditionRows?: number;
   /** Trusted, detached reach facts from the provider that owns this compilation. */
   readonly circuitWireReachProfiles?: readonly CircuitWireReachProfileFact[];
+  /** Trusted, detached tile reservation dimensions from the provider that owns this compilation. */
+  readonly placementFootprints?: readonly NativeBlueprintEntityFootprintFact[];
   /** Emits one Network-level unverified note when the selected profiles lack reach facts. */
   readonly reportUnknownReachStatus?: boolean;
 }
@@ -75,6 +79,9 @@ export function generateBlueprintJsonProjection(
     ...(options.circuitWireReachProfiles === undefined
       ? {}
       : { circuitWireReachProfiles: options.circuitWireReachProfiles }),
+    ...(options.placementFootprints === undefined
+      ? {}
+      : { placementFootprints: options.placementFootprints }),
     ...(options.reportUnknownReachStatus === undefined
       ? {}
       : { reportUnknownReachStatus: options.reportUnknownReachStatus }),

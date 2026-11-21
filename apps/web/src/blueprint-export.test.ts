@@ -482,6 +482,144 @@ output += Constant({ sections: [] }).at(8, 0);`,
     ]);
   });
 
+  test('uses selected provider footprints consistently in CLI and web projections', async () => {
+    const database = syntheticPrototypeDatabase() as {
+      entities: Array<Record<string, unknown>>;
+    };
+    const noCircuitCapabilities = {
+      read: false,
+      enableDisable: false,
+      readContents: false,
+      setFilters: false,
+      setRequests: false,
+      setRecipe: false,
+      readRecipe: false,
+      readFinishedCraft: false,
+      outputSignals: false,
+    };
+    database.entities.push(
+      {
+        key: 'entity:constant-combinator',
+        name: 'constant-combinator',
+        type: 'constant-combinator',
+        blueprintEligible: true,
+        tileWidth: 1,
+        tileHeight: 1,
+        circuit: noCircuitCapabilities,
+      },
+      {
+        key: 'entity:big-machine',
+        name: 'big-machine',
+        type: 'assembling-machine',
+        blueprintEligible: true,
+        tileWidth: 3,
+        tileHeight: 2,
+        circuit: noCircuitCapabilities,
+      },
+      {
+        key: 'entity:old-machine',
+        name: 'old-machine',
+        type: 'assembling-machine',
+        blueprintEligible: true,
+        circuit: noCircuitCapabilities,
+      },
+    );
+    const { prototypes } = await loadPrototypeDatabase(database);
+    const provisioned = new EntityProvisioningService().provision(prototypes, {
+      evidenceIdentity: 'web-cli-footprint-evidence',
+      policyIdentity: 'web-cli-footprint-policy',
+    });
+    const environment = {
+      prototypes,
+      trustedEntityReplayContext: provisioned.trustedEntityReplayContext,
+      entityPrototypeResolver: provisioned.entityPrototypeResolver,
+    };
+    const runtime = new CompilerWorkerRuntime({
+      resolveEntityReplayContext: () => environment,
+    });
+    const file = {
+      path: 'profiled-footprint.factorio.ts',
+      text: `const A = Signal('virtual', 'signal-A');
+const amount = Param.number('Amount', 5);
+const machine = Entity('big-machine').at(0.5, 0.5);
+const legacy = Entity('old-machine').at(4, 0.5);
+const output = new Network();
+output += Constant({ sections: [{ filters: [{ signal: A, value: amount }] }] });`,
+    };
+    const directory = await mkdtemp(join(tmpdir(), 'comblang-footprint-parity-'));
+    directories.push(directory);
+    const cliSource = join(directory, file.path);
+    const overridesPath = join(directory, 'overrides.json');
+    await writeFile(cliSource, file.text);
+    await writeFile(overridesPath, JSON.stringify([{ id: 0, value: 7 }]));
+    const log = vi.spyOn(console, 'log').mockImplementation(() => undefined);
+    const cliDocument = async (args: readonly string[]) => {
+      log.mockClear();
+      expect(await run([...args, cliSource], environment)).toBe(0);
+      return JSON.parse(String(log.mock.calls.at(-1)?.[0])).document as FactorioBlueprintJson;
+    };
+    const positions = (document: FactorioBlueprintJson) =>
+      document.blueprint.entities.map(({ name, position }) => ({ name, position }));
+    const parsed = await runtime.handle({
+      kind: 'parse',
+      revision: 1,
+      file,
+      parameterBinding: true,
+      entityReplayContext: entityReplayContextTransport(provisioned.trustedEntityReplayContext),
+      blueprintExport: { parameters: true },
+    });
+    if (
+      parsed.result.plan === undefined ||
+      parsed.result.resolvedCircuit === undefined ||
+      parsed.blueprintProjection === undefined ||
+      parsed.result.blueprintExport?.ok !== true
+    ) {
+      throw new Error('Expected the Worker to return concrete and template projections.');
+    }
+    const webPreview = createSourceCircuitArtifact(
+      parsed.result.plan,
+      parsed.result.resolvedCircuit,
+      parsed.blueprintProjection,
+    ).blueprint;
+    expect(positions(webPreview)).toEqual(
+      positions(await cliDocument(['blueprint', 'export', '--json'])),
+    );
+    expect(
+      positions(webPreview).find(({ name }) => name === 'constant-combinator')?.position,
+    ).toEqual({ x: 0.5, y: 2.5 });
+    expect(positions(webPreview).find(({ name }) => name === 'big-machine')?.position).toEqual({
+      x: 0.5,
+      y: 0.5,
+    });
+
+    const template = parsed.result.blueprintExport.document;
+    expect(positions(template)).toEqual(
+      positions(await cliDocument(['blueprint', 'export', '--json', '--parameters'])),
+    );
+    const binding = parsed.parameterBinding;
+    if (binding?.ok !== true || binding.token === undefined) {
+      throw new Error('Expected a retained Worker binding token.');
+    }
+    const bound = runtime.handleBinding({
+      kind: 'bind-parameters',
+      revision: 2,
+      sourceRevision: parsed.revision,
+      token: binding.token,
+      overrides: [{ id: 0, value: 7 }],
+    });
+    if (!bound.result.ok || bound.result.blueprintProjection === undefined) {
+      throw new Error('Expected a concrete bound Worker projection.');
+    }
+    const boundPreview = createSourceCircuitArtifact(
+      bound.result.plan,
+      bound.result.resolvedCircuit,
+      bound.result.blueprintProjection,
+    ).blueprint;
+    expect(positions(boundPreview)).toEqual(
+      positions(await cliDocument(['blueprint', 'export', '--json', '--overrides', overridesPath])),
+    );
+  });
+
   test('parameterized Worker comments retain native parameter rows, configuration and wiring', async () => {
     const { environment } = await parameterHost();
     const runtime = new CompilerWorkerRuntime({

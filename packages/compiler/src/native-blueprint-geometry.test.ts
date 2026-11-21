@@ -475,4 +475,120 @@ describe('native blueprint geometry', () => {
     expect(result.overlaps).toHaveLength(16);
     expect(result.truncated).toBe(true);
   });
+
+  test('reserves provider footprint dimensions and cardinal rotations without moving pins', () => {
+    const horizontal = placeNativeBlueprintEntities([
+      {
+        id: 'pinned-machine',
+        prototypeName: 'big-machine',
+        placement: { x: 0.5, y: 0.5, direction: 4 },
+        profiledFootprint: { width: 3, height: 2 },
+      },
+      { id: 'automatic', prototypeName: 'constant-combinator' },
+    ]);
+    const vertical = placeNativeBlueprintEntities([
+      {
+        id: 'pinned-machine',
+        prototypeName: 'big-machine',
+        placement: { x: 0.5, y: 0.5, direction: 0 },
+        profiledFootprint: { width: 3, height: 2 },
+      },
+      { id: 'automatic', prototypeName: 'constant-combinator' },
+    ]);
+
+    expect(horizontal.get('pinned-machine')).toEqual({ x: 0.5, y: 0.5, direction: 4 });
+    expect(vertical.get('pinned-machine')).toEqual({ x: 0.5, y: 0.5, direction: 0 });
+    expect(horizontal.get('automatic')).toEqual({ x: 0.5, y: 2.5, direction: 4 });
+    expect(vertical.get('automatic')).toEqual({ x: 0.5, y: 2.5, direction: 4 });
+    expect([...horizontal]).toEqual([
+      ...placeNativeBlueprintEntities([
+        {
+          id: 'pinned-machine',
+          prototypeName: 'big-machine',
+          placement: { x: 0.5, y: 0.5, direction: 4 },
+          profiledFootprint: { width: 3, height: 2 },
+        },
+        { id: 'automatic', prototypeName: 'constant-combinator' },
+      ]),
+    ]);
+  });
+
+  test('keeps unknown profile fallback and bounds very large reservations', () => {
+    const unknown = placeNativeBlueprintEntities([
+      { id: 'pinned-machine', prototypeName: 'big-machine', placement: { x: 0.5, y: 0.5 } },
+      { id: 'automatic', prototypeName: 'constant-combinator' },
+    ]);
+    const largeCandidates = [
+      {
+        id: 'large-machine',
+        prototypeName: 'big-machine',
+        placement: { x: 0.5, y: 0.5 },
+        profiledFootprint: { width: 1_000_000, height: 1 },
+      },
+      { id: 'automatic', prototypeName: 'constant-combinator' },
+    ] as const;
+    const large = placeNativeBlueprintEntities(largeCandidates);
+
+    expect(unknown.get('automatic')).toEqual({ x: 1.5, y: 0.5, direction: 4 });
+    expect(large.get('automatic')).toEqual({ x: 0.5, y: 2.5, direction: 4 });
+    expect([...large]).toEqual([...placeNativeBlueprintEntities(largeCandidates)]);
+  });
+
+  test('handles extreme pinned coordinates and skips rows too narrow for the next device', () => {
+    const remoteX = Number.MAX_SAFE_INTEGER + 3;
+    const placements = placeNativeBlueprintEntities([
+      {
+        id: 'remote',
+        prototypeName: 'arithmetic-combinator',
+        placement: { x: remoteX, y: 0.5, direction: 4 },
+      },
+      {
+        id: 'tall',
+        prototypeName: 'profiled-tall-machine',
+        placement: { x: 0.5, y: 0.5, direction: 4 },
+        profiledFootprint: { width: 1, height: 1_000_000 },
+      },
+      { id: 'automatic', prototypeName: 'arithmetic-combinator' },
+    ]);
+
+    expect(placements.get('remote')?.x).toBe(remoteX);
+    expect(placements.get('automatic')).toEqual({ x: 1, y: 500_002.5, direction: 4 });
+  });
+
+  test('uses provider footprint geometry for overlap diagnostics and ignores remote outliers', () => {
+    const candidates = [
+      {
+        id: 'wide-machine',
+        prototypeName: 'big-machine',
+        placement: { x: 0.5, y: 0.5 },
+        profiledFootprint: { width: 3, height: 2 },
+      },
+      {
+        id: 'overlapping',
+        prototypeName: 'unknown-machine',
+        placement: { x: 2.25, y: 0.5 },
+        profiledFootprint: { width: 1, height: 1 },
+      },
+      ...Array.from({ length: 128 }, (_, index) => ({
+        id: `remote-${index}`,
+        prototypeName: 'constant-combinator',
+        placement: { x: (index + 20) * 4 + 0.5, y: 0.5 },
+      })),
+    ];
+    const result = analyzeExplicitFootprintOverlaps(candidates);
+    const reversed = analyzeExplicitFootprintOverlaps([...candidates].reverse());
+    const touching = analyzeExplicitFootprintOverlaps([
+      candidates[0]!,
+      {
+        id: 'edge-touch',
+        prototypeName: 'unknown-machine',
+        placement: { x: 2.5, y: 0.5 },
+        profiledFootprint: { width: 1, height: 1 },
+      },
+    ]);
+
+    expect(result).toEqual(reversed);
+    expect(result.overlaps).toEqual([{ firstId: 'overlapping', secondId: 'wide-machine' }]);
+    expect(touching.overlaps).toEqual([]);
+  });
 });

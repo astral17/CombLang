@@ -1,14 +1,15 @@
 import { DEFAULT_BLUEPRINT_CODEC_LIMITS } from '@comblang/blueprint';
 import { parseLosslessJson, stringifyLosslessJson } from '@comblang/blueprint/document';
 import {
-  generateBlueprintJsonProjection,
   type BlueprintExportAdvisory,
+  type BlueprintJsonProjection,
   type BlueprintPresentationSidecar,
   type FactorioBlueprintJson,
 } from '@comblang/compiler/blueprint-json';
 import {
   exportSourceCompilationNativeBlueprintProjection,
   listSourceCompilationParameters,
+  sourceCompilationBlueprintProjection,
   sourceCompilationCircuitWireReachProfiles,
   type LocalSourceCompilation,
 } from '@comblang/runtime/source-compilation';
@@ -122,31 +123,49 @@ export function exportCompiledSourceBlueprint(
   compilation: LocalSourceCompilation,
   options: BlueprintExportOptions,
   source: SourceFileSnapshot,
+  concreteProjection?: BlueprintJsonProjection,
 ): BlueprintExportResult {
   const errors = compilation.pipelineDiagnostics.filter(({ severity }) => severity === 'error');
   if (errors.length > 0) return { ok: false, diagnostics: errors };
   try {
-    const reachProfiles = sourceCompilationCircuitWireReachProfiles(compilation);
-    const projection = {
-      label: options.label ?? 'CombLang generated circuit',
-      maxDeciderConditionRows: 1024,
-      ...(reachProfiles === undefined ? {} : { circuitWireReachProfiles: reachProfiles }),
-      ...(options.includeCircuitWireReachAdvisories !== true
-        ? {}
-        : { reportUnknownReachStatus: true }),
-    };
     const nativeParametersRequested =
       options.parameters === true && listSourceCompilationParameters(compilation).length > 0;
     if (!nativeParametersRequested && compilation.resolvedCircuit === undefined) {
       throw new Error('Compilation did not produce a resolved circuit for blueprint export.');
     }
+    const reachProfiles = sourceCompilationCircuitWireReachProfiles(compilation);
     const nativeProjection = nativeParametersRequested
-      ? exportSourceCompilationNativeBlueprintProjection(compilation, projection)
+      ? exportSourceCompilationNativeBlueprintProjection(compilation, {
+          label: options.label ?? 'CombLang generated circuit',
+          maxDeciderConditionRows: 1024,
+          ...(reachProfiles === undefined ? {} : { circuitWireReachProfiles: reachProfiles }),
+          ...(options.includeCircuitWireReachAdvisories === true
+            ? { reportUnknownReachStatus: true }
+            : {}),
+        })
       : undefined;
-    const blueprintProjection =
+    const projectedConcrete =
       nativeProjection === undefined
-        ? generateBlueprintJsonProjection(compilation.resolvedCircuit!.ir, projection)
+        ? (concreteProjection ??
+          sourceCompilationBlueprintProjection(compilation, compilation.resolvedCircuit!.ir, {
+            ...(options.label === undefined ? {} : { label: options.label }),
+            ...(options.includeCircuitWireReachAdvisories === true
+              ? { reportUnknownReachStatus: true }
+              : {}),
+          }))
         : undefined;
+    const blueprintProjection =
+      projectedConcrete === undefined ||
+      options.label === undefined ||
+      projectedConcrete.blueprint.blueprint.label === options.label
+        ? projectedConcrete
+        : {
+            ...projectedConcrete,
+            blueprint: {
+              ...projectedConcrete.blueprint,
+              blueprint: { ...projectedConcrete.blueprint.blueprint, label: options.label },
+            },
+          };
     const document =
       nativeProjection === undefined
         ? blueprintProjection!.blueprint

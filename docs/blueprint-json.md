@@ -289,16 +289,30 @@ automatic wire tree. An overlong selected automatic edge stays in the output
 even when an alternate in-range tree exists; the alternate is reported only
 as advisory information. No automatic rerouting is performed.
 
-### Modeled pinned-footprint overlap
+### Modeled pinned-footprint reservations and overlap
 
-Placement overlap checks use a separate centered AABB model for explicitly
-placed, standard combinators: Constant is 1x1; Arithmetic, Decider and Selector
-are 2x1 at cardinal directions 4/12 and 1x2 at 0/8. An omitted direction uses
-the existing default direction 4. Only these named prototypes and cardinal
-orientations are assessed; unknown prototypes and other directions remain
-unassessed. Positive-area intersection emits `BPPLACE001`, while rectangles
-that only touch at an edge or corner are accepted. This exact rectangle check
-is separate from `coveredTiles`, which remains the grid reservation heuristic
+Pinned standard combinators retain their existing name-based dimensions:
+Constant is 1x1; Arithmetic, Decider and Selector are 2x1 at cardinal
+directions 4/12 and 1x2 at 0/8. For a pinned ordinary Entity, the selected
+trusted provider's complete `tileWidth` and `tileHeight` are used when
+available. These values are tile reservation estimates: the prototype
+normalizer prefers explicit dimensions and can fill a missing axis from the
+corresponding collision-box bounds. If either dimension is unavailable, generic
+Entities keep the previous single-tile reservation. Existing profile-free
+standard combinators continue to use their name-based defaults.
+
+Automatic combinators avoid reserved pinned footprints without moving explicit
+coordinates. Cardinal rotations swap rectangular dimensions. Large reservations
+are represented as bounded rectangles rather than a tile allocation
+proportional to their area; this is a deterministic layout policy, not a claim
+that the provider's dimensions exactly match native collision geometry.
+
+Overlap diagnostics use centered continuous AABBs for explicitly placed
+entities whose standard or selected-profile dimensions are known. An omitted
+direction uses the existing default direction 4. Positive-area intersection
+emits `BPPLACE001`, while rectangles that only touch at an edge or corner are
+accepted. Unknown profiles and unsupported rotations remain unassessed. This
+diagnostic geometry is separate from the tile-grid reservation heuristic used
 for automatic placement.
 
 The CLI writes overlap notes to stderr, and the browser shows them beside the
