@@ -107,6 +107,18 @@ export interface NativeBlueprintLayoutCandidate {
   readonly legacyPosition?: { readonly x: number; readonly y: number };
 }
 
+export interface NativeBlueprintFootprintOverlap {
+  readonly firstId: string;
+  readonly secondId: string;
+}
+
+export interface NativeBlueprintFootprintOverlapAnalysis {
+  readonly overlaps: readonly NativeBlueprintFootprintOverlap[];
+  readonly truncated: boolean;
+}
+
+export const maxNativeBlueprintFootprintOverlapWitnesses = 16;
+
 export interface NativeBlueprintPosition {
   readonly x: number;
   readonly y: number;
@@ -455,6 +467,13 @@ export function analyzeCircuitWireReachability(
 }
 
 type Footprint = { readonly width: number; readonly height: number };
+type FootprintRectangle = {
+  readonly id: string;
+  readonly left: number;
+  readonly right: number;
+  readonly top: number;
+  readonly bottom: number;
+};
 
 function knownFootprint(prototypeName: string, direction = 4): Footprint | undefined {
   if (prototypeName === 'constant-combinator') return { width: 1, height: 1 };
@@ -473,6 +492,89 @@ function knownFootprint(prototypeName: string, direction = 4): Footprint | undef
     };
   }
   return undefined;
+}
+
+function explicitFootprintRectangle(
+  candidate: NativeBlueprintLayoutCandidate,
+): FootprintRectangle | undefined {
+  const placement = candidate.placement;
+  if (placement === undefined || !Number.isFinite(placement.x) || !Number.isFinite(placement.y)) {
+    return undefined;
+  }
+  const direction = placement.direction ?? 4;
+  if (!Number.isInteger(direction) || ![0, 4, 8, 12].includes(direction)) return undefined;
+  const footprint = knownFootprint(candidate.prototypeName, direction);
+  if (footprint === undefined) return undefined;
+  return {
+    id: candidate.id,
+    left: placement.x - footprint.width / 2,
+    right: placement.x + footprint.width / 2,
+    top: placement.y - footprint.height / 2,
+    bottom: placement.y + footprint.height / 2,
+  };
+}
+
+function rectanglesOverlapWithPositiveArea(
+  left: FootprintRectangle,
+  right: FootprintRectangle,
+): boolean {
+  return (
+    left.left < right.right &&
+    left.right > right.left &&
+    left.top < right.bottom &&
+    left.bottom > right.top
+  );
+}
+
+/** Finds bounded positive-area overlaps among explicitly placed known footprints. */
+export function analyzeExplicitFootprintOverlaps(
+  candidates: readonly NativeBlueprintLayoutCandidate[],
+): NativeBlueprintFootprintOverlapAnalysis {
+  const rectangles = candidates
+    .map(explicitFootprintRectangle)
+    .filter((rectangle): rectangle is FootprintRectangle => rectangle !== undefined);
+  if (rectangles.length < 2)
+    return Object.freeze({ overlaps: Object.freeze([]), truncated: false });
+
+  rectangles.sort((left, right) => compareText(left.id, right.id));
+  // Standard footprints span at most two tiles on either axis. A two-tile
+  // bucket keeps distant rectangles out of the candidate set on both axes.
+  const buckets = new Map<string, FootprintRectangle[]>();
+  const overlaps: NativeBlueprintFootprintOverlap[] = [];
+  let truncated = false;
+  for (const rectangle of rectangles) {
+    if (rectangle.left >= rectangle.right || rectangle.top >= rectangle.bottom) continue;
+    const columns = new Set([Math.floor(rectangle.left / 2), Math.floor(rectangle.right / 2)]);
+    const rows = new Set([Math.floor(rectangle.top / 2), Math.floor(rectangle.bottom / 2)]);
+    const nearby = new Set<FootprintRectangle>();
+    for (const column of columns) {
+      for (const row of rows) {
+        const key = `${column},${row}`;
+        const bucket = buckets.get(key);
+        if (bucket === undefined) {
+          buckets.set(key, [rectangle]);
+        } else {
+          for (const candidate of bucket) nearby.add(candidate);
+          bucket.push(rectangle);
+        }
+      }
+    }
+    for (const candidate of nearby) {
+      if (!rectanglesOverlapWithPositiveArea(candidate, rectangle)) continue;
+      if (overlaps.length === maxNativeBlueprintFootprintOverlapWitnesses) {
+        truncated = true;
+        break;
+      }
+      const [firstId, secondId] = canonicalPair(candidate.id, rectangle.id);
+      overlaps.push(Object.freeze({ firstId, secondId }));
+    }
+    if (truncated) break;
+  }
+  overlaps.sort(
+    (left, right) =>
+      compareText(left.firstId, right.firstId) || compareText(left.secondId, right.secondId),
+  );
+  return Object.freeze({ overlaps: Object.freeze(overlaps), truncated });
 }
 
 function coveredTiles(

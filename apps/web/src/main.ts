@@ -1,7 +1,7 @@
 import type { DirectElaborationPlan } from '@comblang/compiler/direct-plan-schema';
 import type {
+  BlueprintExportAdvisory,
   BlueprintPresentationSidecar,
-  CircuitWireReachAdvisory,
   FactorioBlueprintJson,
 } from '@comblang/compiler/blueprint-json';
 import type { CircuitProducerNode } from '@comblang/compiler/ir';
@@ -566,7 +566,7 @@ let currentConcreteBlueprintExport:
       readonly source: { readonly path: string; readonly text: string };
       readonly fileId: ReturnType<typeof sourceFileId>;
       readonly bound: boolean;
-      readonly reachAdvisories?: readonly CircuitWireReachAdvisory[];
+      readonly blueprintAdvisories?: readonly BlueprintExportAdvisory[];
     }
   | undefined;
 let blueprintExportRequestCounter = 0;
@@ -2768,9 +2768,9 @@ function refreshBlueprintExportPanel(): void {
             parameters: false,
             includeSourceComments: true,
             exported,
-            ...(concrete.reachAdvisories === undefined
+            ...(concrete.blueprintAdvisories === undefined
               ? {}
-              : { reachAdvisories: concrete.reachAdvisories }),
+              : { blueprintAdvisories: concrete.blueprintAdvisories }),
           },
           (diagnostic) => formatSourceDiagnostic(diagnostic, sourceEditor.getValue()),
         ),
@@ -2802,9 +2802,9 @@ function refreshBlueprintExportPanel(): void {
         ? {}
         : {
             concrete: currentConcreteBlueprintExport.document,
-            ...(currentConcreteBlueprintExport.reachAdvisories === undefined
+            ...(currentConcreteBlueprintExport.blueprintAdvisories === undefined
               ? {}
-              : { reachAdvisories: currentConcreteBlueprintExport.reachAdvisories }),
+              : { blueprintAdvisories: currentConcreteBlueprintExport.blueprintAdvisories }),
           }),
     }),
   );
@@ -2923,7 +2923,7 @@ function renderSourceProof(
   foldedOperations: number,
   resolvedCircuit?: ResolvedCircuit,
   bound = false,
-  reachAdvisories?: readonly CircuitWireReachAdvisory[],
+  blueprintAdvisories?: readonly BlueprintExportAdvisory[],
 ): FactorioBlueprintJson {
   const artifact =
     resolvedCircuit === undefined
@@ -2985,7 +2985,7 @@ function renderSourceProof(
     source: sourceFile,
     fileId: sourceFileId(sourceFile.path),
     bound,
-    ...(reachAdvisories === undefined ? {} : { reachAdvisories }),
+    ...(blueprintAdvisories === undefined ? {} : { blueprintAdvisories }),
   };
   return blueprint;
 }
@@ -3792,7 +3792,7 @@ function handleWorkerMessage(
           currentFoldedOperations,
           bound.resolvedCircuit,
           true,
-          bound.circuitWireReachAdvisories,
+          bound.blueprintAdvisories,
         );
         currentPlan = bound.plan;
         currentResolvedCircuit = bound.resolvedCircuit;
@@ -4039,7 +4039,7 @@ function handleWorkerMessage(
         foldedOperations,
         previewResolvedCircuit,
         false,
-        parsed.circuitWireReachAdvisories,
+        parsed.blueprintAdvisories,
       );
       scheduleTestRender();
     } catch (error) {

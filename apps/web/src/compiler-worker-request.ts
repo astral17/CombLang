@@ -27,7 +27,7 @@ import {
   type LocalSourceCompilation,
   listSourceCompilationParameters,
   type BoundSourceCompilationCircuit,
-  sourceCompilationCircuitWireReachAdvisories,
+  sourceCompilationBlueprintAdvisories,
 } from '@comblang/runtime/source-compilation';
 import {
   createSourceParameterBindingSession,
@@ -561,16 +561,15 @@ export class CompilerWorkerRuntime {
         request.overrides,
       );
       const retained = this.#sourceExport;
-      let circuitWireReachAdvisories:
-        ReturnType<typeof sourceCompilationCircuitWireReachAdvisories> | undefined;
+      let blueprintAdvisories: ReturnType<typeof sourceCompilationBlueprintAdvisories> | undefined;
       if (retained?.revision === request.sourceRevision) {
         try {
-          circuitWireReachAdvisories = sourceCompilationCircuitWireReachAdvisories(
+          blueprintAdvisories = sourceCompilationBlueprintAdvisories(
             retained.compilation,
             bound.resolvedCircuit.ir,
           );
         } catch {
-          // Reach diagnostics are advisory and cannot invalidate an applied binding.
+          // Blueprint diagnostics are advisory and cannot invalidate an applied binding.
         }
       }
       return {
@@ -580,7 +579,7 @@ export class CompilerWorkerRuntime {
         result: {
           ok: true,
           ...bound,
-          ...(circuitWireReachAdvisories === undefined ? {} : { circuitWireReachAdvisories }),
+          ...(blueprintAdvisories === undefined ? {} : { blueprintAdvisories }),
         },
       };
     } catch (error) {

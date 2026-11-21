@@ -345,6 +345,7 @@ output += Constant({ sections: [] }).at(12, 0);`,
 const amount = Param.number('Amount', 5);
 const output = new Network();
 output += Constant({ sections: [{ filters: [{ signal: A, value: amount }] }] }).at(0, 0);
+output += Constant({ sections: [{ filters: [{ signal: A, value: amount }] }] }).at(0, 0);
 output += Constant({ sections: [{ filters: [{ signal: A, value: amount }] }] }).at(12, 0);`,
     };
     const context = entityReplayContextTransport(environment.trustedEntityReplayContext);
@@ -357,10 +358,14 @@ output += Constant({ sections: [{ filters: [{ signal: A, value: amount }] }] }).
       blueprintExport: { includeCircuitWireReachAdvisories: true },
     });
     expect(ordinary.result.blueprintExport).toBeUndefined();
-    expect(ordinary.result.circuitWireReachAdvisories).toEqual(
+    expect(ordinary.result.blueprintAdvisories).toEqual(
       expect.arrayContaining([
         expect.objectContaining({ code: 'BPREACH002', networkId: expect.any(String) }),
         expect.objectContaining({ code: 'BPREACH004', networkId: expect.any(String) }),
+        expect.objectContaining({
+          code: 'BPPLACE001',
+          entityNumbers: [expect.any(Number), expect.any(Number)],
+        }),
       ]),
     );
     if (ordinary.result.plan === undefined || ordinary.result.resolvedCircuit === undefined) {
@@ -380,12 +385,12 @@ output += Constant({ sections: [{ filters: [{ signal: A, value: amount }] }] }).
     const ordinaryPanel = selectBlueprintPanel({
       parameters: false,
       concrete: ordinaryDocument,
-      ...(ordinary.result.circuitWireReachAdvisories === undefined
+      ...(ordinary.result.blueprintAdvisories === undefined
         ? {}
-        : { reachAdvisories: ordinary.result.circuitWireReachAdvisories }),
+        : { blueprintAdvisories: ordinary.result.blueprintAdvisories }),
     });
     expect(ordinaryPanel.copyPayload).toBe(JSON.stringify(ordinaryDocument, null, 2));
-    expect(ordinaryPanel.advisories).toHaveLength(2);
+    expect(ordinaryPanel.advisories).toHaveLength(3);
 
     const template = await runtime.handle({
       kind: 'parse',
@@ -408,6 +413,9 @@ output += Constant({ sections: [{ filters: [{ signal: A, value: amount }] }] }).
     expect(JSON.stringify(template.result.blueprintExport.document)).toBe(
       JSON.stringify(plainTemplate.result.document),
     );
+    expect(template.result.blueprintExport.advisories).toEqual(
+      expect.arrayContaining([expect.objectContaining({ code: 'BPPLACE001' })]),
+    );
     expect(
       selectBlueprintPanel({ parameters: true, exported: template.result.blueprintExport })
         .copyPayload,
@@ -423,10 +431,11 @@ output += Constant({ sections: [{ filters: [{ signal: A, value: amount }] }] }).
       overrides: [{ id: 0, value: 7 }],
     });
     if (!bound.result.ok) throw new Error('Expected applied parameter values.');
-    expect(bound.result.circuitWireReachAdvisories).toEqual(
+    expect(bound.result.blueprintAdvisories).toEqual(
       expect.arrayContaining([
         expect.objectContaining({ code: 'BPREACH002' }),
         expect.objectContaining({ code: 'BPREACH004' }),
+        expect.objectContaining({ code: 'BPPLACE001' }),
       ]),
     );
     const boundDocument = blueprintJsonForArtifact(
@@ -435,12 +444,12 @@ output += Constant({ sections: [{ filters: [{ signal: A, value: amount }] }] }).
     const boundPanel = selectBlueprintPanel({
       parameters: false,
       concrete: boundDocument,
-      ...(bound.result.circuitWireReachAdvisories === undefined
+      ...(bound.result.blueprintAdvisories === undefined
         ? {}
-        : { reachAdvisories: bound.result.circuitWireReachAdvisories }),
+        : { blueprintAdvisories: bound.result.blueprintAdvisories }),
     });
     expect(boundPanel.copyPayload).toBe(JSON.stringify(boundDocument, null, 2));
-    expect(boundPanel.advisories).toHaveLength(2);
+    expect(boundPanel.advisories).toHaveLength(3);
 
     const legacy = await parameterHost();
     const legacyRuntime = new CompilerWorkerRuntime({
@@ -464,7 +473,7 @@ output += Constant({ sections: [] }).at(8, 0);`,
       ),
       blueprintExport: { includeCircuitWireReachAdvisories: true },
     });
-    expect(legacyResponse.result.circuitWireReachAdvisories).toEqual([
+    expect(legacyResponse.result.blueprintAdvisories).toEqual([
       expect.objectContaining({
         code: 'BPREACH003',
         severity: 'note',

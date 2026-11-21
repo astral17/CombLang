@@ -2,7 +2,7 @@ import { resolve } from 'node:path';
 import { DEFAULT_BLUEPRINT_CODEC_LIMITS } from '@comblang/blueprint';
 import {
   generateBlueprintJsonProjection,
-  type CircuitWireReachAdvisory,
+  type BlueprintExportAdvisory,
 } from '@comblang/compiler/blueprint-json';
 import {
   compileSourceProgram,
@@ -228,7 +228,7 @@ export async function runSourceBlueprintExport(
         ? {}
         : { circuitWireReachProfiles: reachProfiles }),
     };
-    let circuitWireReachAdvisories: readonly CircuitWireReachAdvisory[] = [];
+    let blueprintAdvisories: readonly BlueprintExportAdvisory[] = [];
     const declarationCount =
       options.overridesFile === undefined && !options.parameters
         ? 0
@@ -253,17 +253,26 @@ export async function runSourceBlueprintExport(
           projection,
         );
         document = projected.blueprint;
-        circuitWireReachAdvisories = projected.circuitWireReachAdvisories ?? [];
+        blueprintAdvisories = [
+          ...(projected.circuitWireReachAdvisories ?? []),
+          ...(projected.placementAdvisories ?? []),
+        ];
       } else {
         const bound = createSourceParameterBindingSession(compilation).bind(options.overrideValues);
         const projected = generateBlueprintJsonProjection(bound.resolvedCircuit.ir, projection);
         document = projected.blueprint;
-        circuitWireReachAdvisories = projected.circuitWireReachAdvisories ?? [];
+        blueprintAdvisories = [
+          ...(projected.circuitWireReachAdvisories ?? []),
+          ...(projected.placementAdvisories ?? []),
+        ];
       }
     } else if (options.parameters && declarationCount > 0) {
       const projected = exportSourceCompilationNativeBlueprintProjection(compilation, projection);
       document = emitNativeBlueprintJson(projected.fcir);
-      circuitWireReachAdvisories = projected.circuitWireReachAdvisories;
+      blueprintAdvisories = [
+        ...(projected.circuitWireReachAdvisories ?? []),
+        ...(projected.placementAdvisories ?? []),
+      ];
     } else {
       if (compilation.resolvedCircuit === undefined) {
         throw new BlueprintCliError(
@@ -273,7 +282,10 @@ export async function runSourceBlueprintExport(
       }
       const projected = generateBlueprintJsonProjection(compilation.resolvedCircuit.ir, projection);
       document = projected.blueprint;
-      circuitWireReachAdvisories = projected.circuitWireReachAdvisories ?? [];
+      blueprintAdvisories = [
+        ...(projected.circuitWireReachAdvisories ?? []),
+        ...(projected.placementAdvisories ?? []),
+      ];
     }
     const output = JSON.stringify(document, null, 2);
     if (Buffer.byteLength(output, 'utf8') > DEFAULT_BLUEPRINT_CODEC_LIMITS.maxEmittedBytes) {
@@ -286,7 +298,7 @@ export async function runSourceBlueprintExport(
     const destination =
       options.output === undefined ? undefined : await writeExclusiveText(options.output, output);
     if (!options.json) for (const diagnostic of diagnostics) console.error(format(diagnostic));
-    for (const advisory of circuitWireReachAdvisories) console.error(format(advisory));
+    for (const advisory of blueprintAdvisories) console.error(format(advisory));
     if (options.json)
       console.log(
         JSON.stringify(

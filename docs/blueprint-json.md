@@ -289,6 +289,25 @@ automatic wire tree. An overlong selected automatic edge stays in the output
 even when an alternate in-range tree exists; the alternate is reported only
 as advisory information. No automatic rerouting is performed.
 
+### Modeled pinned-footprint overlap
+
+Placement overlap checks use a separate centered AABB model for explicitly
+placed, standard combinators: Constant is 1x1; Arithmetic, Decider and Selector
+are 2x1 at cardinal directions 4/12 and 1x2 at 0/8. An omitted direction uses
+the existing default direction 4. Only these named prototypes and cardinal
+orientations are assessed; unknown prototypes and other directions remain
+unassessed. Positive-area intersection emits `BPPLACE001`, while rectangles
+that only touch at an edge or corner are accepted. This exact rectangle check
+is separate from `coveredTiles`, which remains the grid reservation heuristic
+for automatic placement.
+
+The CLI writes overlap notes to stderr, and the browser shows them beside the
+copyable document for default, bound and template exports. Findings identify
+both emitted entity numbers and use the placement source spans when available.
+They do not move explicit entities, change numbering or wires, or enter native
+JSON. The model reports geometric overlap only; Factorio collision behavior
+has not been verified in game.
+
 Nested Decider conditions are expanded into OR-connected groups of AND
 comparisons with a default 1024-row export allocation limit. A missing resolved
 operand color, unsupported native field, malformed physical Entity, or excessive

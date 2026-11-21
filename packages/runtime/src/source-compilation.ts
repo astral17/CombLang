@@ -85,7 +85,9 @@ import {
 } from '../../compiler/src/blueprint-numeric-expression-bridge.js';
 import {
   buildNativeBlueprintProjection,
+  type BlueprintExportAdvisory,
   type BlueprintPresentationSidecar,
+  type BlueprintPlacementAdvisory,
   type CircuitWireReachProfileFact,
   type CircuitWireReachAdvisory,
   type NativeBlueprintProjectionOptions,
@@ -159,6 +161,7 @@ export interface SourceCompilationParameter {
 export interface SourceCompilationNativeBlueprintProjection {
   readonly fcir: NativeBlueprintFcir;
   readonly presentation: BlueprintPresentationSidecar;
+  readonly placementAdvisories: readonly BlueprintPlacementAdvisory[];
   readonly circuitWireReachAdvisories: readonly CircuitWireReachAdvisory[];
   readonly producers: readonly CircuitProducerNode[];
 }
@@ -415,13 +418,28 @@ export function sourceCompilationCircuitWireReachAdvisories(
 ): readonly CircuitWireReachAdvisory[] | undefined {
   const reachProfiles = sourceCompilationCircuitWireReachProfiles(compilation);
   if (reachProfiles === undefined) return undefined;
+  return sourceCompilationBlueprintAdvisories(compilation, circuit).filter(
+    (advisory): advisory is CircuitWireReachAdvisory => 'networkId' in advisory,
+  );
+}
+
+/** Returns detached placement and reach findings for one exact circuit without emitting JSON. */
+export function sourceCompilationBlueprintAdvisories(
+  compilation: LocalSourceCompilation,
+  circuit: NativeCircuitIr,
+): readonly BlueprintExportAdvisory[] {
+  const reachProfiles = sourceCompilationCircuitWireReachProfiles(compilation);
   const projection = buildNativeBlueprintProjection(circuit, {
     label: 'CombLang generated circuit',
     maxDeciderConditionRows: 1024,
-    circuitWireReachProfiles: reachProfiles,
-    reportUnknownReachStatus: true,
+    ...(reachProfiles === undefined
+      ? {}
+      : { circuitWireReachProfiles: reachProfiles, reportUnknownReachStatus: true }),
   });
-  return projection.circuitWireReachAdvisories ?? Object.freeze([]);
+  return Object.freeze([
+    ...(projection.circuitWireReachAdvisories ?? []),
+    ...(projection.placementAdvisories ?? []),
+  ]);
 }
 
 /** Lists nominal declarations for the owning host without adding them to the transport artifact. */
@@ -4477,6 +4495,7 @@ export function exportSourceCompilationNativeBlueprintProjection(
   return Object.freeze({
     fcir: native,
     presentation: projected.presentation,
+    placementAdvisories: projected.placementAdvisories ?? Object.freeze([]),
     circuitWireReachAdvisories: projected.circuitWireReachAdvisories ?? Object.freeze([]),
     producers: replacement.circuit.producers,
   });

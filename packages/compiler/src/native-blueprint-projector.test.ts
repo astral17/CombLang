@@ -1,5 +1,5 @@
 import { signal } from '@comblang/factorio';
-import type { NetworkId, ProducerId, SourceFileId } from '@comblang/shared';
+import { sourceSpan, type NetworkId, type ProducerId, type SourceFileId } from '@comblang/shared';
 import { describe, expect, test } from 'vitest';
 
 import { syntheticZeroPortEntityProfile } from './entity-fixtures.js';
@@ -105,6 +105,80 @@ describe('NativeCircuitIr to blueprint FCIR projection', () => {
       [1, 3],
       [2, 3],
     ]);
+  });
+
+  test('reports explicit cross-family footprint overlap without changing positions or wires', () => {
+    const constantPlacementSource = sourceSpan(source.fileId, 21, 29);
+    const arithmeticPlacementSource = sourceSpan(source.fileId, 41, 49);
+    const ir: NativeCircuitIr = {
+      format: 'comblang-ncir',
+      networks: [{ id: network(1), name: 'output', color: 'red', provenance }],
+      producers: [
+        {
+          id: producer(1),
+          kind: 'constant',
+          config: { configuration: { isOn: true, sections: [] } },
+          destinations: [network(1)],
+          provenance,
+          placement: { x: 0.5, y: 0.5 },
+          placementOrigin: {
+            kind: 'direct',
+            source: constantPlacementSource,
+            instancePath: [],
+          },
+        },
+        {
+          id: producer(2),
+          kind: 'arithmetic',
+          config: {
+            left: { kind: 'constant', value: 1 },
+            operation: 'add',
+            right: { kind: 'constant', value: 2 },
+            output: { kind: 'signal', signal: signal('virtual', 'signal-A') },
+          },
+          destinations: [network(1)],
+          provenance,
+          placement: { x: 1, y: 0.5, direction: 4 },
+          placementOrigin: {
+            kind: 'direct',
+            source: arithmeticPlacementSource,
+            instancePath: [],
+          },
+        },
+      ],
+      entities: [],
+    };
+    const projection = buildNativeBlueprintProjection(ir, {
+      label: 'overlap advisory',
+      maxDeciderConditionRows: 1024,
+    });
+    const ordinary = buildNativeBlueprintFcir(ir, {
+      label: 'overlap advisory',
+      maxDeciderConditionRows: 1024,
+    });
+
+    expect(projection.placementAdvisories).toEqual([
+      expect.objectContaining({
+        code: 'BPPLACE001',
+        severity: 'warning',
+        model: 'known-footprint-aabb-v1',
+        entityNumbers: [1, 2],
+        message: expect.stringContaining('constant-combinator #1 and arithmetic-combinator #2'),
+        span: constantPlacementSource,
+        related: [
+          expect.objectContaining({
+            message: expect.stringContaining('arithmetic-combinator #2'),
+            span: arithmeticPlacementSource,
+          }),
+        ],
+      }),
+    ]);
+    expect(projection.fcir).toEqual(ordinary);
+    expect(projection.fcir.entities.map(({ native }) => native.position)).toEqual([
+      { x: 0.5, y: 0.5 },
+      { x: 1, y: 0.5 },
+    ]);
+    expect(projection.fcir.wires).toEqual(ordinary.wires);
   });
 
   test('reports a reachable alternative without changing the exported wire tree', () => {

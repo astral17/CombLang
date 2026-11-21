@@ -111,7 +111,7 @@ describe('blueprint panel selection', () => {
       },
     });
 
-    expect(panel.status).toContain('1 reach note');
+    expect(panel.status).toContain('1 export note');
     expect(panel.advisories).toEqual([
       'BPREACH003 note: Modeled reach is unknown for Network "signal-path".',
     ]);
@@ -133,13 +133,13 @@ describe('blueprint panel selection', () => {
     const defaultPanel = selectBlueprintPanel({
       parameters: false,
       concrete: document,
-      reachAdvisories: [advisory],
+      blueprintAdvisories: [advisory],
     });
     const boundCommentsPanel = selectBlueprintPanel({
       parameters: false,
       includeSourceComments: true,
       exported: { ok: true, document: boundDocument },
-      reachAdvisories: [advisory],
+      blueprintAdvisories: [advisory],
     });
     const templatePanel = selectBlueprintPanel({
       parameters: true,

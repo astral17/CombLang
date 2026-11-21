@@ -2,7 +2,7 @@ import { DEFAULT_BLUEPRINT_CODEC_LIMITS } from '@comblang/blueprint';
 import { parseLosslessJson, stringifyLosslessJson } from '@comblang/blueprint/document';
 import {
   generateBlueprintJsonProjection,
-  type CircuitWireReachAdvisory,
+  type BlueprintExportAdvisory,
   type BlueprintPresentationSidecar,
   type FactorioBlueprintJson,
 } from '@comblang/compiler/blueprint-json';
@@ -29,7 +29,7 @@ export type BlueprintExportResult =
   | {
       readonly ok: true;
       readonly document: FactorioBlueprintJson;
-      readonly advisories?: readonly CircuitWireReachAdvisory[];
+      readonly advisories?: readonly BlueprintExportAdvisory[];
     }
   | { readonly ok: false; readonly diagnostics: readonly Diagnostic[] };
 
@@ -151,10 +151,12 @@ export function exportCompiledSourceBlueprint(
       nativeProjection === undefined
         ? blueprintProjection!.blueprint
         : emitNativeBlueprintJson(nativeProjection.fcir);
-    const advisories =
-      nativeProjection?.circuitWireReachAdvisories ??
-      blueprintProjection?.circuitWireReachAdvisories ??
-      [];
+    const advisories = [
+      ...(nativeProjection?.circuitWireReachAdvisories ??
+        blueprintProjection?.circuitWireReachAdvisories ??
+        []),
+      ...(nativeProjection?.placementAdvisories ?? blueprintProjection?.placementAdvisories ?? []),
+    ];
     const presentation = nativeProjection?.presentation ?? blueprintProjection!.presentation;
     const producers = nativeProjection?.producers ?? compilation.resolvedCircuit!.ir.producers;
     const exportedDocument =

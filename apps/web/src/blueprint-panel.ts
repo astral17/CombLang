@@ -1,5 +1,5 @@
 import type {
-  CircuitWireReachAdvisory,
+  BlueprintExportAdvisory,
   FactorioBlueprintJson,
 } from '@comblang/compiler/blueprint-json';
 import type { Diagnostic } from '@comblang/shared';
@@ -31,7 +31,7 @@ interface BlueprintPanelInput {
   readonly error?: string;
   readonly concrete?: FactorioBlueprintJson;
   readonly exported?: BlueprintExportResult | undefined;
-  readonly reachAdvisories?: readonly CircuitWireReachAdvisory[];
+  readonly blueprintAdvisories?: readonly BlueprintExportAdvisory[];
 }
 
 export interface BlueprintPanelView {
@@ -128,12 +128,12 @@ export function selectBlueprintPanel(
   const text = JSON.stringify(document, null, 2);
   const advisories = [
     ...(input.exported?.ok === true ? (input.exported.advisories ?? []) : []),
-    ...(input.reachAdvisories ?? []),
+    ...(input.blueprintAdvisories ?? []),
   ].map(formatDiagnostic);
   const uniqueAdvisories = [...new Set(advisories)];
   return {
     state: 'valid',
-    status: `${document.blueprint.entities.length} entities · ${document.blueprint.wires.length} wires${uniqueAdvisories.length === 0 ? '' : ` · ${uniqueAdvisories.length} reach note${uniqueAdvisories.length === 1 ? '' : 's'}`}`,
+    status: `${document.blueprint.entities.length} entities · ${document.blueprint.wires.length} wires${uniqueAdvisories.length === 0 ? '' : ` · ${uniqueAdvisories.length} export note${uniqueAdvisories.length === 1 ? '' : 's'}`}`,
     text,
     copyPayload: text,
     ...(uniqueAdvisories.length === 0 ? {} : { advisories: uniqueAdvisories }),

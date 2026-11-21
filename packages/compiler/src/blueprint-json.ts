@@ -3,12 +3,15 @@ import type { NativeBlueprintParameter } from './native-blueprint-ir.js';
 import { emitNativeBlueprintJson } from './native-blueprint-emitter.js';
 import {
   buildNativeBlueprintProjection,
+  type BlueprintPlacementAdvisory,
   type CircuitWireReachAdvisory,
   type CircuitWireReachProfileFact,
   type BlueprintPresentationSidecar,
 } from './native-blueprint-projector.js';
 
 export type {
+  BlueprintExportAdvisory,
+  BlueprintPlacementAdvisory,
   CircuitWireReachAdvisory,
   CircuitWireReachProfileFact,
   BlueprintPresentationContact,
@@ -50,6 +53,7 @@ export interface BlueprintJsonProjection {
   readonly blueprint: FactorioBlueprintJson;
   readonly presentation: BlueprintPresentationSidecar;
   readonly circuitWireReachAdvisories?: readonly CircuitWireReachAdvisory[];
+  readonly placementAdvisories?: readonly BlueprintPlacementAdvisory[];
 }
 
 /** Generates readable, uncompressed Factorio 2.x blueprint JSON from resolved circuit IR. */
@@ -78,6 +82,9 @@ export function generateBlueprintJsonProjection(
   return Object.freeze({
     blueprint: emitNativeBlueprintJson(projection.fcir),
     presentation: projection.presentation,
+    ...(projection.placementAdvisories === undefined
+      ? {}
+      : { placementAdvisories: projection.placementAdvisories }),
     ...(projection.circuitWireReachAdvisories === undefined
       ? {}
       : { circuitWireReachAdvisories: projection.circuitWireReachAdvisories }),

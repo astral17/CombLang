@@ -1,6 +1,6 @@
 import {
   compileSourceProgram,
-  sourceCompilationCircuitWireReachAdvisories,
+  sourceCompilationBlueprintAdvisories,
   sourceCompilationArtifact,
   type LocalSourceCompilation,
   type SourceCompilationArtifact,
@@ -9,7 +9,7 @@ import {
 } from '@comblang/runtime/source-compilation';
 import type { SourceFileSnapshot } from '@comblang/language';
 import type { Diagnostic } from '@comblang/shared';
-import type { CircuitWireReachAdvisory } from '@comblang/compiler/blueprint-json';
+import type { BlueprintExportAdvisory } from '@comblang/compiler/blueprint-json';
 import {
   exportCompiledSourceBlueprint,
   type BlueprintExportOptions,
@@ -18,7 +18,7 @@ import {
 
 export type CompiledSourceResult = SourceCompilationArtifact & {
   readonly blueprintExport?: BlueprintExportResult;
-  readonly circuitWireReachAdvisories?: readonly CircuitWireReachAdvisory[];
+  readonly blueprintAdvisories?: readonly BlueprintExportAdvisory[];
 };
 export interface OwnedCompiledSource {
   readonly compilation: LocalSourceCompilation;
@@ -54,15 +54,15 @@ export function compileOwnedSource(
     blueprintExport === undefined || advisoriesOnly
       ? undefined
       : exportCompiledSourceBlueprint(compilation, blueprintExport, file);
-  const circuitWireReachAdvisories =
+  const blueprintAdvisories =
     advisoriesOnly && compilation.resolvedCircuit !== undefined
-      ? sourceCompilationCircuitWireReachAdvisories(compilation, compilation.resolvedCircuit.ir)
+      ? sourceCompilationBlueprintAdvisories(compilation, compilation.resolvedCircuit.ir)
       : undefined;
   const artifact = sourceCompilationArtifact(compilation);
   const result = {
     ...artifact,
     ...(exported === undefined ? {} : { blueprintExport: exported }),
-    ...(circuitWireReachAdvisories === undefined ? {} : { circuitWireReachAdvisories }),
+    ...(blueprintAdvisories === undefined ? {} : { blueprintAdvisories }),
   };
   return { compilation, result };
 }

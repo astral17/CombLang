@@ -35,6 +35,7 @@ import type {
 } from './native-blueprint-ir.js';
 import {
   assessCircuitWireReach,
+  analyzeExplicitFootprintOverlaps,
   analyzeCircuitWireReachability,
   completeCircuitWireMst,
   placeNativeBlueprintEntities,
@@ -67,6 +68,16 @@ export interface CircuitWireReachAdvisory extends Diagnostic {
   readonly model: typeof circuitWireReachModel;
   readonly networkId: NetworkId;
 }
+
+export const nativeBlueprintPlacementModel = 'known-footprint-aabb-v1' as const;
+
+export interface BlueprintPlacementAdvisory extends Diagnostic {
+  readonly model: typeof nativeBlueprintPlacementModel;
+  readonly entityNumbers?: readonly [number, number];
+  readonly prototypeNames?: readonly [string, string];
+}
+
+export type BlueprintExportAdvisory = CircuitWireReachAdvisory | BlueprintPlacementAdvisory;
 
 export type BlueprintPresentationOwner =
   | { readonly kind: 'entity'; readonly entityId: EntityId }
@@ -103,6 +114,7 @@ export interface NativeBlueprintProjection {
   readonly fcir: NativeBlueprintFcir;
   readonly presentation: BlueprintPresentationSidecar;
   readonly circuitWireReachAdvisories?: readonly CircuitWireReachAdvisory[];
+  readonly placementAdvisories?: readonly BlueprintPlacementAdvisory[];
 }
 
 type BlueprintFail = (message: string) => never;
@@ -398,6 +410,10 @@ export function buildNativeBlueprintProjection(
   }
   const linkedEntityIds = new Set([...linkedEntities.values()].map(({ id }) => id));
   const layoutCandidates: NativeBlueprintLayoutCandidate[] = [];
+  const placementMetadata = new Map<
+    string,
+    { readonly entityNumber: number; readonly prototypeName: string; readonly source?: SourceSpan }
+  >();
   const legacyOccupiedPositions = new Set<string>();
   const producerLayoutIds = new Map<ProducerId, string>();
   const producerPrototypeName = (producer: CircuitProducerNode): string => {
@@ -429,11 +445,25 @@ export function buildNativeBlueprintProjection(
     const id = `producer:${producer.id}`;
     producerLayoutIds.set(producer.id, id);
     const placement = producer.placement ?? linked?.placement;
+    const prototypeName = linked?.prototypeName ?? producerPrototypeName(producer);
     layoutCandidates.push({
       id,
-      prototypeName: linked?.prototypeName ?? producerPrototypeName(producer),
+      prototypeName,
       ...(placement === undefined ? {} : { placement }),
     });
+    if (placement !== undefined) {
+      const placementSource =
+        producer.placementOrigin?.source ??
+        linked?.placementOrigin?.source ??
+        (producer.placement !== undefined
+          ? producer.provenance.source
+          : (linked?.provenance.source ?? producer.provenance.source));
+      placementMetadata.set(id, {
+        entityNumber: numbers.get(producer.id)!,
+        prototypeName,
+        ...(placementSource === undefined ? {} : { source: placementSource }),
+      });
+    }
     const legacyPosition = placement ?? { x: index * 2 + 0.5, y: 0.5 };
     legacyOccupiedPositions.add(JSON.stringify(legacyPosition));
   }
@@ -442,7 +472,7 @@ export function buildNativeBlueprintProjection(
     legacyOccupiedPositions.add(JSON.stringify({ x: entity.placement.x, y: entity.placement.y }));
   }
   let legacyAutomaticIndex = ir.producers.length;
-  for (const entity of sortedEntities) {
+  for (const [index, entity] of sortedEntities.entries()) {
     if (linkedEntityIds.has(entity.id)) continue;
     const id = `entity:${entity.id}`;
     if (entity.placement !== undefined) {
@@ -450,6 +480,11 @@ export function buildNativeBlueprintProjection(
         id,
         prototypeName: entity.prototypeName,
         placement: entity.placement,
+      });
+      placementMetadata.set(id, {
+        entityNumber: ir.producers.length + index + 1,
+        prototypeName: entity.prototypeName,
+        source: entity.placementOrigin?.source ?? entity.provenance.source,
       });
       continue;
     }
@@ -466,6 +501,43 @@ export function buildNativeBlueprintProjection(
     legacyAutomaticIndex += 1;
   }
   const finalPlacements = placeNativeBlueprintEntities(layoutCandidates);
+  const placementOverlapAnalysis = analyzeExplicitFootprintOverlaps(layoutCandidates);
+  const placementAdvisories: BlueprintPlacementAdvisory[] = [];
+  for (const overlap of placementOverlapAnalysis.overlaps) {
+    const first = placementMetadata.get(overlap.firstId);
+    const second = placementMetadata.get(overlap.secondId);
+    if (first === undefined || second === undefined) continue;
+    const firstLabel = `${first.prototypeName} #${first.entityNumber}`;
+    const secondLabel = `${second.prototypeName} #${second.entityNumber}`;
+    const relatedSource = immutableSource(second.source);
+    placementAdvisories.push({
+      code: 'BPPLACE001',
+      severity: 'warning',
+      message: `Modeled placement bounds overlap between ${firstLabel} and ${secondLabel}. Both explicit positions are preserved; native collision is unverified.`,
+      model: nativeBlueprintPlacementModel,
+      entityNumbers: [first.entityNumber, second.entityNumber],
+      prototypeNames: [first.prototypeName, second.prototypeName],
+      ...(first.source === undefined ? {} : { span: immutableSource(first.source)! }),
+      ...(relatedSource === undefined
+        ? {}
+        : {
+            related: [
+              {
+                message: `The other overlapping placement is ${secondLabel}.`,
+                span: relatedSource,
+              },
+            ],
+          }),
+    });
+  }
+  if (placementOverlapAnalysis.truncated) {
+    placementAdvisories.push({
+      code: 'BPPLACE002',
+      severity: 'note',
+      message: `Additional modeled placement-overlap witnesses were omitted after ${placementOverlapAnalysis.overlaps.length} pairs. Explicit positions are preserved; native collision is unverified.`,
+      model: nativeBlueprintPlacementModel,
+    });
+  }
   const producerPosition = (producer: CircuitProducerNode) =>
     finalPlacements.get(producerLayoutIds.get(producer.id)!)!;
   const entityPosition = (entityId: string) => {
@@ -1025,6 +1097,9 @@ export function buildNativeBlueprintProjection(
   return Object.freeze({
     fcir,
     presentation,
+    ...(placementAdvisories.length === 0
+      ? {}
+      : { placementAdvisories: Object.freeze(placementAdvisories) }),
     ...(options.circuitWireReachProfiles === undefined
       ? {}
       : { circuitWireReachAdvisories: Object.freeze(circuitWireReachAdvisories) }),

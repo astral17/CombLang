@@ -351,6 +351,54 @@ output += Constant({ sections: [] }).at(12, 0);`);
     );
   });
 
+  test('reports pinned overlaps for default, bound and native-template exports unchanged', async () => {
+    const environment = await reachEnvironment();
+    const path = await sourceFile(`const A = Signal('virtual', 'signal-A');
+const amount = Param.number('Amount', 5);
+const output = new Network();
+output += Constant({ sections: [{ filters: [{ signal: A, value: amount }] }] }).at(0, 0);
+output += Constant({ sections: [{ filters: [{ signal: A, value: amount }] }] }).at(0, 0);`);
+    const overridesPath = await sourceFile(JSON.stringify([{ id: 0, value: 5 }]), 'overrides.json');
+    const { log, error } = capture();
+
+    expect(await run(['blueprint', 'export', '--json', path], environment)).toBe(0);
+    expect(
+      await run(['blueprint', 'export', '--json', '--overrides', overridesPath, path], environment),
+    ).toBe(0);
+    expect(await run(['blueprint', 'export', '--json', '--parameters', path], environment)).toBe(0);
+
+    const reports = log.mock.calls.map(([message]) => JSON.parse(String(message)));
+    expect(reports).toHaveLength(3);
+    expect(reports.every((report) => report.ok === true)).toBe(true);
+    const entities = reports.map(
+      (report) =>
+        report.document.blueprint.entities as Array<{
+          readonly entity_number: number;
+          readonly position: { readonly x: number; readonly y: number };
+        }>,
+    );
+    expect(entities[0]).toHaveLength(2);
+    const defaultEntities = entities[0]!;
+    expect(
+      entities.map((items) =>
+        items.map(({ entity_number, position }) => ({ entity_number, position })),
+      ),
+    ).toEqual([
+      defaultEntities.map(({ entity_number, position }) => ({ entity_number, position })),
+      defaultEntities.map(({ entity_number, position }) => ({ entity_number, position })),
+      defaultEntities.map(({ entity_number, position }) => ({ entity_number, position })),
+    ]);
+    expect(reports.map((report) => report.document.blueprint.wires)).toEqual([
+      reports[0].document.blueprint.wires,
+      reports[0].document.blueprint.wires,
+      reports[0].document.blueprint.wires,
+    ]);
+    expect(reports.every((report) => !Object.hasOwn(report, 'advisories'))).toBe(true);
+    expect(
+      error.mock.calls.filter(([message]) => String(message).includes('BPPLACE001')),
+    ).toHaveLength(3);
+  });
+
   test.each([
     [],
     ['other.ts'],

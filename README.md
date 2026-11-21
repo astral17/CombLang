@@ -46,7 +46,8 @@ and native game acceptance remain separate from this support. See the
   - [x] Add bounded compact automatic placement for built-in combinators, preserve explicit positions and known footprints, and complete circuit Networks with deterministic minimum spanning wiring around mandatory `bind` edges.
   - [x] Preserve circuit reach facts from the selected prototype profile and flag modeled reach problems in CLI and browser exports. Explicit binds are preserved. The bundled profile still lacks verified reach data.
   - [ ] Confirm reach in Factorio, including the distance metric and boundary, then use validated reach facts to select automatic wires. Check copper and quality separately.
-  - [ ] Improve placement and diagnose footprint conflicts while preserving pinned positions. Add an explicit relay strategy that preserves circuit connectivity and reports inserted entities.
+  - [x] Diagnose overlap between pinned standard combinators using modeled cardinal footprints. Keep their positions and wires.
+  - [ ] Improve automatic placement around pinned devices using trusted footprint data. Add an explicit relay strategy that preserves circuit connectivity and reports inserted entities.
 - [ ] Phase 11 — project modules, language services, and execution-environment polish: multi-file TypeScript projects, operator-domain hovers, completions, code actions, semantic tokens, exact native views, mobile editing tools, optional reproducible-build policy, and a fully hardened module sandbox.
   - [ ] Continue workbench and mobile interaction improvements. Verify cached offline reload on the production workbench and confirm editing and simulation controls on a physical phone.
   - [ ] Replace the fixed source/test-file roles with a browser-local project of arbitrary named TypeScript files and author-selected circuit/test entrypoints. Local library modules share the same project graph; no filename is inherently special.

@@ -1,6 +1,7 @@
 import { describe, expect, test } from 'vitest';
 
 import {
+  analyzeExplicitFootprintOverlaps,
   analyzeCircuitWireReachability,
   assessCircuitWireReach,
   completeCircuitWireMst,
@@ -394,5 +395,84 @@ describe('native blueprint geometry', () => {
     expect(placements.get('fixed-wide')).toEqual({ x: 1, y: 0.5, direction: 4 });
     expect(placements.get('auto-wide')).toEqual({ x: 1, y: 2.5, direction: 4 });
     expect(placements.get('generic')).toEqual({ x: 18.5, y: 0.5, direction: 4 });
+  });
+
+  test('finds positive-area overlaps across standard combinator families only', () => {
+    const result = analyzeExplicitFootprintOverlaps([
+      {
+        id: 'constant',
+        prototypeName: 'constant-combinator',
+        placement: { x: 0.5, y: 0.5 },
+      },
+      {
+        id: 'arithmetic',
+        prototypeName: 'arithmetic-combinator',
+        placement: { x: 1, y: 0.5, direction: 4 },
+      },
+      {
+        id: 'edge-touch',
+        prototypeName: 'decider-combinator',
+        placement: { x: 3, y: 0.5, direction: 4 },
+      },
+      {
+        id: 'unsupported-direction',
+        prototypeName: 'selector-combinator',
+        placement: { x: 0.5, y: 0.5, direction: 2 },
+      },
+      {
+        id: 'unknown-profile',
+        prototypeName: 'modded-combinator',
+        placement: { x: 0.5, y: 0.5, direction: 4 },
+      },
+    ]);
+
+    expect(result).toEqual({
+      overlaps: [{ firstId: 'arithmetic', secondId: 'constant' }],
+      truncated: false,
+    });
+  });
+
+  test('models cardinal rotation separately from grid reservation and accepts edge contact', () => {
+    const touching = analyzeExplicitFootprintOverlaps([
+      {
+        id: 'wide',
+        prototypeName: 'arithmetic-combinator',
+        placement: { x: 0.5, y: 0.5, direction: 4 },
+      },
+      {
+        id: 'touching',
+        prototypeName: 'constant-combinator',
+        placement: { x: 2, y: 0.5 },
+      },
+    ]);
+    const rotated = analyzeExplicitFootprintOverlaps([
+      {
+        id: 'vertical',
+        prototypeName: 'decider-combinator',
+        placement: { x: 0.5, y: 0.5, direction: 8 },
+      },
+      {
+        id: 'constant',
+        prototypeName: 'constant-combinator',
+        placement: { x: 0.5, y: 1.25 },
+      },
+    ]);
+
+    expect(touching.overlaps).toEqual([]);
+    expect(rotated.overlaps).toEqual([{ firstId: 'constant', secondId: 'vertical' }]);
+  });
+
+  test('returns deterministic bounded witnesses for dense explicit overlap', () => {
+    const candidates = Array.from({ length: 8 }, (_, index) => ({
+      id: `combinator-${index}`,
+      prototypeName: index % 2 === 0 ? 'constant-combinator' : 'arithmetic-combinator',
+      placement: { x: 0.5, y: 0.5 },
+    }));
+    const result = analyzeExplicitFootprintOverlaps(candidates);
+    const reversed = analyzeExplicitFootprintOverlaps([...candidates].reverse());
+
+    expect(result).toEqual(reversed);
+    expect(result.overlaps).toHaveLength(16);
+    expect(result.truncated).toBe(true);
   });
 });
