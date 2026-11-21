@@ -10,6 +10,7 @@ import {
 import type { EntityProfile } from '@comblang/compiler/entity';
 import * as blueprintJson from '@comblang/compiler/blueprint-json';
 import { loadPrototypeDatabase, syntheticPrototypeDatabase } from '@comblang/prototypes';
+import { EntityProvisioningService } from '@comblang/runtime/entity-provisioning';
 import * as sourceApi from '@comblang/runtime/source-compilation';
 import { createSourceParameterBindingSession } from '@comblang/runtime/source-parameter-binding';
 import { run, type CliCompilationEnvironment } from './main.js';
@@ -99,6 +100,29 @@ async function parameterHost(includeExtendedQualities = false) {
     database,
     environment: { prototypes, trustedEntityReplayContext } satisfies CliCompilationEnvironment,
   };
+}
+
+async function reachEnvironment() {
+  const { database } = await parameterHost();
+  for (const prototype of database.entities) {
+    if (
+      prototype.name === 'constant-combinator' ||
+      prototype.name === 'arithmetic-combinator' ||
+      prototype.name === 'decider-combinator' ||
+      prototype.name === 'selector-combinator'
+    ) {
+      prototype.circuitWireMaxDistance = 9;
+    }
+  }
+  const { prototypes } = await loadPrototypeDatabase(database);
+  const provisioned = new EntityProvisioningService().provision(prototypes, {
+    evidenceIdentity: 'reach-cli-test-evidence',
+    policyIdentity: 'reach-cli-test-policy',
+  });
+  return {
+    prototypes,
+    trustedEntityReplayContext: provisioned.trustedEntityReplayContext,
+  } satisfies CliCompilationEnvironment;
 }
 
 const mixedSource = `const A = Signal('virtual', 'signal-A');
@@ -306,6 +330,27 @@ describe('source blueprint export CLI', () => {
     expect(error).not.toHaveBeenCalled();
   });
 
+  test('reports reach advisories on stderr without changing the JSON success shape', async () => {
+    const environment = await reachEnvironment();
+    const path = await sourceFile(`const output = new Network();
+output += Constant({ sections: [] }).at(0, 0);
+output += Constant({ sections: [] }).at(12, 0);`);
+    const { log, error } = capture();
+
+    expect(await run(['blueprint', 'export', '--json', path], environment)).toBe(0);
+    const report = JSON.parse(String(log.mock.calls[0]?.[0]));
+    expect(report).toMatchObject({
+      ok: true,
+      document: { blueprint: { wires: [expect.anything()] } },
+    });
+    expect(report).not.toHaveProperty('diagnostics');
+    expect(report).not.toHaveProperty('advisories');
+    expect(error.mock.calls.map(([message]) => String(message)).join('\n')).toContain('BPREACH002');
+    expect(error.mock.calls.map(([message]) => String(message)).join('\n')).toContain(
+      'above limit 9',
+    );
+  });
+
   test.each([
     [],
     ['other.ts'],
@@ -383,7 +428,7 @@ describe('source blueprint export CLI', () => {
       const path = await sourceFile(`globalThis.${key} += 1;\n${mixedSource}`);
       const { log, error } = capture();
       const compile = vi.spyOn(sourceApi, 'compileSourceProgram');
-      const nativeExport = vi.spyOn(sourceApi, 'exportSourceCompilationNativeBlueprint');
+      const nativeExport = vi.spyOn(sourceApi, 'exportSourceCompilationNativeBlueprintProjection');
       expect(await run(['blueprint', 'export', '--parameters', '--json', path], environment)).toBe(
         0,
       );
@@ -524,7 +569,7 @@ const rows = [row];
 output += CC(rows);`;
     const path = await sourceFile(source);
     const compile = vi.spyOn(sourceApi, 'compileSourceProgram');
-    const nativeExport = vi.spyOn(sourceApi, 'exportSourceCompilationNativeBlueprint');
+    const nativeExport = vi.spyOn(sourceApi, 'exportSourceCompilationNativeBlueprintProjection');
     const { log, error } = capture();
     try {
       expect(await run(['blueprint', 'export', '--parameters', '--json', path], environment)).toBe(
@@ -2891,13 +2936,17 @@ const input = new Network(); const output = new Network(); output += ${device};`
     const output = join(dirname(path), 'oversized.json');
     const { log } = capture();
     // Isolate the CLI emission guard; native emitter validation has its own lower budgets.
-    const document = blueprintJson.generateBlueprintJson(
+    const projection = blueprintJson.generateBlueprintJsonProjection(
       sourceApi.compileSourceProgram({ path, text: simpleSource }).resolvedCircuit!.ir,
     );
-    vi.spyOn(blueprintJson, 'generateBlueprintJson').mockReturnValue({
+    vi.spyOn(blueprintJson, 'generateBlueprintJsonProjection').mockReturnValue({
+      ...projection,
       blueprint: {
-        ...document.blueprint,
-        label: '界'.repeat(Math.ceil(DEFAULT_BLUEPRINT_CODEC_LIMITS.maxEmittedBytes / 3)),
+        ...projection.blueprint,
+        blueprint: {
+          ...projection.blueprint.blueprint,
+          label: '界'.repeat(Math.ceil(DEFAULT_BLUEPRINT_CODEC_LIMITS.maxEmittedBytes / 3)),
+        },
       },
     });
     expect(await run(['blueprint', 'export', '--json', '--output', output, path])).toBe(2);

@@ -24,6 +24,7 @@ import {
   type SourceFileSnapshot,
 } from '@comblang/language';
 import type { PrototypeProvider } from '@comblang/prototypes';
+import { createCanonicalCombinatorProfile } from '@comblang/compiler/entity-provisioning';
 import {
   parseDiagnosticPolicy,
   resolveDiagnostics,
@@ -85,6 +86,8 @@ import {
 import {
   buildNativeBlueprintProjection,
   type BlueprintPresentationSidecar,
+  type CircuitWireReachProfileFact,
+  type CircuitWireReachAdvisory,
   type NativeBlueprintProjectionOptions,
 } from '../../compiler/src/native-blueprint-projector.js';
 import {
@@ -156,6 +159,7 @@ export interface SourceCompilationParameter {
 export interface SourceCompilationNativeBlueprintProjection {
   readonly fcir: NativeBlueprintFcir;
   readonly presentation: BlueprintPresentationSidecar;
+  readonly circuitWireReachAdvisories: readonly CircuitWireReachAdvisory[];
   readonly producers: readonly CircuitProducerNode[];
 }
 
@@ -172,6 +176,13 @@ const capturedParametersByCompilation = new WeakMap<
     readonly execution?: ExecutedDirectPlan;
     readonly plan?: DirectElaborationPlan;
     readonly resolvedCircuit?: ResolvedCircuit;
+  }
+>();
+const nativeBlueprintProfileContextByCompilation = new WeakMap<
+  object,
+  {
+    readonly prototypes?: PrototypeProvider;
+    readonly trustedEntityReplayContext?: TrustedEntityReplayContext;
   }
 >();
 const parameterSourceArtifacts = new WeakSet<object>();
@@ -330,6 +341,12 @@ function compileParsedSource(
       : {}),
     ...(hasDefaultFreeSignal || execution === undefined ? {} : { execution }),
   } as unknown as Record<string, any>) as unknown as LocalSourceCompilation;
+  nativeBlueprintProfileContextByCompilation.set(compilation, {
+    ...(environment.prototypes === undefined ? {} : { prototypes: environment.prototypes }),
+    ...(environment.trustedEntityReplayContext === undefined
+      ? {}
+      : { trustedEntityReplayContext: environment.trustedEntityReplayContext }),
+  });
   if (capturedParameters !== undefined) {
     capturedParametersByCompilation.set(compilation, {
       source: capturedParameters,
@@ -341,6 +358,70 @@ function compileParsedSource(
   }
   if (hasSourceParameterDeclarations) parameterSourceArtifacts.add(compilation);
   return compilation;
+}
+
+/** Returns reach facts captured by the same trusted provider/profile context as this compilation. */
+export function sourceCompilationCircuitWireReachProfiles(
+  compilation: LocalSourceCompilation,
+): readonly CircuitWireReachProfileFact[] | undefined {
+  const context = nativeBlueprintProfileContextByCompilation.get(compilation);
+  const provider = context?.prototypes;
+  const trusted = context?.trustedEntityReplayContext;
+  if (
+    provider === undefined ||
+    trusted === undefined ||
+    provider.capabilities.entities !== true ||
+    provider.identity !== trusted.database.identity ||
+    provider.schemaVersion !== trusted.database.schemaVersion
+  ) {
+    return undefined;
+  }
+  const standardNames = [
+    'constant-combinator',
+    'arithmetic-combinator',
+    'decider-combinator',
+    'selector-combinator',
+  ] as const;
+  const profiles: CircuitWireReachProfileFact[] = [];
+  for (const name of standardNames) {
+    const prototype = provider.getEntity(name);
+    if (prototype === undefined) continue;
+    const canonical = createCanonicalCombinatorProfile(prototype, trusted.database);
+    if (canonical === undefined) continue;
+    const profile = trusted.profiles.find(
+      (candidate) =>
+        candidate.synthetic === false &&
+        candidate.ref.prototypeKey === canonical.ref.prototypeKey &&
+        candidate.ref.profileId === canonical.ref.profileId &&
+        candidate.ref.database.schemaVersion === canonical.ref.database.schemaVersion &&
+        candidate.ref.database.identity === canonical.ref.database.identity &&
+        JSON.stringify(candidate) === JSON.stringify(canonical),
+    );
+    if (profile === undefined) continue;
+    profiles.push({
+      profile: profile.ref,
+      ...(prototype.circuitWireMaxDistance === undefined
+        ? {}
+        : { circuitWireMaxDistance: prototype.circuitWireMaxDistance }),
+    });
+  }
+  return Object.freeze(profiles);
+}
+
+/** Returns reach advisories for one exact concrete circuit without emitting a native document. */
+export function sourceCompilationCircuitWireReachAdvisories(
+  compilation: LocalSourceCompilation,
+  circuit: NativeCircuitIr,
+): readonly CircuitWireReachAdvisory[] | undefined {
+  const reachProfiles = sourceCompilationCircuitWireReachProfiles(compilation);
+  if (reachProfiles === undefined) return undefined;
+  const projection = buildNativeBlueprintProjection(circuit, {
+    label: 'CombLang generated circuit',
+    maxDeciderConditionRows: 1024,
+    circuitWireReachProfiles: reachProfiles,
+    reportUnknownReachStatus: true,
+  });
+  return projection.circuitWireReachAdvisories ?? Object.freeze([]);
 }
 
 /** Lists nominal declarations for the owning host without adding them to the transport artifact. */
@@ -2845,7 +2926,12 @@ export function exportSourceCompilationNativeBlueprintProjection(
     // binding resolves item stack sizes separately in its retained context.
     () => undefined,
   );
-  const projected = buildNativeBlueprintProjection(replacement.circuit, options);
+  const reachProfiles = sourceCompilationCircuitWireReachProfiles(compilation);
+  const projectionOptions =
+    reachProfiles === undefined || reachProfiles.length === 0
+      ? options
+      : { ...options, circuitWireReachProfiles: reachProfiles };
+  const projected = buildNativeBlueprintProjection(replacement.circuit, projectionOptions);
   const projectedFcir = projected.fcir;
   const relations = new Map(
     replacement.captureRelations.map((relation) => [relation.captureId, relation]),
@@ -4391,6 +4477,7 @@ export function exportSourceCompilationNativeBlueprintProjection(
   return Object.freeze({
     fcir: native,
     presentation: projected.presentation,
+    circuitWireReachAdvisories: projected.circuitWireReachAdvisories ?? Object.freeze([]),
     producers: replacement.circuit.producers,
   });
 }

@@ -95,6 +95,14 @@ function optionalFinite(value: unknown, path: string): number | undefined {
   return value === undefined ? undefined : finite(value, path);
 }
 
+function optionalNonnegativeFinite(value: unknown, path: string): number | undefined {
+  const result = optionalFinite(value, path);
+  if (result !== undefined && result < 0) {
+    throw new FactorioDumpError(path, 'expected a nonnegative finite number.');
+  }
+  return result;
+}
+
 function componentList(value: unknown, path: string): readonly JsonObject[] {
   if (value === undefined) return [];
   if (Array.isArray(value)) return value.map((entry, index) => object(entry, `${path}[${index}]`));
@@ -1021,6 +1029,10 @@ export function normalizeFactorioDataDump(
         );
       }
       const size = dimensions(record, `${table}.${name}`);
+      const circuitWireMaxDistance = optionalNonnegativeFinite(
+        record.circuit_wire_max_distance,
+        `${table}.${name}.circuit_wire_max_distance`,
+      );
       const flags = prototypeFlags(record, `${table}.${name}`);
       const blueprintEligible = blueprintEligibility(flags);
       const topology = circuitConnectorTopology(table, record, `${table}.${name}`, flags);
@@ -1038,6 +1050,7 @@ export function normalizeFactorioDataDump(
         ...(topology === undefined ? {} : { circuitConnectorTopology: topology }),
         ...(copperConnectors === undefined ? {} : { copperWireConnectorIds: copperConnectors }),
         ...(size === undefined ? {} : { tileWidth: size[0], tileHeight: size[1] }),
+        ...(circuitWireMaxDistance === undefined ? {} : { circuitWireMaxDistance }),
         ...(categories === undefined
           ? {}
           : { crafting: { categories, supportsFluids: hasFluidBoxes(record.fluid_boxes) } }),
@@ -1054,7 +1067,7 @@ export function normalizeFactorioDataDump(
 
   const environment: PrototypeEnvironment = {
     ...metadata,
-    generatorVersion: 'comblang-factorio-data-dump-v1.13',
+    generatorVersion: 'comblang-factorio-data-dump-v1.14',
   };
   const candidate = {
     schemaVersion: 1,

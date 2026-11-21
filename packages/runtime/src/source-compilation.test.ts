@@ -6,17 +6,20 @@ import {
   type TrustedEntityReplayContext,
 } from '@comblang/compiler/entity-replay-context';
 import { syntheticZeroPortEntityProfile } from '@comblang/compiler/entity-fixtures';
+import { loadPrototypeDatabase, syntheticPrototypeDatabase } from '@comblang/prototypes';
 import { validateCanonicalDirectPlan } from './direct-plan.js';
 import {
   compileParsedSourceProgram,
   compileSourceProgram,
   sourceCompilationArtifact,
+  sourceCompilationCircuitWireReachProfiles,
   type SourceCompilationStage,
 } from './source-compilation.js';
 import { parseFile } from '@comblang/language';
 import { parseDiagnosticPolicy } from '@comblang/shared';
 import type { EntityPrototypeResolver } from './entity-registry.js';
 import type { EntityPrototype } from '@comblang/prototypes';
+import { EntityProvisioningService } from './entity-provisioning.js';
 
 function canonicalHost(): {
   trustedEntityReplayContext: TrustedEntityReplayContext;
@@ -73,6 +76,125 @@ void structural;`,
 };
 
 describe('canonical source compilation', () => {
+  test('captures reach facts only from exact selected standard profiles and preserves missing legacy facts', async () => {
+    const database = syntheticPrototypeDatabase() as {
+      entities: Array<Record<string, unknown>>;
+    };
+    const names = [
+      'constant-combinator',
+      'arithmetic-combinator',
+      'decider-combinator',
+      'selector-combinator',
+    ] as const;
+    const noCircuitCapabilities = {
+      read: false,
+      enableDisable: false,
+      readContents: false,
+      setFilters: false,
+      setRequests: false,
+      setRecipe: false,
+      readRecipe: false,
+      readFinishedCraft: false,
+      outputSignals: false,
+    };
+    database.entities.push(
+      ...names.map((name, index) => ({
+        key: `entity:${name}`,
+        name,
+        type: name,
+        blueprintEligible: true,
+        circuit: noCircuitCapabilities,
+        ...(index === 0 ? { circuitWireMaxDistance: 0 } : { circuitWireMaxDistance: index + 4 }),
+      })),
+    );
+    const { prototypes } = await loadPrototypeDatabase(database);
+    const provisioned = new EntityProvisioningService().provision(prototypes, {
+      evidenceIdentity: 'reach-facts-test-evidence',
+      policyIdentity: 'reach-facts-test-policy',
+    });
+    const compilation = compileSourceProgram(
+      { path: 'reach-facts.factorio.ts', text: 'const output = new Network(); output += CC(1);' },
+      {
+        prototypes,
+        trustedEntityReplayContext: provisioned.trustedEntityReplayContext,
+        entityPrototypeResolver: provisioned.entityPrototypeResolver,
+      },
+    );
+
+    expect(
+      sourceCompilationCircuitWireReachProfiles(compilation)?.map((fact) => [
+        fact.profile.prototypeKey,
+        fact.circuitWireMaxDistance,
+      ]),
+    ).toEqual([
+      ['entity:constant-combinator', 0],
+      ['entity:arithmetic-combinator', 5],
+      ['entity:decider-combinator', 6],
+      ['entity:selector-combinator', 7],
+    ]);
+
+    const customProfiles = provisioned.trustedEntityReplayContext.profiles.map((profile) =>
+      profile.ref.prototypeKey === 'entity:constant-combinator'
+        ? { ...profile, prototypeType: 'custom-combinator' }
+        : profile,
+    );
+    const customContext = createTrustedEntityReplayContext({
+      database: provisioned.trustedEntityReplayContext.database,
+      source: provisioned.trustedEntityReplayContext.source,
+      evidenceIdentity: 'reach-facts-custom-evidence',
+      policyIdentity: 'reach-facts-custom-policy',
+      profiles: customProfiles,
+    });
+    const customCompilation = compileSourceProgram(
+      {
+        path: 'custom-reach-profile.factorio.ts',
+        text: 'const output = new Network(); output += CC(1);',
+      },
+      {
+        prototypes,
+        trustedEntityReplayContext: customContext,
+        entityPrototypeResolver: provisioned.entityPrototypeResolver,
+      },
+    );
+    expect(
+      sourceCompilationCircuitWireReachProfiles(customCompilation)?.map(
+        ({ profile }) => profile.prototypeKey,
+      ),
+    ).not.toContain('entity:constant-combinator');
+
+    const legacyDatabase = syntheticPrototypeDatabase() as {
+      entities: Array<Record<string, unknown>>;
+    };
+    legacyDatabase.entities.push({
+      key: 'entity:constant-combinator',
+      name: 'constant-combinator',
+      type: 'constant-combinator',
+      blueprintEligible: true,
+      circuit: noCircuitCapabilities,
+    });
+    const legacy = await loadPrototypeDatabase(legacyDatabase);
+    const legacyProfiles = new EntityProvisioningService().provision(legacy.prototypes, {
+      evidenceIdentity: 'legacy-reach-test-evidence',
+      policyIdentity: 'legacy-reach-test-policy',
+    });
+    const legacyCompilation = compileSourceProgram(
+      { path: 'legacy-reach.factorio.ts', text: 'const output = new Network(); output += CC(1);' },
+      {
+        prototypes: legacy.prototypes,
+        trustedEntityReplayContext: legacyProfiles.trustedEntityReplayContext,
+        entityPrototypeResolver: legacyProfiles.entityPrototypeResolver,
+      },
+    );
+    expect(sourceCompilationCircuitWireReachProfiles(legacyCompilation)).toEqual([
+      expect.objectContaining({
+        profile: expect.objectContaining({ prototypeKey: 'entity:constant-combinator' }),
+      }),
+    ]);
+    expect(sourceCompilationCircuitWireReachProfiles(legacyCompilation)?.[0]).not.toHaveProperty(
+      'circuitWireMaxDistance',
+    );
+  });
+
   test('emits one version-free entity-free artifact and records pipeline stages', () => {
     const stages: SourceCompilationStage[] = [];
     const compilation = compileSourceProgram(

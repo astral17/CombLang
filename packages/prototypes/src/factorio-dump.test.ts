@@ -1838,7 +1838,7 @@ describe('Factorio data-raw-dump normalizer', () => {
     const normalized = normalizeFactorioDataDump(dumpFixture(), metadata);
     const { database, prototypes } = await loadPrototypeDatabase(normalized.database);
 
-    expect(database.environment.generatorVersion).toBe('comblang-factorio-data-dump-v1.13');
+    expect(database.environment.generatorVersion).toBe('comblang-factorio-data-dump-v1.14');
     expect(prototypes.item.grenade?.stackSize).toBe(100);
     expect(prototypes.recipe['iron-plate']).toMatchObject({
       categories: ['crafting'],
@@ -1868,6 +1868,62 @@ describe('Factorio data-raw-dump normalizer', () => {
       ]),
     );
     expect(prototypes.recipe['recipe-unknown']?.products).toEqual([]);
+  });
+
+  test('preserves selected entity circuit reach values and leaves missing values unknown', async () => {
+    const dump = dumpFixture() as MutableRawDump;
+    delete dump['assembling-machine']!.assembler!.circuit_wire_max_distance;
+    const reachByName = new Map([
+      ['constant-combinator', 0],
+      ['arithmetic-combinator', 2.5],
+      ['decider-combinator', 7.25],
+      ['selector-combinator', 9],
+    ]);
+    for (const [name, distance] of reachByName) {
+      dump[name] = {
+        [name]: { type: name, name, circuit_wire_max_distance: distance },
+      };
+    }
+
+    const normalized = normalizeFactorioDataDump(dump, metadata).database;
+    const loaded = await loadPrototypeDatabase(normalized);
+    for (const [name, distance] of reachByName) {
+      expect(loaded.prototypes.getEntity(name)?.circuitWireMaxDistance).toBe(distance);
+    }
+    expect(loaded.prototypes.getEntity('assembler')).not.toHaveProperty('circuitWireMaxDistance');
+  });
+
+  test.each([
+    ['negative', -0.25],
+    ['not finite', Number.POSITIVE_INFINITY],
+    ['wrong type', '9'],
+  ])('rejects %s raw circuit reach with its source path', (_case, value) => {
+    const dump = dumpFixture() as MutableRawDump;
+    dump['assembling-machine']!.assembler!.circuit_wire_max_distance = value;
+
+    expect(() => normalizeFactorioDataDump(dump, metadata)).toThrowError(
+      expect.objectContaining({
+        code: 'PD1001',
+        path: 'assembling-machine.assembler.circuit_wire_max_distance',
+      }),
+    );
+  });
+
+  test.each([
+    ['negative', -0.25],
+    ['not finite', Number.NaN],
+    ['wrong type', '9'],
+  ])('rejects %s normalized circuit reach', async (_case, value) => {
+    const database = normalizeFactorioDataDump(dumpFixture(), metadata).database;
+    const mutable = structuredClone(database) as unknown as {
+      entities: { name: string; circuitWireMaxDistance?: unknown }[];
+    };
+    mutable.entities.find(({ name }) => name === 'assembler')!.circuitWireMaxDistance = value;
+
+    await expect(loadPrototypeDatabase(mutable)).rejects.toMatchObject({
+      code: 'PT1001',
+      path: 'entities[0].circuitWireMaxDistance',
+    });
   });
 
   test('derives blueprint eligibility from raw flags, including the empty default', () => {

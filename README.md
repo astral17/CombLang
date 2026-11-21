@@ -44,7 +44,7 @@ and native game acceptance remain separate from this support. See the
 - [x] Phase 9 — browser workbench with live and recorded simulation, source-linked schematic inspection and placement editing, blueprint import and export, and local browser acceptance.
 - [ ] Phase 10 — physical placement, wire reach verification, relays, and placement-aware blueprint export.
   - [x] Add bounded compact automatic placement for built-in combinators, preserve explicit positions and known footprints, and complete circuit Networks with deterministic minimum spanning wiring around mandatory `bind` edges.
-  - [ ] Preserve circuit reach facts from the selected prototype profile and flag modeled reach problems on placed combinators. Keep explicit binds and distinguish missing profile data from a measured result.
+  - [x] Preserve circuit reach facts from the selected prototype profile and flag modeled reach problems in CLI and browser exports. Explicit binds are preserved. The bundled profile still lacks verified reach data.
   - [ ] Confirm reach in Factorio, including the distance metric and boundary, then use validated reach facts to select automatic wires. Check copper and quality separately.
   - [ ] Improve placement and diagnose footprint conflicts while preserving pinned positions. Add an explicit relay strategy that preserves circuit connectivity and reports inserted entities.
 - [ ] Phase 11 — project modules, language services, and execution-environment polish: multi-file TypeScript projects, operator-domain hovers, completions, code actions, semantic tokens, exact native views, mobile editing tools, optional reproducible-build policy, and a fully hardened module sandbox.

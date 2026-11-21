@@ -2,12 +2,14 @@ import { DEFAULT_BLUEPRINT_CODEC_LIMITS } from '@comblang/blueprint';
 import { parseLosslessJson, stringifyLosslessJson } from '@comblang/blueprint/document';
 import {
   generateBlueprintJsonProjection,
+  type CircuitWireReachAdvisory,
   type BlueprintPresentationSidecar,
   type FactorioBlueprintJson,
 } from '@comblang/compiler/blueprint-json';
 import {
   exportSourceCompilationNativeBlueprintProjection,
   listSourceCompilationParameters,
+  sourceCompilationCircuitWireReachProfiles,
   type LocalSourceCompilation,
 } from '@comblang/runtime/source-compilation';
 import type { CircuitProducerNode } from '@comblang/compiler/ir';
@@ -19,11 +21,16 @@ import { sourceCommentPreviewByOwner, sourceCommentOwnerId } from './source-comm
 export interface BlueprintExportOptions {
   readonly parameters?: boolean;
   readonly includeSourceComments?: boolean;
+  readonly includeCircuitWireReachAdvisories?: boolean;
   readonly label?: string;
 }
 
 export type BlueprintExportResult =
-  | { readonly ok: true; readonly document: FactorioBlueprintJson }
+  | {
+      readonly ok: true;
+      readonly document: FactorioBlueprintJson;
+      readonly advisories?: readonly CircuitWireReachAdvisory[];
+    }
   | { readonly ok: false; readonly diagnostics: readonly Diagnostic[] };
 
 export class BrowserBlueprintExportRequestError extends Error {
@@ -53,9 +60,19 @@ export function readBlueprintExportOptions(request: {
       '$.blueprintExport: expected a plain data record.',
     );
   }
-  const options: { parameters?: boolean; includeSourceComments?: boolean; label?: string } = {};
+  const options: {
+    parameters?: boolean;
+    includeSourceComments?: boolean;
+    includeCircuitWireReachAdvisories?: boolean;
+    label?: string;
+  } = {};
   for (const key of Reflect.ownKeys(value)) {
-    if (key !== 'parameters' && key !== 'includeSourceComments' && key !== 'label') {
+    if (
+      key !== 'parameters' &&
+      key !== 'includeSourceComments' &&
+      key !== 'includeCircuitWireReachAdvisories' &&
+      key !== 'label'
+    ) {
       throw new BrowserBlueprintExportRequestError(
         `$.blueprintExport: unknown key ${String(key)}.`,
       );
@@ -79,6 +96,12 @@ export function readBlueprintExportOptions(request: {
           '$.blueprintExport.includeSourceComments: expected a boolean.',
         );
       options.includeSourceComments = data;
+    } else if (key === 'includeCircuitWireReachAdvisories') {
+      if (typeof data !== 'boolean')
+        throw new BrowserBlueprintExportRequestError(
+          '$.blueprintExport.includeCircuitWireReachAdvisories: expected a boolean.',
+        );
+      options.includeCircuitWireReachAdvisories = data;
     } else {
       if (typeof data !== 'string')
         throw new BrowserBlueprintExportRequestError('$.blueprintExport.label: expected a string.');
@@ -103,9 +126,14 @@ export function exportCompiledSourceBlueprint(
   const errors = compilation.pipelineDiagnostics.filter(({ severity }) => severity === 'error');
   if (errors.length > 0) return { ok: false, diagnostics: errors };
   try {
+    const reachProfiles = sourceCompilationCircuitWireReachProfiles(compilation);
     const projection = {
       label: options.label ?? 'CombLang generated circuit',
       maxDeciderConditionRows: 1024,
+      ...(reachProfiles === undefined ? {} : { circuitWireReachProfiles: reachProfiles }),
+      ...(options.includeCircuitWireReachAdvisories !== true
+        ? {}
+        : { reportUnknownReachStatus: true }),
     };
     const nativeParametersRequested =
       options.parameters === true && listSourceCompilationParameters(compilation).length > 0;
@@ -123,6 +151,10 @@ export function exportCompiledSourceBlueprint(
       nativeProjection === undefined
         ? blueprintProjection!.blueprint
         : emitNativeBlueprintJson(nativeProjection.fcir);
+    const advisories =
+      nativeProjection?.circuitWireReachAdvisories ??
+      blueprintProjection?.circuitWireReachAdvisories ??
+      [];
     const presentation = nativeProjection?.presentation ?? blueprintProjection!.presentation;
     const producers = nativeProjection?.producers ?? compilation.resolvedCircuit!.ir.producers;
     const exportedDocument =
@@ -135,7 +167,11 @@ export function exportCompiledSourceBlueprint(
             compilation.fileId,
           )
         : document;
-    return { ok: true, document: exportedDocument };
+    return {
+      ok: true,
+      document: exportedDocument,
+      ...(advisories.length === 0 ? {} : { advisories }),
+    };
   } catch (error) {
     return blueprintExportFailure(error);
   }

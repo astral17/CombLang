@@ -3,10 +3,14 @@ import type { NativeBlueprintParameter } from './native-blueprint-ir.js';
 import { emitNativeBlueprintJson } from './native-blueprint-emitter.js';
 import {
   buildNativeBlueprintProjection,
+  type CircuitWireReachAdvisory,
+  type CircuitWireReachProfileFact,
   type BlueprintPresentationSidecar,
 } from './native-blueprint-projector.js';
 
 export type {
+  CircuitWireReachAdvisory,
+  CircuitWireReachProfileFact,
   BlueprintPresentationContact,
   BlueprintPresentationEntity,
   BlueprintPresentationOwner,
@@ -36,11 +40,16 @@ export interface BlueprintJsonOptions {
   readonly label?: string;
   /** Export-time expansion guard, not a language/DSL operation limit. Default: 1024. */
   readonly maxDeciderConditionRows?: number;
+  /** Trusted, detached reach facts from the provider that owns this compilation. */
+  readonly circuitWireReachProfiles?: readonly CircuitWireReachProfileFact[];
+  /** Emits one Network-level unverified note when the selected profiles lack reach facts. */
+  readonly reportUnknownReachStatus?: boolean;
 }
 
 export interface BlueprintJsonProjection {
   readonly blueprint: FactorioBlueprintJson;
   readonly presentation: BlueprintPresentationSidecar;
+  readonly circuitWireReachAdvisories?: readonly CircuitWireReachAdvisory[];
 }
 
 /** Generates readable, uncompressed Factorio 2.x blueprint JSON from resolved circuit IR. */
@@ -59,9 +68,18 @@ export function generateBlueprintJsonProjection(
   const projection = buildNativeBlueprintProjection(ir, {
     label: options.label ?? 'CombLang generated circuit',
     maxDeciderConditionRows: options.maxDeciderConditionRows ?? 1024,
+    ...(options.circuitWireReachProfiles === undefined
+      ? {}
+      : { circuitWireReachProfiles: options.circuitWireReachProfiles }),
+    ...(options.reportUnknownReachStatus === undefined
+      ? {}
+      : { reportUnknownReachStatus: options.reportUnknownReachStatus }),
   });
   return Object.freeze({
     blueprint: emitNativeBlueprintJson(projection.fcir),
     presentation: projection.presentation,
+    ...(projection.circuitWireReachAdvisories === undefined
+      ? {}
+      : { circuitWireReachAdvisories: projection.circuitWireReachAdvisories }),
   });
 }

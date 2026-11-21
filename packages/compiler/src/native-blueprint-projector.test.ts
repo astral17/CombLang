@@ -8,9 +8,15 @@ import type {
   EntityCopperWire,
   EntityLaneKey,
   EntityPhysicalRecord,
+  EntityProfileRef,
 } from './entity.js';
 import type { NativeCircuitIr } from './ir.js';
-import { buildNativeBlueprintFcir } from './native-blueprint-projector.js';
+import { generateBlueprintJsonProjection } from './blueprint-json.js';
+import {
+  buildNativeBlueprintFcir,
+  buildNativeBlueprintProjection,
+  circuitWireReachModel,
+} from './native-blueprint-projector.js';
 
 const network = (value: number) => `network:${value}` as NetworkId;
 const producer = (value: number) => `producer:${value}` as ProducerId;
@@ -20,6 +26,14 @@ const source = Object.freeze({
   end: 19,
 });
 const provenance = { source, instancePath: [], expansionStack: [] };
+const reachProfile = (name: string, circuitWireMaxDistance?: number) => ({
+  profile: {
+    prototypeKey: `entity:${name}`,
+    database: { schemaVersion: 1, identity: 'reach-test-db' },
+    profileId: `profile:${name}` as EntityProfileRef['profileId'],
+  },
+  ...(circuitWireMaxDistance === undefined ? {} : { circuitWireMaxDistance }),
+});
 
 function physicalEntity(
   ordinal: number,
@@ -91,6 +105,217 @@ describe('NativeCircuitIr to blueprint FCIR projection', () => {
       [1, 3],
       [2, 3],
     ]);
+  });
+
+  test('reports a reachable alternative without changing the exported wire tree', () => {
+    const ir: NativeCircuitIr = {
+      format: 'comblang-ncir',
+      networks: [{ id: network(1), name: 'signal-path', color: 'red', provenance }],
+      producers: [
+        {
+          id: producer(1),
+          kind: 'constant',
+          config: { configuration: { isOn: true, sections: [] } },
+          destinations: [network(1)],
+          provenance,
+          placement: { x: 0, y: 0 },
+        },
+        ...([producer(2), producer(3)] as const).map((id, index) => ({
+          id,
+          kind: 'arithmetic' as const,
+          config: {
+            left: { kind: 'constant' as const, value: 0 },
+            operation: 'add' as const,
+            right: { kind: 'constant' as const, value: 0 },
+            output: { kind: 'signal' as const, signal: signal('virtual', `signal-${index}`) },
+          },
+          destinations: [network(1)],
+          provenance,
+          placement: index === 0 ? { x: 3, y: 0 } : { x: 0, y: 2 },
+        })),
+      ],
+      entities: [],
+    };
+    const options = {
+      label: 'reach advisory',
+      maxDeciderConditionRows: 1024,
+      circuitWireReachProfiles: [
+        reachProfile('constant-combinator', 2),
+        reachProfile('arithmetic-combinator', 5),
+      ],
+    };
+    const projection = buildNativeBlueprintProjection(ir, options);
+    const ordinary = buildNativeBlueprintFcir(ir, {
+      label: options.label,
+      maxDeciderConditionRows: options.maxDeciderConditionRows,
+    });
+
+    expect(projection.circuitWireReachAdvisories).toEqual([
+      expect.objectContaining({
+        code: 'BPREACH004',
+        severity: 'warning',
+        networkId: network(1),
+        message: expect.stringContaining(
+          'A fully in-range alternate tree exists, but this selected edge is preserved.',
+        ),
+      }),
+    ]);
+    expect(projection.fcir).toEqual(ordinary);
+    expect(projection.fcir.wires).toHaveLength(2);
+    expect(
+      projection.fcir.wires.map(({ from, to }) => [from.entityNumber, to.entityNumber]),
+    ).toEqual(ordinary.wires.map(({ from, to }) => [from.entityNumber, to.entityNumber]));
+    expect(projection.presentation.wires).toHaveLength(projection.fcir.wires.length);
+  });
+
+  test('reports an explicit overlong bind with its source span and leaves it structurally emitted', () => {
+    const ir: NativeCircuitIr = {
+      format: 'comblang-ncir',
+      networks: [{ id: network(1), name: 'long-bind', color: 'red', provenance }],
+      producers: [
+        {
+          id: producer(1),
+          kind: 'constant',
+          config: { configuration: { isOn: true, sections: [] } },
+          destinations: [network(1)],
+          provenance,
+          placement: { x: 0, y: 0 },
+        },
+        {
+          id: producer(2),
+          kind: 'constant',
+          config: { configuration: { isOn: true, sections: [] } },
+          destinations: [network(1)],
+          provenance,
+          placement: { x: 10, y: 0 },
+        },
+      ],
+      entities: [],
+      mandatoryCircuitWires: [
+        {
+          from: {
+            target: { kind: 'producer', producerId: producer(1) },
+            nativeWireConnectorId: 1,
+          },
+          to: {
+            target: { kind: 'producer', producerId: producer(2) },
+            nativeWireConnectorId: 1,
+          },
+          provenance: { source, instancePath: [], operationOrdinal: 1 },
+        },
+      ],
+    };
+    const options = {
+      label: 'mandatory reach advisory',
+      maxDeciderConditionRows: 1024,
+      circuitWireReachProfiles: [reachProfile('constant-combinator', 2)],
+    };
+    const projection = buildNativeBlueprintProjection(ir, options);
+    const withAdvisory = generateBlueprintJsonProjection(ir, options);
+    const withoutReachModel = generateBlueprintJsonProjection(ir, {
+      label: options.label,
+      maxDeciderConditionRows: options.maxDeciderConditionRows,
+    });
+
+    expect(projection.circuitWireReachAdvisories).toEqual([
+      expect.objectContaining({
+        code: 'BPREACH001',
+        severity: 'warning',
+        model: circuitWireReachModel,
+        networkId: network(1),
+        span: source,
+        message: expect.stringContaining('distance 10, above limit 2'),
+      }),
+    ]);
+    expect(projection.fcir.wires).toHaveLength(1);
+    expect(withAdvisory.circuitWireReachAdvisories).toEqual(projection.circuitWireReachAdvisories);
+    expect(withAdvisory.blueprint).toEqual(withoutReachModel.blueprint);
+  });
+
+  test('labels missing reach facts unknown instead of treating them as measured success', () => {
+    const ir: NativeCircuitIr = {
+      format: 'comblang-ncir',
+      networks: [{ id: network(1), name: 'legacy-profile', color: 'red', provenance }],
+      producers: [
+        {
+          id: producer(1),
+          kind: 'constant',
+          config: { configuration: { isOn: true, sections: [] } },
+          destinations: [network(1)],
+          provenance,
+          placement: { x: 0, y: 0 },
+        },
+        {
+          id: producer(2),
+          kind: 'arithmetic',
+          config: {
+            left: { kind: 'constant', value: 0 },
+            operation: 'add',
+            right: { kind: 'constant', value: 0 },
+            output: { kind: 'signal', signal: signal('virtual', 'signal-A') },
+          },
+          destinations: [network(1)],
+          provenance,
+          placement: { x: 2, y: 0 },
+        },
+      ],
+      entities: [],
+    };
+    const projection = buildNativeBlueprintProjection(ir, {
+      label: 'legacy reach advisory',
+      maxDeciderConditionRows: 1024,
+      circuitWireReachProfiles: [
+        reachProfile('constant-combinator', 9),
+        reachProfile('arithmetic-combinator'),
+      ],
+    });
+
+    expect(projection.circuitWireReachAdvisories).toEqual([
+      expect.objectContaining({
+        code: 'BPREACH003',
+        severity: 'note',
+        model: circuitWireReachModel,
+        networkId: network(1),
+        message: expect.stringContaining('is unknown'),
+      }),
+    ]);
+    expect(projection.fcir.wires).toHaveLength(1);
+  });
+
+  test('reports one unverified status for a Network with no usable profile reach facts', () => {
+    const ir: NativeCircuitIr = {
+      format: 'comblang-ncir',
+      networks: [{ id: network(1), name: 'legacy-profile', color: 'red', provenance }],
+      producers: [0, 1, 2].map((index) => ({
+        id: producer(index + 1),
+        kind: 'constant' as const,
+        config: { configuration: { isOn: true, sections: [] } },
+        destinations: [network(1)],
+        provenance,
+        placement: { x: index * 4, y: 0 },
+      })),
+      entities: [],
+    };
+    const ordinary = buildNativeBlueprintFcir(ir, {
+      label: 'legacy reach status',
+      maxDeciderConditionRows: 1024,
+    });
+    const projection = buildNativeBlueprintProjection(ir, {
+      label: 'legacy reach status',
+      maxDeciderConditionRows: 1024,
+      circuitWireReachProfiles: [reachProfile('constant-combinator')],
+      reportUnknownReachStatus: true,
+    });
+
+    expect(projection.circuitWireReachAdvisories).toEqual([
+      expect.objectContaining({
+        code: 'BPREACH003',
+        severity: 'note',
+        networkId: network(1),
+        message: expect.stringContaining('has no usable reach data'),
+      }),
+    ]);
+    expect(projection.fcir).toEqual(ordinary);
   });
 
   test('keeps distinct resolved color Networks physically disconnected', () => {

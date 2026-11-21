@@ -1,4 +1,4 @@
-import type { NetworkId, ProducerId, SourceSpan } from '@comblang/shared';
+import type { Diagnostic, NetworkId, ProducerId, SourceSpan } from '@comblang/shared';
 import { nativeCircuitWireConnectorIdMatchesColor } from '@comblang/factorio';
 
 import { lowerNativeBlueprintConfig, BlueprintJsonError } from './blueprint-native-config.js';
@@ -16,6 +16,7 @@ import type {
   EntityLaneKey,
   EntityNativeField,
   EntityRawJsonObject,
+  EntityProfileRef,
   MandatoryCircuitWire,
   EntityPhysicalRecord,
   EntityPhysicalTypedConfiguration,
@@ -33,8 +34,12 @@ import type {
   NativeBlueprintWireEndpoint,
 } from './native-blueprint-ir.js';
 import {
+  assessCircuitWireReach,
+  analyzeCircuitWireReachability,
   completeCircuitWireMst,
   placeNativeBlueprintEntities,
+  type CircuitWireReachEndpoint,
+  type CircuitWireReachabilityAnalysis,
   type NativeBlueprintLayoutCandidate,
 } from './native-blueprint-geometry.js';
 import { mandatoryCircuitWireEndpointNetworks } from './mandatory-circuit-wires.js';
@@ -45,6 +50,22 @@ const FACTORIO_2_0_VERSION = 562_949_953_421_312;
 export interface NativeBlueprintProjectionOptions {
   readonly label: string;
   readonly maxDeciderConditionRows: number;
+  /** Trusted, detached facts from the selected compilation profile. */
+  readonly circuitWireReachProfiles?: readonly CircuitWireReachProfileFact[];
+  /** Emits one Network-level unverified note when selected profiles have no reach facts. */
+  readonly reportUnknownReachStatus?: boolean;
+}
+
+export interface CircuitWireReachProfileFact {
+  readonly profile: EntityProfileRef;
+  readonly circuitWireMaxDistance?: number;
+}
+
+export const circuitWireReachModel = 'center-distance-min-endpoint-v1' as const;
+
+export interface CircuitWireReachAdvisory extends Diagnostic {
+  readonly model: typeof circuitWireReachModel;
+  readonly networkId: NetworkId;
 }
 
 export type BlueprintPresentationOwner =
@@ -81,6 +102,7 @@ export interface BlueprintPresentationSidecar {
 export interface NativeBlueprintProjection {
   readonly fcir: NativeBlueprintFcir;
   readonly presentation: BlueprintPresentationSidecar;
+  readonly circuitWireReachAdvisories?: readonly CircuitWireReachAdvisory[];
 }
 
 type BlueprintFail = (message: string) => never;
@@ -228,7 +250,72 @@ function entityControlBehavior(
 interface WireEndpoint extends NativeBlueprintWireEndpoint {
   readonly id: string;
   readonly position: { readonly x: number; readonly y: number };
+  readonly reach: CircuitWireReachEndpoint;
   readonly source?: SourceSpan;
+}
+
+const modeledCircuitCombinators = new Set([
+  'constant-combinator',
+  'arithmetic-combinator',
+  'decider-combinator',
+  'selector-combinator',
+]);
+
+function sameProfileRef(left: EntityProfileRef, right: EntityProfileRef): boolean {
+  return (
+    left.prototypeKey === right.prototypeKey &&
+    left.profileId === right.profileId &&
+    left.database.schemaVersion === right.database.schemaVersion &&
+    left.database.identity === right.database.identity
+  );
+}
+
+function reachEndpoint(
+  id: string,
+  position: { readonly x: number; readonly y: number },
+  prototypeName: string,
+  options: NativeBlueprintProjectionOptions,
+  profile?: EntityProfileRef,
+): CircuitWireReachEndpoint {
+  const facts = options.circuitWireReachProfiles;
+  const fact =
+    facts === undefined || !modeledCircuitCombinators.has(prototypeName)
+      ? undefined
+      : profile === undefined
+        ? (() => {
+            const matching = facts.filter(
+              (candidate) => candidate.profile.prototypeKey === `entity:${prototypeName}`,
+            );
+            return matching.length === 1 ? matching[0] : undefined;
+          })()
+        : facts.find((candidate) => sameProfileRef(candidate.profile, profile));
+  return {
+    id,
+    position,
+    ...(fact?.circuitWireMaxDistance === undefined
+      ? {}
+      : { circuitWireMaxDistance: fact.circuitWireMaxDistance }),
+    quality: fact === undefined ? 'unresolved' : 'normal',
+    supported: fact !== undefined,
+  };
+}
+
+function reachDiagnostic(
+  code: string,
+  severity: Diagnostic['severity'],
+  message: string,
+  networkId: NetworkId,
+  span?: SourceSpan,
+): CircuitWireReachAdvisory {
+  const source = span === undefined ? undefined : immutableSource(span);
+  return {
+    code,
+    severity,
+    message,
+    model: circuitWireReachModel,
+    networkId,
+    ...(source === undefined ? {} : { span: source }),
+  };
 }
 
 function connector(
@@ -406,22 +493,42 @@ export function buildNativeBlueprintProjection(
     for (const network of inputNetworks) {
       const nativeConnector = connector(producer, 'input', lowered.networkColors.get(network)!);
       const linked = linkedEntities.get(producer.id);
+      const position = producerPosition(producer);
+      const prototypeName = linked?.prototypeName ?? producerPrototypeName(producer);
+      const reach = reachEndpoint(
+        `${linked?.id ?? producer.id}:circuit:${nativeConnector}`,
+        position,
+        prototypeName,
+        options,
+        linked?.profile,
+      );
       addEndpoint(network, {
         id: `${linked?.id ?? producer.id}:circuit:${nativeConnector}`,
         entityNumber,
         connector: nativeConnector,
-        position: producerPosition(producer),
+        position,
+        reach,
         ...(producer.provenance.source === undefined ? {} : { source: producer.provenance.source }),
       });
     }
     for (const network of producer.destinations) {
       const nativeConnector = connector(producer, 'output', lowered.networkColors.get(network)!);
       const linked = linkedEntities.get(producer.id);
+      const position = producerPosition(producer);
+      const prototypeName = linked?.prototypeName ?? producerPrototypeName(producer);
+      const reach = reachEndpoint(
+        `${linked?.id ?? producer.id}:circuit:${nativeConnector}`,
+        position,
+        prototypeName,
+        options,
+        linked?.profile,
+      );
       addEndpoint(network, {
         id: `${linked?.id ?? producer.id}:circuit:${nativeConnector}`,
         entityNumber,
         connector: nativeConnector,
-        position: producerPosition(producer),
+        position,
+        reach,
         ...(producer.provenance.source === undefined ? {} : { source: producer.provenance.source }),
       });
     }
@@ -503,6 +610,13 @@ export function buildNativeBlueprintProjection(
         entityNumber,
         connector: nativeWireConnectorId,
         position: entityPosition(entity.id),
+        reach: reachEndpoint(
+          `${entity.id}:circuit:${nativeWireConnectorId}`,
+          entityPosition(entity.id),
+          entity.prototypeName,
+          options,
+          entity.profile,
+        ),
         source: binding.provenance.source,
       });
     }
@@ -510,6 +624,7 @@ export function buildNativeBlueprintProjection(
 
   const wires: NativeBlueprintFcir['wires'][number][] = [];
   const presentationWires: Omit<BlueprintPresentationWire, 'index'>[] = [];
+  const circuitWireReachAdvisories: CircuitWireReachAdvisory[] = [];
   const copperContactKeys = new Set<string>();
   const mandatoryByNetwork = new Map<NetworkId, { from: string; to: string }[]>();
   const mandatorySources = new Map<string, SourceSpan>();
@@ -554,7 +669,123 @@ export function buildNativeBlueprintProjection(
   }
   for (const [network, list] of endpoints) {
     const byId = new Map(list.map((endpoint) => [endpoint.id, endpoint]));
-    for (const edge of completeCircuitWireMst(list, mandatoryByNetwork.get(network))) {
+    const hasUsableReachEndpoint = list.some(
+      ({ reach }) =>
+        reach.supported === true &&
+        reach.quality === 'normal' &&
+        reach.circuitWireMaxDistance !== undefined &&
+        Number.isFinite(reach.circuitWireMaxDistance) &&
+        reach.circuitWireMaxDistance >= 0,
+    );
+    const reachModelRequested = options.circuitWireReachProfiles !== undefined;
+    let analysis: CircuitWireReachabilityAnalysis | undefined;
+    if (reachModelRequested && hasUsableReachEndpoint) {
+      analysis = analyzeCircuitWireReachability(
+        list.map(({ reach }) => reach),
+        mandatoryByNetwork.get(network),
+      );
+    }
+    const networkName = ir.networks.find(({ id }) => id === network)?.name ?? String(network);
+    if (
+      reachModelRequested &&
+      options.reportUnknownReachStatus === true &&
+      !hasUsableReachEndpoint
+    ) {
+      circuitWireReachAdvisories.push(
+        reachDiagnostic(
+          'BPREACH003',
+          'note',
+          `Modeled circuit-wire reach (${circuitWireReachModel}) is unverified for Network "${networkName}" because the selected profile has no usable reach data. Export wiring is unchanged; native contact reach is unverified.`,
+          network,
+        ),
+      );
+    }
+    if (analysis !== undefined) {
+      for (const mandatory of analysis.mandatoryAssessments) {
+        const pair = JSON.stringify([mandatory.from, mandatory.to].sort());
+        const source = mandatorySources.get(pair);
+        if (mandatory.assessment.status === 'beyond-model-reach') {
+          circuitWireReachAdvisories.push(
+            reachDiagnostic(
+              'BPREACH001',
+              'warning',
+              `Modeled circuit-wire reach (${circuitWireReachModel}) estimates explicit bind ${mandatory.from} ↔ ${mandatory.to} on Network "${networkName}" at distance ${mandatory.assessment.distance}, above limit ${mandatory.assessment.limit}. Export wiring is unchanged; native contact reach is unverified.`,
+              network,
+              source,
+            ),
+          );
+        } else if (mandatory.assessment.status === 'unknown') {
+          circuitWireReachAdvisories.push(
+            reachDiagnostic(
+              'BPREACH003',
+              'note',
+              `Modeled circuit-wire reach (${circuitWireReachModel}) is unknown for explicit bind ${mandatory.from} ↔ ${mandatory.to} on Network "${networkName}"; trusted normal-quality reach data is unavailable.`,
+              network,
+              source,
+            ),
+          );
+        }
+      }
+      if (analysis.status === 'disconnected' && analysis.blockedPair !== undefined) {
+        const { from, to, assessment } = analysis.blockedPair;
+        const left = byId.get(from);
+        const right = byId.get(to);
+        circuitWireReachAdvisories.push(
+          reachDiagnostic(
+            'BPREACH002',
+            'warning',
+            `Modeled circuit-wire reach (${circuitWireReachModel}) finds no connected tree for Network "${networkName}"; the nearest blocked contacts ${from} ↔ ${to} are at distance ${assessment.distance}, above limit ${assessment.limit}. Export wiring is unchanged; native contact reach is unverified.`,
+            network,
+            left?.source ?? right?.source,
+          ),
+        );
+      } else if (analysis.status === 'requires-unknown') {
+        const unknownEdge = analysis.unknownEdges[0];
+        if (unknownEdge !== undefined) {
+          const left = byId.get(unknownEdge.from);
+          const right = byId.get(unknownEdge.to);
+          const mandatorySource = mandatorySources.get(
+            JSON.stringify([unknownEdge.from, unknownEdge.to].sort()),
+          );
+          circuitWireReachAdvisories.push(
+            reachDiagnostic(
+              'BPREACH003',
+              'note',
+              `Modeled circuit-wire reach (${circuitWireReachModel}) is unknown for ${analysis.unknownEdges.length} selected edge(s) on Network "${networkName}"; the advisory tree includes edges without trusted normal-quality reach facts.`,
+              network,
+              mandatorySource ?? right?.source ?? left?.source,
+            ),
+          );
+        }
+      }
+    }
+    const exportedEdges =
+      analysis?.exportedEdges ?? completeCircuitWireMst(list, mandatoryByNetwork.get(network));
+    if (analysis !== undefined) {
+      for (const edge of exportedEdges) {
+        if (edge.kind !== 'automatic') continue;
+        const left = byId.get(edge.from)!;
+        const right = byId.get(edge.to)!;
+        const assessment = assessCircuitWireReach(left.reach, right.reach);
+        if (assessment.status !== 'beyond-model-reach') continue;
+        const alternateTree =
+          analysis.status === 'reachable-within-model'
+            ? 'A fully in-range alternate tree exists, but this selected edge is preserved.'
+            : analysis.status === 'requires-unknown'
+              ? 'The advisory completion needs unknown reach facts; the selected edge is preserved.'
+              : 'No fully in-range alternate tree was found; the selected edge is preserved.';
+        circuitWireReachAdvisories.push(
+          reachDiagnostic(
+            'BPREACH004',
+            'warning',
+            `Modeled circuit-wire reach (${circuitWireReachModel}) estimates selected automatic contact ${edge.from} ↔ ${edge.to} on Network "${networkName}" at distance ${assessment.distance}, above limit ${assessment.limit}. ${alternateTree} Native contact reach is unverified.`,
+            network,
+            right.source ?? left.source,
+          ),
+        );
+      }
+    }
+    for (const edge of exportedEdges) {
       const left = byId.get(edge.from)!;
       const right = byId.get(edge.to)!;
       const source = immutableSource(
@@ -791,7 +1022,13 @@ export function buildNativeBlueprintProjection(
   });
   if (presentation.wires.length !== fcir.wires.length)
     throw new TypeError('Blueprint presentation wires must align with the exported wire tuples.');
-  return Object.freeze({ fcir, presentation });
+  return Object.freeze({
+    fcir,
+    presentation,
+    ...(options.circuitWireReachProfiles === undefined
+      ? {}
+      : { circuitWireReachAdvisories: Object.freeze(circuitWireReachAdvisories) }),
+  });
 }
 
 /** Compatibility accessor for callers that need only the native document. */

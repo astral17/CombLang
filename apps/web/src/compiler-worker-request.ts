@@ -14,6 +14,7 @@ import {
   PrototypeInputError,
   PrototypeValidationError,
   type LoadedPrototypeInput,
+  type PrototypeProvider,
 } from '@comblang/prototypes';
 import { stringifyLosslessJson } from '@comblang/blueprint/document';
 import { BlueprintDocumentError, BlueprintExchangeError } from '@comblang/blueprint/errors';
@@ -26,6 +27,7 @@ import {
   type LocalSourceCompilation,
   listSourceCompilationParameters,
   type BoundSourceCompilationCircuit,
+  sourceCompilationCircuitWireReachAdvisories,
 } from '@comblang/runtime/source-compilation';
 import {
   createSourceParameterBindingSession,
@@ -90,6 +92,7 @@ export class CompilerWorkerParameterBindingError extends Error {
 /** Host-local authority supplied after the cloneable replay envelope is checked. */
 export interface CompilerWorkerEntityHostContext {
   readonly trustedEntityReplayContext: TrustedEntityReplayContext;
+  readonly prototypes?: PrototypeProvider;
   readonly entityPrototypeResolver?: EntityPrototypeResolver;
 }
 
@@ -392,8 +395,24 @@ export class CompilerWorkerRuntime {
     }
 
     if (profile === undefined) {
+      if (
+        entityHostContext?.prototypes !== undefined &&
+        (entityHostContext.prototypes.identity !==
+          entityHostContext.trustedEntityReplayContext.database.identity ||
+          entityHostContext.prototypes.schemaVersion !==
+            entityHostContext.trustedEntityReplayContext.database.schemaVersion)
+      ) {
+        throw new EntityReplayContextError(
+          'ER1001',
+          '$.entityReplayContext.database',
+          'host-bound provider does not match the trusted Entity context.',
+        );
+      }
       return {
         environment: {
+          ...(entityHostContext?.prototypes === undefined
+            ? {}
+            : { prototypes: entityHostContext.prototypes }),
           ...(diagnosticPolicy === undefined ? {} : { diagnosticPolicy }),
           ...(entityReplayContext === undefined ? {} : { entityReplayContext }),
           ...(entityHostContext === undefined
@@ -476,6 +495,7 @@ export class CompilerWorkerRuntime {
       }
       entityHostContext = {
         trustedEntityReplayContext: entityHostContext.trustedEntityReplayContext,
+        prototypes: loaded.prototypes,
         entityPrototypeResolver:
           entityHostContext.entityPrototypeResolver ?? provisioned.entityPrototypeResolver,
       };
@@ -494,6 +514,7 @@ export class CompilerWorkerRuntime {
       entityReplayContext = provisioned.entityReplayContext;
       entityHostContext = {
         trustedEntityReplayContext: provisioned.trustedEntityReplayContext,
+        prototypes: loaded.prototypes,
         entityPrototypeResolver: provisioned.entityPrototypeResolver,
       };
     }
@@ -505,6 +526,9 @@ export class CompilerWorkerRuntime {
         ...(entityHostContext === undefined
           ? {}
           : {
+              ...(entityHostContext.prototypes === undefined
+                ? {}
+                : { prototypes: entityHostContext.prototypes }),
               trustedEntityReplayContext: entityHostContext.trustedEntityReplayContext,
               ...(entityHostContext.entityPrototypeResolver === undefined
                 ? {}
@@ -536,11 +560,28 @@ export class CompilerWorkerRuntime {
         request.sourceRevision,
         request.overrides,
       );
+      const retained = this.#sourceExport;
+      let circuitWireReachAdvisories:
+        ReturnType<typeof sourceCompilationCircuitWireReachAdvisories> | undefined;
+      if (retained?.revision === request.sourceRevision) {
+        try {
+          circuitWireReachAdvisories = sourceCompilationCircuitWireReachAdvisories(
+            retained.compilation,
+            bound.resolvedCircuit.ir,
+          );
+        } catch {
+          // Reach diagnostics are advisory and cannot invalidate an applied binding.
+        }
+      }
       return {
         kind: 'bound',
         revision: request.revision,
         sourceRevision: request.sourceRevision,
-        result: { ok: true, ...bound },
+        result: {
+          ok: true,
+          ...bound,
+          ...(circuitWireReachAdvisories === undefined ? {} : { circuitWireReachAdvisories }),
+        },
       };
     } catch (error) {
       const diagnostic: Diagnostic =

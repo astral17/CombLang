@@ -87,6 +87,12 @@ function positive(value: unknown, path: string): number {
   return result;
 }
 
+function nonnegative(value: unknown, path: string): number {
+  const result = finite(value, path);
+  if (result < 0) invalid('PT1001', path, 'expected a nonnegative number.');
+  return result;
+}
+
 function positiveInteger(value: unknown, path: string): number {
   const result = positive(value, path);
   if (!Number.isSafeInteger(result)) {
@@ -109,6 +115,10 @@ function optionalBoolean(value: unknown, path: string): boolean | undefined {
 
 function optionalFinite(value: unknown, path: string): number | undefined {
   return value === undefined ? undefined : finite(value, path);
+}
+
+function optionalNonnegative(value: unknown, path: string): number | undefined {
+  return value === undefined ? undefined : nonnegative(value, path);
 }
 
 function canonicalKey(prefix: string, name: string, value: unknown, path: string): PrototypeKey {
@@ -654,6 +664,10 @@ function parseEntities(
     }
     const tileWidth = optionalPositiveInteger(input.tileWidth, `${path}.tileWidth`);
     const tileHeight = optionalPositiveInteger(input.tileHeight, `${path}.tileHeight`);
+    const circuitWireMaxDistance = optionalNonnegative(
+      input.circuitWireMaxDistance,
+      `${path}.circuitWireMaxDistance`,
+    );
     if ((tileWidth === undefined) !== (tileHeight === undefined)) {
       invalid(
         'PT1004',
@@ -684,6 +698,7 @@ function parseEntities(
         : { copperWireConnectorIds: Object.freeze(copperWireConnectorIds) }),
       ...(tileWidth === undefined ? {} : { tileWidth }),
       ...(tileHeight === undefined ? {} : { tileHeight }),
+      ...(circuitWireMaxDistance === undefined ? {} : { circuitWireMaxDistance }),
       ...(circuit === undefined ? {} : { circuit }),
       ...(crafting === undefined ? {} : { crafting }),
     });

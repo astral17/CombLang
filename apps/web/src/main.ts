@@ -1,6 +1,7 @@
 import type { DirectElaborationPlan } from '@comblang/compiler/direct-plan-schema';
 import type {
   BlueprintPresentationSidecar,
+  CircuitWireReachAdvisory,
   FactorioBlueprintJson,
 } from '@comblang/compiler/blueprint-json';
 import type { CircuitProducerNode } from '@comblang/compiler/ir';
@@ -360,6 +361,7 @@ const stateNetworkTargets = new SimulationNetworkSelectController(
 const instancePaths = requiredElement<HTMLElement>('#instance-paths');
 const networkColors = requiredElement<HTMLElement>('#network-colors');
 const blueprintStatus = requiredElement<HTMLOutputElement>('#blueprint-status');
+const blueprintAdvisories = requiredElement<HTMLElement>('#blueprint-advisories');
 const blueprintResult = requiredElement<HTMLPreElement>('#blueprint-result');
 const copyBlueprint = requiredElement<HTMLButtonElement>('#copy-blueprint');
 const includeNumericParameters = requiredElement<HTMLInputElement>('#blueprint-parameters');
@@ -564,6 +566,7 @@ let currentConcreteBlueprintExport:
       readonly source: { readonly path: string; readonly text: string };
       readonly fileId: ReturnType<typeof sourceFileId>;
       readonly bound: boolean;
+      readonly reachAdvisories?: readonly CircuitWireReachAdvisory[];
     }
   | undefined;
 let blueprintExportRequestCounter = 0;
@@ -2669,6 +2672,9 @@ stateClearNetwork.addEventListener('click', () => {
 function renderBlueprintPanel(view: BlueprintPanelView): void {
   blueprintStatus.textContent = view.status;
   blueprintStatus.dataset.state = view.state;
+  const advisories = view.advisories ?? [];
+  blueprintAdvisories.textContent = advisories.join('\n');
+  blueprintAdvisories.hidden = advisories.length === 0;
   blueprintResult.textContent = view.text;
   currentBlueprintJson = view.copyPayload;
   copyBlueprint.disabled = view.copyPayload === undefined;
@@ -2714,6 +2720,7 @@ function requestSourceCommentBlueprintExport(parameters: boolean): void {
     blueprintExport: {
       ...(parameters ? { parameters: true } : {}),
       includeSourceComments: true,
+      includeCircuitWireReachAdvisories: true,
     },
   };
   if (!compilerWorkerScheduler.enqueueBlueprintExport(request)) {
@@ -2757,7 +2764,14 @@ function refreshBlueprintExportPanel(): void {
       );
       renderBlueprintPanel(
         selectBlueprintPanel(
-          { parameters: false, includeSourceComments: true, exported },
+          {
+            parameters: false,
+            includeSourceComments: true,
+            exported,
+            ...(concrete.reachAdvisories === undefined
+              ? {}
+              : { reachAdvisories: concrete.reachAdvisories }),
+          },
           (diagnostic) => formatSourceDiagnostic(diagnostic, sourceEditor.getValue()),
         ),
       );
@@ -2786,7 +2800,12 @@ function refreshBlueprintExportPanel(): void {
       parameters: false,
       ...(currentConcreteBlueprintExport === undefined
         ? {}
-        : { concrete: currentConcreteBlueprintExport.document }),
+        : {
+            concrete: currentConcreteBlueprintExport.document,
+            ...(currentConcreteBlueprintExport.reachAdvisories === undefined
+              ? {}
+              : { reachAdvisories: currentConcreteBlueprintExport.reachAdvisories }),
+          }),
     }),
   );
 }
@@ -2904,6 +2923,7 @@ function renderSourceProof(
   foldedOperations: number,
   resolvedCircuit?: ResolvedCircuit,
   bound = false,
+  reachAdvisories?: readonly CircuitWireReachAdvisory[],
 ): FactorioBlueprintJson {
   const artifact =
     resolvedCircuit === undefined
@@ -2965,6 +2985,7 @@ function renderSourceProof(
     source: sourceFile,
     fileId: sourceFileId(sourceFile.path),
     bound,
+    ...(reachAdvisories === undefined ? {} : { reachAdvisories }),
   };
   return blueprint;
 }
@@ -3313,7 +3334,7 @@ function render(): void {
     revision: currentRevision,
     file: { path: 'main.factorio.ts', text: sourceEditor.getValue() },
     parameterBinding: true,
-    ...blueprintExportRequest(includeNumericParameters.checked),
+    ...blueprintExportRequest(includeNumericParameters.checked, false, true),
     ...(prototypeProfile === undefined ? {} : { prototypeProfile }),
   };
   status.textContent = 'Parsing…';
@@ -3771,6 +3792,7 @@ function handleWorkerMessage(
           currentFoldedOperations,
           bound.resolvedCircuit,
           true,
+          bound.circuitWireReachAdvisories,
         );
         currentPlan = bound.plan;
         currentResolvedCircuit = bound.resolvedCircuit;
@@ -4012,7 +4034,13 @@ function handleWorkerMessage(
     try {
       currentPlan = previewPlan;
       currentResolvedCircuit = previewResolvedCircuit;
-      concrete = renderSourceProof(previewPlan, foldedOperations, previewResolvedCircuit);
+      concrete = renderSourceProof(
+        previewPlan,
+        foldedOperations,
+        previewResolvedCircuit,
+        false,
+        parsed.circuitWireReachAdvisories,
+      );
       scheduleTestRender();
     } catch (error) {
       const diagnostic = sourcePreviewDiagnostic(error);

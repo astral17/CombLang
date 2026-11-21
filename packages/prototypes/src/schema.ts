@@ -218,6 +218,8 @@ export interface EntityPrototype {
   /** Omission means the raw source did not provide an ordinary placement footprint. */
   readonly tileWidth?: number;
   readonly tileHeight?: number;
+  /** Maximum circuit wire reach from the raw prototype; omission means unknown. */
+  readonly circuitWireMaxDistance?: number;
   /** Omission means unknown, never an implicit all-false capability record. */
   readonly circuit?: EntityCircuitCapabilities;
   readonly crafting?: EntityCraftingCapabilities;

@@ -1,10 +1,14 @@
 import { resolve } from 'node:path';
 import { DEFAULT_BLUEPRINT_CODEC_LIMITS } from '@comblang/blueprint';
-import { generateBlueprintJson } from '@comblang/compiler/blueprint-json';
+import {
+  generateBlueprintJsonProjection,
+  type CircuitWireReachAdvisory,
+} from '@comblang/compiler/blueprint-json';
 import {
   compileSourceProgram,
-  exportSourceCompilationNativeBlueprint,
+  exportSourceCompilationNativeBlueprintProjection,
   listSourceCompilationParameters,
+  sourceCompilationCircuitWireReachProfiles,
 } from '@comblang/runtime/source-compilation';
 import { createSourceParameterBindingSession } from '@comblang/runtime/source-parameter-binding';
 import type { Diagnostic, SourceSpan } from '@comblang/shared';
@@ -216,15 +220,20 @@ export async function runSourceBlueprintExport(
         format,
       );
     }
+    const reachProfiles = sourceCompilationCircuitWireReachProfiles(compilation);
     const projection = {
       label: options.label ?? 'CombLang generated circuit',
       maxDeciderConditionRows: 1024,
+      ...(reachProfiles === undefined || reachProfiles.length === 0
+        ? {}
+        : { circuitWireReachProfiles: reachProfiles }),
     };
+    let circuitWireReachAdvisories: readonly CircuitWireReachAdvisory[] = [];
     const declarationCount =
       options.overridesFile === undefined && !options.parameters
         ? 0
         : listSourceCompilationParameters(compilation).length;
-    let document: ReturnType<typeof generateBlueprintJson>;
+    let document: ReturnType<typeof generateBlueprintJsonProjection>['blueprint'];
     if (options.overridesFile !== undefined) {
       if (declarationCount === 0) {
         if (!Array.isArray(options.overrideValues) || options.overrideValues.length !== 0) {
@@ -239,15 +248,22 @@ export async function runSourceBlueprintExport(
             'Compilation has no concrete circuit; default-free Signal parameters require explicit --overrides values.',
           );
         }
-        document = generateBlueprintJson(compilation.resolvedCircuit.ir, projection);
+        const projected = generateBlueprintJsonProjection(
+          compilation.resolvedCircuit.ir,
+          projection,
+        );
+        document = projected.blueprint;
+        circuitWireReachAdvisories = projected.circuitWireReachAdvisories ?? [];
       } else {
         const bound = createSourceParameterBindingSession(compilation).bind(options.overrideValues);
-        document = generateBlueprintJson(bound.resolvedCircuit.ir, projection);
+        const projected = generateBlueprintJsonProjection(bound.resolvedCircuit.ir, projection);
+        document = projected.blueprint;
+        circuitWireReachAdvisories = projected.circuitWireReachAdvisories ?? [];
       }
     } else if (options.parameters && declarationCount > 0) {
-      document = emitNativeBlueprintJson(
-        exportSourceCompilationNativeBlueprint(compilation, projection),
-      );
+      const projected = exportSourceCompilationNativeBlueprintProjection(compilation, projection);
+      document = emitNativeBlueprintJson(projected.fcir);
+      circuitWireReachAdvisories = projected.circuitWireReachAdvisories;
     } else {
       if (compilation.resolvedCircuit === undefined) {
         throw new BlueprintCliError(
@@ -255,7 +271,9 @@ export async function runSourceBlueprintExport(
           'Compilation has no concrete circuit; use --parameters for native parameter metadata or provide explicit --overrides values.',
         );
       }
-      document = generateBlueprintJson(compilation.resolvedCircuit.ir, projection);
+      const projected = generateBlueprintJsonProjection(compilation.resolvedCircuit.ir, projection);
+      document = projected.blueprint;
+      circuitWireReachAdvisories = projected.circuitWireReachAdvisories ?? [];
     }
     const output = JSON.stringify(document, null, 2);
     if (Buffer.byteLength(output, 'utf8') > DEFAULT_BLUEPRINT_CODEC_LIMITS.maxEmittedBytes) {
@@ -268,6 +286,7 @@ export async function runSourceBlueprintExport(
     const destination =
       options.output === undefined ? undefined : await writeExclusiveText(options.output, output);
     if (!options.json) for (const diagnostic of diagnostics) console.error(format(diagnostic));
+    for (const advisory of circuitWireReachAdvisories) console.error(format(advisory));
     if (options.json)
       console.log(
         JSON.stringify(

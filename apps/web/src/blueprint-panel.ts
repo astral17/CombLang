@@ -1,4 +1,7 @@
-import type { FactorioBlueprintJson } from '@comblang/compiler/blueprint-json';
+import type {
+  CircuitWireReachAdvisory,
+  FactorioBlueprintJson,
+} from '@comblang/compiler/blueprint-json';
 import type { Diagnostic } from '@comblang/shared';
 import type { BlueprintExportOptions, BlueprintExportResult } from './blueprint-export.js';
 import type { CompilerWorkerMessageRequest } from './worker-protocol.js';
@@ -6,14 +9,16 @@ import type { CompilerWorkerMessageRequest } from './worker-protocol.js';
 export function blueprintExportRequest(
   parameters: boolean,
   includeSourceComments = false,
+  includeCircuitWireReachAdvisories = false,
 ): {
   readonly blueprintExport?: BlueprintExportOptions;
 } {
-  return parameters || includeSourceComments
+  return parameters || includeSourceComments || includeCircuitWireReachAdvisories
     ? {
         blueprintExport: {
           ...(parameters ? { parameters: true } : {}),
           ...(includeSourceComments ? { includeSourceComments: true } : {}),
+          ...(includeCircuitWireReachAdvisories ? { includeCircuitWireReachAdvisories: true } : {}),
         },
       }
     : {};
@@ -26,6 +31,7 @@ interface BlueprintPanelInput {
   readonly error?: string;
   readonly concrete?: FactorioBlueprintJson;
   readonly exported?: BlueprintExportResult | undefined;
+  readonly reachAdvisories?: readonly CircuitWireReachAdvisory[];
 }
 
 export interface BlueprintPanelView {
@@ -33,6 +39,7 @@ export interface BlueprintPanelView {
   readonly status: string;
   readonly text: string;
   readonly copyPayload?: string;
+  readonly advisories?: readonly string[];
 }
 
 interface BlueprintExportRequestOwner {
@@ -119,11 +126,17 @@ export function selectBlueprintPanel(
   const document = exportRequested && input.exported?.ok ? input.exported.document : input.concrete;
   if (document === undefined) return { state: 'invalid', status: 'No blueprint JSON', text: '{}' };
   const text = JSON.stringify(document, null, 2);
+  const advisories = [
+    ...(input.exported?.ok === true ? (input.exported.advisories ?? []) : []),
+    ...(input.reachAdvisories ?? []),
+  ].map(formatDiagnostic);
+  const uniqueAdvisories = [...new Set(advisories)];
   return {
     state: 'valid',
-    status: `${document.blueprint.entities.length} entities · ${document.blueprint.wires.length} wires`,
+    status: `${document.blueprint.entities.length} entities · ${document.blueprint.wires.length} wires${uniqueAdvisories.length === 0 ? '' : ` · ${uniqueAdvisories.length} reach note${uniqueAdvisories.length === 1 ? '' : 's'}`}`,
     text,
     copyPayload: text,
+    ...(uniqueAdvisories.length === 0 ? {} : { advisories: uniqueAdvisories }),
   };
 }
 

@@ -23,6 +23,7 @@ import {
 import type { CircuitProducerNode } from '@comblang/compiler/ir';
 import { loadPrototypeDatabase, syntheticPrototypeDatabase } from '@comblang/prototypes';
 import { executeResolvedDirectPlan } from '@comblang/runtime';
+import { EntityProvisioningService } from '@comblang/runtime/entity-provisioning';
 import { entityPrototypeResolverFromProvider } from '@comblang/runtime/entity-registry';
 import * as sourceApi from '@comblang/runtime/source-compilation';
 import { sourceFileId, sourceSpan, type Diagnostic } from '@comblang/shared';
@@ -112,6 +113,33 @@ async function parameterHost() {
   return { database, environment: { prototypes, trustedEntityReplayContext } };
 }
 
+async function reachHost() {
+  const { database, environment } = await parameterHost();
+  for (const prototype of database.entities) {
+    if (
+      prototype.name === 'constant-combinator' ||
+      prototype.name === 'arithmetic-combinator' ||
+      prototype.name === 'decider-combinator' ||
+      prototype.name === 'selector-combinator'
+    ) {
+      prototype.circuitWireMaxDistance = 9;
+    }
+  }
+  const { prototypes } = await loadPrototypeDatabase(database);
+  const provisioned = new EntityProvisioningService().provision(prototypes, {
+    evidenceIdentity: 'reach-worker-test-evidence',
+    policyIdentity: 'reach-worker-test-policy',
+  });
+  return {
+    environment: {
+      ...environment,
+      prototypes,
+      trustedEntityReplayContext: provisioned.trustedEntityReplayContext,
+      entityPrototypeResolver: entityPrototypeResolverFromProvider(prototypes),
+    },
+  };
+}
+
 const mixedSource = `const A = Signal('virtual', 'signal-A');
 const first = Param.number('First', 5, { variable: '', formula: ' unknown(x)\\n', dependent: false });
 const second = Param.number('Second', 111, { formula: 'x * 2', dependent: true });
@@ -142,6 +170,7 @@ describe('Worker-local owning blueprint projection', () => {
         strip.mock.invocationCallOrder[0]!,
       );
       expect(exportNative.mock.calls[0]?.[1]).toEqual({
+        circuitWireReachProfiles: [],
         label: 'CombLang generated circuit',
         maxDeciderConditionRows: 1024,
       });
@@ -256,6 +285,192 @@ output += Arithmetic({ left: input[A], operation: 'add', right: 2, output: A });
     const exchange = await encodeBlueprintExchange(lossless);
     const decoded = await decodeBlueprintExchange(exchange);
     expect(JSON.parse(stringifyLosslessJson(decoded!))).toEqual(exported.document);
+  });
+
+  test('Worker export returns model reach notes separately from unchanged native JSON', async () => {
+    const { environment } = await reachHost();
+    const runtime = new CompilerWorkerRuntime({
+      resolveEntityReplayContext: () => ({
+        ...environment,
+        entityPrototypeResolver: entityPrototypeResolverFromProvider(environment.prototypes),
+      }),
+    });
+    const response = await runtime.handle({
+      kind: 'parse',
+      revision: 1,
+      file: {
+        path: 'reach-note.factorio.ts',
+        text: `const output = new Network();
+output += Constant({ sections: [] }).at(0, 0);
+output += Constant({ sections: [] }).at(12, 0);`,
+      },
+      entityReplayContext: entityReplayContextTransport(environment.trustedEntityReplayContext),
+      blueprintExport: { includeSourceComments: true },
+    });
+
+    expect(response.result.pipelineDiagnostics).toEqual([]);
+    const exported = response.result.blueprintExport;
+    if (exported?.ok !== true) throw new Error(JSON.stringify(exported));
+    expect(exported.advisories).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({
+          code: 'BPREACH002',
+          severity: 'warning',
+          model: 'center-distance-min-endpoint-v1',
+          message: expect.stringContaining('above limit 9'),
+        }),
+        expect.objectContaining({
+          code: 'BPREACH004',
+          severity: 'warning',
+          model: 'center-distance-min-endpoint-v1',
+          message: expect.stringContaining('selected automatic contact'),
+        }),
+      ]),
+    );
+    expect(exported.document.blueprint.wires).toHaveLength(1);
+    expect(JSON.stringify(exported.document)).not.toContain('BPREACH003');
+  });
+
+  test('routes reach notes through default, template and bound Worker documents unchanged', async () => {
+    const { environment } = await reachHost();
+    const runtime = new CompilerWorkerRuntime({
+      resolveEntityReplayContext: () => ({
+        ...environment,
+        entityPrototypeResolver: entityPrototypeResolverFromProvider(environment.prototypes),
+      }),
+    });
+    const file = {
+      path: 'reach-paths.factorio.ts',
+      text: `const A = Signal('virtual', 'signal-A');
+const amount = Param.number('Amount', 5);
+const output = new Network();
+output += Constant({ sections: [{ filters: [{ signal: A, value: amount }] }] }).at(0, 0);
+output += Constant({ sections: [{ filters: [{ signal: A, value: amount }] }] }).at(12, 0);`,
+    };
+    const context = entityReplayContextTransport(environment.trustedEntityReplayContext);
+    const ordinary = await runtime.handle({
+      kind: 'parse',
+      revision: 1,
+      file,
+      parameterBinding: true,
+      entityReplayContext: context,
+      blueprintExport: { includeCircuitWireReachAdvisories: true },
+    });
+    expect(ordinary.result.blueprintExport).toBeUndefined();
+    expect(ordinary.result.circuitWireReachAdvisories).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({ code: 'BPREACH002', networkId: expect.any(String) }),
+        expect.objectContaining({ code: 'BPREACH004', networkId: expect.any(String) }),
+      ]),
+    );
+    if (ordinary.result.plan === undefined || ordinary.result.resolvedCircuit === undefined) {
+      throw new Error('Expected a concrete default circuit.');
+    }
+    const ordinaryDocument = blueprintJsonForArtifact(
+      createSourceCircuitArtifact(ordinary.result.plan, ordinary.result.resolvedCircuit),
+    );
+    const plainOrdinary = runtime.handleBlueprintExport({
+      kind: 'export-blueprint',
+      revision: 2,
+      sourceRevision: 1,
+      blueprintExport: {},
+    });
+    if (plainOrdinary.result.ok !== true) throw new Error('Expected the plain concrete document.');
+    expect(JSON.stringify(ordinaryDocument)).toBe(JSON.stringify(plainOrdinary.result.document));
+    const ordinaryPanel = selectBlueprintPanel({
+      parameters: false,
+      concrete: ordinaryDocument,
+      ...(ordinary.result.circuitWireReachAdvisories === undefined
+        ? {}
+        : { reachAdvisories: ordinary.result.circuitWireReachAdvisories }),
+    });
+    expect(ordinaryPanel.copyPayload).toBe(JSON.stringify(ordinaryDocument, null, 2));
+    expect(ordinaryPanel.advisories).toHaveLength(2);
+
+    const template = await runtime.handle({
+      kind: 'parse',
+      revision: 3,
+      file,
+      parameterBinding: true,
+      entityReplayContext: context,
+      blueprintExport: { parameters: true, includeCircuitWireReachAdvisories: true },
+    });
+    if (template.result.blueprintExport?.ok !== true) {
+      throw new Error('Expected a parameterized native document.');
+    }
+    const plainTemplate = runtime.handleBlueprintExport({
+      kind: 'export-blueprint',
+      revision: 4,
+      sourceRevision: 3,
+      blueprintExport: { parameters: true },
+    });
+    if (plainTemplate.result.ok !== true) throw new Error('Expected the plain template document.');
+    expect(JSON.stringify(template.result.blueprintExport.document)).toBe(
+      JSON.stringify(plainTemplate.result.document),
+    );
+    expect(
+      selectBlueprintPanel({ parameters: true, exported: template.result.blueprintExport })
+        .copyPayload,
+    ).toBe(JSON.stringify(template.result.blueprintExport.document, null, 2));
+
+    const token = template.parameterBinding?.ok ? template.parameterBinding.token : undefined;
+    if (token === undefined) throw new Error('Expected a bound parameter capture.');
+    const bound = runtime.handleBinding({
+      kind: 'bind-parameters',
+      revision: 5,
+      sourceRevision: 3,
+      token,
+      overrides: [{ id: 0, value: 7 }],
+    });
+    if (!bound.result.ok) throw new Error('Expected applied parameter values.');
+    expect(bound.result.circuitWireReachAdvisories).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({ code: 'BPREACH002' }),
+        expect.objectContaining({ code: 'BPREACH004' }),
+      ]),
+    );
+    const boundDocument = blueprintJsonForArtifact(
+      createSourceCircuitArtifact(bound.result.plan, bound.result.resolvedCircuit),
+    );
+    const boundPanel = selectBlueprintPanel({
+      parameters: false,
+      concrete: boundDocument,
+      ...(bound.result.circuitWireReachAdvisories === undefined
+        ? {}
+        : { reachAdvisories: bound.result.circuitWireReachAdvisories }),
+    });
+    expect(boundPanel.copyPayload).toBe(JSON.stringify(boundDocument, null, 2));
+    expect(boundPanel.advisories).toHaveLength(2);
+
+    const legacy = await parameterHost();
+    const legacyRuntime = new CompilerWorkerRuntime({
+      resolveEntityReplayContext: () => ({
+        ...legacy.environment,
+        entityPrototypeResolver: entityPrototypeResolverFromProvider(legacy.environment.prototypes),
+      }),
+    });
+    const legacyResponse = await legacyRuntime.handle({
+      kind: 'parse',
+      revision: 1,
+      file: {
+        path: 'legacy-reach.factorio.ts',
+        text: `const output = new Network();
+output += Constant({ sections: [] }).at(0, 0);
+output += Constant({ sections: [] }).at(4, 0);
+output += Constant({ sections: [] }).at(8, 0);`,
+      },
+      entityReplayContext: entityReplayContextTransport(
+        legacy.environment.trustedEntityReplayContext,
+      ),
+      blueprintExport: { includeCircuitWireReachAdvisories: true },
+    });
+    expect(legacyResponse.result.circuitWireReachAdvisories).toEqual([
+      expect.objectContaining({
+        code: 'BPREACH003',
+        severity: 'note',
+        message: expect.stringContaining('has no usable reach data'),
+      }),
+    ]);
   });
 
   test('parameterized Worker comments retain native parameter rows, configuration and wiring', async () => {

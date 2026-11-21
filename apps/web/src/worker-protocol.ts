@@ -7,6 +7,7 @@ import type {
   PrototypeEnvironment,
 } from '@comblang/prototypes';
 import type { Diagnostic, DiagnosticPolicy } from '@comblang/shared';
+import type { CircuitWireReachAdvisory } from '@comblang/compiler/blueprint-json';
 import type { BlueprintExportOptions } from './blueprint-export.js';
 import type { SourceParameterDescriptor } from '@comblang/runtime/source-parameter-binding';
 import type { BoundSourceCompilationCircuit } from '@comblang/runtime/source-compilation';
@@ -124,7 +125,10 @@ export interface CompilerWorkerBoundResponse {
   readonly revision: number;
   readonly sourceRevision: number;
   readonly result:
-    | (BoundSourceCompilationCircuit & { readonly ok: true })
+    | (BoundSourceCompilationCircuit & {
+        readonly ok: true;
+        readonly circuitWireReachAdvisories?: readonly CircuitWireReachAdvisory[];
+      })
     | { readonly ok: false; readonly diagnostics: readonly Diagnostic[] };
 }
 

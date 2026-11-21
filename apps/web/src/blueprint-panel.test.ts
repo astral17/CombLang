@@ -1,6 +1,6 @@
 import { readFileSync } from 'node:fs';
 import { describe, expect, test } from 'vitest';
-import { sourceFileId, sourceSpan } from '@comblang/shared';
+import { sourceFileId, sourceSpan, type NetworkId } from '@comblang/shared';
 import { formatSourceDiagnostic } from './source-diagnostics.js';
 import { signal } from '@comblang/factorio';
 import { CompilerWorkerRuntime } from './compiler-worker-request.js';
@@ -42,6 +42,9 @@ describe('blueprint panel selection', () => {
     expect(blueprintExportRequest(true)).toEqual({ blueprintExport: { parameters: true } });
     expect(blueprintExportRequest(false, true)).toEqual({
       blueprintExport: { includeSourceComments: true },
+    });
+    expect(blueprintExportRequest(false, false, true)).toEqual({
+      blueprintExport: { includeCircuitWireReachAdvisories: true },
     });
     const panel = selectBlueprintPanel({
       parameters: false,
@@ -88,6 +91,69 @@ describe('blueprint panel selection', () => {
     expect(
       selectBlueprintPanel({ parameters: true, exported: { ok: true, document } }).copyPayload,
     ).toBe(JSON.stringify(document, null, 2));
+  });
+
+  test('shows model reach advisories separately from the copyable native JSON', () => {
+    const panel = selectBlueprintPanel({
+      parameters: true,
+      exported: {
+        ok: true,
+        document,
+        advisories: [
+          {
+            code: 'BPREACH003',
+            severity: 'note',
+            message: 'Modeled reach is unknown for Network "signal-path".',
+            model: 'center-distance-min-endpoint-v1',
+            networkId: 'network:1' as NetworkId,
+          },
+        ],
+      },
+    });
+
+    expect(panel.status).toContain('1 reach note');
+    expect(panel.advisories).toEqual([
+      'BPREACH003 note: Modeled reach is unknown for Network "signal-path".',
+    ]);
+    expect(panel.copyPayload).toBe(JSON.stringify(document, null, 2));
+    expect(panel.copyPayload).not.toContain('BPREACH003');
+  });
+
+  test('shows detached advisories beside the exact concrete or bound document', () => {
+    const advisory = {
+      code: 'BPREACH002',
+      severity: 'warning' as const,
+      message: 'Modeled reach finds no connected tree for Network "output".',
+      model: 'center-distance-min-endpoint-v1' as const,
+      networkId: 'network:2' as NetworkId,
+    };
+    const boundDocument = {
+      blueprint: { ...document.blueprint, label: 'Applied values' },
+    };
+    const defaultPanel = selectBlueprintPanel({
+      parameters: false,
+      concrete: document,
+      reachAdvisories: [advisory],
+    });
+    const boundCommentsPanel = selectBlueprintPanel({
+      parameters: false,
+      includeSourceComments: true,
+      exported: { ok: true, document: boundDocument },
+      reachAdvisories: [advisory],
+    });
+    const templatePanel = selectBlueprintPanel({
+      parameters: true,
+      exported: { ok: true, document: parameterDocument, advisories: [advisory] },
+    });
+
+    expect(defaultPanel.copyPayload).toBe(JSON.stringify(document, null, 2));
+    expect(boundCommentsPanel.copyPayload).toBe(JSON.stringify(boundDocument, null, 2));
+    expect(templatePanel.copyPayload).toBe(JSON.stringify(parameterDocument, null, 2));
+    expect(defaultPanel.advisories).toEqual([
+      'BPREACH002 warning: Modeled reach finds no connected tree for Network "output".',
+    ]);
+    expect(boundCommentsPanel.advisories).toEqual(defaultPanel.advisories);
+    expect(templatePanel.advisories).toEqual(defaultPanel.advisories);
   });
 
   test('source-comment export uses the Worker payload and fails closed while it is unavailable', () => {
@@ -676,7 +742,7 @@ describe('blueprint panel browser wiring contract', () => {
     expect(commentsHandler).toContain('refreshBlueprintExportPanel()');
     expect(commentsHandler).not.toContain('scheduleRender');
     expect(commentsHandler).not.toMatch(/setValue|save.*Draft|localStorage|sessionStorage|reload/);
-    expect(main).toMatch(/blueprintExportRequest\(includeNumericParameters\.checked\)/);
+    expect(main).toContain('blueprintExportRequest(includeNumericParameters.checked, false, true)');
     expect(main).toContain("kind: 'export-blueprint'");
     expect(main).toContain('requested.profileRevision === profileSelectionRevision');
     expect(main).toContain('requested.parameters === includeNumericParameters.checked');

@@ -1,14 +1,31 @@
 import { describe, expect, test } from 'vitest';
 
 import {
+  analyzeCircuitWireReachability,
+  assessCircuitWireReach,
   completeCircuitWireMst,
   placeNativeBlueprintEntities,
+  type CircuitWireReachEndpoint,
   type CircuitWireGeometryEndpoint,
 } from './native-blueprint-geometry.js';
 
 const endpoint = (id: string, x: number, y: number): CircuitWireGeometryEndpoint => ({
   id,
   position: { x, y },
+});
+
+const reachEndpoint = (
+  id: string,
+  x: number,
+  y: number,
+  circuitWireMaxDistance?: number,
+  quality: CircuitWireReachEndpoint['quality'] = 'normal',
+  supported = true,
+): CircuitWireReachEndpoint => ({
+  ...endpoint(id, x, y),
+  ...(circuitWireMaxDistance === undefined ? {} : { circuitWireMaxDistance }),
+  quality,
+  supported,
 });
 
 const edgeIds = (edges: readonly { readonly from: string; readonly to: string }[]) =>
@@ -78,6 +95,136 @@ describe('native blueprint geometry', () => {
     expect(edgeIds(mst)).toEqual(['horizontal-origin', 'origin-vertical']);
     expect(mst[0]?.distanceSquared).toBe(1);
     expect(mst[1]?.distanceSquared).toBeGreaterThan(1);
+  });
+
+  test('assesses modeled wire reach using center distance and the smaller endpoint limit', () => {
+    expect(
+      assessCircuitWireReach(reachEndpoint('a', 0, 0, 4), reachEndpoint('b', 0, 4, 8)),
+    ).toEqual({
+      status: 'within-model-reach',
+      distance: 4,
+      limit: 4,
+    });
+    expect(
+      assessCircuitWireReach(
+        reachEndpoint('horizontal-a', 0, 0, 3),
+        reachEndpoint('horizontal-b', 3, 0, 5),
+      ),
+    ).toEqual({
+      status: 'within-model-reach',
+      distance: 3,
+      limit: 3,
+    });
+    expect(
+      assessCircuitWireReach(reachEndpoint('a', 0, 0, 2), reachEndpoint('b', 3, 0, 5)),
+    ).toEqual({
+      status: 'beyond-model-reach',
+      distance: 3,
+      limit: 2,
+    });
+    expect(
+      assessCircuitWireReach(reachEndpoint('zero-a', 1, 1, 0), reachEndpoint('zero-b', 1, 1, 0)),
+    ).toEqual({ status: 'within-model-reach', distance: 0, limit: 0 });
+  });
+
+  test('returns unknown for unsupported endpoints, unresolved quality, or missing reach facts', () => {
+    expect(
+      assessCircuitWireReach(
+        reachEndpoint('a', 0, 0, 9, 'normal', false),
+        reachEndpoint('b', 1, 0, 9),
+      ),
+    ).toEqual({ status: 'unknown', reason: 'unsupported-endpoint' });
+    expect(
+      assessCircuitWireReach(
+        reachEndpoint('a', 0, 0, 9, 'unresolved'),
+        reachEndpoint('b', 1, 0, 9),
+      ),
+    ).toEqual({ status: 'unknown', reason: 'quality-unknown' });
+    expect(assessCircuitWireReach(reachEndpoint('a', 0, 0), reachEndpoint('b', 1, 0, 9))).toEqual({
+      status: 'unknown',
+      reason: 'reach-unknown',
+    });
+  });
+
+  test('finds an in-range tree when the ordinary MST prefers an overlong edge', () => {
+    const endpoints = [
+      reachEndpoint('a', 0, 0, 2),
+      reachEndpoint('b', 3, 0, 5),
+      reachEndpoint('c', 0, 2, 5),
+    ];
+
+    expect(edgeIds(completeCircuitWireMst(endpoints))).toEqual(['a-b', 'a-c']);
+    const analysis = analyzeCircuitWireReachability(endpoints);
+    expect(analysis.status).toBe('reachable-within-model');
+    expect(edgeIds(analysis.edges)).toEqual(['a-c', 'b-c']);
+    expect(analysis.unknownEdges).toEqual([]);
+  });
+
+  test('uses unknown edges only when known in-range edges cannot connect the group', () => {
+    const analysis = analyzeCircuitWireReachability([
+      reachEndpoint('a', 0, 0),
+      reachEndpoint('b', 2, 0, 10),
+      reachEndpoint('c', 4, 0, 10),
+    ]);
+
+    expect(analysis.status).toBe('requires-unknown');
+    expect(edgeIds(analysis.edges)).toEqual(['a-b', 'b-c']);
+    expect(edgeIds(analysis.unknownEdges)).toEqual(['a-b']);
+  });
+
+  test('reports groups disconnected even when unknown edges are allowed', () => {
+    const analysis = analyzeCircuitWireReachability([
+      reachEndpoint('a', 0, 0, 1),
+      reachEndpoint('b', 10, 0, 1),
+      reachEndpoint('c', 20, 0, 1),
+    ]);
+
+    expect(analysis.status).toBe('disconnected');
+    expect(analysis.edges).toEqual([]);
+    expect(analysis.unknownEdges).toEqual([]);
+    if (analysis.status !== 'disconnected') throw new Error('Expected disconnection.');
+    expect(analysis.blockedPair).toEqual({
+      from: 'a',
+      to: 'b',
+      assessment: { status: 'beyond-model-reach', distance: 10, limit: 1 },
+    });
+  });
+
+  test('chooses a disconnected witness across the attempted reachable cut', () => {
+    const endpoints = [
+      reachEndpoint('a', 0, 0, 1),
+      reachEndpoint('b', 1, 0, 1),
+      reachEndpoint('c', 2, 0, 1),
+      reachEndpoint('d', 10, 0, 1),
+    ];
+    const analysis = analyzeCircuitWireReachability(endpoints);
+
+    expect(analysis.status).toBe('disconnected');
+    expect(edgeIds(analysis.exportedEdges)).toEqual(['a-b', 'b-c', 'c-d']);
+    if (analysis.status !== 'disconnected') throw new Error('Expected disconnection.');
+    expect(analysis.blockedPair).toEqual({
+      from: 'c',
+      to: 'd',
+      assessment: { status: 'beyond-model-reach', distance: 8, limit: 1 },
+    });
+  });
+
+  test('assesses every mandatory edge in a cycle and never reroutes a long bind', () => {
+    const analysis = analyzeCircuitWireReachability(
+      [reachEndpoint('a', 0, 0, 1), reachEndpoint('b', 1, 0, 1), reachEndpoint('c', 2, 0, 1)],
+      [
+        { from: 'a', to: 'b' },
+        { from: 'b', to: 'c' },
+        { from: 'a', to: 'c' },
+      ],
+    );
+
+    expect(analysis.status).toBe('mandatory-beyond-model');
+    expect(analysis.mandatoryAssessments).toEqual([
+      { from: 'a', to: 'b', assessment: { status: 'within-model-reach', distance: 1, limit: 1 } },
+      { from: 'b', to: 'c', assessment: { status: 'within-model-reach', distance: 1, limit: 1 } },
+      { from: 'a', to: 'c', assessment: { status: 'beyond-model-reach', distance: 2, limit: 1 } },
+    ]);
   });
 
   test('breaks equal weights deterministically by canonical endpoint IDs', () => {

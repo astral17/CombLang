@@ -1138,6 +1138,14 @@ code {
   min-height: 320px;
   max-height: 620px;
 }
+
+.blueprint-advisories {
+  padding: 9px 14px;
+  border-bottom: 1px solid #755d2f;
+  background: #282319;
+  color: #e4c27c;
+  white-space: pre-wrap;
+}
 .pane {
   min-width: 0;
 }
