@@ -51,6 +51,8 @@ export interface BlueprintJsonOptions {
   readonly placementFootprints?: readonly NativeBlueprintEntityFootprintFact[];
   /** Emits one Network-level unverified note when the selected profiles lack reach facts. */
   readonly reportUnknownReachStatus?: boolean;
+  /** Uses the center-distance model tree for automatic wires only when fully reachable. */
+  readonly modeledWireReach?: boolean;
 }
 
 export interface BlueprintJsonProjection {
@@ -85,6 +87,9 @@ export function generateBlueprintJsonProjection(
     ...(options.reportUnknownReachStatus === undefined
       ? {}
       : { reportUnknownReachStatus: options.reportUnknownReachStatus }),
+    ...(options.modeledWireReach === undefined
+      ? {}
+      : { modeledWireReach: options.modeledWireReach }),
   });
   return Object.freeze({
     blueprint: emitNativeBlueprintJson(projection.fcir),

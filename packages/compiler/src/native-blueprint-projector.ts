@@ -58,6 +58,8 @@ export interface NativeBlueprintProjectionOptions {
   readonly placementFootprints?: readonly NativeBlueprintEntityFootprintFact[];
   /** Emits one Network-level unverified note when selected profiles have no reach facts. */
   readonly reportUnknownReachStatus?: boolean;
+  /** Uses the center-distance model tree for automatic wires only when fully reachable. */
+  readonly modeledWireReach?: boolean;
 }
 
 export interface CircuitWireReachProfileFact {
@@ -850,8 +852,31 @@ export function buildNativeBlueprintProjection(
         }
       }
     }
+    const modeledTree =
+      options.modeledWireReach === true && analysis?.status === 'reachable-within-model'
+        ? analysis
+        : undefined;
+    const modeledTreeSelected = modeledTree !== undefined;
     const exportedEdges =
-      analysis?.exportedEdges ?? completeCircuitWireMst(list, mandatoryByNetwork.get(network));
+      modeledTree?.edges ??
+      analysis?.exportedEdges ??
+      completeCircuitWireMst(list, mandatoryByNetwork.get(network));
+    if (options.modeledWireReach === true && list.length > 1) {
+      const fallbackReason =
+        analysis === undefined
+          ? 'trusted reach data is unavailable'
+          : `model status is ${analysis.status}`;
+      circuitWireReachAdvisories.push(
+        reachDiagnostic(
+          'BPREACH005',
+          'note',
+          modeledTreeSelected
+            ? `Opt-in modeled wire selection used the reachable-within-model tree for Network "${networkName}". The center-distance model is not native game validation.`
+            : `Opt-in modeled wire selection kept the existing automatic wires for Network "${networkName}" because ${fallbackReason}. The center-distance model is not native game validation.`,
+          network,
+        ),
+      );
+    }
     if (analysis !== undefined) {
       for (const edge of exportedEdges) {
         if (edge.kind !== 'automatic') continue;
@@ -1119,7 +1144,7 @@ export function buildNativeBlueprintProjection(
     ...(placementAdvisories.length === 0
       ? {}
       : { placementAdvisories: Object.freeze(placementAdvisories) }),
-    ...(options.circuitWireReachProfiles === undefined
+    ...(options.circuitWireReachProfiles === undefined && options.modeledWireReach !== true
       ? {}
       : { circuitWireReachAdvisories: Object.freeze(circuitWireReachAdvisories) }),
   });

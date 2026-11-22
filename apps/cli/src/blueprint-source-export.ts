@@ -22,11 +22,12 @@ import {
 } from './prototype-options.js';
 
 export const sourceExportUsage = `Usage:
-  factorio-dsl blueprint export [--json] [--parameters | --overrides <values.json>] [--label <text>] [--output <document.json>] [--prototypes <database.json>] [--prototype-identity <id>] <source.factorio.ts>
-  factorio-dsl blueprint export [--json] [--parameters | --overrides <values.json>] [--label <text>] [--output <document.json>] --project <comblang.json> [--prototype-identity <id>] [source.factorio.ts]`;
+  factorio-dsl blueprint export [--json] [--modeled-wire-reach] [--parameters | --overrides <values.json>] [--label <text>] [--output <document.json>] [--prototypes <database.json>] [--prototype-identity <id>] <source.factorio.ts>
+  factorio-dsl blueprint export [--json] [--modeled-wire-reach] [--parameters | --overrides <values.json>] [--label <text>] [--output <document.json>] --project <comblang.json> [--prototype-identity <id>] [source.factorio.ts]`;
 
 export interface SourceExportOptions extends CompilationOptions {
   readonly parameters: boolean;
+  readonly modeledWireReach: boolean;
   readonly label?: string;
   readonly output?: string;
   readonly overridesFile?: string;
@@ -51,6 +52,7 @@ export function parseSourceExportOptions(args: readonly string[]): SourceExportO
     if (
       argument === '--json' ||
       argument === '--parameters' ||
+      argument === '--modeled-wire-reach' ||
       argument === '--label' ||
       argument === '--output' ||
       argument === '--overrides' ||
@@ -62,7 +64,7 @@ export function parseSourceExportOptions(args: readonly string[]): SourceExportO
         throw new BlueprintCliError('CLIBP1001', `Duplicate option: ${argument}.`);
       seen.add(argument);
       if (argument === '--json') common.push(argument);
-      else if (argument !== '--parameters') {
+      else if (argument !== '--parameters' && argument !== '--modeled-wire-reach') {
         const value = args[++index];
         if (
           value === undefined ||
@@ -110,6 +112,7 @@ export function parseSourceExportOptions(args: readonly string[]): SourceExportO
   return {
     ...options,
     parameters: seen.has('--parameters'),
+    modeledWireReach: seen.has('--modeled-wire-reach'),
     ...(label === undefined ? {} : { label }),
     ...(output === undefined ? {} : { output }),
     ...(overridesFile === undefined ? {} : { overridesFile }),
@@ -223,6 +226,7 @@ export async function runSourceBlueprintExport(
     const projection = {
       label: options.label ?? 'CombLang generated circuit',
       maxDeciderConditionRows: 1024,
+      ...(options.modeledWireReach ? { modeledWireReach: true } : {}),
     };
     let blueprintAdvisories: readonly BlueprintExportAdvisory[] = [];
     const declarationCount =

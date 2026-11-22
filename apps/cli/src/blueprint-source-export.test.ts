@@ -102,7 +102,7 @@ async function parameterHost(includeExtendedQualities = false) {
   };
 }
 
-async function reachEnvironment() {
+async function reachEnvironment(modeledAlternatives = false) {
   const { database } = await parameterHost();
   for (const prototype of database.entities) {
     if (
@@ -111,7 +111,11 @@ async function reachEnvironment() {
       prototype.name === 'decider-combinator' ||
       prototype.name === 'selector-combinator'
     ) {
-      prototype.circuitWireMaxDistance = 9;
+      prototype.circuitWireMaxDistance = modeledAlternatives
+        ? prototype.name === 'constant-combinator'
+          ? 2
+          : 5
+        : 9;
     }
   }
   const { prototypes } = await loadPrototypeDatabase(database);
@@ -169,6 +173,7 @@ describe('source blueprint export CLI', () => {
         'comblang.json',
         'alternate.factorio.ts',
         '--parameters',
+        '--modeled-wire-reach',
         '--label',
         'Kept label',
         '--output',
@@ -179,6 +184,7 @@ describe('source blueprint export CLI', () => {
       projectPath: 'comblang.json',
       files: ['alternate.factorio.ts'],
       parameters: true,
+      modeledWireReach: true,
       label: 'Kept label',
       output: 'output.json',
       json: true,
@@ -229,6 +235,7 @@ describe('source blueprint export CLI', () => {
       ['source.ts', '--overrides', '   '],
       ['source.ts', '--overrides', 'a.json', '--overrides', 'b.json'],
       ['source.ts', '--overrides', 'values.json', '--parameters'],
+      ['source.ts', '--modeled-wire-reach', '--modeled-wire-reach'],
     ]) {
       expect(() => parseSourceExportOptions(args)).toThrowError(
         expect.objectContaining({ code: 'CLIBP1001' }),
@@ -349,6 +356,68 @@ output += Constant({ sections: [] }).at(12, 0);`);
     expect(error.mock.calls.map(([message]) => String(message)).join('\n')).toContain(
       'above limit 9',
     );
+  });
+
+  test('opts concrete, bound and template CLI exports into the modeled automatic wire tree', async () => {
+    const environment = await reachEnvironment(true);
+    const path = await sourceFile(`const A = Signal('virtual', 'signal-A');
+const amount = Param.number('Amount', 5);
+const output = new Network();
+output += Constant({ sections: [{ filters: [{ signal: A, value: amount }] }] }).at(0, 0);
+output += Arithmetic({ left: amount, operation: 'add', right: amount, output: A }).at(3, 0);
+output += Arithmetic({ left: amount, operation: 'add', right: amount, output: A }).at(0, 2);`);
+    const overridesPath = await sourceFile(JSON.stringify([{ id: 0, value: 7 }]), 'overrides.json');
+    const { log, error } = capture();
+
+    expect(await run(['blueprint', 'export', '--json', path], environment)).toBe(0);
+    expect(
+      await run(['blueprint', 'export', '--json', '--modeled-wire-reach', path], environment),
+    ).toBe(0);
+    expect(
+      await run(
+        [
+          'blueprint',
+          'export',
+          '--json',
+          '--modeled-wire-reach',
+          '--overrides',
+          overridesPath,
+          path,
+        ],
+        environment,
+      ),
+    ).toBe(0);
+    expect(
+      await run(
+        ['blueprint', 'export', '--json', '--modeled-wire-reach', '--parameters', path],
+        environment,
+      ),
+    ).toBe(0);
+
+    const reports = log.mock.calls.map(([message]) => JSON.parse(String(message)));
+    const wirePairs = reports.map((report) =>
+      (report.document.blueprint.wires as number[][])
+        .map(([from, , to]) => [Math.min(from!, to!), Math.max(from!, to!)] as const)
+        .sort(([aFrom, aTo], [bFrom, bTo]) => aFrom - bFrom || aTo - bTo),
+    );
+    expect(wirePairs[0]).toEqual([
+      [1, 2],
+      [1, 3],
+    ]);
+    expect(wirePairs[1]).toEqual([
+      [1, 3],
+      [2, 3],
+    ]);
+    expect(wirePairs[2]).toEqual(wirePairs[1]);
+    expect(wirePairs[3]).toEqual(wirePairs[1]);
+    expect(reports[3].document.blueprint.parameters).toEqual([
+      expect.objectContaining({ type: 'number', name: 'Amount' }),
+    ]);
+    expect(
+      error.mock.calls.filter(([message]) =>
+        String(message).includes('used the reachable-within-model tree'),
+      ),
+    ).toHaveLength(3);
   });
 
   test('reports pinned overlaps for default, bound and native-template exports unchanged', async () => {

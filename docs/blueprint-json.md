@@ -282,12 +282,28 @@ diagnostic logic in tests. Missing facts remain unknown. In the browser, a
 Network with no usable reach facts is marked unverified once rather than being
 reported as measured success.
 
-Reach findings are shown separately from native JSON: the CLI writes measured
+Reach findings are shown separately from native JSON: the CLI writes reach
 advisories to stderr, while the browser displays them beside the copyable
-document. They never alter JSON fields, explicit binds, or the deterministic
-automatic wire tree. An overlong selected automatic edge stays in the output
-even when an alternate in-range tree exists; the alternate is reported only
-as advisory information. No automatic rerouting is performed.
+document. By default, they do not alter JSON fields, explicit binds, or the
+deterministic automatic wire tree. An overlong selected automatic edge stays
+in the output even when an alternate in-range tree exists.
+
+CLI users can opt into automatic selection from the modeled tree with
+`--modeled-wire-reach`, for example:
+
+```sh
+factorio-dsl blueprint export --modeled-wire-reach --prototypes ./trusted-prototypes.json circuit.factorio.ts
+```
+
+The option uses the alternate tree only when every required edge is reachable
+under the selected profile facts and the center-distance model. If facts are
+missing, the model requires an unknown edge, a mandatory bind exceeds its
+modeled limit, or the model is disconnected, export keeps the existing wire
+completion and reports the fallback. Explicit binds, including their source
+provenance, remain intact. The selected profile must supply appropriate
+`circuit_wire_max_distance` facts; this approximation does not validate native
+Factorio connections or predict contact-point and rotation behavior. The
+browser and ordinary CLI export keep the existing default policy.
 
 ### Modeled pinned-footprint reservations and overlap
 

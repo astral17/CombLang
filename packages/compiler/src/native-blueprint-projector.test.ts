@@ -219,6 +219,10 @@ describe('NativeCircuitIr to blueprint FCIR projection', () => {
       ],
     };
     const projection = buildNativeBlueprintProjection(ir, options);
+    const modeled = buildNativeBlueprintProjection(ir, {
+      ...options,
+      modeledWireReach: true,
+    });
     const ordinary = buildNativeBlueprintFcir(ir, {
       label: options.label,
       maxDeciderConditionRows: options.maxDeciderConditionRows,
@@ -240,6 +244,19 @@ describe('NativeCircuitIr to blueprint FCIR projection', () => {
       projection.fcir.wires.map(({ from, to }) => [from.entityNumber, to.entityNumber]),
     ).toEqual(ordinary.wires.map(({ from, to }) => [from.entityNumber, to.entityNumber]));
     expect(projection.presentation.wires).toHaveLength(projection.fcir.wires.length);
+    expect(modeled.fcir.wires.map(({ from, to }) => [from.entityNumber, to.entityNumber])).toEqual([
+      [1, 3],
+      [2, 3],
+    ]);
+    expect(modeled.circuitWireReachAdvisories).toEqual([
+      expect.objectContaining({
+        code: 'BPREACH005',
+        severity: 'note',
+        networkId: network(1),
+        message: expect.stringContaining('used the reachable-within-model tree'),
+      }),
+    ]);
+    expect(modeled.presentation.wires).toHaveLength(modeled.fcir.wires.length);
   });
 
   test('reports an explicit overlong bind with its source span and leaves it structurally emitted', () => {
@@ -285,6 +302,10 @@ describe('NativeCircuitIr to blueprint FCIR projection', () => {
       circuitWireReachProfiles: [reachProfile('constant-combinator', 2)],
     };
     const projection = buildNativeBlueprintProjection(ir, options);
+    const modeled = buildNativeBlueprintProjection(ir, {
+      ...options,
+      modeledWireReach: true,
+    });
     const withAdvisory = generateBlueprintJsonProjection(ir, options);
     const withoutReachModel = generateBlueprintJsonProjection(ir, {
       label: options.label,
@@ -302,6 +323,23 @@ describe('NativeCircuitIr to blueprint FCIR projection', () => {
       }),
     ]);
     expect(projection.fcir.wires).toHaveLength(1);
+    expect(modeled.fcir.wires).toEqual(projection.fcir.wires);
+    expect(modeled.fcir.wires[0]).toMatchObject({
+      from: { entityNumber: 1, connector: 1 },
+      to: { entityNumber: 2, connector: 1 },
+      source,
+    });
+    expect(modeled.presentation.wires).toEqual([
+      expect.objectContaining({ kind: 'mandatory-circuit', networkIds: [network(1)] }),
+    ]);
+    expect(modeled.circuitWireReachAdvisories).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({
+          code: 'BPREACH005',
+          message: expect.stringContaining('model status is mandatory-beyond-model'),
+        }),
+      ]),
+    );
     expect(withAdvisory.circuitWireReachAdvisories).toEqual(projection.circuitWireReachAdvisories);
     expect(withAdvisory.blueprint).toEqual(withoutReachModel.blueprint);
   });
@@ -343,6 +381,15 @@ describe('NativeCircuitIr to blueprint FCIR projection', () => {
         reachProfile('arithmetic-combinator'),
       ],
     });
+    const modeled = buildNativeBlueprintProjection(ir, {
+      label: 'legacy reach advisory',
+      maxDeciderConditionRows: 1024,
+      circuitWireReachProfiles: [
+        reachProfile('constant-combinator', 9),
+        reachProfile('arithmetic-combinator'),
+      ],
+      modeledWireReach: true,
+    });
 
     expect(projection.circuitWireReachAdvisories).toEqual([
       expect.objectContaining({
@@ -354,6 +401,15 @@ describe('NativeCircuitIr to blueprint FCIR projection', () => {
       }),
     ]);
     expect(projection.fcir.wires).toHaveLength(1);
+    expect(modeled.fcir.wires).toEqual(projection.fcir.wires);
+    expect(modeled.circuitWireReachAdvisories).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({
+          code: 'BPREACH005',
+          message: expect.stringContaining('model status is requires-unknown'),
+        }),
+      ]),
+    );
   });
 
   test('reports one unverified status for a Network with no usable profile reach facts', () => {
@@ -380,6 +436,13 @@ describe('NativeCircuitIr to blueprint FCIR projection', () => {
       circuitWireReachProfiles: [reachProfile('constant-combinator')],
       reportUnknownReachStatus: true,
     });
+    const modeled = buildNativeBlueprintProjection(ir, {
+      label: 'legacy reach status',
+      maxDeciderConditionRows: 1024,
+      circuitWireReachProfiles: [reachProfile('constant-combinator')],
+      reportUnknownReachStatus: true,
+      modeledWireReach: true,
+    });
 
     expect(projection.circuitWireReachAdvisories).toEqual([
       expect.objectContaining({
@@ -390,6 +453,15 @@ describe('NativeCircuitIr to blueprint FCIR projection', () => {
       }),
     ]);
     expect(projection.fcir).toEqual(ordinary);
+    expect(modeled.fcir).toEqual(ordinary);
+    expect(modeled.circuitWireReachAdvisories).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({
+          code: 'BPREACH005',
+          message: expect.stringContaining('trusted reach data is unavailable'),
+        }),
+      ]),
+    );
   });
 
   test('keeps distinct resolved color Networks physically disconnected', () => {

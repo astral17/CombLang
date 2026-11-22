@@ -519,6 +519,9 @@ export function sourceCompilationBlueprintProjection(
       ...(options.reportUnknownReachStatus === undefined
         ? {}
         : { reportUnknownReachStatus: options.reportUnknownReachStatus }),
+      ...(options.modeledWireReach === undefined
+        ? {}
+        : { modeledWireReach: options.modeledWireReach }),
       ...(options.circuitWireReachProfiles === undefined
         ? {}
         : { circuitWireReachProfiles: options.circuitWireReachProfiles }),
