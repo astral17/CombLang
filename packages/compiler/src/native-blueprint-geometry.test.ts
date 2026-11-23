@@ -5,7 +5,11 @@ import {
   analyzeCircuitWireReachability,
   assessCircuitWireReach,
   completeCircuitWireMst,
+  planStraightCircuitWireRelayChain,
   placeNativeBlueprintEntities,
+  type CircuitWireRelayCandidate,
+  type CircuitWireRelayChainInput,
+  type NativeBlueprintLayoutCandidate,
   type CircuitWireReachEndpoint,
   type CircuitWireGeometryEndpoint,
 } from './native-blueprint-geometry.js';
@@ -28,6 +32,53 @@ const reachEndpoint = (
   quality,
   supported,
 });
+
+function occupiedConstant(id: string, x: number, y: number): NativeBlueprintLayoutCandidate {
+  return {
+    id,
+    prototypeName: 'constant-combinator',
+    placement: { x, y, direction: 4 },
+  };
+}
+
+const defaultRelayCandidate: CircuitWireRelayCandidate = {
+  idPrefix: 'relay',
+  prototypeName: 'constant-combinator',
+  footprint: { width: 1, height: 1 },
+  direction: 4,
+  circuitWireMaxDistance: 3,
+  quality: 'normal',
+  supported: true,
+};
+
+function relayRequest(
+  from: CircuitWireReachEndpoint,
+  to: CircuitWireReachEndpoint,
+  options: {
+    readonly edgeKind?: CircuitWireRelayChainInput['edgeKind'];
+    readonly color?: CircuitWireRelayChainInput['color'];
+    readonly relay?: Partial<CircuitWireRelayCandidate>;
+    readonly occupiedPlacements?: readonly NativeBlueprintLayoutCandidate[];
+    readonly maxCandidateProbes?: number;
+    readonly maxRelayCount?: number;
+  } = {},
+): CircuitWireRelayChainInput {
+  return {
+    edgeKind: options.edgeKind ?? 'automatic',
+    color: options.color ?? 'red',
+    from,
+    to,
+    relay: { ...defaultRelayCandidate, ...options.relay },
+    occupiedPlacements: options.occupiedPlacements ?? [
+      occupiedConstant(from.id, from.position.x, from.position.y),
+      occupiedConstant(to.id, to.position.x, to.position.y),
+    ],
+    ...(options.maxCandidateProbes === undefined
+      ? {}
+      : { maxCandidateProbes: options.maxCandidateProbes }),
+    ...(options.maxRelayCount === undefined ? {} : { maxRelayCount: options.maxRelayCount }),
+  };
+}
 
 const edgeIds = (edges: readonly { readonly from: string; readonly to: string }[]) =>
   edges.map(({ from, to }) => `${from}-${to}`);
@@ -590,5 +641,216 @@ describe('native blueprint geometry', () => {
     expect(result).toEqual(reversed);
     expect(result.overlaps).toEqual([{ firstId: 'overlapping', secondId: 'wide-machine' }]);
     expect(touching.overlaps).toEqual([]);
+  });
+});
+
+describe('straight circuit wire relay planning', () => {
+  test('keeps an in-range direct edge without inserting a relay', () => {
+    const from = reachEndpoint('source', 0.5, 0.5, 3);
+    const to = reachEndpoint('target', 2.5, 0.5, 4);
+    const input = relayRequest(from, to, { color: 'green' });
+
+    expect(planStraightCircuitWireRelayChain(input)).toEqual({
+      status: 'suggested',
+      relayPlacements: [],
+      segments: [{ from: 'source', to: 'target', color: 'green' }],
+      candidateProbes: 0,
+    });
+    expect(from.position).toEqual({ x: 0.5, y: 0.5 });
+    expect(to.position).toEqual({ x: 2.5, y: 0.5 });
+  });
+
+  test('suggests one snapped relay and preserves the requested color and endpoints', () => {
+    const from = reachEndpoint('source', 0.5, 0.5, 3);
+    const to = reachEndpoint('target', 5.5, 0.5, 3);
+    const input = relayRequest(from, to, { color: 'green' });
+    const result = planStraightCircuitWireRelayChain(input);
+
+    expect(result.status).toBe('suggested');
+    if (result.status !== 'suggested') throw new Error('Expected relay suggestion.');
+    expect(result.relayPlacements).toHaveLength(1);
+    expect(result.relayPlacements[0]).toMatchObject({
+      id: 'relay:1',
+      position: { y: 0.5 },
+      direction: 4,
+      footprint: { width: 1, height: 1 },
+    });
+    expect(result.segments).toEqual([
+      { from: 'source', to: 'relay:1', color: 'green' },
+      { from: 'relay:1', to: 'target', color: 'green' },
+    ]);
+    expect(from.position).toEqual({ x: 0.5, y: 0.5 });
+    expect(to.position).toEqual({ x: 5.5, y: 0.5 });
+  });
+
+  test('builds a longer chain with every snapped segment within the supplied model', () => {
+    const from = reachEndpoint('source', 0.5, 0.5, 3.5);
+    const to = reachEndpoint('target', 12.5, 0.5, 3.5);
+    const result = planStraightCircuitWireRelayChain(
+      relayRequest(from, to, {
+        relay: { circuitWireMaxDistance: 3.5 },
+      }),
+    );
+
+    expect(result.status).toBe('suggested');
+    if (result.status !== 'suggested') throw new Error('Expected relay suggestion.');
+    expect(result.relayPlacements).toHaveLength(3);
+    for (const [index, segment] of result.segments.entries()) {
+      const segmentFrom = index === 0 ? from.position : result.relayPlacements[index - 1]!.position;
+      const segmentTo =
+        index === result.segments.length - 1
+          ? to.position
+          : result.relayPlacements[index]!.position;
+      expect(
+        Math.hypot(segmentTo.x - segmentFrom.x, segmentTo.y - segmentFrom.y),
+      ).toBeLessThanOrEqual(3.5);
+      expect(segment.color).toBe('red');
+    }
+  });
+
+  test('does not overlap occupied placements or earlier relays for a wide candidate', () => {
+    const from = reachEndpoint('source', 0.5, 0.5, 3.5);
+    const to = reachEndpoint('target', 11.5, 0.5, 3.5);
+    const result = planStraightCircuitWireRelayChain(
+      relayRequest(from, to, {
+        relay: {
+          prototypeName: 'arithmetic-combinator',
+          footprint: { width: 2, height: 1 },
+          direction: 4,
+          circuitWireMaxDistance: 3.5,
+        },
+      }),
+    );
+
+    expect(result.status).toBe('suggested');
+    if (result.status !== 'suggested') throw new Error('Expected relay suggestion.');
+    expect(result.relayPlacements.length).toBeGreaterThan(1);
+    for (const placement of result.relayPlacements) {
+      expect(Number.isInteger(placement.position.x)).toBe(true);
+      expect(placement.position.y).toBe(0.5);
+    }
+    const relayRectangles = result.relayPlacements.map(({ position, footprint }) =>
+      rectangleAt(position, footprint.width, footprint.height),
+    );
+    for (const relayRectangle of relayRectangles) {
+      expect(rectanglesOverlap(relayRectangle, rectangleAt(from.position, 1, 1))).toBe(false);
+      expect(rectanglesOverlap(relayRectangle, rectangleAt(to.position, 1, 1))).toBe(false);
+    }
+    for (let left = 0; left < relayRectangles.length; left += 1) {
+      for (let right = left + 1; right < relayRectangles.length; right += 1) {
+        expect(rectanglesOverlap(relayRectangles[left]!, relayRectangles[right]!)).toBe(false);
+      }
+    }
+  });
+
+  test('rejects an explicit bind even when its direct modeled reach is available', () => {
+    const result = planStraightCircuitWireRelayChain(
+      relayRequest(reachEndpoint('source', 0.5, 0.5, 3), reachEndpoint('target', 2.5, 0.5, 3), {
+        edgeKind: 'mandatory',
+      }),
+    );
+
+    expect(result).toEqual({
+      status: 'unavailable',
+      reason: 'explicit-bind-edge',
+      candidateProbes: 0,
+    });
+  });
+
+  test('returns a reason for unknown reach, non-axial routes, and grid mismatch', () => {
+    const unknown = planStraightCircuitWireRelayChain(
+      relayRequest(reachEndpoint('source', 0.5, 0.5), reachEndpoint('target', 8.5, 0.5, 3)),
+    );
+    expect(unknown).toMatchObject({ status: 'unavailable', reason: 'unknown-reach' });
+
+    const diagonal = planStraightCircuitWireRelayChain(
+      relayRequest(reachEndpoint('source', 0.5, 0.5, 1), reachEndpoint('target', 8.5, 4.5, 1)),
+    );
+    expect(diagonal).toMatchObject({ status: 'unavailable', reason: 'unsupported-route' });
+
+    const gridMismatch = planStraightCircuitWireRelayChain(
+      relayRequest(reachEndpoint('source', 0.5, 0.5, 2), reachEndpoint('target', 8.5, 0.5, 2), {
+        relay: {
+          prototypeName: 'arithmetic-combinator',
+          footprint: { width: 1, height: 2 },
+          direction: 4,
+          circuitWireMaxDistance: 2,
+        },
+      }),
+    );
+    expect(gridMismatch).toMatchObject({
+      status: 'unavailable',
+      reason: 'no-grid-aligned-route',
+    });
+  });
+
+  test('fails atomically when the only relay placement is blocked', () => {
+    const from = reachEndpoint('source', 0.5, 0.5, 1);
+    const to = reachEndpoint('target', 2.5, 0.5, 1);
+    const result = planStraightCircuitWireRelayChain(
+      relayRequest(from, to, {
+        relay: { circuitWireMaxDistance: 1 },
+        occupiedPlacements: [
+          occupiedConstant('source', 0.5, 0.5),
+          occupiedConstant('target', 2.5, 0.5),
+          occupiedConstant('blocker', 1.5, 0.5),
+        ],
+      }),
+    );
+
+    expect(result).toMatchObject({ status: 'unavailable', reason: 'blocked-placement' });
+    expect(result).not.toHaveProperty('relayPlacements');
+  });
+
+  test('returns unavailable for invalid coordinates, footprints, and stale endpoint occupancy', () => {
+    const from = reachEndpoint('source', Number.NaN, 0.5, 1);
+    const to = reachEndpoint('target', 2.5, 0.5, 1);
+    expect(planStraightCircuitWireRelayChain(relayRequest(from, to))).toMatchObject({
+      status: 'unavailable',
+      reason: 'invalid-input',
+    });
+
+    const validFrom = reachEndpoint('source', 0.5, 0.5, 1);
+    const validTo = reachEndpoint('target', 2.5, 0.5, 1);
+    const invalidFootprint = planStraightCircuitWireRelayChain(
+      relayRequest(validFrom, validTo, {
+        relay: { footprint: { width: 0, height: 1 }, circuitWireMaxDistance: 1 },
+      }),
+    );
+    expect(invalidFootprint).toMatchObject({ status: 'unavailable', reason: 'invalid-input' });
+
+    const staleOccupancy = planStraightCircuitWireRelayChain(
+      relayRequest(validFrom, validTo, {
+        occupiedPlacements: [
+          occupiedConstant('source', 1.5, 0.5),
+          occupiedConstant('target', 2.5, 0.5),
+        ],
+      }),
+    );
+    expect(staleOccupancy).toMatchObject({ status: 'unavailable', reason: 'invalid-input' });
+  });
+
+  test('fails atomically on the probe budget and relay-count ceiling', () => {
+    const shortSpan = planStraightCircuitWireRelayChain(
+      relayRequest(reachEndpoint('source', 0.5, 0.5, 1), reachEndpoint('target', 2.5, 0.5, 1), {
+        maxCandidateProbes: 2,
+        relay: { circuitWireMaxDistance: 1 },
+      }),
+    );
+    expect(shortSpan).toMatchObject({
+      status: 'unavailable',
+      reason: 'candidate-probe-budget-exceeded',
+    });
+    expect(shortSpan).not.toHaveProperty('relayPlacements');
+
+    const overlong = planStraightCircuitWireRelayChain(
+      relayRequest(
+        reachEndpoint('source', 0.5, 0.5, 3.5),
+        reachEndpoint('target', 12.5, 0.5, 3.5),
+        { relay: { circuitWireMaxDistance: 3.5 }, maxRelayCount: 2 },
+      ),
+    );
+    expect(overlong).toMatchObject({ status: 'unavailable', reason: 'chain-length-exceeded' });
+    expect(overlong).not.toHaveProperty('relayPlacements');
   });
 });

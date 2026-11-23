@@ -881,3 +881,423 @@ export function placeNativeBlueprintEntities(
   }
   return result;
 }
+
+export type CircuitWireRelayChainColor = 'red' | 'green';
+
+export interface CircuitWireRelayCandidate {
+  /** Stable prefix used to identify suggested relay instances. */
+  readonly idPrefix: string;
+  readonly prototypeName: string;
+  /** Trusted, unrotated dimensions from the selected prototype profile. */
+  readonly footprint: { readonly width: number; readonly height: number };
+  readonly direction: number;
+  readonly circuitWireMaxDistance?: number;
+  readonly quality?: CircuitWireReachEndpoint['quality'];
+  readonly supported?: boolean;
+}
+
+export interface CircuitWireRelayChainInput {
+  readonly edgeKind: 'automatic' | 'mandatory';
+  readonly from: CircuitWireReachEndpoint;
+  readonly to: CircuitWireReachEndpoint;
+  readonly color: CircuitWireRelayChainColor;
+  readonly relay: CircuitWireRelayCandidate;
+  /** Must include both endpoints and every pinned or otherwise occupied device. */
+  readonly occupiedPlacements: readonly NativeBlueprintLayoutCandidate[];
+  /** Counts candidate, collision and reach probes; the hard ceiling is 4096. */
+  readonly maxCandidateProbes?: number;
+  /** The hard ceiling is 64 suggested relays. */
+  readonly maxRelayCount?: number;
+}
+
+export interface CircuitWireRelayPlacementSuggestion {
+  readonly id: string;
+  readonly prototypeName: string;
+  readonly position: { readonly x: number; readonly y: number };
+  readonly direction: number;
+  /** Oriented dimensions at `direction`. */
+  readonly footprint: Footprint;
+}
+
+export interface CircuitWireRelaySegment {
+  readonly from: string;
+  readonly to: string;
+  readonly color: CircuitWireRelayChainColor;
+}
+
+export type CircuitWireRelayChainFailureReason =
+  | 'explicit-bind-edge'
+  | 'invalid-input'
+  | 'unknown-reach'
+  | 'unsupported-route'
+  | 'no-grid-aligned-route'
+  | 'blocked-placement'
+  | 'no-reachable-chain'
+  | 'candidate-probe-budget-exceeded'
+  | 'chain-length-exceeded';
+
+export type CircuitWireRelayChainPlan =
+  | {
+      readonly status: 'suggested';
+      readonly relayPlacements: readonly CircuitWireRelayPlacementSuggestion[];
+      readonly segments: readonly CircuitWireRelaySegment[];
+      readonly candidateProbes: number;
+    }
+  | {
+      readonly status: 'unavailable';
+      readonly reason: CircuitWireRelayChainFailureReason;
+      readonly candidateProbes: number;
+      readonly unknownReachReason?: Extract<
+        CircuitWireReachAssessment,
+        { readonly status: 'unknown' }
+      >['reason'];
+    };
+
+const defaultStraightRelayCandidateProbes = 512;
+const maxStraightRelayCandidateProbes = 4096;
+const defaultStraightRelayCount = 16;
+const maxStraightRelayCount = 64;
+
+/**
+ * Suggests an internal straight relay chain for one automatic axial edge.
+ * Reach is only the caller-supplied model. This does not alter any wire tree.
+ */
+export function planStraightCircuitWireRelayChain(
+  input: CircuitWireRelayChainInput,
+): CircuitWireRelayChainPlan {
+  let candidateProbes = 0;
+  let probeBudget = 0;
+  const unavailable = (
+    reason: CircuitWireRelayChainFailureReason,
+    unknownReachReason?: Extract<
+      CircuitWireReachAssessment,
+      { readonly status: 'unknown' }
+    >['reason'],
+  ): CircuitWireRelayChainPlan =>
+    Object.freeze({
+      status: 'unavailable' as const,
+      reason,
+      candidateProbes,
+      ...(unknownReachReason === undefined ? {} : { unknownReachReason }),
+    });
+  const consumeProbe = (): boolean => {
+    if (candidateProbes >= probeBudget) return false;
+    candidateProbes += 1;
+    return true;
+  };
+
+  if (input === null || typeof input !== 'object') return unavailable('invalid-input');
+  if (input.edgeKind === 'mandatory') return unavailable('explicit-bind-edge');
+  if (
+    input.edgeKind !== 'automatic' ||
+    (input.color !== 'red' && input.color !== 'green') ||
+    input.from === null ||
+    typeof input.from !== 'object' ||
+    input.to === null ||
+    typeof input.to !== 'object' ||
+    typeof input.from.id !== 'string' ||
+    input.from.id.length === 0 ||
+    typeof input.to.id !== 'string' ||
+    input.to.id.length === 0 ||
+    input.from.id === input.to.id ||
+    input.from.position === null ||
+    typeof input.from.position !== 'object' ||
+    input.to.position === null ||
+    typeof input.to.position !== 'object' ||
+    !Number.isFinite(input.from.position.x) ||
+    !Number.isFinite(input.from.position.y) ||
+    !Number.isFinite(input.to.position.x) ||
+    !Number.isFinite(input.to.position.y)
+  ) {
+    return unavailable('invalid-input');
+  }
+
+  probeBudget = input.maxCandidateProbes ?? defaultStraightRelayCandidateProbes;
+  const maxRelayCount = input.maxRelayCount ?? defaultStraightRelayCount;
+  if (
+    !Number.isSafeInteger(probeBudget) ||
+    probeBudget < 1 ||
+    probeBudget > maxStraightRelayCandidateProbes ||
+    !Number.isSafeInteger(maxRelayCount) ||
+    maxRelayCount < 0 ||
+    maxRelayCount > maxStraightRelayCount
+  ) {
+    return unavailable('invalid-input');
+  }
+
+  const directAssessment = assessCircuitWireReach(input.from, input.to);
+  if (directAssessment.status === 'unknown') {
+    return unavailable('unknown-reach', directAssessment.reason);
+  }
+  const directSegment = Object.freeze({
+    from: input.from.id,
+    to: input.to.id,
+    color: input.color,
+  });
+  if (directAssessment.status === 'within-model-reach') {
+    return Object.freeze({
+      status: 'suggested',
+      relayPlacements: Object.freeze([]),
+      segments: Object.freeze([directSegment]),
+      candidateProbes,
+    });
+  }
+
+  const deltaX = input.to.position.x - input.from.position.x;
+  const deltaY = input.to.position.y - input.from.position.y;
+  const horizontal = deltaY === 0 && deltaX !== 0;
+  const vertical = deltaX === 0 && deltaY !== 0;
+  if (!horizontal && !vertical) return unavailable('unsupported-route');
+  const relay = input.relay;
+  if (
+    relay === null ||
+    typeof relay !== 'object' ||
+    typeof relay.idPrefix !== 'string' ||
+    relay.idPrefix.length === 0 ||
+    typeof relay.prototypeName !== 'string' ||
+    relay.prototypeName.length === 0 ||
+    relay.footprint === null ||
+    typeof relay.footprint !== 'object'
+  ) {
+    return unavailable('invalid-input');
+  }
+  const relayFootprint = profiledFootprint(relay.footprint, relay.direction);
+  if (relayFootprint === undefined) return unavailable('invalid-input');
+  const relayReachAtOrigin: CircuitWireReachEndpoint = {
+    id: relay.idPrefix,
+    position: input.from.position,
+    ...(relay.circuitWireMaxDistance === undefined
+      ? {}
+      : { circuitWireMaxDistance: relay.circuitWireMaxDistance }),
+    ...(relay.quality === undefined ? {} : { quality: relay.quality }),
+    ...(relay.supported === undefined ? {} : { supported: relay.supported }),
+  };
+  const relayReachAssessment = assessCircuitWireReach(relayReachAtOrigin, relayReachAtOrigin);
+  if (relayReachAssessment.status === 'unknown') {
+    return unavailable('unknown-reach', relayReachAssessment.reason);
+  }
+
+  if (!Array.isArray(input.occupiedPlacements)) return unavailable('invalid-input');
+  if (input.occupiedPlacements.length > probeBudget) {
+    return unavailable('candidate-probe-budget-exceeded');
+  }
+  const occupiedIds = new Set<string>();
+  const occupiedById = new Map<string, NativeBlueprintLayoutCandidate>();
+  const occupiedRectangles: TileRectangle[] = [];
+  for (const occupied of input.occupiedPlacements) {
+    if (
+      occupied === null ||
+      typeof occupied !== 'object' ||
+      typeof occupied.id !== 'string' ||
+      occupied.id.length === 0 ||
+      occupiedIds.has(occupied.id) ||
+      typeof occupied.prototypeName !== 'string' ||
+      occupied.placement === undefined ||
+      occupied.placement === null ||
+      typeof occupied.placement !== 'object' ||
+      !Number.isFinite(occupied.placement.x) ||
+      !Number.isFinite(occupied.placement.y) ||
+      (occupied.profiledFootprint !== undefined &&
+        (occupied.profiledFootprint === null || typeof occupied.profiledFootprint !== 'object'))
+    ) {
+      return unavailable('invalid-input');
+    }
+    const rectangle = explicitFootprintRectangle(occupied);
+    if (rectangle === undefined) return unavailable('invalid-input');
+    occupiedIds.add(occupied.id);
+    occupiedById.set(occupied.id, occupied);
+    occupiedRectangles.push(rectangle);
+  }
+  const fromPlacement = occupiedById.get(input.from.id)?.placement;
+  const toPlacement = occupiedById.get(input.to.id)?.placement;
+  if (
+    fromPlacement === undefined ||
+    toPlacement === undefined ||
+    fromPlacement.x !== input.from.position.x ||
+    fromPlacement.y !== input.from.position.y ||
+    toPlacement.x !== input.to.position.x ||
+    toPlacement.y !== input.to.position.y
+  ) {
+    return unavailable('invalid-input');
+  }
+
+  const xOffset = relayFootprint.width % 2 === 0 ? 0 : 0.5;
+  const yOffset = relayFootprint.height % 2 === 0 ? 0 : 0.5;
+  const start = horizontal ? input.from.position.x : input.from.position.y;
+  const finish = horizontal ? input.to.position.x : input.to.position.y;
+  const gridOffset = horizontal ? xOffset : yOffset;
+  const fixedCoordinate = horizontal ? input.from.position.y : input.from.position.x;
+  const fixedGridOffset = horizontal ? yOffset : xOffset;
+  if (!Number.isSafeInteger(fixedCoordinate - fixedGridOffset)) {
+    return unavailable('no-grid-aligned-route');
+  }
+  const minimum = Math.min(start, finish);
+  const maximum = Math.max(start, finish);
+  const firstGridIndex = Math.floor(minimum - gridOffset) + 1;
+  const lastGridIndex = Math.ceil(maximum - gridOffset) - 1;
+  if (!Number.isSafeInteger(firstGridIndex) || !Number.isSafeInteger(lastGridIndex)) {
+    return unavailable('invalid-input');
+  }
+  const gridPositionCount = Math.max(0, lastGridIndex - firstGridIndex + 1);
+  if (gridPositionCount === 0) return unavailable('no-grid-aligned-route');
+  if (!Number.isSafeInteger(gridPositionCount) || gridPositionCount > probeBudget) {
+    return unavailable('candidate-probe-budget-exceeded');
+  }
+
+  const relayRectangleWidth = relayFootprint.width;
+  const relayRectangleHeight = relayFootprint.height;
+  const relayCandidates: {
+    readonly position: { readonly x: number; readonly y: number };
+    readonly endpoint: CircuitWireReachEndpoint;
+    readonly rectangle: TileRectangle;
+  }[] = [];
+  let blockedCandidateCount = 0;
+  for (let offset = 0; offset < gridPositionCount; offset += 1) {
+    if (!consumeProbe()) return unavailable('candidate-probe-budget-exceeded');
+    const gridIndex = finish > start ? firstGridIndex + offset : lastGridIndex - offset;
+    const coordinate = gridOffset + gridIndex;
+    const position = horizontal
+      ? { x: coordinate, y: fixedCoordinate }
+      : { x: fixedCoordinate, y: coordinate };
+    const rectangle = tileRectangle(position, relayFootprint);
+    if (rectangle === undefined) return unavailable('invalid-input');
+    let blocked = false;
+    for (const occupiedRectangle of occupiedRectangles) {
+      if (!consumeProbe()) return unavailable('candidate-probe-budget-exceeded');
+      if (rectanglesOverlap(rectangle, occupiedRectangle)) {
+        blocked = true;
+        break;
+      }
+    }
+    if (blocked) {
+      blockedCandidateCount += 1;
+      continue;
+    }
+    const index = relayCandidates.length + 1;
+    const endpoint: CircuitWireReachEndpoint = {
+      id: `${relay.idPrefix}:candidate:${index}`,
+      position,
+      ...(relay.circuitWireMaxDistance === undefined
+        ? {}
+        : { circuitWireMaxDistance: relay.circuitWireMaxDistance }),
+      ...(relay.quality === undefined ? {} : { quality: relay.quality }),
+      ...(relay.supported === undefined ? {} : { supported: relay.supported }),
+    };
+    relayCandidates.push({ position, endpoint, rectangle });
+  }
+  if (relayCandidates.length === 0) {
+    return unavailable(blockedCandidateCount > 0 ? 'blocked-placement' : 'no-grid-aligned-route');
+  }
+
+  type RouteNode =
+    | { readonly kind: 'endpoint'; readonly endpoint: CircuitWireReachEndpoint }
+    | {
+        readonly kind: 'relay';
+        readonly endpoint: CircuitWireReachEndpoint;
+        readonly position: { readonly x: number; readonly y: number };
+        readonly rectangle: TileRectangle;
+      };
+  const nodes: RouteNode[] = [
+    { kind: 'endpoint', endpoint: input.from },
+    ...relayCandidates.map(({ endpoint, position, rectangle }) => ({
+      kind: 'relay' as const,
+      endpoint,
+      position,
+      rectangle,
+    })),
+    { kind: 'endpoint', endpoint: input.to },
+  ];
+  const bestRelayCounts: (number | undefined)[] = Array(nodes.length).fill(undefined);
+  const previousNodeIndices: number[] = Array(nodes.length).fill(-1);
+  bestRelayCounts[0] = 0;
+  const relaySpanOnRoute = horizontal ? relayRectangleWidth : relayRectangleHeight;
+  for (let targetIndex = 1; targetIndex < nodes.length; targetIndex += 1) {
+    const target = nodes[targetIndex]!;
+    for (let sourceIndex = 0; sourceIndex < targetIndex; sourceIndex += 1) {
+      const sourceRelayCount = bestRelayCounts[sourceIndex];
+      if (sourceRelayCount === undefined) continue;
+      if (!consumeProbe()) return unavailable('candidate-probe-budget-exceeded');
+      const source = nodes[sourceIndex]!;
+      if (source.kind === 'relay' && target.kind === 'relay') {
+        const delta = Math.abs(
+          (horizontal ? target.position.x : target.position.y) -
+            (horizontal ? source.position.x : source.position.y),
+        );
+        if (delta < relaySpanOnRoute) continue;
+      }
+      const assessment = assessCircuitWireReach(source.endpoint, target.endpoint);
+      if (assessment.status === 'unknown') {
+        return unavailable('unknown-reach', assessment.reason);
+      }
+      if (assessment.status !== 'within-model-reach') continue;
+      const nextCount = sourceRelayCount + (target.kind === 'relay' ? 1 : 0);
+      if (bestRelayCounts[targetIndex] === undefined || nextCount < bestRelayCounts[targetIndex]!) {
+        bestRelayCounts[targetIndex] = nextCount;
+        previousNodeIndices[targetIndex] = sourceIndex;
+      }
+    }
+  }
+
+  const finalNodeIndex = nodes.length - 1;
+  const finalRelayCount = bestRelayCounts[finalNodeIndex];
+  if (finalRelayCount === undefined) return unavailable('no-reachable-chain');
+  if (finalRelayCount > maxRelayCount) return unavailable('chain-length-exceeded');
+  const selectedRelayIndices: number[] = [];
+  let previousNodeIndex = previousNodeIndices[finalNodeIndex]!;
+  while (previousNodeIndex > 0) {
+    selectedRelayIndices.push(previousNodeIndex - 1);
+    previousNodeIndex = previousNodeIndices[previousNodeIndex]!;
+  }
+  selectedRelayIndices.reverse();
+
+  const relayPlacements = selectedRelayIndices.map((relayCandidateIndex, index) => {
+    const candidate = relayCandidates[relayCandidateIndex]!;
+    return Object.freeze({
+      id: `${relay.idPrefix}:${index + 1}`,
+      prototypeName: relay.prototypeName,
+      position: Object.freeze({ ...candidate.position }),
+      direction: relay.direction,
+      footprint: Object.freeze({ ...relayFootprint }),
+    });
+  });
+  const resultIds = new Set([input.from.id, input.to.id, ...occupiedIds]);
+  for (const placement of relayPlacements) {
+    if (resultIds.has(placement.id)) return unavailable('invalid-input');
+    resultIds.add(placement.id);
+  }
+
+  const routeEndpoints: CircuitWireReachEndpoint[] = [
+    input.from,
+    ...relayPlacements.map((placement) => ({
+      id: placement.id,
+      position: placement.position,
+      ...(relay.circuitWireMaxDistance === undefined
+        ? {}
+        : { circuitWireMaxDistance: relay.circuitWireMaxDistance }),
+      ...(relay.quality === undefined ? {} : { quality: relay.quality }),
+      ...(relay.supported === undefined ? {} : { supported: relay.supported }),
+    })),
+    input.to,
+  ];
+  const segments: CircuitWireRelaySegment[] = [];
+  for (let index = 1; index < routeEndpoints.length; index += 1) {
+    if (!consumeProbe()) return unavailable('candidate-probe-budget-exceeded');
+    const from = routeEndpoints[index - 1]!;
+    const to = routeEndpoints[index]!;
+    const assessment = assessCircuitWireReach(from, to);
+    if (assessment.status === 'unknown') {
+      return unavailable('unknown-reach', assessment.reason);
+    }
+    if (assessment.status !== 'within-model-reach') {
+      return unavailable('no-reachable-chain');
+    }
+    segments.push(Object.freeze({ from: from.id, to: to.id, color: input.color }));
+  }
+
+  return Object.freeze({
+    status: 'suggested',
+    relayPlacements: Object.freeze(relayPlacements),
+    segments: Object.freeze(segments),
+    candidateProbes,
+  });
+}
