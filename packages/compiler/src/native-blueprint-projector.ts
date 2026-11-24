@@ -38,7 +38,9 @@ import {
   analyzeExplicitFootprintOverlaps,
   analyzeCircuitWireReachability,
   completeCircuitWireMst,
+  planStraightCircuitWireRelayChain,
   placeNativeBlueprintEntities,
+  type CircuitWireGeometryEdge,
   type CircuitWireReachEndpoint,
   type CircuitWireReachabilityAnalysis,
   type NativeBlueprintEntityFootprintFact,
@@ -48,6 +50,11 @@ import { mandatoryCircuitWireEndpointNetworks } from './mandatory-circuit-wires.
 import { validateNativeBlueprintFcir } from './native-blueprint-ir.js';
 
 const FACTORIO_2_0_VERSION = 562_949_953_421_312;
+const maxInternalRelayPreviewAttempts = 64;
+const defaultInternalRelayPreviewAttempts = 32;
+const maxInternalRelayPreviewRelays = 64;
+const defaultInternalRelayPreviewRelays = 16;
+const maxInternalRelayPreviewProbes = 4096;
 
 export interface NativeBlueprintProjectionOptions {
   readonly label: string;
@@ -60,6 +67,14 @@ export interface NativeBlueprintProjectionOptions {
   readonly reportUnknownReachStatus?: boolean;
   /** Uses the center-distance model tree for automatic wires only when fully reachable. */
   readonly modeledWireReach?: boolean;
+  /** @internal Previews straight relay insertion using one selected trusted profile. */
+  readonly internalRelayPreview?: {
+    readonly profile: EntityProfileRef;
+    readonly direction?: number;
+    readonly maxAttempts?: number;
+    readonly maxTotalRelays?: number;
+    readonly maxCandidateProbes?: number;
+  };
 }
 
 export interface CircuitWireReachProfileFact {
@@ -86,7 +101,8 @@ export type BlueprintExportAdvisory = CircuitWireReachAdvisory | BlueprintPlacem
 
 export type BlueprintPresentationOwner =
   | { readonly kind: 'entity'; readonly entityId: EntityId }
-  | { readonly kind: 'producer'; readonly producerId: ProducerId };
+  | { readonly kind: 'producer'; readonly producerId: ProducerId }
+  | { readonly kind: 'preview-relay'; readonly relayId: string };
 
 export interface BlueprintPresentationEntity {
   readonly entityNumber: number;
@@ -361,6 +377,290 @@ function immutableSource(source: SourceSpan | undefined): SourceSpan | undefined
     : Object.freeze({ fileId: source.fileId, start: source.start, end: source.end });
 }
 
+interface InternalRelayReplacement {
+  readonly wires: NativeBlueprintFcir['wires'][number][];
+  readonly presentationWires: Omit<BlueprintPresentationWire, 'index'>[];
+}
+
+interface InternalRelayPreviewState {
+  readonly occupiedPlacements: NativeBlueprintLayoutCandidate[];
+  readonly occupancyByEntityNumber: Map<number, NativeBlueprintLayoutCandidate>;
+  readonly reservedIdentifiers: Set<string>;
+  readonly entities: NativeBlueprintEntity[];
+  readonly replacements: Map<CircuitWireGeometryEdge, InternalRelayReplacement>;
+  readonly failures: Map<CircuitWireGeometryEdge, string>;
+  attempts: number;
+  relaysAdded: number;
+  nextRelayId: number;
+  nextEntityNumber: number;
+}
+
+interface InternalRelayPreviewSettings {
+  readonly direction: number;
+  readonly attemptLimit: number;
+  readonly totalLimit: number;
+  readonly reachFact?: CircuitWireReachProfileFact;
+  readonly footprint?: { readonly width: number; readonly height: number };
+  readonly factsTrusted: boolean;
+  readonly maxCandidateProbes?: number;
+}
+
+function createInternalRelayPreviewState(
+  layoutCandidates: readonly NativeBlueprintLayoutCandidate[],
+  finalPlacements: ReturnType<typeof placeNativeBlueprintEntities>,
+  producers: readonly CircuitProducerNode[],
+  producerLayoutIds: ReadonlyMap<ProducerId, string>,
+  producerNumbers: ReadonlyMap<ProducerId, number>,
+  sortedEntities: readonly EntityPhysicalRecord[],
+  linkedEntityIds: ReadonlySet<string>,
+  endpoints: ReadonlyMap<NetworkId, readonly WireEndpoint[]>,
+  firstRelayEntityNumber: number,
+): InternalRelayPreviewState {
+  const occupiedPlacements = layoutCandidates.map((candidate) => {
+    const placement = finalPlacements.get(candidate.id);
+    if (placement === undefined) throw new TypeError('Native blueprint layout omitted an Entity.');
+    return { ...candidate, placement };
+  });
+  const candidatesById = new Map(occupiedPlacements.map((candidate) => [candidate.id, candidate]));
+  const occupancyByEntityNumber = new Map<number, NativeBlueprintLayoutCandidate>();
+  for (const producer of producers) {
+    const candidate = candidatesById.get(producerLayoutIds.get(producer.id)!);
+    const entityNumber = producerNumbers.get(producer.id);
+    if (candidate !== undefined && entityNumber !== undefined) {
+      occupancyByEntityNumber.set(entityNumber, candidate);
+    }
+  }
+  for (const [index, entity] of sortedEntities.entries()) {
+    if (linkedEntityIds.has(entity.id)) continue;
+    const candidate = candidatesById.get(`entity:${entity.id}`);
+    if (candidate !== undefined) {
+      occupancyByEntityNumber.set(producers.length + index + 1, candidate);
+    }
+  }
+  const reservedIdentifiers = new Set([
+    ...occupiedPlacements.map(({ id }) => id),
+    ...[...endpoints.values()].flatMap((list) => list.map(({ id }) => id)),
+  ]);
+  return {
+    occupiedPlacements,
+    occupancyByEntityNumber,
+    reservedIdentifiers,
+    entities: [],
+    replacements: new Map(),
+    failures: new Map(),
+    attempts: 0,
+    relaysAdded: 0,
+    nextRelayId: 1,
+    nextEntityNumber: firstRelayEntityNumber,
+  };
+}
+
+function previewRelayForAutomaticEdge(input: {
+  readonly state: InternalRelayPreviewState;
+  readonly settings: InternalRelayPreviewSettings;
+  readonly network: NetworkId;
+  readonly color: CircuitColor;
+  readonly edge: CircuitWireGeometryEdge;
+  readonly left: WireEndpoint;
+  readonly right: WireEndpoint;
+  readonly networkEndpoints: WireEndpoint[];
+  readonly addOwner: (entityNumber: number, owner: BlueprintPresentationOwner) => void;
+}): void {
+  const { state, settings, network, color, edge, left, right, networkEndpoints, addOwner } = input;
+  if (edge.kind !== 'automatic') return;
+  if (state.attempts >= settings.attemptLimit) {
+    state.failures.set(edge, 'relay preview attempt limit reached');
+    return;
+  }
+  state.attempts += 1;
+
+  const remainingRelayCount = settings.totalLimit - state.relaysAdded;
+  if (remainingRelayCount <= 0) {
+    state.failures.set(edge, 'export relay limit reached');
+    return;
+  }
+  if (
+    !settings.factsTrusted ||
+    settings.reachFact?.circuitWireMaxDistance === undefined ||
+    settings.footprint === undefined
+  ) {
+    state.failures.set(edge, 'trusted relay reach or footprint facts are unavailable');
+    return;
+  }
+
+  const endpointOccupancy = [left, right].flatMap((endpoint) => {
+    const candidate = state.occupancyByEntityNumber.get(endpoint.entityNumber);
+    if (candidate === undefined || candidate.placement === undefined) return [];
+    return [{ ...candidate, id: endpoint.id }];
+  });
+  if (endpointOccupancy.length !== 2) {
+    state.failures.set(edge, 'selected endpoint has no occupied layout record');
+    return;
+  }
+
+  let idPrefix: string | undefined;
+  for (let reservationAttempt = 0; reservationAttempt < 65536; reservationAttempt += 1) {
+    const candidatePrefix = `__preview_relay_${state.nextRelayId++}`;
+    const candidateRelayLimit = Math.min(16, remainingRelayCount);
+    if (
+      Array.from({ length: candidateRelayLimit }, (_, index) =>
+        state.reservedIdentifiers.has(`${candidatePrefix}:${index + 1}`),
+      ).every((collides) => !collides)
+    ) {
+      idPrefix = candidatePrefix;
+      break;
+    }
+  }
+  if (idPrefix === undefined) {
+    state.failures.set(edge, 'relay identity reservation limit reached');
+    return;
+  }
+
+  const occupiedCount = state.occupiedPlacements.length;
+  state.occupiedPlacements.push(...endpointOccupancy);
+  let plan: ReturnType<typeof planStraightCircuitWireRelayChain>;
+  try {
+    plan = planStraightCircuitWireRelayChain({
+      edgeKind: 'automatic',
+      from: left.reach,
+      to: right.reach,
+      color,
+      relay: {
+        idPrefix,
+        prototypeName: 'constant-combinator',
+        footprint: settings.footprint,
+        direction: settings.direction,
+        circuitWireMaxDistance: settings.reachFact.circuitWireMaxDistance,
+        quality: 'normal',
+        supported: true,
+      },
+      occupiedPlacements: state.occupiedPlacements,
+      maxRelayCount: Math.min(16, remainingRelayCount),
+      ...(settings.maxCandidateProbes === undefined
+        ? {}
+        : { maxCandidateProbes: settings.maxCandidateProbes }),
+    });
+  } finally {
+    state.occupiedPlacements.length = occupiedCount;
+  }
+  if (plan.status !== 'suggested') {
+    state.failures.set(edge, plan.reason);
+    return;
+  }
+  if (plan.relayPlacements.length === 0) {
+    state.failures.set(edge, 'planner returned no relay for an overlong edge');
+    return;
+  }
+
+  const relayConnector = color === 'red' ? 1 : 2;
+  const segmentEndpoints = new Map([
+    [left.id, { entityNumber: left.entityNumber, connector: left.connector }],
+    [right.id, { entityNumber: right.entityNumber, connector: right.connector }],
+  ]);
+  const localRelayEntities: NativeBlueprintEntity[] = [];
+  const localRelayContacts: WireEndpoint[] = [];
+  const localRelayOccupancy: NativeBlueprintLayoutCandidate[] = [];
+  const localRelayOwners: { readonly entityNumber: number; readonly relayId: string }[] = [];
+  const edgeSource = immutableSource(right.source ?? left.source);
+  for (const [index, placement] of plan.relayPlacements.entries()) {
+    const entityNumber = state.nextEntityNumber + index;
+    localRelayOwners.push({ entityNumber, relayId: placement.id });
+    segmentEndpoints.set(placement.id, { entityNumber, connector: relayConnector });
+    const native: Record<string, unknown> = {
+      name: 'constant-combinator',
+      control_behavior: constantEntityControlBehavior({ isOn: true, sections: [] }),
+      position: { x: placement.position.x, y: placement.position.y },
+      direction: settings.direction,
+    };
+    localRelayEntities.push({
+      entityNumber,
+      native: native as NativeBlueprintJsonObject,
+      ...(edgeSource === undefined ? {} : { source: edgeSource }),
+    });
+    localRelayContacts.push({
+      id: placement.id,
+      entityNumber,
+      connector: relayConnector,
+      position: placement.position,
+      reach: {
+        id: placement.id,
+        position: placement.position,
+        circuitWireMaxDistance: settings.reachFact.circuitWireMaxDistance,
+        quality: 'normal',
+        supported: true,
+      },
+    });
+    localRelayOccupancy.push({
+      id: placement.id,
+      prototypeName: placement.prototypeName,
+      placement: { ...placement.position, direction: settings.direction },
+      profiledFootprint: settings.footprint,
+    });
+  }
+
+  const replacementWires: NativeBlueprintFcir['wires'][number][] = [];
+  const replacementPresentationWires: Omit<BlueprintPresentationWire, 'index'>[] = [];
+  let replacementValid = plan.segments.length === plan.relayPlacements.length + 1;
+  for (const segment of plan.segments) {
+    const from = segmentEndpoints.get(segment.from);
+    const to = segmentEndpoints.get(segment.to);
+    if (segment.color !== color || from === undefined || to === undefined) {
+      replacementValid = false;
+      break;
+    }
+    replacementWires.push({
+      from: { entityNumber: from.entityNumber, connector: from.connector },
+      to: { entityNumber: to.entityNumber, connector: to.connector },
+      ...(edgeSource === undefined ? {} : { source: edgeSource }),
+    });
+    replacementPresentationWires.push({ kind: 'circuit', networkIds: [network] });
+  }
+  if (!replacementValid) {
+    state.failures.set(edge, 'planner segments did not map to distinct native contacts');
+    return;
+  }
+
+  state.entities.push(...localRelayEntities);
+  state.replacements.set(edge, {
+    wires: replacementWires,
+    presentationWires: replacementPresentationWires,
+  });
+  state.relaysAdded += plan.relayPlacements.length;
+  state.nextEntityNumber += plan.relayPlacements.length;
+  state.occupiedPlacements.push(...localRelayOccupancy);
+  networkEndpoints.push(...localRelayContacts);
+  for (const owner of localRelayOwners) {
+    addOwner(owner.entityNumber, { kind: 'preview-relay', relayId: owner.relayId });
+  }
+  for (const placement of plan.relayPlacements) state.reservedIdentifiers.add(placement.id);
+}
+
+function selectedTreeHasOnlyModeledReachableSegments(
+  edges: readonly CircuitWireGeometryEdge[],
+  byId: ReadonlyMap<string, WireEndpoint>,
+  analysis: CircuitWireReachabilityAnalysis,
+  replacements: ReadonlyMap<CircuitWireGeometryEdge, InternalRelayReplacement>,
+): boolean {
+  if (analysis.unknownEdges.length > 0) return false;
+  if (
+    analysis.mandatoryAssessments.some(
+      ({ assessment }) => assessment.status !== 'within-model-reach',
+    )
+  ) {
+    return false;
+  }
+  return edges.every((edge) => {
+    if (replacements.has(edge)) return true;
+    const left = byId.get(edge.from);
+    const right = byId.get(edge.to);
+    return (
+      left !== undefined &&
+      right !== undefined &&
+      assessCircuitWireReach(left.reach, right.reach).status === 'within-model-reach'
+    );
+  });
+}
+
 function deepFreeze<T>(value: T): T {
   if (value !== null && typeof value === 'object') {
     for (const child of Object.values(value as Record<string, unknown>)) deepFreeze(child);
@@ -378,6 +678,62 @@ export function buildNativeBlueprintProjection(
   if (!Number.isSafeInteger(maxRows) || maxRows < 1) {
     throw new RangeError('maxDeciderConditionRows must be a positive safe integer.');
   }
+  const internalRelayPreview = options.internalRelayPreview;
+  const relayDirection = internalRelayPreview?.direction ?? 4;
+  const relayAttemptLimit =
+    internalRelayPreview?.maxAttempts ?? defaultInternalRelayPreviewAttempts;
+  const relayTotalLimit = internalRelayPreview?.maxTotalRelays ?? defaultInternalRelayPreviewRelays;
+  if (
+    internalRelayPreview !== undefined &&
+    (internalRelayPreview.profile.prototypeKey !== 'entity:constant-combinator' ||
+      !Number.isInteger(relayDirection) ||
+      ![0, 4, 8, 12].includes(relayDirection) ||
+      !Number.isSafeInteger(relayAttemptLimit) ||
+      relayAttemptLimit < 0 ||
+      relayAttemptLimit > maxInternalRelayPreviewAttempts ||
+      !Number.isSafeInteger(relayTotalLimit) ||
+      relayTotalLimit < 0 ||
+      relayTotalLimit > maxInternalRelayPreviewRelays ||
+      (internalRelayPreview.maxCandidateProbes !== undefined &&
+        (!Number.isSafeInteger(internalRelayPreview.maxCandidateProbes) ||
+          internalRelayPreview.maxCandidateProbes < 1 ||
+          internalRelayPreview.maxCandidateProbes > maxInternalRelayPreviewProbes)))
+  ) {
+    throw new RangeError('Invalid internal Constant-combinator relay preview limits or profile.');
+  }
+  const relayReachFact =
+    internalRelayPreview === undefined
+      ? undefined
+      : options.circuitWireReachProfiles?.find(({ profile }) =>
+          sameProfileRef(profile, internalRelayPreview.profile),
+        );
+  const relayFootprint =
+    internalRelayPreview === undefined
+      ? undefined
+      : placementFootprint(internalRelayPreview.profile, options);
+  const relayFactsTrusted =
+    relayReachFact?.circuitWireMaxDistance !== undefined &&
+    Number.isFinite(relayReachFact.circuitWireMaxDistance) &&
+    relayReachFact.circuitWireMaxDistance >= 0 &&
+    relayFootprint !== undefined &&
+    Number.isSafeInteger(relayFootprint.width) &&
+    Number.isSafeInteger(relayFootprint.height) &&
+    relayFootprint.width > 0 &&
+    relayFootprint.height > 0;
+  const relayPreviewSettings: InternalRelayPreviewSettings | undefined =
+    internalRelayPreview === undefined
+      ? undefined
+      : {
+          direction: relayDirection,
+          attemptLimit: relayAttemptLimit,
+          totalLimit: relayTotalLimit,
+          ...(relayReachFact === undefined ? {} : { reachFact: relayReachFact }),
+          ...(relayFootprint === undefined ? {} : { footprint: relayFootprint }),
+          factsTrusted: relayFactsTrusted,
+          ...(internalRelayPreview.maxCandidateProbes === undefined
+            ? {}
+            : { maxCandidateProbes: internalRelayPreview.maxCandidateProbes }),
+        };
   const physicalEntities = ir.entities ?? [];
   const entitiesById = new Map(physicalEntities.map((entity) => [entity.id, entity]));
   const linkedEntities = new Map<ProducerId, EntityPhysicalRecord>();
@@ -399,12 +755,15 @@ export function buildNativeBlueprintProjection(
     ir.producers.map((producer, index) => [producer.id, index + 1]),
   );
   const ownersByEntityNumber = new Map<number, Map<string, BlueprintPresentationOwner>>();
+  const presentationOwnerKey = (owner: BlueprintPresentationOwner): string =>
+    owner.kind === 'entity'
+      ? `entity:${owner.entityId}`
+      : owner.kind === 'producer'
+        ? `producer:${owner.producerId}`
+        : `preview-relay:${owner.relayId}`;
   const addOwner = (entityNumber: number, owner: BlueprintPresentationOwner): void => {
     const owners = ownersByEntityNumber.get(entityNumber) ?? new Map();
-    owners.set(
-      `${owner.kind}:${owner.kind === 'entity' ? owner.entityId : owner.producerId}`,
-      owner,
-    );
+    owners.set(presentationOwnerKey(owner), owner);
     ownersByEntityNumber.set(entityNumber, owners);
   };
   for (const producer of ir.producers) {
@@ -719,6 +1078,7 @@ export function buildNativeBlueprintProjection(
   const presentationWires: Omit<BlueprintPresentationWire, 'index'>[] = [];
   const circuitWireReachAdvisories: CircuitWireReachAdvisory[] = [];
   const copperContactKeys = new Set<string>();
+  let relayPreviewState: InternalRelayPreviewState | undefined;
   const mandatoryByNetwork = new Map<NetworkId, { from: string; to: string }[]>();
   const mandatorySources = new Map<string, SourceSpan>();
   const mandatoryEndpointId = (endpoint: MandatoryCircuitWire['from']): string => {
@@ -802,7 +1162,7 @@ export function buildNativeBlueprintProjection(
             reachDiagnostic(
               'BPREACH001',
               'warning',
-              `Modeled circuit-wire reach (${circuitWireReachModel}) estimates explicit bind ${mandatory.from} ↔ ${mandatory.to} on Network "${networkName}" at distance ${mandatory.assessment.distance}, above limit ${mandatory.assessment.limit}. Export wiring is unchanged; native contact reach is unverified.`,
+              `Modeled circuit-wire reach (${circuitWireReachModel}) estimates explicit bind ${mandatory.from} ↔ ${mandatory.to} on Network "${networkName}" at distance ${mandatory.assessment.distance}, above limit ${mandatory.assessment.limit}. ${relayPreviewSettings === undefined ? 'Export wiring is unchanged;' : 'This explicit bind is preserved; relay preview only considers automatic edges;'} native contact reach is unverified.`,
               network,
               source,
             ),
@@ -819,20 +1179,7 @@ export function buildNativeBlueprintProjection(
           );
         }
       }
-      if (analysis.status === 'disconnected' && analysis.blockedPair !== undefined) {
-        const { from, to, assessment } = analysis.blockedPair;
-        const left = byId.get(from);
-        const right = byId.get(to);
-        circuitWireReachAdvisories.push(
-          reachDiagnostic(
-            'BPREACH002',
-            'warning',
-            `Modeled circuit-wire reach (${circuitWireReachModel}) finds no connected tree for Network "${networkName}"; the nearest blocked contacts ${from} ↔ ${to} are at distance ${assessment.distance}, above limit ${assessment.limit}. Export wiring is unchanged; native contact reach is unverified.`,
-            network,
-            left?.source ?? right?.source,
-          ),
-        );
-      } else if (analysis.status === 'requires-unknown') {
+      if (analysis.status === 'requires-unknown') {
         const unknownEdge = analysis.unknownEdges[0];
         if (unknownEdge !== undefined) {
           const left = byId.get(unknownEdge.from);
@@ -861,7 +1208,81 @@ export function buildNativeBlueprintProjection(
       modeledTree?.edges ??
       analysis?.exportedEdges ??
       completeCircuitWireMst(list, mandatoryByNetwork.get(network));
+    if (relayPreviewSettings !== undefined) {
+      for (const edge of exportedEdges) {
+        if (edge.kind !== 'automatic') continue;
+        const left = byId.get(edge.from);
+        const right = byId.get(edge.to);
+        if (left === undefined || right === undefined) continue;
+        if (assessCircuitWireReach(left.reach, right.reach).status !== 'beyond-model-reach') {
+          continue;
+        }
+        const color = lowered.networkColors.get(network);
+        if (color === undefined) continue;
+        relayPreviewState ??= createInternalRelayPreviewState(
+          layoutCandidates,
+          finalPlacements,
+          ir.producers,
+          producerLayoutIds,
+          numbers,
+          sortedEntities,
+          linkedEntityIds,
+          endpoints,
+          ir.producers.length + sortedEntities.length + 1,
+        );
+        previewRelayForAutomaticEdge({
+          state: relayPreviewState,
+          settings: relayPreviewSettings,
+          network,
+          color,
+          edge,
+          left,
+          right,
+          networkEndpoints: list,
+          addOwner,
+        });
+      }
+    }
+    if (analysis?.status === 'disconnected' && analysis.blockedPair !== undefined) {
+      const { from, to, assessment } = analysis.blockedPair;
+      const left = byId.get(from);
+      const right = byId.get(to);
+      const previewState = relayPreviewState;
+      const relayReplacementCount =
+        previewState === undefined
+          ? 0
+          : exportedEdges.filter((edge) => previewState.replacements.has(edge)).length;
+      const relayRepairComplete =
+        relayPreviewSettings !== undefined &&
+        previewState !== undefined &&
+        selectedTreeHasOnlyModeledReachableSegments(
+          exportedEdges,
+          byId,
+          analysis,
+          previewState.replacements,
+        );
+      const outcome =
+        relayPreviewSettings === undefined
+          ? 'Export wiring is unchanged; native contact reach is unverified.'
+          : relayRepairComplete
+            ? `The original endpoint-only graph is disconnected; the relay preview restores modeled connectivity across the selected tree by replacing ${relayReplacementCount} automatic edge(s). Native contact reach is unverified.`
+            : relayReplacementCount > 0
+              ? `The original endpoint-only graph is disconnected; the relay preview only partially replaced the selected tree (${relayReplacementCount} automatic edge(s)). An overlong, mandatory, or unknown segment remains, so modeled reach is incomplete. Native contact reach is unverified.`
+              : 'The original endpoint-only graph is disconnected; relay preview did not replace the overlong edge, so it remains in the selected tree. Native contact reach is unverified.';
+      circuitWireReachAdvisories.push(
+        reachDiagnostic(
+          'BPREACH002',
+          'warning',
+          `Modeled circuit-wire reach (${circuitWireReachModel}) finds no connected tree for Network "${networkName}"; the nearest blocked contacts ${from} ↔ ${to} are at distance ${assessment.distance}, above limit ${assessment.limit}. ${outcome}`,
+          network,
+          left?.source ?? right?.source,
+        ),
+      );
+    }
     if (options.modeledWireReach === true && list.length > 1) {
+      const relayReplacementCount = exportedEdges.filter(
+        (edge) => relayPreviewState?.replacements.has(edge) ?? false,
+      ).length;
       const fallbackReason =
         analysis === undefined
           ? 'trusted reach data is unavailable'
@@ -872,7 +1293,9 @@ export function buildNativeBlueprintProjection(
           'note',
           modeledTreeSelected
             ? `Opt-in modeled wire selection used the reachable-within-model tree for Network "${networkName}". The center-distance model is not native game validation.`
-            : `Opt-in modeled wire selection kept the existing automatic wires for Network "${networkName}" because ${fallbackReason}. The center-distance model is not native game validation.`,
+            : relayReplacementCount > 0
+              ? `Opt-in modeled wire selection kept the existing automatic tree for Network "${networkName}" because ${fallbackReason}; the relay preview replaced ${relayReplacementCount} selected overlong edge(s). The center-distance model is not native game validation.`
+              : `Opt-in modeled wire selection kept the existing automatic wires for Network "${networkName}" because ${fallbackReason}. The center-distance model is not native game validation.`,
           network,
         ),
       );
@@ -884,12 +1307,18 @@ export function buildNativeBlueprintProjection(
         const right = byId.get(edge.to)!;
         const assessment = assessCircuitWireReach(left.reach, right.reach);
         if (assessment.status !== 'beyond-model-reach') continue;
+        const relayReplacement = relayPreviewState?.replacements.get(edge);
+        const relayFailure = relayPreviewState?.failures.get(edge);
         const alternateTree =
-          analysis.status === 'reachable-within-model'
-            ? 'A fully in-range alternate tree exists, but this selected edge is preserved.'
-            : analysis.status === 'requires-unknown'
-              ? 'The advisory completion needs unknown reach facts; the selected edge is preserved.'
-              : 'No fully in-range alternate tree was found; the selected edge is preserved.';
+          relayReplacement !== undefined
+            ? 'A straight relay preview replaced this selected edge under the center-distance model.'
+            : relayFailure !== undefined
+              ? `Relay preview unavailable (${relayFailure}); the original edge is preserved.`
+              : analysis.status === 'reachable-within-model'
+                ? 'A fully in-range alternate tree exists, but this selected edge is preserved.'
+                : analysis.status === 'requires-unknown'
+                  ? 'The advisory completion needs unknown reach facts; the selected edge is preserved.'
+                  : 'No fully in-range alternate tree was found; the selected edge is preserved.';
         circuitWireReachAdvisories.push(
           reachDiagnostic(
             'BPREACH004',
@@ -902,6 +1331,12 @@ export function buildNativeBlueprintProjection(
       }
     }
     for (const edge of exportedEdges) {
+      const relayReplacement = relayPreviewState?.replacements.get(edge);
+      if (relayReplacement !== undefined) {
+        wires.push(...relayReplacement.wires);
+        presentationWires.push(...relayReplacement.presentationWires);
+        continue;
+      }
       const left = byId.get(edge.from)!;
       const right = byId.get(edge.to)!;
       const source = immutableSource(
@@ -1062,6 +1497,7 @@ export function buildNativeBlueprintProjection(
         : { source: immutableSource(entity.provenance.source)! }),
     });
   }
+  entities.push(...(relayPreviewState?.entities ?? []));
 
   const fcir = deepFreeze({
     header: {
@@ -1084,11 +1520,7 @@ export function buildNativeBlueprintProjection(
       return {
         entityNumber,
         owners: [...owners.values()].sort((left, right) => {
-          const leftKey =
-            left.kind === 'entity' ? `entity:${left.entityId}` : `producer:${left.producerId}`;
-          const rightKey =
-            right.kind === 'entity' ? `entity:${right.entityId}` : `producer:${right.producerId}`;
-          return leftKey.localeCompare(rightKey);
+          return presentationOwnerKey(left).localeCompare(presentationOwnerKey(right));
         }),
       };
     },

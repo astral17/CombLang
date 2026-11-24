@@ -743,6 +743,44 @@ describe('straight circuit wire relay planning', () => {
     }
   });
 
+  test('ignores more than 512 off-corridor devices while still blocking a corridor collision', () => {
+    const from = reachEndpoint('source', 0.5, 0.5, 3);
+    const to = reachEndpoint('target', 5.5, 0.5, 3);
+    const offCorridor = Array.from({ length: 520 }, (_, index) =>
+      occupiedConstant(`off-corridor-${index}`, index + 20.5, 40.5),
+    );
+    const clear = planStraightCircuitWireRelayChain(
+      relayRequest(from, to, {
+        occupiedPlacements: [
+          occupiedConstant('source', 0.5, 0.5),
+          occupiedConstant('target', 5.5, 0.5),
+          ...offCorridor,
+        ],
+      }),
+    );
+
+    expect(clear.status).toBe('suggested');
+    if (clear.status !== 'suggested')
+      throw new Error('Expected a route around off-corridor devices.');
+    expect(clear.relayPlacements).toHaveLength(1);
+    expect(clear.candidateProbes).toBeLessThan(512);
+
+    const blockedFrom = reachEndpoint('blocked-source', 0.5, 0.5, 1);
+    const blockedTo = reachEndpoint('blocked-target', 2.5, 0.5, 1);
+    const blocked = planStraightCircuitWireRelayChain(
+      relayRequest(blockedFrom, blockedTo, {
+        relay: { circuitWireMaxDistance: 1 },
+        occupiedPlacements: [
+          occupiedConstant('blocked-source', 0.5, 0.5),
+          occupiedConstant('blocked-target', 2.5, 0.5),
+          occupiedConstant('corridor-blocker', 1.5, 0.5),
+          ...offCorridor,
+        ],
+      }),
+    );
+    expect(blocked).toMatchObject({ status: 'unavailable', reason: 'blocked-placement' });
+  });
+
   test('rejects an explicit bind even when its direct modeled reach is available', () => {
     const result = planStraightCircuitWireRelayChain(
       relayRequest(reachEndpoint('source', 0.5, 0.5, 3), reachEndpoint('target', 2.5, 0.5, 3), {
@@ -794,6 +832,28 @@ describe('straight circuit wire relay planning', () => {
           occupiedConstant('source', 0.5, 0.5),
           occupiedConstant('target', 2.5, 0.5),
           occupiedConstant('blocker', 1.5, 0.5),
+        ],
+      }),
+    );
+
+    expect(result).toMatchObject({ status: 'unavailable', reason: 'blocked-placement' });
+    expect(result).not.toHaveProperty('relayPlacements');
+  });
+
+  test('treats an unknown occupied footprint as a conservative corridor obstruction', () => {
+    const from = reachEndpoint('source', 0.5, 0.5, 1);
+    const to = reachEndpoint('target', 2.5, 0.5, 1);
+    const result = planStraightCircuitWireRelayChain(
+      relayRequest(from, to, {
+        relay: { circuitWireMaxDistance: 1 },
+        occupiedPlacements: [
+          occupiedConstant('source', 0.5, 0.5),
+          occupiedConstant('target', 2.5, 0.5),
+          {
+            id: 'unknown-device',
+            prototypeName: 'unknown-device',
+            placement: { x: 100.5, y: 100.5 },
+          },
         ],
       }),
     );

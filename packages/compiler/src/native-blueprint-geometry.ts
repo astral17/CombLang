@@ -928,6 +928,7 @@ export interface CircuitWireRelaySegment {
 export type CircuitWireRelayChainFailureReason =
   | 'explicit-bind-edge'
   | 'invalid-input'
+  | 'occupancy-scan-budget-exceeded'
   | 'unknown-reach'
   | 'unsupported-route'
   | 'no-grid-aligned-route'
@@ -955,6 +956,7 @@ export type CircuitWireRelayChainPlan =
 
 const defaultStraightRelayCandidateProbes = 512;
 const maxStraightRelayCandidateProbes = 4096;
+const maxStraightRelayOccupancyScan = 65536;
 const defaultStraightRelayCount = 16;
 const maxStraightRelayCount = 64;
 
@@ -1078,47 +1080,8 @@ export function planStraightCircuitWireRelayChain(
   }
 
   if (!Array.isArray(input.occupiedPlacements)) return unavailable('invalid-input');
-  if (input.occupiedPlacements.length > probeBudget) {
-    return unavailable('candidate-probe-budget-exceeded');
-  }
-  const occupiedIds = new Set<string>();
-  const occupiedById = new Map<string, NativeBlueprintLayoutCandidate>();
-  const occupiedRectangles: TileRectangle[] = [];
-  for (const occupied of input.occupiedPlacements) {
-    if (
-      occupied === null ||
-      typeof occupied !== 'object' ||
-      typeof occupied.id !== 'string' ||
-      occupied.id.length === 0 ||
-      occupiedIds.has(occupied.id) ||
-      typeof occupied.prototypeName !== 'string' ||
-      occupied.placement === undefined ||
-      occupied.placement === null ||
-      typeof occupied.placement !== 'object' ||
-      !Number.isFinite(occupied.placement.x) ||
-      !Number.isFinite(occupied.placement.y) ||
-      (occupied.profiledFootprint !== undefined &&
-        (occupied.profiledFootprint === null || typeof occupied.profiledFootprint !== 'object'))
-    ) {
-      return unavailable('invalid-input');
-    }
-    const rectangle = explicitFootprintRectangle(occupied);
-    if (rectangle === undefined) return unavailable('invalid-input');
-    occupiedIds.add(occupied.id);
-    occupiedById.set(occupied.id, occupied);
-    occupiedRectangles.push(rectangle);
-  }
-  const fromPlacement = occupiedById.get(input.from.id)?.placement;
-  const toPlacement = occupiedById.get(input.to.id)?.placement;
-  if (
-    fromPlacement === undefined ||
-    toPlacement === undefined ||
-    fromPlacement.x !== input.from.position.x ||
-    fromPlacement.y !== input.from.position.y ||
-    toPlacement.x !== input.to.position.x ||
-    toPlacement.y !== input.to.position.y
-  ) {
-    return unavailable('invalid-input');
+  if (input.occupiedPlacements.length > maxStraightRelayOccupancyScan) {
+    return unavailable('occupancy-scan-budget-exceeded');
   }
 
   const xOffset = relayFootprint.width % 2 === 0 ? 0 : 0.5;
@@ -1144,6 +1107,82 @@ export function planStraightCircuitWireRelayChain(
     return unavailable('candidate-probe-budget-exceeded');
   }
 
+  const firstCoordinate = gridOffset + firstGridIndex;
+  const lastCoordinate = gridOffset + lastGridIndex;
+  const firstPosition = horizontal
+    ? { x: firstCoordinate, y: fixedCoordinate }
+    : { x: fixedCoordinate, y: firstCoordinate };
+  const lastPosition = horizontal
+    ? { x: lastCoordinate, y: fixedCoordinate }
+    : { x: fixedCoordinate, y: lastCoordinate };
+  const firstRectangle = tileRectangle(firstPosition, relayFootprint);
+  const lastRectangle = tileRectangle(lastPosition, relayFootprint);
+  if (firstRectangle === undefined || lastRectangle === undefined) {
+    return unavailable('invalid-input');
+  }
+  const corridor: TileRectangle = {
+    left: Math.min(firstRectangle.left, lastRectangle.left),
+    right: Math.max(firstRectangle.right, lastRectangle.right),
+    top: Math.min(firstRectangle.top, lastRectangle.top),
+    bottom: Math.max(firstRectangle.bottom, lastRectangle.bottom),
+  };
+  if (!Object.values(corridor).every(Number.isSafeInteger)) return unavailable('invalid-input');
+
+  const occupiedIds = new Set<string>();
+  const occupiedById = new Map<string, NativeBlueprintLayoutCandidate>();
+  const occupiedRectangles: TileRectangle[] = [];
+  let hasUnknownFootprintObstacle = false;
+  for (const occupied of input.occupiedPlacements) {
+    if (
+      occupied === null ||
+      typeof occupied !== 'object' ||
+      typeof occupied.id !== 'string' ||
+      occupied.id.length === 0 ||
+      occupiedIds.has(occupied.id) ||
+      typeof occupied.prototypeName !== 'string' ||
+      occupied.placement === undefined ||
+      occupied.placement === null ||
+      typeof occupied.placement !== 'object' ||
+      !Number.isFinite(occupied.placement.x) ||
+      !Number.isFinite(occupied.placement.y) ||
+      (occupied.placement.direction !== undefined &&
+        (!Number.isInteger(occupied.placement.direction) ||
+          ![0, 4, 8, 12].includes(occupied.placement.direction))) ||
+      (occupied.profiledFootprint !== undefined &&
+        (occupied.profiledFootprint === null ||
+          typeof occupied.profiledFootprint !== 'object' ||
+          !Number.isSafeInteger(occupied.profiledFootprint.width) ||
+          !Number.isSafeInteger(occupied.profiledFootprint.height) ||
+          occupied.profiledFootprint.width < 1 ||
+          occupied.profiledFootprint.height < 1))
+    ) {
+      return unavailable('invalid-input');
+    }
+    occupiedIds.add(occupied.id);
+    occupiedById.set(occupied.id, occupied);
+    const footprint = candidateFootprint(occupied);
+    if (footprint === undefined) {
+      // An unknown footprint could extend into any part of the corridor.
+      hasUnknownFootprintObstacle = true;
+      continue;
+    }
+    const rectangle = tileRectangle(occupied.placement, footprint);
+    if (rectangle === undefined) return unavailable('invalid-input');
+    if (rectanglesOverlap(corridor, rectangle)) occupiedRectangles.push(rectangle);
+  }
+  const fromPlacement = occupiedById.get(input.from.id)?.placement;
+  const toPlacement = occupiedById.get(input.to.id)?.placement;
+  if (
+    fromPlacement === undefined ||
+    toPlacement === undefined ||
+    fromPlacement.x !== input.from.position.x ||
+    fromPlacement.y !== input.from.position.y ||
+    toPlacement.x !== input.to.position.x ||
+    toPlacement.y !== input.to.position.y
+  ) {
+    return unavailable('invalid-input');
+  }
+
   const relayRectangleWidth = relayFootprint.width;
   const relayRectangleHeight = relayFootprint.height;
   const relayCandidates: {
@@ -1161,12 +1200,14 @@ export function planStraightCircuitWireRelayChain(
       : { x: fixedCoordinate, y: coordinate };
     const rectangle = tileRectangle(position, relayFootprint);
     if (rectangle === undefined) return unavailable('invalid-input');
-    let blocked = false;
-    for (const occupiedRectangle of occupiedRectangles) {
-      if (!consumeProbe()) return unavailable('candidate-probe-budget-exceeded');
-      if (rectanglesOverlap(rectangle, occupiedRectangle)) {
-        blocked = true;
-        break;
+    let blocked = hasUnknownFootprintObstacle;
+    if (!blocked) {
+      for (const occupiedRectangle of occupiedRectangles) {
+        if (!consumeProbe()) return unavailable('candidate-probe-budget-exceeded');
+        if (rectanglesOverlap(rectangle, occupiedRectangle)) {
+          blocked = true;
+          break;
+        }
       }
     }
     if (blocked) {

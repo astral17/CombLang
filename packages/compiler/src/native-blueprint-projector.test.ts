@@ -62,7 +62,305 @@ function physicalEntity(
   };
 }
 
+function constantProducer(id: ProducerId, destination: NetworkId, x: number, y: number) {
+  return {
+    id,
+    kind: 'constant' as const,
+    config: { configuration: { isOn: true, sections: [] } },
+    destinations: [destination],
+    provenance,
+    placement: { x, y },
+  };
+}
+
+function relayPreviewOptions(maxDistance = 3) {
+  const profile = reachProfile('constant-combinator', maxDistance);
+  return {
+    circuitWireReachProfiles: [profile],
+    placementFootprints: [{ profile: profile.profile, width: 1, height: 1 }],
+    internalRelayPreview: { profile: profile.profile },
+  };
+}
+
 describe('NativeCircuitIr to blueprint FCIR projection', () => {
+  test('previews an empty Constant relay for one overlong selected edge', () => {
+    const ir: NativeCircuitIr = {
+      format: 'comblang-ncir',
+      networks: [{ id: network(1), name: 'relay-preview', color: 'green', provenance }],
+      producers: [
+        constantProducer(producer(1), network(1), 0.5, 0.5),
+        constantProducer(producer(2), network(1), 5.5, 0.5),
+      ],
+      entities: [],
+    };
+    const options = {
+      label: 'relay preview',
+      maxDeciderConditionRows: 1024,
+      ...relayPreviewOptions(),
+    };
+    const ordinary = buildNativeBlueprintProjection(ir, {
+      label: options.label,
+      maxDeciderConditionRows: options.maxDeciderConditionRows,
+      circuitWireReachProfiles: options.circuitWireReachProfiles,
+    });
+    const preview = buildNativeBlueprintProjection(ir, options);
+
+    expect(ordinary.fcir.entities).toHaveLength(2);
+    expect(ordinary.fcir.wires).toHaveLength(1);
+    expect(ordinary.circuitWireReachAdvisories).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({
+          code: 'BPREACH002',
+          message: expect.stringContaining('Export wiring is unchanged'),
+        }),
+      ]),
+    );
+    expect(preview.fcir.entities).toHaveLength(3);
+    expect(preview.fcir.entities[2]).toMatchObject({
+      entityNumber: 3,
+      native: {
+        name: 'constant-combinator',
+        control_behavior: { is_on: true, sections: { sections: [] } },
+      },
+    });
+    expect(preview.fcir.wires).toHaveLength(2);
+    expect(
+      preview.fcir.wires.map(({ from, to }) => [
+        from.entityNumber,
+        from.connector,
+        to.entityNumber,
+        to.connector,
+      ]),
+    ).toEqual([
+      [1, 2, 3, 2],
+      [3, 2, 2, 2],
+    ]);
+    expect(preview.presentation.entities[2]?.owners).toEqual([
+      expect.objectContaining({ kind: 'preview-relay' }),
+    ]);
+    expect(preview.presentation.wires.map(({ networkIds }) => networkIds)).toEqual([
+      [network(1)],
+      [network(1)],
+    ]);
+    const previewReachDiagnostic = preview.circuitWireReachAdvisories?.find(
+      ({ code }) => code === 'BPREACH002',
+    );
+    expect(previewReachDiagnostic).toEqual(
+      expect.objectContaining({
+        message: expect.stringContaining(
+          'The original endpoint-only graph is disconnected; the relay preview restores modeled connectivity',
+        ),
+      }),
+    );
+    expect(previewReachDiagnostic?.message).not.toContain('Export wiring is unchanged');
+    expect(preview.circuitWireReachAdvisories).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({
+          code: 'BPREACH004',
+          message: expect.stringContaining('A straight relay preview replaced this selected edge'),
+        }),
+      ]),
+    );
+  });
+
+  test('keeps an overlong original edge when the only relay cell is occupied', () => {
+    const blocker = physicalEntity(1, undefined, [], { x: 1.5, y: 0.5 }, 'constant-combinator');
+    const ir: NativeCircuitIr = {
+      format: 'comblang-ncir',
+      networks: [{ id: network(1), color: 'red', provenance }],
+      producers: [
+        constantProducer(producer(1), network(1), 0.5, 0.5),
+        constantProducer(producer(2), network(1), 2.5, 0.5),
+      ],
+      entities: [blocker],
+    };
+    const preview = buildNativeBlueprintProjection(ir, {
+      label: 'blocked relay preview',
+      maxDeciderConditionRows: 1024,
+      ...relayPreviewOptions(1),
+    });
+
+    expect(preview.fcir.entities).toHaveLength(3);
+    expect(preview.fcir.entities.map(({ native }) => native.name)).toEqual([
+      'constant-combinator',
+      'constant-combinator',
+      'constant-combinator',
+    ]);
+    expect(
+      preview.fcir.wires.map(({ from, to }) => [
+        from.entityNumber,
+        from.connector,
+        to.entityNumber,
+        to.connector,
+      ]),
+    ).toEqual([[1, 1, 2, 1]]);
+    expect(preview.circuitWireReachAdvisories).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({
+          code: 'BPREACH002',
+          message: expect.stringContaining(
+            'The original endpoint-only graph is disconnected; relay preview did not replace the overlong edge',
+          ),
+        }),
+        expect.objectContaining({
+          code: 'BPREACH004',
+          message: expect.stringContaining(
+            'Relay preview unavailable (blocked-placement); the original edge is preserved.',
+          ),
+        }),
+      ]),
+    );
+  });
+
+  test('preserves imported mandatory wire and raw payload in mixed IR with automatic edge preview', () => {
+    const imported = physicalEntity(
+      1,
+      { mode: 'raw', payload: { recipe: 'iron-gear-wheel', imported_flag: true } },
+      [],
+      { x: 20.5, y: 20.5 },
+      'constant-combinator',
+    );
+    const ir: NativeCircuitIr = {
+      format: 'comblang-ncir',
+      networks: [{ id: network(1), color: 'red', provenance }],
+      producers: [
+        constantProducer(producer(1), network(1), 0.5, 0.5),
+        constantProducer(producer(2), network(1), 2.5, 0.5),
+        constantProducer(producer(3), network(1), 10.5, 0.5),
+      ],
+      entities: [imported],
+      mandatoryCircuitWires: [
+        {
+          from: {
+            target: { kind: 'producer', producerId: producer(1) },
+            nativeWireConnectorId: 1,
+          },
+          to: {
+            target: { kind: 'producer', producerId: producer(2) },
+            nativeWireConnectorId: 1,
+          },
+          provenance: { source, instancePath: [], operationOrdinal: 1 },
+        },
+      ],
+    };
+    const preview = buildNativeBlueprintProjection(ir, {
+      label: 'import preservation',
+      maxDeciderConditionRows: 1024,
+      ...relayPreviewOptions(),
+    });
+    const tuples = preview.fcir.wires.map(({ from, to }) => [
+      from.entityNumber,
+      from.connector,
+      to.entityNumber,
+      to.connector,
+    ]);
+
+    expect(tuples.filter((tuple) => tuple.join(':') === '1:1:2:1')).toHaveLength(1);
+    expect(preview.fcir.entities.find(({ entityNumber }) => entityNumber === 4)).toMatchObject({
+      nativeBeforeNumber: { recipe: 'iron-gear-wheel', imported_flag: true },
+    });
+    expect(
+      preview.fcir.entities.filter(({ native }) => native.name === 'constant-combinator'),
+    ).toHaveLength(6);
+    expect(preview.presentation.wires).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({ kind: 'mandatory-circuit', networkIds: [network(1)] }),
+      ]),
+    );
+  });
+
+  test('public blueprint JSON export keeps exact imported wires outside the internal preview seam', () => {
+    const ir: NativeCircuitIr = {
+      format: 'comblang-ncir',
+      networks: [{ id: network(1), color: 'red', provenance }],
+      producers: [
+        constantProducer(producer(1), network(1), 0.5, 0.5),
+        constantProducer(producer(2), network(1), 2.5, 0.5),
+        constantProducer(producer(3), network(1), 10.5, 0.5),
+      ],
+      entities: [],
+      mandatoryCircuitWires: [
+        {
+          from: {
+            target: { kind: 'producer', producerId: producer(1) },
+            nativeWireConnectorId: 1,
+          },
+          to: {
+            target: { kind: 'producer', producerId: producer(2) },
+            nativeWireConnectorId: 1,
+          },
+          provenance: { source, instancePath: [], operationOrdinal: 1 },
+        },
+      ],
+    };
+    const publicOptions = {
+      label: 'exact imported wires',
+      maxDeciderConditionRows: 1024,
+      ...relayPreviewOptions(2),
+    };
+    const projection = generateBlueprintJsonProjection(ir, publicOptions);
+
+    expect(projection.blueprint.blueprint.entities).toHaveLength(3);
+    expect(projection.blueprint.blueprint.wires).toHaveLength(2);
+    expect(projection.blueprint.blueprint.wires).toEqual(
+      expect.arrayContaining([
+        [1, 1, 2, 1],
+        [2, 1, 3, 1],
+      ]),
+    );
+  });
+
+  test('allocates separate relay entities for competing same-color Networks', () => {
+    const ir: NativeCircuitIr = {
+      format: 'comblang-ncir',
+      networks: [
+        { id: network(1), name: 'first', color: 'red', provenance },
+        { id: network(2), name: 'second', color: 'red', provenance },
+      ],
+      producers: [
+        constantProducer(producer(1), network(1), 0.5, 0.5),
+        constantProducer(producer(2), network(1), 5.5, 0.5),
+        constantProducer(producer(3), network(2), 0.5, 0.5),
+        constantProducer(producer(4), network(2), 5.5, 0.5),
+      ],
+      entities: [],
+    };
+    const preview = buildNativeBlueprintProjection(ir, {
+      label: 'isolated relay previews',
+      maxDeciderConditionRows: 1024,
+      ...relayPreviewOptions(),
+    });
+    const relays = preview.fcir.entities.filter(
+      ({ native }) => native.name === 'constant-combinator',
+    );
+    const relayNumbers = relays
+      .map(({ entityNumber }) => entityNumber)
+      .filter((entityNumber) => entityNumber > 4);
+
+    expect(relayNumbers).toHaveLength(2);
+    expect(new Set(relayNumbers).size).toBe(2);
+    const relayPositions = relays.slice(-2).map(({ native }) => native.position);
+    expect(relayPositions[0]).not.toEqual(relayPositions[1]);
+    const relayIdsByNetwork = [network(1), network(2)].map((networkId) => {
+      const entityNumbers = new Set<number>();
+      for (const presentationWire of preview.presentation.wires) {
+        if (!presentationWire.networkIds.includes(networkId)) continue;
+        const tuple = preview.fcir.wires[presentationWire.index];
+        if (tuple === undefined) continue;
+        entityNumbers.add(tuple.from.entityNumber);
+        entityNumbers.add(tuple.to.entityNumber);
+      }
+      return relayNumbers.filter((entityNumber) => entityNumbers.has(entityNumber));
+    });
+    expect(relayIdsByNetwork[0]).toHaveLength(1);
+    expect(relayIdsByNetwork[1]).toHaveLength(1);
+    expect(relayIdsByNetwork[0]?.[0]).not.toBe(relayIdsByNetwork[1]?.[0]);
+    expect(preview.fcir.wires).toHaveLength(4);
+    expect(
+      preview.fcir.wires.every(({ from, to }) => from.connector === 1 && to.connector === 1),
+    ).toBe(true);
+  });
+
   test('uses final device positions to emit the minimum circuit wire tree', () => {
     const ir: NativeCircuitIr = {
       format: 'comblang-ncir',
@@ -299,7 +597,7 @@ describe('NativeCircuitIr to blueprint FCIR projection', () => {
     const options = {
       label: 'mandatory reach advisory',
       maxDeciderConditionRows: 1024,
-      circuitWireReachProfiles: [reachProfile('constant-combinator', 2)],
+      ...relayPreviewOptions(2),
     };
     const projection = buildNativeBlueprintProjection(ir, options);
     const modeled = buildNativeBlueprintProjection(ir, {
@@ -319,10 +617,13 @@ describe('NativeCircuitIr to blueprint FCIR projection', () => {
         model: circuitWireReachModel,
         networkId: network(1),
         span: source,
-        message: expect.stringContaining('distance 10, above limit 2'),
+        message: expect.stringContaining(
+          'This explicit bind is preserved; relay preview only considers automatic edges',
+        ),
       }),
     ]);
     expect(projection.fcir.wires).toHaveLength(1);
+    expect(projection.fcir.entities).toHaveLength(2);
     expect(modeled.fcir.wires).toEqual(projection.fcir.wires);
     expect(modeled.fcir.wires[0]).toMatchObject({
       from: { entityNumber: 1, connector: 1 },
@@ -340,8 +641,16 @@ describe('NativeCircuitIr to blueprint FCIR projection', () => {
         }),
       ]),
     );
-    expect(withAdvisory.circuitWireReachAdvisories).toEqual(projection.circuitWireReachAdvisories);
+    expect(withAdvisory.circuitWireReachAdvisories).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({
+          code: 'BPREACH001',
+          message: expect.stringContaining('Export wiring is unchanged'),
+        }),
+      ]),
+    );
     expect(withAdvisory.blueprint).toEqual(withoutReachModel.blueprint);
+    expect(withAdvisory.blueprint.blueprint.wires).toEqual([[1, 1, 2, 1]]);
   });
 
   test('labels missing reach facts unknown instead of treating them as measured success', () => {
@@ -388,6 +697,12 @@ describe('NativeCircuitIr to blueprint FCIR projection', () => {
         reachProfile('constant-combinator', 9),
         reachProfile('arithmetic-combinator'),
       ],
+      placementFootprints: [
+        { profile: reachProfile('constant-combinator', 9).profile, width: 1, height: 1 },
+      ],
+      internalRelayPreview: {
+        profile: reachProfile('constant-combinator', 9).profile,
+      },
       modeledWireReach: true,
     });
 
@@ -402,6 +717,7 @@ describe('NativeCircuitIr to blueprint FCIR projection', () => {
     ]);
     expect(projection.fcir.wires).toHaveLength(1);
     expect(modeled.fcir.wires).toEqual(projection.fcir.wires);
+    expect(modeled.fcir.entities).toHaveLength(2);
     expect(modeled.circuitWireReachAdvisories).toEqual(
       expect.arrayContaining([
         expect.objectContaining({
