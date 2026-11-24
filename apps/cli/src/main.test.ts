@@ -29,6 +29,15 @@ import { run } from './main.js';
 
 const temporaryDirectories: string[] = [];
 
+function expectUnknownReachAdvisories(
+  error: { readonly mock: { readonly calls: readonly (readonly unknown[])[] } },
+  count: number,
+): void {
+  const messages = error.mock.calls.map(([message]) => String(message));
+  expect(messages).toHaveLength(count);
+  expect(messages.every((message) => message.includes('note BPREACH003'))).toBe(true);
+}
+
 async function sourceFile(text: string): Promise<string> {
   const directory = await mkdtemp(join(tmpdir(), 'comblang-cli-'));
   temporaryDirectories.push(directory);
@@ -354,7 +363,7 @@ b += x;`);
     ).toHaveLength(1);
     expect(blueprint.entities).toHaveLength(3);
     expect(blueprint.wires).toHaveLength(2);
-    expect(error).not.toHaveBeenCalled();
+    expectUnknownReachAdvisories(error, 2);
   });
 
   test('exports equivalent native-name and defines Entity port selectors through the CLI provider', async () => {
@@ -434,7 +443,7 @@ output += pole;`);
     });
     expect(poleEntity).not.toHaveProperty('connections');
     expect(blueprint.wires).toHaveLength(2);
-    expect(error).not.toHaveBeenCalled();
+    expectUnknownReachAdvisories(error, 2);
   });
 
   test('exports a shared Entity lazy output through the selected CLI provider', async () => {
@@ -458,7 +467,7 @@ const doubled = output * 2;`);
       blueprint.entities.filter(({ name }: { name: string }) => name === 'arithmetic-combinator'),
     ).toHaveLength(1);
     expect(blueprint.wires).toHaveLength(1);
-    expect(error).not.toHaveBeenCalled();
+    expectUnknownReachAdvisories(error, 1);
   });
 
   test('exports a callable bundled small-lamp through the CLI provider', async () => {
@@ -498,7 +507,7 @@ const doubled = output * 2;`);
       blueprint.entities.filter(({ name }: { name: string }) => name === 'constant-combinator'),
     ).toHaveLength(1);
     expect(blueprint.wires).toHaveLength(1);
-    expect(error).not.toHaveBeenCalled();
+    expectUnknownReachAdvisories(error, 1);
   });
 
   test('exports a configured provider-backed inserter with its shared input and output wires', async () => {
@@ -535,7 +544,7 @@ const doubled = output * 2;`);
     ]);
     expect(blueprint.entities).toHaveLength(3);
     expect(blueprint.wires).toHaveLength(2);
-    expect(error).not.toHaveBeenCalled();
+    expectUnknownReachAdvisories(error, 2);
   });
 
   test('rejects a host-bound Entity context for a different selected provider before execution', async () => {

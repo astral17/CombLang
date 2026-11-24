@@ -44,7 +44,7 @@ and native game acceptance remain separate from this support. See the
 - [x] Phase 9 — browser workbench with live and recorded simulation, source-linked schematic inspection and placement editing, blueprint import and export, and local browser acceptance.
 - [ ] Phase 10 — physical placement, wire reach verification, relays, and placement-aware blueprint export.
   - [x] Add bounded compact automatic placement for built-in combinators, preserve explicit positions and known footprints, and complete circuit Networks with deterministic minimum spanning wiring around mandatory `bind` edges.
-  - [x] Preserve circuit reach facts from the selected prototype profile and flag modeled reach problems in CLI and browser exports. Explicit binds are preserved. The bundled profile still lacks verified reach data.
+  - [x] Preserve circuit reach facts from the selected prototype profile and flag modeled reach problems in CLI and browser exports. Bundled Space Age 2.1.24 carries normalized raw reach facts; native reach remains unverified. Explicit binds are preserved.
   - [x] Offer opt-in CLI automatic wiring with the center-distance model. Preserve explicit binds and use the ordinary wire tree when the model cannot fully connect a network.
   - [ ] Confirm reach in Factorio, including the distance metric and boundary, then use validated reach facts to select automatic wires. Check copper and quality separately.
   - [x] Diagnose overlap between pinned standard combinators using modeled cardinal footprints. Keep their positions and wires.

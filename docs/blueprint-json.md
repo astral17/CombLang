@@ -274,13 +274,15 @@ centers by Euclidean distance against the smaller of the two endpoint limits.
 It is a diagnostic model only; native contact points, rotation effects and
 Factorio's actual connection rule have not been verified in game.
 
-The shipped Space Age 2.1.24 profile remains pinned and does not include these
-reach facts. The available raw dump does not match the input hash recorded by
-that asset, so it cannot be used to regenerate or replace the bundled data.
-Trusted custom profiles can provide the facts; synthetic profiles cover the
-diagnostic logic in tests. Missing facts remain unknown. In the browser, a
-Network with no usable reach facts is marked unverified once rather than being
-reported as measured success.
+The shipped Space Age 2.1.24 profile includes normalized raw
+`circuit_wire_max_distance` facts; each of the four standard combinators has a
+recorded reach of 9. The current raw dump matches the manifest input hash. The
+Factorio/mod version metadata was owner-confirmed separately because the raw
+dump itself does not authenticate its provenance. These facts still feed only
+the center-distance model and do not verify native contact reach. Trusted
+custom profiles can provide their own facts; missing facts remain unknown. In
+the browser, a Network with no usable reach facts is marked unverified once
+rather than being reported as measured success.
 
 Reach findings are shown separately from native JSON: the CLI writes reach
 advisories to stderr, while the browser displays them beside the copyable

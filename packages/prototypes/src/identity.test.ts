@@ -17,9 +17,9 @@ const manifestSource = readFileSync(
 );
 const shippedManifest = JSON.parse(manifestSource) as PrototypeAssetManifestV1;
 const pinnedUnicodeIdentity =
-  'comblang-prototypes-v1-sha256:5455d62bd953d7e704a48cc750dbdfa0a7564f796a428ea924db54e51cdf145a';
+  'comblang-prototypes-v1-sha256:b1ead10845959973782c8523781f125ad231378f9935439967d078804feaf34b';
 const pinnedEmptyEvidenceIdentity =
-  'comblang-prototype-evidence-v1-sha256:777999c5ad78a1ecbdb4db1f416b291d840328ca8604e29636db14c406e9b593';
+  'comblang-prototype-evidence-v1-sha256:f0ac21f1ebfb90f00f690f2609f1a3a39761c4653528908656b5f6840fd821e0';
 const noWebCryptoCases: readonly (readonly [string, Crypto | undefined])[] = [
   ['crypto object without subtle', {} as Crypto],
   ['crypto absent', undefined],
@@ -49,7 +49,7 @@ describe('portable prototype identities', () => {
       const loadedAsset = await loadPrototypeAsset(databaseSource, manifestSource);
       expect(loadedAsset.prototypes.identity).toBe(shippedManifest.databaseIdentity);
       expect(loadedAsset.manifest.outputSha256).toBe(
-        'sha256:091593c05dcc59e9b7820a4aaba84d0a0f94c64ed6e8841a6a2e2bd5ab4b3bf7',
+        'sha256:93734159a2e877a9ed6d07f2f6bfaf3391ad1c2bad2d3b4833325452a09f9689',
       );
 
       const tamperedManifest = {

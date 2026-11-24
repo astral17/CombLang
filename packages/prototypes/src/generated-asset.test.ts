@@ -1,3 +1,5 @@
+import { readFile } from 'node:fs/promises';
+
 import { afterEach, describe, expect, test, vi } from 'vitest';
 
 import { generatePrototypeAsset, loadPrototypeAsset } from './generated-asset.js';
@@ -111,6 +113,27 @@ describe('generated prototype assets', () => {
       'single-shared',
     );
     expect(loaded.prototypes.entity['unwired-lamp']).not.toHaveProperty('circuitConnectorTopology');
+  });
+
+  test('bundled Space Age 2.1.24 retains normalized reach facts for standard combinators', async () => {
+    const [databaseSource, manifestSource] = await Promise.all([
+      readFile(new URL('../generated/space-age-2.1.24.json', import.meta.url), 'utf8'),
+      readFile(
+        new URL('../generated/space-age-2.1.24.json.manifest.json', import.meta.url),
+        'utf8',
+      ),
+    ]);
+    const loaded = await loadPrototypeAsset(databaseSource, manifestSource);
+
+    expect(loaded.database.environment).toMatchObject({ factorioVersion: '2.1.24' });
+    for (const name of [
+      'constant-combinator',
+      'arithmetic-combinator',
+      'decider-combinator',
+      'selector-combinator',
+    ]) {
+      expect(loaded.prototypes.entity[name]?.circuitWireMaxDistance, name).toBe(9);
+    }
   });
 
   test.each([

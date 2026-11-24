@@ -1,5 +1,5 @@
 {
-  "databaseIdentity": "comblang-prototypes-v1-sha256:dd8352d3ce176abdc13944a0bbdc8d09548b5a27f7e714d3a69a148a4ec06b3f",
+  "databaseIdentity": "comblang-prototypes-v1-sha256:e88f39bb2f7558b20cd92796e1b04211c8cf47d53ab0531ad518954b4806e138",
   "databaseSchemaVersion": 1,
   "generatorVersion": "comblang-prototype-asset-v1",
   "input": {
@@ -7,7 +7,7 @@
     "rawDumpSha256": "sha256:ce40aee67d984865f22ed8e65ba6b93fefb014fc35e45b747b64aca3ed5682a3"
   },
   "kind": "comblang-prototype-database-asset",
-  "normalizedGeneratorVersion": "comblang-factorio-data-dump-v1.13",
-  "outputSha256": "sha256:091593c05dcc59e9b7820a4aaba84d0a0f94c64ed6e8841a6a2e2bd5ab4b3bf7",
+  "normalizedGeneratorVersion": "comblang-factorio-data-dump-v1.14",
+  "outputSha256": "sha256:93734159a2e877a9ed6d07f2f6bfaf3391ad1c2bad2d3b4833325452a09f9689",
   "schemaVersion": 1
 }
