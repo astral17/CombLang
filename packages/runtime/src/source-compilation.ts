@@ -10,6 +10,7 @@ import {
   type BlueprintJsonOptions,
   type BlueprintJsonProjection,
 } from '@comblang/compiler/blueprint-json';
+import type { EntityProfileRef } from '@comblang/compiler/entity';
 import { int32, signal, signalKey, type SignalId } from '@comblang/factorio';
 import {
   cloneEntityReplayContextTransport,
@@ -98,6 +99,7 @@ import {
   type CircuitWireReachAdvisory,
   type NativeBlueprintProjectionOptions,
 } from '../../compiler/src/native-blueprint-projector.js';
+import { emitNativeBlueprintJson } from '../../compiler/src/native-blueprint-emitter.js';
 import type { NativeBlueprintEntityFootprintFact } from '../../compiler/src/native-blueprint-geometry.js';
 import {
   validateNativeBlueprintFcir,
@@ -172,6 +174,19 @@ export interface SourceCompilationNativeBlueprintProjection {
   readonly circuitWireReachAdvisories: readonly CircuitWireReachAdvisory[];
   readonly producers: readonly CircuitProducerNode[];
 }
+
+export interface SourceCompilationBlueprintProjectionOptions extends BlueprintJsonOptions {
+  /** CLI-only opt-in; profile authority and geometry are resolved from this compilation. */
+  readonly modeledCircuitRelays?: boolean;
+}
+
+export type SourceCompilationNativeBlueprintProjectionOptions = Omit<
+  NativeBlueprintProjectionOptions,
+  'internalRelayPreview'
+> & {
+  /** CLI-only opt-in; profile authority and geometry are resolved from this compilation. */
+  readonly modeledCircuitRelays?: boolean;
+};
 
 type NativeFormulaDependencyDeclaration = Pick<
   SourceCompilationParameter,
@@ -490,6 +505,174 @@ export function sourceCompilationPlacementFootprints(
   );
 }
 
+interface TrustedConstantRelayPreviewFacts {
+  readonly profile: EntityProfileRef;
+  readonly reachFact: CircuitWireReachProfileFact;
+  readonly footprintFact: NativeBlueprintEntityFootprintFact;
+}
+
+type ConstantRelayPreviewSelection =
+  | { readonly available: true; readonly facts: TrustedConstantRelayPreviewFacts }
+  | { readonly available: false; readonly reason: string };
+
+function trustedConstantRelayPreviewSelection(
+  compilation: LocalSourceCompilation,
+): ConstantRelayPreviewSelection {
+  const context = nativeBlueprintProfileContextByCompilation.get(compilation);
+  const provider = context?.prototypes;
+  const trusted = context?.trustedEntityReplayContext;
+  if (
+    provider === undefined ||
+    trusted === undefined ||
+    trusted.source !== 'provider' ||
+    provider.capabilities.entities !== true ||
+    provider.identity !== trusted.database.identity ||
+    provider.schemaVersion !== trusted.database.schemaVersion
+  ) {
+    return {
+      available: false,
+      reason: 'this compilation has no matching trusted Entity prototype provider',
+    };
+  }
+
+  const prototype = provider.getEntity('constant-combinator');
+  if (prototype === undefined || prototype.key !== 'entity:constant-combinator') {
+    return {
+      available: false,
+      reason: 'the selected provider has no Constant-combinator prototype',
+    };
+  }
+  const canonical = createCanonicalCombinatorProfile(prototype, trusted.database);
+  const profile =
+    canonical === undefined
+      ? undefined
+      : trusted.profiles.find(
+          (candidate) =>
+            candidate.synthetic === false &&
+            JSON.stringify(candidate) === JSON.stringify(canonical),
+        );
+  if (profile === undefined) {
+    return {
+      available: false,
+      reason: 'the selected provider has no matching trusted canonical Constant-combinator profile',
+    };
+  }
+  if (
+    typeof prototype.circuitWireMaxDistance !== 'number' ||
+    !Number.isFinite(prototype.circuitWireMaxDistance) ||
+    prototype.circuitWireMaxDistance <= 0
+  ) {
+    return {
+      available: false,
+      reason: 'the trusted Constant-combinator profile lacks finite positive circuit wire reach',
+    };
+  }
+  if (
+    !Number.isSafeInteger(prototype.tileWidth) ||
+    prototype.tileWidth! <= 0 ||
+    !Number.isSafeInteger(prototype.tileHeight) ||
+    prototype.tileHeight! <= 0
+  ) {
+    return {
+      available: false,
+      reason: 'the trusted Constant-combinator profile lacks positive integer tile dimensions',
+    };
+  }
+
+  return {
+    available: true,
+    facts: {
+      profile: profile.ref,
+      reachFact: {
+        profile: profile.ref,
+        circuitWireMaxDistance: prototype.circuitWireMaxDistance,
+      },
+      footprintFact: {
+        profile: profile.ref,
+        width: prototype.tileWidth!,
+        height: prototype.tileHeight!,
+      },
+    },
+  };
+}
+
+/** Reports why an opt-in relay preview cannot use this compilation's provider facts. */
+export function sourceCompilationModeledCircuitRelayUnavailableReason(
+  compilation: LocalSourceCompilation,
+): string | undefined {
+  const selection = trustedConstantRelayPreviewSelection(compilation);
+  return selection.available ? undefined : selection.reason;
+}
+
+function entityProfileRefKey(profile: EntityProfileRef): string {
+  return JSON.stringify([
+    profile.database.identity,
+    profile.database.schemaVersion,
+    profile.prototypeKey,
+    profile.profileId,
+  ]);
+}
+
+function projectionOptionsWithTrustedConstantRelay(
+  options: NativeBlueprintProjectionOptions,
+  facts: TrustedConstantRelayPreviewFacts,
+): NativeBlueprintProjectionOptions {
+  const key = entityProfileRefKey(facts.profile);
+  return {
+    ...options,
+    modeledWireReach: true,
+    circuitWireReachProfiles: [
+      ...(options.circuitWireReachProfiles ?? []).filter(
+        ({ profile }) => entityProfileRefKey(profile) !== key,
+      ),
+      facts.reachFact,
+    ],
+    placementFootprints: [
+      ...(options.placementFootprints ?? []).filter(
+        ({ profile }) => entityProfileRefKey(profile) !== key,
+      ),
+      facts.footprintFact,
+    ],
+    internalRelayPreview: { profile: facts.profile },
+  };
+}
+
+function jsonProjectionFromNativeProjection(
+  projection: ReturnType<typeof buildNativeBlueprintProjection>,
+): BlueprintJsonProjection {
+  return Object.freeze({
+    blueprint: emitNativeBlueprintJson(projection.fcir),
+    presentation: projection.presentation,
+    ...(projection.placementAdvisories === undefined
+      ? {}
+      : { placementAdvisories: projection.placementAdvisories }),
+    ...(projection.circuitWireReachAdvisories === undefined
+      ? {}
+      : { circuitWireReachAdvisories: projection.circuitWireReachAdvisories }),
+  });
+}
+
+function publicJsonOptionsFromProjectionOptions(
+  options: NativeBlueprintProjectionOptions,
+): BlueprintJsonOptions {
+  return {
+    label: options.label,
+    maxDeciderConditionRows: options.maxDeciderConditionRows,
+    ...(options.circuitWireReachProfiles === undefined
+      ? {}
+      : { circuitWireReachProfiles: options.circuitWireReachProfiles }),
+    ...(options.placementFootprints === undefined
+      ? {}
+      : { placementFootprints: options.placementFootprints }),
+    ...(options.reportUnknownReachStatus === undefined
+      ? {}
+      : { reportUnknownReachStatus: options.reportUnknownReachStatus }),
+    ...(options.modeledWireReach === undefined
+      ? {}
+      : { modeledWireReach: options.modeledWireReach }),
+  };
+}
+
 /** Merges provider-owned reach and placement estimates into one export projection. */
 export function sourceCompilationBlueprintProjectionOptions(
   compilation: LocalSourceCompilation,
@@ -509,26 +692,38 @@ export function sourceCompilationBlueprintProjectionOptions(
 export function sourceCompilationBlueprintProjection(
   compilation: LocalSourceCompilation,
   circuit: NativeCircuitIr,
-  options: BlueprintJsonOptions = {},
+  options: SourceCompilationBlueprintProjectionOptions = {},
 ): BlueprintJsonProjection {
+  const projectionOptions = sourceCompilationBlueprintProjectionOptions(compilation, circuit, {
+    label: options.label ?? 'CombLang generated circuit',
+    maxDeciderConditionRows: options.maxDeciderConditionRows ?? 1024,
+    ...(options.reportUnknownReachStatus === undefined
+      ? {}
+      : { reportUnknownReachStatus: options.reportUnknownReachStatus }),
+    ...(options.modeledWireReach === undefined
+      ? {}
+      : { modeledWireReach: options.modeledWireReach }),
+    ...(options.circuitWireReachProfiles === undefined
+      ? {}
+      : { circuitWireReachProfiles: options.circuitWireReachProfiles }),
+    ...(options.placementFootprints === undefined
+      ? {}
+      : { placementFootprints: options.placementFootprints }),
+  });
+  if (options.modeledCircuitRelays === true) {
+    const selection = trustedConstantRelayPreviewSelection(compilation);
+    if (selection.available) {
+      return jsonProjectionFromNativeProjection(
+        buildNativeBlueprintProjection(
+          circuit,
+          projectionOptionsWithTrustedConstantRelay(projectionOptions, selection.facts),
+        ),
+      );
+    }
+  }
   return generateBlueprintJsonProjection(
     circuit,
-    sourceCompilationBlueprintProjectionOptions(compilation, circuit, {
-      label: options.label ?? 'CombLang generated circuit',
-      maxDeciderConditionRows: options.maxDeciderConditionRows ?? 1024,
-      ...(options.reportUnknownReachStatus === undefined
-        ? {}
-        : { reportUnknownReachStatus: options.reportUnknownReachStatus }),
-      ...(options.modeledWireReach === undefined
-        ? {}
-        : { modeledWireReach: options.modeledWireReach }),
-      ...(options.circuitWireReachProfiles === undefined
-        ? {}
-        : { circuitWireReachProfiles: options.circuitWireReachProfiles }),
-      ...(options.placementFootprints === undefined
-        ? {}
-        : { placementFootprints: options.placementFootprints }),
-    }),
+    publicJsonOptionsFromProjectionOptions(projectionOptions),
   );
 }
 
@@ -861,8 +1056,9 @@ export function bindSourceCompilationParameters(
 /** Projects this exact compilation's native document, presentation owners and producers together. */
 export function exportSourceCompilationNativeBlueprintProjection(
   compilation: LocalSourceCompilation,
-  options: NativeBlueprintProjectionOptions,
+  options: SourceCompilationNativeBlueprintProjectionOptions,
 ): SourceCompilationNativeBlueprintProjection {
+  const { modeledCircuitRelays = false, ...nativeProjectionOptions } = options;
   const state = capturedParametersByCompilation.get(compilation);
   if (state === undefined) {
     throw new TypeError('Compilation has no host-local source parameter declarations.');
@@ -3062,11 +3258,18 @@ export function exportSourceCompilationNativeBlueprintProjection(
     // binding resolves item stack sizes separately in its retained context.
     () => undefined,
   );
-  const projectionOptions = sourceCompilationBlueprintProjectionOptions(
+  const baseProjectionOptions = sourceCompilationBlueprintProjectionOptions(
     compilation,
     replacement.circuit,
-    options,
+    nativeProjectionOptions,
   );
+  const relaySelection = modeledCircuitRelays
+    ? trustedConstantRelayPreviewSelection(compilation)
+    : undefined;
+  const projectionOptions =
+    relaySelection?.available === true
+      ? projectionOptionsWithTrustedConstantRelay(baseProjectionOptions, relaySelection.facts)
+      : baseProjectionOptions;
   const projected = buildNativeBlueprintProjection(replacement.circuit, projectionOptions);
   const projectedFcir = projected.fcir;
   const relations = new Map(
@@ -4622,7 +4825,7 @@ export function exportSourceCompilationNativeBlueprintProjection(
 /** Preserves the original FCIR-only API for CLI and runtime callers. */
 export function exportSourceCompilationNativeBlueprint(
   compilation: LocalSourceCompilation,
-  options: NativeBlueprintProjectionOptions,
+  options: SourceCompilationNativeBlueprintProjectionOptions,
 ): NativeBlueprintFcir {
   return exportSourceCompilationNativeBlueprintProjection(compilation, options).fcir;
 }

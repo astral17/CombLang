@@ -3,11 +3,13 @@ import { DEFAULT_BLUEPRINT_CODEC_LIMITS } from '@comblang/blueprint';
 import {
   generateBlueprintJsonProjection,
   type BlueprintExportAdvisory,
+  type BlueprintPresentationSidecar,
 } from '@comblang/compiler/blueprint-json';
 import {
   compileSourceProgram,
   exportSourceCompilationNativeBlueprintProjection,
   listSourceCompilationParameters,
+  sourceCompilationModeledCircuitRelayUnavailableReason,
   sourceCompilationBlueprintProjection,
 } from '@comblang/runtime/source-compilation';
 import { createSourceParameterBindingSession } from '@comblang/runtime/source-parameter-binding';
@@ -22,12 +24,13 @@ import {
 } from './prototype-options.js';
 
 export const sourceExportUsage = `Usage:
-  factorio-dsl blueprint export [--json] [--modeled-wire-reach] [--parameters | --overrides <values.json>] [--label <text>] [--output <document.json>] [--prototypes <database.json>] [--prototype-identity <id>] <source.factorio.ts>
-  factorio-dsl blueprint export [--json] [--modeled-wire-reach] [--parameters | --overrides <values.json>] [--label <text>] [--output <document.json>] --project <comblang.json> [--prototype-identity <id>] [source.factorio.ts]`;
+  factorio-dsl blueprint export [--json] [--modeled-wire-reach] [--modeled-circuit-relays] [--parameters | --overrides <values.json>] [--label <text>] [--output <document.json>] [--prototypes <database.json>] [--prototype-identity <id>] <source.factorio.ts>
+  factorio-dsl blueprint export [--json] [--modeled-wire-reach] [--modeled-circuit-relays] [--parameters | --overrides <values.json>] [--label <text>] [--output <document.json>] --project <comblang.json> [--prototype-identity <id>] [source.factorio.ts]`;
 
 export interface SourceExportOptions extends CompilationOptions {
   readonly parameters: boolean;
   readonly modeledWireReach: boolean;
+  readonly modeledCircuitRelays: boolean;
   readonly label?: string;
   readonly output?: string;
   readonly overridesFile?: string;
@@ -53,6 +56,7 @@ export function parseSourceExportOptions(args: readonly string[]): SourceExportO
       argument === '--json' ||
       argument === '--parameters' ||
       argument === '--modeled-wire-reach' ||
+      argument === '--modeled-circuit-relays' ||
       argument === '--label' ||
       argument === '--output' ||
       argument === '--overrides' ||
@@ -64,7 +68,11 @@ export function parseSourceExportOptions(args: readonly string[]): SourceExportO
         throw new BlueprintCliError('CLIBP1001', `Duplicate option: ${argument}.`);
       seen.add(argument);
       if (argument === '--json') common.push(argument);
-      else if (argument !== '--parameters' && argument !== '--modeled-wire-reach') {
+      else if (
+        argument !== '--parameters' &&
+        argument !== '--modeled-wire-reach' &&
+        argument !== '--modeled-circuit-relays'
+      ) {
         const value = args[++index];
         if (
           value === undefined ||
@@ -113,6 +121,7 @@ export function parseSourceExportOptions(args: readonly string[]): SourceExportO
     ...options,
     parameters: seen.has('--parameters'),
     modeledWireReach: seen.has('--modeled-wire-reach'),
+    modeledCircuitRelays: seen.has('--modeled-circuit-relays'),
     ...(label === undefined ? {} : { label }),
     ...(output === undefined ? {} : { output }),
     ...(overridesFile === undefined ? {} : { overridesFile }),
@@ -160,6 +169,12 @@ function publishFailure(
     );
   }
   return 2;
+}
+
+function previewRelayEntityCount(presentation: BlueprintPresentationSidecar): number {
+  return presentation.entities.filter(({ owners }) =>
+    owners.some((owner) => owner.kind === 'preview-relay'),
+  ).length;
 }
 
 /** Retain codes and source context from compiler/export/provider errors. */
@@ -227,7 +242,12 @@ export async function runSourceBlueprintExport(
       label: options.label ?? 'CombLang generated circuit',
       maxDeciderConditionRows: 1024,
       ...(options.modeledWireReach ? { modeledWireReach: true } : {}),
+      ...(options.modeledCircuitRelays ? { modeledCircuitRelays: true } : {}),
     };
+    const relayUnavailableReason = options.modeledCircuitRelays
+      ? sourceCompilationModeledCircuitRelayUnavailableReason(compilation)
+      : undefined;
+    let relayEntityCount = 0;
     let blueprintAdvisories: readonly BlueprintExportAdvisory[] = [];
     const declarationCount =
       options.overridesFile === undefined && !options.parameters
@@ -254,6 +274,8 @@ export async function runSourceBlueprintExport(
           projection,
         );
         document = projected.blueprint;
+        if (options.modeledCircuitRelays)
+          relayEntityCount = previewRelayEntityCount(projected.presentation);
         blueprintAdvisories = [
           ...(projected.circuitWireReachAdvisories ?? []),
           ...(projected.placementAdvisories ?? []),
@@ -266,6 +288,8 @@ export async function runSourceBlueprintExport(
           projection,
         );
         document = projected.blueprint;
+        if (options.modeledCircuitRelays)
+          relayEntityCount = previewRelayEntityCount(projected.presentation);
         blueprintAdvisories = [
           ...(projected.circuitWireReachAdvisories ?? []),
           ...(projected.placementAdvisories ?? []),
@@ -274,6 +298,8 @@ export async function runSourceBlueprintExport(
     } else if (options.parameters && declarationCount > 0) {
       const projected = exportSourceCompilationNativeBlueprintProjection(compilation, projection);
       document = emitNativeBlueprintJson(projected.fcir);
+      if (options.modeledCircuitRelays)
+        relayEntityCount = previewRelayEntityCount(projected.presentation);
       blueprintAdvisories = [
         ...(projected.circuitWireReachAdvisories ?? []),
         ...(projected.placementAdvisories ?? []),
@@ -291,6 +317,8 @@ export async function runSourceBlueprintExport(
         projection,
       );
       document = projected.blueprint;
+      if (options.modeledCircuitRelays)
+        relayEntityCount = previewRelayEntityCount(projected.presentation);
       blueprintAdvisories = [
         ...(projected.circuitWireReachAdvisories ?? []),
         ...(projected.placementAdvisories ?? []),
@@ -308,6 +336,17 @@ export async function runSourceBlueprintExport(
       options.output === undefined ? undefined : await writeExclusiveText(options.output, output);
     if (!options.json) for (const diagnostic of diagnostics) console.error(format(diagnostic));
     for (const advisory of blueprintAdvisories) console.error(format(advisory));
+    if (options.modeledCircuitRelays) {
+      if (relayUnavailableReason !== undefined) {
+        console.error(
+          `BPRELAY001: Modeled circuit relays were requested, but ${relayUnavailableReason}; the existing export output was preserved.`,
+        );
+      } else {
+        console.error(
+          `BPRELAY001: Inserted ${relayEntityCount} Constant-combinator relay(s) using the center-distance model; native contact reach remains unverified.`,
+        );
+      }
+    }
     if (options.json)
       console.log(
         JSON.stringify(

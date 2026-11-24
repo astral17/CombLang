@@ -284,6 +284,86 @@ output += Constant({ sections: [{ filters: [{ signal: Signal('virtual', 'signal-
     });
   });
 
+  test('exports project input with modeled circuit relays from its pinned prototype provider', async () => {
+    const database = syntheticPrototypeDatabase() as {
+      entities: Array<Record<string, unknown>>;
+    };
+    const noCircuitCapabilities = {
+      read: false,
+      enableDisable: false,
+      readContents: false,
+      setFilters: false,
+      setRequests: false,
+      setRecipe: false,
+      readRecipe: false,
+      readFinishedCraft: false,
+      outputSignals: false,
+    };
+    const names = [
+      'constant-combinator',
+      'arithmetic-combinator',
+      'decider-combinator',
+      'selector-combinator',
+    ] as const;
+    database.entities.push(
+      ...names.map((name) => ({
+        key: `entity:${name}`,
+        name,
+        type: name,
+        blueprintEligible: true,
+        tileWidth: name === 'constant-combinator' ? 1 : 2,
+        tileHeight: 1,
+        circuitWireMaxDistance: name === 'constant-combinator' ? 2 : 5,
+        circuit: noCircuitCapabilities,
+      })),
+    );
+    const { prototypes } = await loadPrototypeDatabase(database);
+    const projectPath = await projectFile({
+      schemaVersion: 1,
+      source: 'source/relay.factorio.ts',
+      prototypes: { path: 'data/relay-prototypes.json', identity: prototypes.identity },
+    });
+    const directory = dirname(projectPath);
+    await mkdir(join(directory, 'source'), { recursive: true });
+    await mkdir(join(directory, 'data'), { recursive: true });
+    await writeFile(join(directory, 'data/relay-prototypes.json'), JSON.stringify(database));
+    await writeFile(
+      join(directory, 'source/relay.factorio.ts'),
+      `const A = Signal('virtual', 'signal-A');
+const output = new Network();
+output += Arithmetic({ left: 1, operation: 'add', right: 1, output: A }).at(0, 0.5);
+output += Arithmetic({ left: 2, operation: 'add', right: 2, output: A }).at(12, 0.5);`,
+    );
+    const log = vi.spyOn(console, 'log').mockImplementation(() => undefined);
+    const error = vi.spyOn(console, 'error').mockImplementation(() => undefined);
+
+    expect(
+      await run([
+        'blueprint',
+        'export',
+        '--json',
+        '--modeled-circuit-relays',
+        '--project',
+        projectPath,
+      ]),
+    ).toBe(0);
+    const report = JSON.parse(String(log.mock.calls[0]?.[0]));
+    const relayCount = report.document.blueprint.entities.filter(
+      (entity: { readonly name?: string }) => entity.name === 'constant-combinator',
+    ).length;
+    expect(
+      relayCount,
+      error.mock.calls.map(([message]) => String(message)).join('\n'),
+    ).toBeGreaterThan(0);
+    expect(report.document.blueprint.entities).toHaveLength(2 + relayCount);
+    expect(
+      error.mock.calls.filter(([message]) => String(message).includes('BPRELAY001')),
+    ).toHaveLength(1);
+    expect(
+      String(error.mock.calls.find(([message]) => String(message).includes('BPRELAY001'))?.[0]),
+    ).toContain('Inserted');
+  });
+
   test('source export rejects project/provider failures before compiling any source', async () => {
     const missing = join(tmpdir(), 'comblang-project-that-does-not-exist.json');
     const malformed = await projectFile(null);

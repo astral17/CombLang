@@ -20,8 +20,8 @@ remain the test command's own contract; native `--parameters` export is separate
 
 ```text
 factorio-dsl parameters list [--json] [--project <comblang.json>] [--prototypes <database.json>] [--prototype-identity <id>] [source.factorio.ts]
-factorio-dsl blueprint export [--json] [--parameters | --overrides <values.json>] [--label <text>] [--output <document.json>] [--prototypes <database.json>] [--prototype-identity <id>] <source.factorio.ts>
-factorio-dsl blueprint export [--json] [--parameters | --overrides <values.json>] [--label <text>] [--output <document.json>] --project <comblang.json> [--prototype-identity <id>] [source.factorio.ts]
+factorio-dsl blueprint export [--json] [--modeled-wire-reach] [--modeled-circuit-relays] [--parameters | --overrides <values.json>] [--label <text>] [--output <document.json>] [--prototypes <database.json>] [--prototype-identity <id>] <source.factorio.ts>
+factorio-dsl blueprint export [--json] [--modeled-wire-reach] [--modeled-circuit-relays] [--parameters | --overrides <values.json>] [--label <text>] [--output <document.json>] --project <comblang.json> [--prototype-identity <id>] [source.factorio.ts]
 ```
 
 Save this parameter-free source as `simple.factorio.ts`:
@@ -304,6 +304,24 @@ provenance, remain intact. The selected profile must supply appropriate
 `circuit_wire_max_distance` facts; this approximation does not validate native
 Factorio connections or predict contact-point and rotation behavior. The
 browser and ordinary CLI export keep the existing default policy.
+
+CLI users can explicitly request bounded straight Constant-combinator relay
+insertion with `--modeled-circuit-relays`:
+
+```sh
+factorio-dsl blueprint export --modeled-circuit-relays --prototypes ./trusted-prototypes.json circuit.factorio.ts
+```
+
+This option first selects a fully modeled tree using existing contacts. It then
+tries relay insertion on selected automatic overlong edges when no fully
+reachable tree exists. It uses only the Constant-combinator profile selected by
+the compilation's trusted provider, which must include finite positive circuit
+wire reach and positive integer tile dimensions. If either fact is unavailable,
+the command preserves the existing export and reports the reason on stderr.
+The command also reports the number of inserted relays on stderr. Explicit
+binds and copper wires remain intact, and `--modeled-wire-reach` alone never
+inserts relays. This remains a center-distance estimate; native Factorio reach
+is unverified.
 
 ### Modeled pinned-footprint reservations and overlap
 

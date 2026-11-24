@@ -102,7 +102,10 @@ async function parameterHost(includeExtendedQualities = false) {
   };
 }
 
-async function reachEnvironment(modeledAlternatives = false) {
+async function reachEnvironment(
+  modeledAlternatives = false,
+  constantFacts: 'complete' | 'missing-reach' | 'missing-footprint' = 'complete',
+) {
   const { database } = await parameterHost();
   for (const prototype of database.entities) {
     if (
@@ -116,6 +119,13 @@ async function reachEnvironment(modeledAlternatives = false) {
           ? 2
           : 5
         : 9;
+      if (prototype.name === 'constant-combinator' && constantFacts === 'missing-reach') {
+        delete prototype.circuitWireMaxDistance;
+      }
+      if (prototype.name === 'constant-combinator' && constantFacts === 'missing-footprint') {
+        delete prototype.tileWidth;
+        delete prototype.tileHeight;
+      }
     }
   }
   const { prototypes } = await loadPrototypeDatabase(database);
@@ -163,6 +173,12 @@ afterEach(async () => {
 
 describe('source blueprint export CLI', () => {
   test('parses project export with optional source and validates the project source arity', () => {
+    expect(
+      parseSourceExportOptions(['--modeled-circuit-relays', 'source.factorio.ts']),
+    ).toMatchObject({
+      modeledCircuitRelays: true,
+      files: ['source.factorio.ts'],
+    });
     expect(parseSourceExportOptions(['--project', 'comblang.json'])).toMatchObject({
       projectPath: 'comblang.json',
       files: [],
@@ -174,6 +190,7 @@ describe('source blueprint export CLI', () => {
         'alternate.factorio.ts',
         '--parameters',
         '--modeled-wire-reach',
+        '--modeled-circuit-relays',
         '--label',
         'Kept label',
         '--output',
@@ -185,6 +202,7 @@ describe('source blueprint export CLI', () => {
       files: ['alternate.factorio.ts'],
       parameters: true,
       modeledWireReach: true,
+      modeledCircuitRelays: true,
       label: 'Kept label',
       output: 'output.json',
       json: true,
@@ -236,6 +254,7 @@ describe('source blueprint export CLI', () => {
       ['source.ts', '--overrides', 'a.json', '--overrides', 'b.json'],
       ['source.ts', '--overrides', 'values.json', '--parameters'],
       ['source.ts', '--modeled-wire-reach', '--modeled-wire-reach'],
+      ['source.ts', '--modeled-circuit-relays', '--modeled-circuit-relays'],
     ]) {
       expect(() => parseSourceExportOptions(args)).toThrowError(
         expect.objectContaining({ code: 'CLIBP1001' }),
@@ -317,6 +336,7 @@ describe('source blueprint export CLI', () => {
       log.mockClear();
       expect(await run(args)).toBe(0);
       expect(String(log.mock.calls[0]?.[0])).toContain('blueprint export');
+      expect(String(log.mock.calls[0]?.[0])).toContain('--modeled-circuit-relays');
       if (args[0] === '--help' || (args[1] === 'export' && args[2] === '--help')) {
         expect(String(log.mock.calls[0]?.[0])).toContain('--project');
       }
@@ -358,6 +378,127 @@ output += Constant({ sections: [] }).at(12, 0);`);
     );
   });
 
+  test('inserts trusted Constant relays for a source without Constants; wire-reach alone does not', async () => {
+    const environment = await reachEnvironment(true);
+    const path = await sourceFile(`const A = Signal('virtual', 'signal-A');
+const amount = Param.number('Amount', 1);
+const output = new Network();
+output += Arithmetic({ left: amount, operation: 'add', right: amount, output: A }).at(0, 0.5);
+output += Arithmetic({ left: amount, operation: 'add', right: amount, output: A }).at(12, 0.5);`);
+    const overridesPath = await sourceFile(
+      JSON.stringify([{ id: 0, value: 1 }]),
+      'relay-overrides.json',
+    );
+    const { log, error } = capture();
+
+    expect(await run(['blueprint', 'export', '--json', path], environment)).toBe(0);
+    const ordinary = JSON.parse(String(log.mock.calls[0]?.[0]));
+    log.mockClear();
+    expect(
+      await run(['blueprint', 'export', '--json', '--modeled-wire-reach', path], environment),
+    ).toBe(0);
+    const reachOnly = JSON.parse(String(log.mock.calls[0]?.[0]));
+    log.mockClear();
+    error.mockClear();
+    expect(
+      await run(['blueprint', 'export', '--json', '--modeled-circuit-relays', path], environment),
+    ).toBe(0);
+    const relayed = JSON.parse(String(log.mock.calls[0]?.[0]));
+    log.mockClear();
+    expect(
+      await run(
+        [
+          'blueprint',
+          'export',
+          '--json',
+          '--modeled-circuit-relays',
+          '--overrides',
+          overridesPath,
+          path,
+        ],
+        environment,
+      ),
+    ).toBe(0);
+    const boundRelayed = JSON.parse(String(log.mock.calls[0]?.[0]));
+    log.mockClear();
+    expect(
+      await run(
+        ['blueprint', 'export', '--json', '--modeled-circuit-relays', '--parameters', path],
+        environment,
+      ),
+    ).toBe(0);
+    const parameterizedRelayed = JSON.parse(String(log.mock.calls[0]?.[0]));
+    const ordinaryBlueprint = ordinary.document.blueprint;
+    const reachOnlyBlueprint = reachOnly.document.blueprint;
+    const relayedBlueprint = relayed.document.blueprint;
+    const relayEntities = relayedBlueprint.entities.filter(
+      (entity: { readonly name?: string }) => entity.name === 'constant-combinator',
+    );
+
+    expect(ordinaryBlueprint.entities).toHaveLength(2);
+    expect(reachOnlyBlueprint.entities).toHaveLength(2);
+    expect(reachOnlyBlueprint.wires).toEqual(ordinaryBlueprint.wires);
+    expect(
+      relayEntities.length,
+      error.mock.calls.map(([message]) => String(message)).join('\n'),
+    ).toBeGreaterThan(0);
+    expect(relayedBlueprint.entities).toHaveLength(2 + relayEntities.length);
+    expect(relayedBlueprint.wires).toHaveLength(relayEntities.length + 1);
+    for (const result of [boundRelayed, parameterizedRelayed]) {
+      expect(result.document.blueprint.entities).toEqual(relayedBlueprint.entities);
+      expect(result.document.blueprint.wires).toEqual(relayedBlueprint.wires);
+    }
+    expect(parameterizedRelayed.document.blueprint.parameters).toEqual([
+      expect.objectContaining({ type: 'number', name: 'Amount' }),
+    ]);
+    const relayNumbers = new Set(
+      relayEntities.map((entity: { readonly entity_number: number }) => entity.entity_number),
+    );
+    expect(
+      relayedBlueprint.wires.every(
+        ([from, , to]: number[]) => relayNumbers.has(from!) || relayNumbers.has(to!),
+      ),
+    ).toBe(true);
+    expect(
+      error.mock.calls.filter(([message]) => String(message).includes('BPRELAY001')),
+    ).toHaveLength(3);
+    expect(
+      String(error.mock.calls.find(([message]) => String(message).includes('BPRELAY001'))?.[0]),
+    ).toContain(`Inserted ${relayEntities.length} Constant-combinator relay`);
+    expect(String(log.mock.calls[0]?.[0])).not.toContain('BPRELAY001');
+  });
+
+  test('preserves ordinary export when trusted Constant reach or footprint facts are missing', async () => {
+    const path = await sourceFile(`const A = Signal('virtual', 'signal-A');
+const output = new Network();
+output += Arithmetic({ left: 1, operation: 'add', right: 1, output: A }).at(0, 0.5);
+output += Arithmetic({ left: 2, operation: 'add', right: 2, output: A }).at(12, 0.5);`);
+
+    for (const missingFact of ['missing-reach', 'missing-footprint'] as const) {
+      const environment = await reachEnvironment(true, missingFact);
+      const { log, error } = capture();
+      expect(await run(['blueprint', 'export', '--json', path], environment)).toBe(0);
+      const ordinary = JSON.parse(String(log.mock.calls[0]?.[0]));
+      log.mockClear();
+      error.mockClear();
+      expect(
+        await run(['blueprint', 'export', '--json', '--modeled-circuit-relays', path], environment),
+      ).toBe(0);
+      const requested = JSON.parse(String(log.mock.calls[0]?.[0]));
+      expect(requested.document.blueprint).toEqual(ordinary.document.blueprint);
+      expect(
+        error.mock.calls.filter(([message]) => String(message).includes('BPRELAY001')),
+      ).toHaveLength(1);
+      expect(
+        String(error.mock.calls.find(([message]) => String(message).includes('BPRELAY001'))?.[0]),
+      ).toContain(
+        missingFact === 'missing-reach'
+          ? 'finite positive circuit wire reach'
+          : 'positive integer tile dimensions',
+      );
+    }
+  });
+
   test('opts concrete, bound and template CLI exports into the modeled automatic wire tree', async () => {
     const environment = await reachEnvironment(true);
     const path = await sourceFile(`const A = Signal('virtual', 'signal-A');
@@ -380,6 +521,7 @@ output += Arithmetic({ left: amount, operation: 'add', right: amount, output: A 
           'export',
           '--json',
           '--modeled-wire-reach',
+          '--modeled-circuit-relays',
           '--overrides',
           overridesPath,
           path,
@@ -389,9 +531,20 @@ output += Arithmetic({ left: amount, operation: 'add', right: amount, output: A 
     ).toBe(0);
     expect(
       await run(
-        ['blueprint', 'export', '--json', '--modeled-wire-reach', '--parameters', path],
+        [
+          'blueprint',
+          'export',
+          '--json',
+          '--modeled-wire-reach',
+          '--modeled-circuit-relays',
+          '--parameters',
+          path,
+        ],
         environment,
       ),
+    ).toBe(0);
+    expect(
+      await run(['blueprint', 'export', '--json', '--modeled-circuit-relays', path], environment),
     ).toBe(0);
 
     const reports = log.mock.calls.map(([message]) => JSON.parse(String(message)));
@@ -410,6 +563,13 @@ output += Arithmetic({ left: amount, operation: 'add', right: amount, output: A 
     ]);
     expect(wirePairs[2]).toEqual(wirePairs[1]);
     expect(wirePairs[3]).toEqual(wirePairs[1]);
+    expect(wirePairs[4]).toEqual(wirePairs[1]);
+    expect(reports[4].document.blueprint.entities).toHaveLength(3);
+    expect(
+      reports[4].document.blueprint.entities.some(
+        (entity: { readonly name?: string }) => entity.name === 'constant-combinator',
+      ),
+    ).toBe(true);
     expect(reports[3].document.blueprint.parameters).toEqual([
       expect.objectContaining({ type: 'number', name: 'Amount' }),
     ]);
@@ -417,7 +577,7 @@ output += Arithmetic({ left: amount, operation: 'add', right: amount, output: A 
       error.mock.calls.filter(([message]) =>
         String(message).includes('used the reachable-within-model tree'),
       ),
-    ).toHaveLength(3);
+    ).toHaveLength(4);
   });
 
   test('reports pinned overlaps for default, bound and native-template exports unchanged', async () => {
