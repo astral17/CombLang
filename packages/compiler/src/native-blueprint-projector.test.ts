@@ -16,6 +16,7 @@ import {
   buildNativeBlueprintFcir,
   buildNativeBlueprintProjection,
   circuitWireReachModel,
+  footprintCircuitWireReachDiagnosticModel,
 } from './native-blueprint-projector.js';
 
 const network = (value: number) => `network:${value}` as NetworkId;
@@ -83,6 +84,124 @@ function relayPreviewOptions(maxDistance = 3) {
 }
 
 describe('NativeCircuitIr to blueprint FCIR projection', () => {
+  test('uses footprint reach only for normal-quality raw contacts', () => {
+    const binding = (
+      operationOrdinal: number,
+    ): EntityPhysicalRecord['connectorBindings'][number] => ({
+      endpoint: {
+        connector: 'connector:reach-test' as EntityConnectorKey,
+        lane: 'lane:reach-red' as EntityLaneKey,
+        color: 'red',
+      },
+      network: network(1),
+      nativeWireConnectorId: 1,
+      generation: 0,
+      direction: 'output',
+      provenance: { source, instancePath: [], operationOrdinal },
+    });
+    const rawEntity = (
+      ordinal: number,
+      name: string,
+      x: number,
+      y: number,
+      quality: string,
+    ): EntityPhysicalRecord => {
+      const fact = reachProfile(name, 9);
+      return {
+        ...physicalEntity(
+          ordinal,
+          { mode: 'raw', payload: { quality } },
+          [binding(ordinal)],
+          { x, y, direction: 4 },
+          name,
+        ),
+        profile: fact.profile,
+      };
+    };
+    const ir = (arithmeticQuality: string): NativeCircuitIr => ({
+      format: 'comblang-ncir',
+      networks: [{ id: network(1), name: 'quality-reach', color: 'red', provenance }],
+      producers: [],
+      entities: [
+        rawEntity(1, 'constant-combinator', 2.5, 2.5, 'normal'),
+        rawEntity(2, 'arithmetic-combinator', 13, 2.5, arithmeticQuality),
+      ],
+    });
+    const circuitWireReachProfiles = [
+      { ...reachProfile('constant-combinator', 9), reachFootprint: { width: 1, height: 1 } },
+      { ...reachProfile('arithmetic-combinator', 9), reachFootprint: { width: 1, height: 2 } },
+    ];
+    const normal = buildNativeBlueprintProjection(ir('normal'), {
+      label: 'normal quality reach',
+      maxDeciderConditionRows: 1024,
+      circuitWireReachProfiles,
+      modeledWireReach: true,
+    });
+    const rare = buildNativeBlueprintProjection(ir('rare'), {
+      label: 'non-normal quality reach',
+      maxDeciderConditionRows: 1024,
+      circuitWireReachProfiles,
+      modeledWireReach: true,
+    });
+    const mixed = buildNativeBlueprintProjection(
+      {
+        ...ir('normal'),
+        entities: [
+          rawEntity(1, 'constant-combinator', 2.5, 2.5, 'normal'),
+          rawEntity(2, 'arithmetic-combinator', 13, 2.5, 'normal'),
+          rawEntity(3, 'decider-combinator', 20.5, 2.5, 'normal'),
+        ],
+      },
+      {
+        label: 'mixed reach models',
+        maxDeciderConditionRows: 1024,
+        circuitWireReachProfiles: [
+          ...circuitWireReachProfiles,
+          reachProfile('decider-combinator', 9),
+        ],
+        modeledWireReach: true,
+      },
+    );
+
+    expect(normal.circuitWireReachAdvisories).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({
+          code: 'BPREACH005',
+          model: footprintCircuitWireReachDiagnosticModel,
+          message: expect.stringContaining(footprintCircuitWireReachDiagnosticModel),
+        }),
+      ]),
+    );
+    expect(rare.circuitWireReachAdvisories).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({
+          code: 'BPREACH003',
+          model: 'unavailable',
+          message: expect.stringContaining('reach is unknown'),
+        }),
+        expect.objectContaining({
+          code: 'BPREACH005',
+          model: 'unavailable',
+          message: expect.stringContaining(
+            'Selected endpoint-tree reach summary (known assessments only): unavailable',
+          ),
+        }),
+      ]),
+    );
+    expect(mixed.circuitWireReachAdvisories).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({
+          code: 'BPREACH005',
+          model: 'mixed',
+          message: expect.stringContaining(
+            'selected endpoint-tree reach summary (known assessments only): mixed',
+          ),
+        }),
+      ]),
+    );
+    expect(rare.fcir.entities[1]?.nativeBeforeNumber).toEqual({ quality: 'rare' });
+  });
+
   test('previews an empty Constant relay for one overlong selected edge', () => {
     const ir: NativeCircuitIr = {
       format: 'comblang-ncir',
@@ -710,7 +829,7 @@ describe('NativeCircuitIr to blueprint FCIR projection', () => {
       expect.objectContaining({
         code: 'BPREACH003',
         severity: 'note',
-        model: circuitWireReachModel,
+        model: 'unavailable',
         networkId: network(1),
         message: expect.stringContaining('is unknown'),
       }),

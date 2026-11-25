@@ -51,7 +51,7 @@ export interface BlueprintJsonOptions {
   readonly placementFootprints?: readonly NativeBlueprintEntityFootprintFact[];
   /** Emits one Network-level unverified note when the selected profiles lack reach facts. */
   readonly reportUnknownReachStatus?: boolean;
-  /** Uses the center-distance model tree for automatic wires only when fully reachable. */
+  /** Uses the selected modeled-reach tree for automatic wires only when fully reachable. */
   readonly modeledWireReach?: boolean;
 }
 

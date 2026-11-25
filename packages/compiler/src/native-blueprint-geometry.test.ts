@@ -7,6 +7,8 @@ import {
   completeCircuitWireMst,
   planStraightCircuitWireRelayChain,
   placeNativeBlueprintEntities,
+  centerCircuitWireReachModel,
+  footprintCircuitWireReachModel,
   type CircuitWireRelayCandidate,
   type CircuitWireRelayChainInput,
   type NativeBlueprintLayoutCandidate,
@@ -26,11 +28,13 @@ const reachEndpoint = (
   circuitWireMaxDistance?: number,
   quality: CircuitWireReachEndpoint['quality'] = 'normal',
   supported = true,
+  reachFootprint?: NonNullable<CircuitWireReachEndpoint['reachFootprint']>,
 ): CircuitWireReachEndpoint => ({
   ...endpoint(id, x, y),
   ...(circuitWireMaxDistance === undefined ? {} : { circuitWireMaxDistance }),
   quality,
   supported,
+  ...(reachFootprint === undefined ? {} : { reachFootprint }),
 });
 
 function occupiedConstant(id: string, x: number, y: number): NativeBlueprintLayoutCandidate {
@@ -154,6 +158,7 @@ describe('native blueprint geometry', () => {
       assessCircuitWireReach(reachEndpoint('a', 0, 0, 4), reachEndpoint('b', 0, 4, 8)),
     ).toEqual({
       status: 'within-model-reach',
+      model: centerCircuitWireReachModel,
       distance: 4,
       limit: 4,
     });
@@ -164,6 +169,7 @@ describe('native blueprint geometry', () => {
       ),
     ).toEqual({
       status: 'within-model-reach',
+      model: centerCircuitWireReachModel,
       distance: 3,
       limit: 3,
     });
@@ -171,12 +177,95 @@ describe('native blueprint geometry', () => {
       assessCircuitWireReach(reachEndpoint('a', 0, 0, 2), reachEndpoint('b', 3, 0, 5)),
     ).toEqual({
       status: 'beyond-model-reach',
+      model: centerCircuitWireReachModel,
       distance: 3,
       limit: 2,
     });
     expect(
       assessCircuitWireReach(reachEndpoint('zero-a', 1, 1, 0), reachEndpoint('zero-b', 1, 1, 0)),
-    ).toEqual({ status: 'within-model-reach', distance: 0, limit: 0 });
+    ).toEqual({
+      status: 'within-model-reach',
+      model: centerCircuitWireReachModel,
+      distance: 0,
+      limit: 0,
+    });
+  });
+
+  test('uses oriented Euclidean footprint gaps for the covered native geometry cases', () => {
+    const constantFootprint = { width: 1, height: 1, direction: 0 };
+    const northArithmeticFootprint = { width: 1, height: 2, direction: 0 };
+    const eastArithmeticFootprint = { width: 1, height: 2, direction: 4 };
+
+    expect(
+      assessCircuitWireReach(
+        reachEndpoint('a', 2.5, 2.5, 9, 'normal', true, constantFootprint),
+        reachEndpoint('b', 10.5, 10.5, 9, 'normal', true, constantFootprint),
+      ),
+    ).toEqual({
+      status: 'beyond-model-reach',
+      model: footprintCircuitWireReachModel,
+      distance: Math.sqrt(98),
+      limit: 9,
+    });
+    expect(
+      assessCircuitWireReach(
+        reachEndpoint('constant', 2.5, 2.5, 9, 'normal', true, constantFootprint),
+        reachEndpoint('east-arithmetic', 5, 12.5, 9, 'normal', true, eastArithmeticFootprint),
+      ),
+    ).toEqual({
+      status: 'beyond-model-reach',
+      model: footprintCircuitWireReachModel,
+      distance: Math.sqrt(82),
+      limit: 9,
+    });
+    expect(
+      assessCircuitWireReach(
+        reachEndpoint('constant', 2.5, 2.5, 9, 'normal', true, constantFootprint),
+        reachEndpoint('east-arithmetic', 13, 2.5, 9, 'normal', true, eastArithmeticFootprint),
+      ),
+    ).toEqual({
+      status: 'within-model-reach',
+      model: footprintCircuitWireReachModel,
+      distance: 9,
+      limit: 9,
+    });
+    expect(
+      assessCircuitWireReach(
+        reachEndpoint('constant', 2.5, 2.5, 9, 'normal', true, constantFootprint),
+        reachEndpoint('north-arithmetic', 13.5, 3, 9, 'normal', true, northArithmeticFootprint),
+      ),
+    ).toEqual({
+      status: 'beyond-model-reach',
+      model: footprintCircuitWireReachModel,
+      distance: 10,
+      limit: 9,
+    });
+  });
+
+  test('accepts the axial footprint boundary and rejects the next tile', () => {
+    const footprint = { width: 1, height: 1, direction: 4 };
+    expect(
+      assessCircuitWireReach(
+        reachEndpoint('a', 0, 0, 9, 'normal', true, footprint),
+        reachEndpoint('boundary', 10, 0, 9, 'normal', true, footprint),
+      ),
+    ).toEqual({
+      status: 'within-model-reach',
+      model: footprintCircuitWireReachModel,
+      distance: 9,
+      limit: 9,
+    });
+    expect(
+      assessCircuitWireReach(
+        reachEndpoint('a', 0, 0, 9, 'normal', true, footprint),
+        reachEndpoint('outside', 11, 0, 9, 'normal', true, footprint),
+      ),
+    ).toEqual({
+      status: 'beyond-model-reach',
+      model: footprintCircuitWireReachModel,
+      distance: 10,
+      limit: 9,
+    });
   });
 
   test('returns unknown for unsupported endpoints, unresolved quality, or missing reach facts', () => {
@@ -185,15 +274,24 @@ describe('native blueprint geometry', () => {
         reachEndpoint('a', 0, 0, 9, 'normal', false),
         reachEndpoint('b', 1, 0, 9),
       ),
-    ).toEqual({ status: 'unknown', reason: 'unsupported-endpoint' });
+    ).toEqual({
+      status: 'unknown',
+      model: centerCircuitWireReachModel,
+      reason: 'unsupported-endpoint',
+    });
     expect(
       assessCircuitWireReach(
         reachEndpoint('a', 0, 0, 9, 'unresolved'),
         reachEndpoint('b', 1, 0, 9),
       ),
-    ).toEqual({ status: 'unknown', reason: 'quality-unknown' });
+    ).toEqual({
+      status: 'unknown',
+      model: centerCircuitWireReachModel,
+      reason: 'quality-unknown',
+    });
     expect(assessCircuitWireReach(reachEndpoint('a', 0, 0), reachEndpoint('b', 1, 0, 9))).toEqual({
       status: 'unknown',
+      model: centerCircuitWireReachModel,
       reason: 'reach-unknown',
     });
   });
@@ -238,7 +336,12 @@ describe('native blueprint geometry', () => {
     expect(analysis.blockedPair).toEqual({
       from: 'a',
       to: 'b',
-      assessment: { status: 'beyond-model-reach', distance: 10, limit: 1 },
+      assessment: {
+        status: 'beyond-model-reach',
+        model: centerCircuitWireReachModel,
+        distance: 10,
+        limit: 1,
+      },
     });
   });
 
@@ -257,7 +360,12 @@ describe('native blueprint geometry', () => {
     expect(analysis.blockedPair).toEqual({
       from: 'c',
       to: 'd',
-      assessment: { status: 'beyond-model-reach', distance: 8, limit: 1 },
+      assessment: {
+        status: 'beyond-model-reach',
+        model: centerCircuitWireReachModel,
+        distance: 8,
+        limit: 1,
+      },
     });
   });
 
@@ -273,9 +381,36 @@ describe('native blueprint geometry', () => {
 
     expect(analysis.status).toBe('mandatory-beyond-model');
     expect(analysis.mandatoryAssessments).toEqual([
-      { from: 'a', to: 'b', assessment: { status: 'within-model-reach', distance: 1, limit: 1 } },
-      { from: 'b', to: 'c', assessment: { status: 'within-model-reach', distance: 1, limit: 1 } },
-      { from: 'a', to: 'c', assessment: { status: 'beyond-model-reach', distance: 2, limit: 1 } },
+      {
+        from: 'a',
+        to: 'b',
+        assessment: {
+          status: 'within-model-reach',
+          model: centerCircuitWireReachModel,
+          distance: 1,
+          limit: 1,
+        },
+      },
+      {
+        from: 'b',
+        to: 'c',
+        assessment: {
+          status: 'within-model-reach',
+          model: centerCircuitWireReachModel,
+          distance: 1,
+          limit: 1,
+        },
+      },
+      {
+        from: 'a',
+        to: 'c',
+        assessment: {
+          status: 'beyond-model-reach',
+          model: centerCircuitWireReachModel,
+          distance: 2,
+          limit: 1,
+        },
+      },
     ]);
   });
 

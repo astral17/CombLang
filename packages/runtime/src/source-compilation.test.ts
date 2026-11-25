@@ -1,3 +1,4 @@
+import { readFile } from 'node:fs/promises';
 import { describe, expect, test } from 'vitest';
 import type { EntityProfile } from '@comblang/compiler/entity';
 import {
@@ -79,8 +80,10 @@ void structural;`,
 describe('canonical source compilation', () => {
   test('captures reach facts only from exact selected standard profiles and preserves missing legacy facts', async () => {
     const database = syntheticPrototypeDatabase() as {
+      environment: { factorioVersion: string };
       entities: Array<Record<string, unknown>>;
     };
+    database.environment.factorioVersion = '2.1.24';
     const names = [
       'constant-combinator',
       'arithmetic-combinator',
@@ -104,6 +107,8 @@ describe('canonical source compilation', () => {
         name,
         type: name,
         blueprintEligible: true,
+        tileWidth: 1,
+        tileHeight: name === 'constant-combinator' ? 1 : 2,
         circuit: noCircuitCapabilities,
         ...(index === 0 ? { circuitWireMaxDistance: 0 } : { circuitWireMaxDistance: index + 4 }),
       })),
@@ -133,6 +138,11 @@ describe('canonical source compilation', () => {
       ['entity:decider-combinator', 6],
       ['entity:selector-combinator', 7],
     ]);
+    expect(
+      sourceCompilationCircuitWireReachProfiles(compilation)?.some(
+        (fact) => fact.reachFootprint !== undefined,
+      ),
+    ).toBe(false);
 
     const customProfiles = provisioned.trustedEntityReplayContext.profiles.map((profile) =>
       profile.ref.prototypeKey === 'entity:constant-combinator'
@@ -194,6 +204,47 @@ describe('canonical source compilation', () => {
     expect(sourceCompilationCircuitWireReachProfiles(legacyCompilation)?.[0]).not.toHaveProperty(
       'circuitWireMaxDistance',
     );
+  });
+
+  test('authorizes oriented footprint reach only for canonical profiles from the bundled database', async () => {
+    const database = JSON.parse(
+      await readFile(
+        new URL('../../prototypes/generated/space-age-2.1.24.json', import.meta.url),
+        'utf8',
+      ),
+    );
+    const { prototypes } = await loadPrototypeDatabase(database);
+    const provisioned = new EntityProvisioningService().provision(prototypes, {
+      evidenceIdentity: 'bundled-footprint-reach-test-evidence',
+      policyIdentity: 'bundled-footprint-reach-test-policy',
+    });
+    const compilation = compileSourceProgram(
+      { path: 'bundled-footprint-reach.factorio.ts', text: entitySource.text },
+      {
+        prototypes,
+        trustedEntityReplayContext: provisioned.trustedEntityReplayContext,
+        entityPrototypeResolver: provisioned.entityPrototypeResolver,
+      },
+    );
+    const facts = sourceCompilationCircuitWireReachProfiles(compilation);
+
+    expect(facts).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({
+          profile: expect.objectContaining({ prototypeKey: 'entity:constant-combinator' }),
+          reachFootprint: { width: 1, height: 1 },
+        }),
+        expect.objectContaining({
+          profile: expect.objectContaining({ prototypeKey: 'entity:arithmetic-combinator' }),
+          reachFootprint: { width: 1, height: 2 },
+        }),
+      ]),
+    );
+    for (const name of ['decider-combinator', 'selector-combinator']) {
+      expect(
+        facts?.find(({ profile }) => profile.prototypeKey === `entity:${name}`),
+      ).not.toHaveProperty('reachFootprint');
+    }
   });
 
   test('captures only complete tile dimensions from exact provider-backed Entity profiles', async () => {

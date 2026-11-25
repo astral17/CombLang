@@ -120,6 +120,9 @@ import {
 } from './source-native-ingredient-export.js';
 import { collectResolvedNativeNumericSlots } from './source-preinstallation-number-slots.js';
 
+const spaceAge2124FootprintReachDatabaseIdentity =
+  'comblang-prototypes-v1-sha256:e88f39bb2f7558b20cd92796e1b04211c8cf47d53ab0531ad518954b4806e138';
+
 export interface SourceCompilationEnvironment {
   /** Normalized project policy applied only to the final returned diagnostics. */
   readonly diagnosticPolicy?: DiagnosticPolicy;
@@ -401,6 +404,11 @@ export function sourceCompilationCircuitWireReachProfiles(
   ) {
     return undefined;
   }
+  const footprintReachDatabaseTrusted =
+    trusted.source === 'provider' &&
+    provider.environment.factorioVersion === '2.1.24' &&
+    provider.identity === spaceAge2124FootprintReachDatabaseIdentity &&
+    trusted.database.identity === spaceAge2124FootprintReachDatabaseIdentity;
   const standardNames = [
     'constant-combinator',
     'arithmetic-combinator',
@@ -423,11 +431,26 @@ export function sourceCompilationCircuitWireReachProfiles(
         JSON.stringify(candidate) === JSON.stringify(canonical),
     );
     if (profile === undefined) continue;
+    const hasUsableReach =
+      typeof prototype.circuitWireMaxDistance === 'number' &&
+      Number.isFinite(prototype.circuitWireMaxDistance) &&
+      prototype.circuitWireMaxDistance >= 0;
+    const supportsOrientedFootprintReach =
+      footprintReachDatabaseTrusted &&
+      (name === 'constant-combinator' || name === 'arithmetic-combinator') &&
+      hasUsableReach &&
+      Number.isSafeInteger(prototype.tileWidth) &&
+      prototype.tileWidth! > 0 &&
+      Number.isSafeInteger(prototype.tileHeight) &&
+      prototype.tileHeight! > 0;
     profiles.push({
       profile: profile.ref,
       ...(prototype.circuitWireMaxDistance === undefined
         ? {}
         : { circuitWireMaxDistance: prototype.circuitWireMaxDistance }),
+      ...(supportsOrientedFootprintReach
+        ? { reachFootprint: { width: prototype.tileWidth!, height: prototype.tileHeight! } }
+        : {}),
     });
   }
   return Object.freeze(profiles);
@@ -579,6 +602,14 @@ function trustedConstantRelayPreviewSelection(
     };
   }
 
+  const reachProfile = sourceCompilationCircuitWireReachProfiles(compilation)?.find(
+    (candidate) =>
+      candidate.profile.prototypeKey === profile.ref.prototypeKey &&
+      candidate.profile.profileId === profile.ref.profileId &&
+      candidate.profile.database.schemaVersion === profile.ref.database.schemaVersion &&
+      candidate.profile.database.identity === profile.ref.database.identity,
+  );
+
   return {
     available: true,
     facts: {
@@ -586,6 +617,9 @@ function trustedConstantRelayPreviewSelection(
       reachFact: {
         profile: profile.ref,
         circuitWireMaxDistance: prototype.circuitWireMaxDistance,
+        ...(reachProfile?.reachFootprint === undefined
+          ? {}
+          : { reachFootprint: reachProfile.reachFootprint }),
       },
       footprintFact: {
         profile: profile.ref,

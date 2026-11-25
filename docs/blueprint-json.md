@@ -269,20 +269,46 @@ conformance or import/export round-trip evidence.
 
 Reach diagnostics use the selected trusted prototype profile's finite,
 nonnegative `circuit_wire_max_distance` facts for supported normal-quality
-standard combinators. The current advisory model compares placed Entity
-centers by Euclidean distance against the smaller of the two endpoint limits.
-It is a diagnostic model only; native contact points, rotation effects and
-Factorio's actual connection rule have not been verified in game.
+standard combinators. For normal-quality Constant and Arithmetic contacts with
+cardinal directions, the shipped Space Age 2.1.24 database enables the
+oriented-footprint estimate only when the canonical provider context matches
+the bundled database identity. Other supported profiles keep the center-distance
+estimate; missing or unsupported facts remain unknown. A raw Entity that names
+a non-normal or unresolved quality does not receive the footprint estimate;
+such quality remains unknown under the reach assessment.
+
+For covered contacts, rotate the provider dimensions from their north-facing
+orientation, then compute the Euclidean gap between the two footprints:
+`gapX = max(0, abs(dx) - (widthA + widthB) / 2)` and
+`gapY = max(0, abs(dy) - (heightA + heightB) / 2)`. The estimate accepts when
+`sqrt(gapX² + gapY²) <= min(limitA, limitB)`, including the boundary. In the
+bundled profile Arithmetic is 1x2 north/south and 2x1 east/west. This estimate
+was compared retrospectively with 78 recorded 2.1.24 connection attempts: 64
+normal-quality trials and 14 rare Constant controls. Across all 78 outcomes, the
+oriented-footprint gap matched 78/78; center distance matched 64/78, axis-wise
+gap 74/78, and directional support 76/78. This aggregate fit includes the rare
+controls, but runtime footprint assessment remains limited to normal-quality
+Constant/Arithmetic contacts. The sample includes diagonal rejection and the
+mixed east-facing boundary; it does not establish a universal Factorio
+connection formula.
+
+The center-distance estimate compares placed Entity centers by Euclidean
+distance against the smaller endpoint limit. Both estimates are diagnostic
+models, not a general native guarantee. Runtime use does not extend the
+footprint model to Decider, Selector, non-normal qualities, modded profiles or
+non-cardinal directions, and it says nothing about copper reach. The rare
+Constant controls contribute to retrospective fit only; they do not authorize
+non-normal-quality assessment.
 
 The shipped Space Age 2.1.24 profile includes normalized raw
 `circuit_wire_max_distance` facts; each of the four standard combinators has a
 recorded reach of 9. The current raw dump matches the manifest input hash. The
 Factorio/mod version metadata was owner-confirmed separately because the raw
-dump itself does not authenticate its provenance. These facts still feed only
-the center-distance model and do not verify native contact reach. Trusted
-custom profiles can provide their own facts; missing facts remain unknown. In
-the browser, a Network with no usable reach facts is marked unverified once
-rather than being reported as measured success.
+dump itself does not authenticate its provenance. The exact bundled database
+identity scopes footprint reach to its covered Constant/Arithmetic profiles;
+custom profiles can provide reach facts for the center-distance estimate.
+Missing facts remain unknown. In the browser, a Network with no usable reach
+facts is marked unverified once rather than being reported as measured success.
 
 Reach findings are shown separately from native JSON: the CLI writes reach
 advisories to stderr, while the browser displays them beside the copyable
@@ -298,14 +324,17 @@ factorio-dsl blueprint export --modeled-wire-reach --prototypes ./trusted-protot
 ```
 
 The option uses the alternate tree only when every required edge is reachable
-under the selected profile facts and the center-distance model. If facts are
-missing, the model requires an unknown edge, a mandatory bind exceeds its
+under the selected profile facts and the applicable reach estimate. Covered
+bundled Constant/Arithmetic contacts use the oriented-footprint estimate;
+other supported contacts use center distance. If facts are missing, the model
+requires an unknown edge, a mandatory bind exceeds its
 modeled limit, or the model is disconnected, export keeps the existing wire
 completion and reports the fallback. Explicit binds, including their source
 provenance, remain intact. The selected profile must supply appropriate
 `circuit_wire_max_distance` facts; this approximation does not validate native
-Factorio connections or predict contact-point and rotation behavior. The
-browser and ordinary CLI export keep the existing default policy.
+Factorio connections beyond the recorded covered sample. Each advisory names
+the estimate it used. The browser and ordinary CLI export keep the existing
+default policy.
 
 CLI users can explicitly request bounded straight Constant-combinator relay
 insertion with `--modeled-circuit-relays`:
@@ -322,8 +351,10 @@ wire reach and positive integer tile dimensions. If either fact is unavailable,
 the command preserves the existing export and reports the reason on stderr.
 The command also reports the number of inserted relays on stderr. Explicit
 binds and copper wires remain intact, and `--modeled-wire-reach` alone never
-inserts relays. This remains a center-distance estimate; native Factorio reach
-is unverified.
+inserts relays. Relay planning uses the same applicable estimate policy as tree
+selection, and reach diagnostics name the model used. Native verification
+remains limited to the recorded 2.1.24 sample; other profiles and contact
+classes are not validated by it.
 
 ### Modeled pinned-footprint reservations and overlap
 

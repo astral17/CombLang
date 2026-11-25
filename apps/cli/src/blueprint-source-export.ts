@@ -343,7 +343,7 @@ export async function runSourceBlueprintExport(
         );
       } else {
         console.error(
-          `BPRELAY001: Inserted ${relayEntityCount} Constant-combinator relay(s) using the center-distance model; native contact reach remains unverified.`,
+          `BPRELAY001: Inserted ${relayEntityCount} Constant-combinator relay(s); native contact reach remains unverified.`,
         );
       }
     }

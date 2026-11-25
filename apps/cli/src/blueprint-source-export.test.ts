@@ -139,6 +139,24 @@ async function reachEnvironment(
   } satisfies CliCompilationEnvironment;
 }
 
+async function bundledFootprintReachEnvironment(): Promise<CliCompilationEnvironment> {
+  const database = JSON.parse(
+    await readFile(
+      new URL('../../../packages/prototypes/generated/space-age-2.1.24.json', import.meta.url),
+      'utf8',
+    ),
+  );
+  const { prototypes } = await loadPrototypeDatabase(database);
+  const provisioned = new EntityProvisioningService().provision(prototypes, {
+    evidenceIdentity: 'bundled-footprint-reach-cli-test-evidence',
+    policyIdentity: 'bundled-footprint-reach-cli-test-policy',
+  });
+  return {
+    prototypes,
+    trustedEntityReplayContext: provisioned.trustedEntityReplayContext,
+  };
+}
+
 const mixedSource = `const A = Signal('virtual', 'signal-A');
 const first = Param.number('First', 5, { variable: 'x' });
 const second = Param.number('Second', 111, { formula: ' x * 2\\n', dependent: true });
@@ -462,10 +480,77 @@ output += Arithmetic({ left: amount, operation: 'add', right: amount, output: A 
     expect(
       error.mock.calls.filter(([message]) => String(message).includes('BPRELAY001')),
     ).toHaveLength(3);
-    expect(
-      String(error.mock.calls.find(([message]) => String(message).includes('BPRELAY001'))?.[0]),
-    ).toContain(`Inserted ${relayEntities.length} Constant-combinator relay`);
+    const relaySummary = String(
+      error.mock.calls.find(([message]) => String(message).includes('BPRELAY001'))?.[0],
+    );
+    expect(relaySummary).toContain(`Inserted ${relayEntities.length} Constant-combinator relay`);
+    expect(relaySummary).not.toContain('model');
     expect(String(log.mock.calls[0]?.[0])).not.toContain('BPRELAY001');
+  });
+
+  test('uses bundled footprint reach for a covered boundary and retains relay insertion outside it', async () => {
+    const environment = await bundledFootprintReachEnvironment();
+    const boundarySource = `const A = Signal('virtual', 'signal-A');
+const input = new Network();
+const output = new Network();
+input += Constant({ sections: [] }).at(2.5, 2.5);
+output += Arithmetic({ left: input[A], operation: 'add', right: 1, output: A }).at(13, 2.5, 4);`;
+    const boundaryPath = await sourceFile(boundarySource);
+    const directCompilation = sourceApi.compileSourceProgram(
+      { path: boundaryPath, text: boundarySource },
+      environment,
+    );
+    expect(sourceApi.sourceCompilationCircuitWireReachProfiles(directCompilation)).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({
+          profile: expect.objectContaining({ prototypeKey: 'entity:arithmetic-combinator' }),
+          reachFootprint: { width: 1, height: 2 },
+        }),
+      ]),
+    );
+    const longPath = await sourceFile(`const A = Signal('virtual', 'signal-A');
+const output = new Network();
+output += Arithmetic({ left: 1, operation: 'add', right: 1, output: A }).at(0, 0.5);
+output += Arithmetic({ left: 2, operation: 'add', right: 2, output: A }).at(12, 0.5);`);
+    const { log, error } = capture();
+
+    expect(
+      await run(
+        ['blueprint', 'export', '--json', '--modeled-circuit-relays', boundaryPath],
+        environment,
+      ),
+    ).toBe(0);
+    const boundary = JSON.parse(String(log.mock.calls[0]?.[0]));
+    expect(boundary.document.blueprint.entities).toHaveLength(2);
+    expect(boundary.document.blueprint.wires).toEqual([[1, 1, 2, 1]]);
+    const boundaryStderr = error.mock.calls.map(([message]) => String(message)).join('\n');
+    const boundaryRelaySummary = String(
+      error.mock.calls.find(([message]) => String(message).includes('BPRELAY001'))?.[0],
+    );
+    expect(boundaryRelaySummary).toContain('BPRELAY001: Inserted 0 Constant-combinator relay');
+    expect(boundaryRelaySummary).not.toContain('model');
+    expect(String(log.mock.calls[0]?.[0])).not.toContain('BPRELAY001');
+    expect(String(log.mock.calls[0]?.[0])).not.toContain('BPREACH005');
+    expect(boundaryStderr).toContain('oriented-footprint-euclidean-gap-min-endpoint-v1');
+
+    log.mockClear();
+    error.mockClear();
+    expect(
+      await run(
+        ['blueprint', 'export', '--json', '--modeled-circuit-relays', longPath],
+        environment,
+      ),
+    ).toBe(0);
+    const relayed = JSON.parse(String(log.mock.calls[0]?.[0]));
+    const relayCount = relayed.document.blueprint.entities.filter(
+      (entity: { readonly name?: string }) => entity.name === 'constant-combinator',
+    ).length;
+    expect(relayed.document.blueprint.entities).toHaveLength(3);
+    expect(relayed.document.blueprint.wires).toHaveLength(2);
+    expect(relayCount).toBe(1);
+    expect(error.mock.calls.map(([message]) => String(message)).join('\n')).toContain(
+      'oriented-footprint-euclidean-gap-min-endpoint-v1',
+    );
   });
 
   test('preserves ordinary export when trusted Constant reach or footprint facts are missing', async () => {

@@ -9,24 +9,91 @@ export interface CircuitWireReachEndpoint extends CircuitWireGeometryEndpoint {
   readonly circuitWireMaxDistance?: number;
   readonly quality?: 'normal' | 'non-normal' | 'unresolved';
   readonly supported?: boolean;
+  /** Provider-authorized footprint dimensions plus the placed cardinal direction. */
+  readonly reachFootprint?: {
+    readonly width: number;
+    readonly height: number;
+    readonly direction: number;
+  };
 }
 
+export const centerCircuitWireReachModel = 'center-distance-min-endpoint-v1' as const;
+export const footprintCircuitWireReachModel =
+  'oriented-footprint-euclidean-gap-min-endpoint-v1' as const;
+
+export type CircuitWireReachModel =
+  typeof centerCircuitWireReachModel | typeof footprintCircuitWireReachModel;
+
 export type CircuitWireReachAssessment =
-  | { readonly status: 'within-model-reach'; readonly distance: number; readonly limit: number }
-  | { readonly status: 'beyond-model-reach'; readonly distance: number; readonly limit: number }
+  | {
+      readonly status: 'within-model-reach';
+      readonly model: CircuitWireReachModel;
+      readonly distance: number;
+      readonly limit: number;
+    }
+  | {
+      readonly status: 'beyond-model-reach';
+      readonly model: CircuitWireReachModel;
+      readonly distance: number;
+      readonly limit: number;
+    }
   | {
       readonly status: 'unknown';
+      readonly model: CircuitWireReachModel;
       readonly reason:
         'unsupported-endpoint' | 'quality-unknown' | 'quality-unsupported' | 'reach-unknown';
     };
 
-/** Evaluates the stated center-distance model without the layout's vertical tie-break weight. */
+function orientedReachFootprintPair(
+  left: CircuitWireReachEndpoint,
+  right: CircuitWireReachEndpoint,
+): readonly [Footprint, Footprint] | undefined {
+  if (
+    left.supported !== true ||
+    right.supported !== true ||
+    left.quality !== 'normal' ||
+    right.quality !== 'normal' ||
+    left.reachFootprint === undefined ||
+    right.reachFootprint === undefined
+  ) {
+    return undefined;
+  }
+  const orientReachFootprint = (
+    footprint: NonNullable<CircuitWireReachEndpoint['reachFootprint']>,
+  ): Footprint | undefined => {
+    if (
+      !Number.isSafeInteger(footprint.width) ||
+      footprint.width < 1 ||
+      !Number.isSafeInteger(footprint.height) ||
+      footprint.height < 1
+    ) {
+      return undefined;
+    }
+    if (footprint.direction === 0 || footprint.direction === 8) {
+      return { width: footprint.width, height: footprint.height };
+    }
+    if (footprint.direction === 4 || footprint.direction === 12) {
+      return { width: footprint.height, height: footprint.width };
+    }
+    return undefined;
+  };
+  const leftFootprint = orientReachFootprint(left.reachFootprint);
+  const rightFootprint = orientReachFootprint(right.reachFootprint);
+  return leftFootprint === undefined || rightFootprint === undefined
+    ? undefined
+    : [leftFootprint, rightFootprint];
+}
+
+/** Uses the bounded footprint estimate when both endpoint facts authorize it. */
 export function assessCircuitWireReach(
   left: CircuitWireReachEndpoint,
   right: CircuitWireReachEndpoint,
 ): CircuitWireReachAssessment {
+  const footprintPair = orientedReachFootprintPair(left, right);
+  const model =
+    footprintPair === undefined ? centerCircuitWireReachModel : footprintCircuitWireReachModel;
   if (left.supported !== true || right.supported !== true) {
-    return { status: 'unknown', reason: 'unsupported-endpoint' };
+    return { status: 'unknown', model, reason: 'unsupported-endpoint' };
   }
   if (
     left.quality === undefined ||
@@ -34,10 +101,10 @@ export function assessCircuitWireReach(
     left.quality === 'unresolved' ||
     right.quality === 'unresolved'
   ) {
-    return { status: 'unknown', reason: 'quality-unknown' };
+    return { status: 'unknown', model, reason: 'quality-unknown' };
   }
   if (left.quality !== 'normal' || right.quality !== 'normal') {
-    return { status: 'unknown', reason: 'quality-unsupported' };
+    return { status: 'unknown', model, reason: 'quality-unsupported' };
   }
   const leftLimit = left.circuitWireMaxDistance;
   const rightLimit = right.circuitWireMaxDistance;
@@ -49,16 +116,22 @@ export function assessCircuitWireReach(
     leftLimit < 0 ||
     rightLimit < 0
   ) {
-    return { status: 'unknown', reason: 'reach-unknown' };
+    return { status: 'unknown', model, reason: 'reach-unknown' };
   }
   const dx = left.position.x - right.position.x;
   const dy = left.position.y - right.position.y;
-  const distance = Math.hypot(dx, dy);
-  if (!Number.isFinite(distance)) return { status: 'unknown', reason: 'reach-unknown' };
+  const distance =
+    footprintPair === undefined
+      ? Math.hypot(dx, dy)
+      : Math.hypot(
+          Math.max(0, Math.abs(dx) - (footprintPair[0].width + footprintPair[1].width) / 2),
+          Math.max(0, Math.abs(dy) - (footprintPair[0].height + footprintPair[1].height) / 2),
+        );
+  if (!Number.isFinite(distance)) return { status: 'unknown', model, reason: 'reach-unknown' };
   const limit = Math.min(leftLimit, rightLimit);
   return distance <= limit
-    ? { status: 'within-model-reach', distance, limit }
-    : { status: 'beyond-model-reach', distance, limit };
+    ? { status: 'within-model-reach', model, distance, limit }
+    : { status: 'beyond-model-reach', model, distance, limit };
 }
 
 export interface CircuitWireGeometryEdge {
@@ -892,6 +965,8 @@ export interface CircuitWireRelayCandidate {
   readonly footprint: { readonly width: number; readonly height: number };
   readonly direction: number;
   readonly circuitWireMaxDistance?: number;
+  /** Present only when the selected trusted profile authorizes footprint reach. */
+  readonly reachFootprint?: { readonly width: number; readonly height: number };
   readonly quality?: CircuitWireReachEndpoint['quality'];
   readonly supported?: boolean;
 }
@@ -1073,6 +1148,14 @@ export function planStraightCircuitWireRelayChain(
       : { circuitWireMaxDistance: relay.circuitWireMaxDistance }),
     ...(relay.quality === undefined ? {} : { quality: relay.quality }),
     ...(relay.supported === undefined ? {} : { supported: relay.supported }),
+    ...(relay.reachFootprint === undefined
+      ? {}
+      : {
+          reachFootprint: {
+            ...relay.reachFootprint,
+            direction: relay.direction,
+          },
+        }),
   };
   const relayReachAssessment = assessCircuitWireReach(relayReachAtOrigin, relayReachAtOrigin);
   if (relayReachAssessment.status === 'unknown') {
@@ -1223,6 +1306,14 @@ export function planStraightCircuitWireRelayChain(
         : { circuitWireMaxDistance: relay.circuitWireMaxDistance }),
       ...(relay.quality === undefined ? {} : { quality: relay.quality }),
       ...(relay.supported === undefined ? {} : { supported: relay.supported }),
+      ...(relay.reachFootprint === undefined
+        ? {}
+        : {
+            reachFootprint: {
+              ...relay.reachFootprint,
+              direction: relay.direction,
+            },
+          }),
     };
     relayCandidates.push({ position, endpoint, rectangle });
   }
@@ -1317,6 +1408,14 @@ export function planStraightCircuitWireRelayChain(
         : { circuitWireMaxDistance: relay.circuitWireMaxDistance }),
       ...(relay.quality === undefined ? {} : { quality: relay.quality }),
       ...(relay.supported === undefined ? {} : { supported: relay.supported }),
+      ...(relay.reachFootprint === undefined
+        ? {}
+        : {
+            reachFootprint: {
+              ...relay.reachFootprint,
+              direction: placement.direction,
+            },
+          }),
     })),
     input.to,
   ];
