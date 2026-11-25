@@ -1,12 +1,21 @@
 import { readFile } from 'node:fs/promises';
 
 import { constantConfigurationLimits, Signal } from '@comblang/factorio';
-import { parseLosslessJson, stringifyLosslessJson } from '@comblang/blueprint/document';
+import {
+  LosslessJsonArray,
+  LosslessJsonObject,
+  parseLosslessJson,
+  stringifyLosslessJson,
+} from '@comblang/blueprint/document';
 import type { NetworkId, ProducerId } from '@comblang/shared';
 import { describe, expect, test } from 'vitest';
 
 import { lowerNativeBlueprintConfig } from './blueprint-native-config.js';
-import { decodeBlueprintDeciderControlBehavior } from './blueprint-import-decider.js';
+import {
+  decodeBlueprintDeciderControlBehavior,
+  decodeBlueprintDeciderOrderedControlBehavior,
+  type BlueprintDeciderOrderedBudgets,
+} from './blueprint-import-decider.js';
 import { nativeDeciderConditionGroups } from './native-decider-conditions.js';
 import type { DeciderProducerConfig, LogicalDeciderCondition, NativeCircuitIr } from './ir.js';
 
@@ -16,6 +25,12 @@ const outputNetwork = 'network:decider-output' as NetworkId;
 const networks = { red, green };
 const provenance = { instancePath: [], expansionStack: [] };
 const basePath = '$.native.control_behavior';
+const orderedBudgets: BlueprintDeciderOrderedBudgets = {
+  maxConditionRows: 32,
+  maxOutputRows: 32,
+  maxWorkUnits: 100_000,
+  maxRetainedBytes: 1_000_000,
+};
 
 function jsonValue(value: unknown) {
   return parseLosslessJson(JSON.stringify(value));
@@ -62,6 +77,17 @@ function decodeSource(
   options?: Parameters<typeof decodeBlueprintDeciderControlBehavior>[2],
 ) {
   return decodeBlueprintDeciderControlBehavior(parseLosslessJson(source), inputNetworks, options);
+}
+
+function decodeOrdered(
+  value: unknown,
+  inputNetworks: { readonly red?: NetworkId; readonly green?: NetworkId } = networks,
+  budgets: BlueprintDeciderOrderedBudgets = orderedBudgets,
+) {
+  return decodeBlueprintDeciderOrderedControlBehavior(jsonValue(value), inputNetworks, {
+    path: basePath,
+    budgets,
+  });
 }
 
 function expectBlocked(
@@ -598,6 +624,235 @@ describe('inverse Decider control_behavior conversion', () => {
     expectBlocked(behavior([]), '.decider_conditions.conditions');
   });
 
+  test('validates ordered native rows against the canonical decoder without cloning raw lanes', () => {
+    const source = jsonValue(
+      behavior(
+        [
+          row({ first_signal: { type: 'virtual', name: 'A' }, compare_type: 'and' }),
+          row({
+            first_signal: { type: 'virtual', name: 'B' },
+            first_signal_networks: { red: false, green: true },
+            comparator: '≤',
+            constant: -7,
+            compare_type: 'and',
+          }),
+          row({
+            first_signal: { type: 'item', name: 'iron-plate', quality: 'rare' },
+            compare_type: 'or',
+          }),
+          row({ first_signal: { type: 'virtual', name: 'D' }, compare_type: undefined }),
+        ],
+        [
+          copyOutput({ signal: { type: 'virtual', name: 'signal-each' } }),
+          {
+            signal: { type: 'fluid', name: 'water', quality: 'uncommon' },
+            copy_count_from_input: false,
+            constant: 4,
+            networks: { red: true, green: false },
+          },
+        ],
+        {
+          else_outputs: [
+            copyOutput({ signal: { name: 'alternate' }, networks: { red: false, green: true } }),
+          ],
+        },
+      ),
+    );
+    const canonical = decodeBlueprintDeciderControlBehavior(source, networks, { path: basePath });
+    const ordered = decodeBlueprintDeciderOrderedControlBehavior(source, networks, {
+      path: basePath,
+      budgets: orderedBudgets,
+    });
+
+    expect(canonical.state).toBe('complete');
+    expect(ordered.state).toBe('complete');
+    if (canonical.state !== 'complete' || ordered.state !== 'complete') return;
+
+    expect(ordered.ordered.conditions.map(({ startsGroup }) => startsGroup)).toEqual([
+      true,
+      false,
+      true,
+      true,
+    ]);
+    expect(ordered.ordered.conditions.map(({ sourceIndex }) => sourceIndex)).toEqual([0, 1, 2, 3]);
+    expect(ordered.ordered.conditions.map(({ comparison }) => comparison)).toEqual(
+      nativeDeciderConditionGroups(canonical.configuration.condition, 32).flat(),
+    );
+    expect(ordered.ordered.outputs).toEqual(canonical.configuration.outputs);
+    expect(ordered.ordered.elseOutputs).toEqual(canonical.configuration.elseOutputs);
+    expect(ordered.ordered.elseOutputsPresent).toBe(true);
+
+    expect(source).toBeInstanceOf(LosslessJsonObject);
+    if (!(source instanceof LosslessJsonObject)) return;
+    const decider = source.get('decider_conditions');
+    expect(decider).toBeInstanceOf(LosslessJsonObject);
+    if (!(decider instanceof LosslessJsonObject)) return;
+    expect(ordered.ordered.source.conditions).toBe(decider.get('conditions'));
+    expect(ordered.ordered.source.outputs).toBe(decider.get('outputs'));
+    expect(ordered.ordered.source.elseOutputs).toBe(decider.get('else_outputs'));
+    expect(ordered.ordered.source.conditions).toBeInstanceOf(LosslessJsonArray);
+    expect(Object.isFrozen(ordered.ordered.conditions)).toBe(true);
+    expect(Object.isFrozen(ordered.ordered.conditions[0])).toBe(true);
+    expect(Object.isFrozen(ordered.ordered.outputs)).toBe(true);
+    expect(Object.isFrozen(ordered.ordered.elseOutputs)).toBe(true);
+  });
+
+  test('preserves absent and explicitly empty ELSE lanes in the ordered representation', () => {
+    const absent = decodeOrdered(behavior([row()], []));
+    const empty = decodeOrdered(behavior([row()], [], { else_outputs: [] }));
+    expect(absent.state).toBe('complete');
+    expect(empty.state).toBe('complete');
+    if (absent.state !== 'complete' || empty.state !== 'complete') return;
+
+    expect(absent.ordered.elseOutputs).toEqual([]);
+    expect(absent.ordered.elseOutputsPresent).toBe(false);
+    expect(absent.ordered.source.elseOutputs).toBeUndefined();
+    expect(empty.ordered.elseOutputs).toEqual([]);
+    expect(empty.ordered.elseOutputsPresent).toBe(true);
+    expect(empty.ordered.source.elseOutputs).toBeInstanceOf(LosslessJsonArray);
+    if (empty.ordered.source.elseOutputs instanceof LosslessJsonArray) {
+      expect(empty.ordered.source.elseOutputs.items).toHaveLength(0);
+    }
+  });
+
+  test('keeps exact native condition integer lexemes within signed int32 semantics', () => {
+    const negativeZero = parseLosslessJson(
+      '{"decider_conditions":{"conditions":[{"first_signal":{"name":"A"},"constant":-0}],"outputs":[]}}',
+    );
+    const accepted = decodeBlueprintDeciderOrderedControlBehavior(negativeZero, networks, {
+      budgets: orderedBudgets,
+    });
+    expect(accepted.state).toBe('complete');
+    if (accepted.state === 'complete') {
+      const right = accepted.ordered.conditions[0]?.comparison.right;
+      expect(right?.kind).toBe('constant');
+      if (right?.kind === 'constant') expect(Object.is(right.value, -0)).toBe(true);
+    }
+
+    const unsafeInteger = parseLosslessJson(
+      '{"decider_conditions":{"conditions":[{"first_signal":{"name":"A"},"constant":9007199254740993}],"outputs":[]}}',
+    );
+    const rejected = decodeBlueprintDeciderOrderedControlBehavior(unsafeInteger, networks, {
+      path: basePath,
+      budgets: orderedBudgets,
+    });
+    expect(rejected).toMatchObject({
+      state: 'blocked',
+      diagnostics: [
+        expect.objectContaining({
+          path: `${basePath}.decider_conditions.conditions[0].constant`,
+        }),
+      ],
+    });
+  });
+
+  test('enforces ordered row, work, retained-size, output and cancellation budgets', () => {
+    const rowCap = decodeOrdered(behavior([row(), row(), row()]), networks, {
+      ...orderedBudgets,
+      maxConditionRows: 2,
+    });
+    expect(rowCap).toMatchObject({
+      state: 'blocked',
+      diagnostics: [
+        expect.objectContaining({
+          path: `${basePath}.decider_conditions.conditions`,
+          message: expect.stringContaining('row limit'),
+        }),
+      ],
+    });
+
+    const outputCap = decodeOrdered(
+      behavior([row()], [copyOutput()], { else_outputs: [copyOutput()] }),
+      networks,
+      {
+        ...orderedBudgets,
+        maxOutputRows: 1,
+      },
+    );
+    expect(outputCap).toMatchObject({
+      state: 'blocked',
+      diagnostics: [
+        expect.objectContaining({
+          path: `${basePath}.decider_conditions.else_outputs`,
+          message: expect.stringContaining('output row limit'),
+        }),
+      ],
+    });
+
+    const workCap = decodeOrdered(behavior([row()]), networks, {
+      ...orderedBudgets,
+      maxWorkUnits: 1,
+    });
+    expect(workCap).toMatchObject({
+      state: 'blocked',
+      diagnostics: [expect.objectContaining({ message: expect.stringContaining('work limit') })],
+    });
+
+    const retainedCap = decodeOrdered(behavior([row()]), networks, {
+      ...orderedBudgets,
+      maxRetainedBytes: 1,
+    });
+    expect(retainedCap).toMatchObject({
+      state: 'blocked',
+      diagnostics: [
+        expect.objectContaining({ message: expect.stringContaining('retained-size limit') }),
+      ],
+    });
+
+    const lateInvalid = decodeOrdered(
+      behavior([row(), row(), row({ comparator: 'approximately' })]),
+    );
+    expect(lateInvalid).toMatchObject({
+      state: 'blocked',
+      diagnostics: [
+        expect.objectContaining({
+          path: `${basePath}.decider_conditions.conditions[2].comparator`,
+        }),
+      ],
+    });
+
+    const aborted = new AbortController();
+    aborted.abort();
+    expect(() =>
+      decodeBlueprintDeciderOrderedControlBehavior(jsonValue(behavior([row()])), networks, {
+        budgets: orderedBudgets,
+        signal: aborted.signal,
+      }),
+    ).toThrowError(expect.objectContaining({ name: 'AbortError' }));
+
+    let reads = 0;
+    const observedSignal = {
+      get aborted() {
+        reads += 1;
+        return reads >= 40;
+      },
+    } as AbortSignal;
+    expect(() =>
+      decodeBlueprintDeciderOrderedControlBehavior(
+        jsonValue(behavior(Array.from({ length: 4 }, () => row()))),
+        networks,
+        {
+          budgets: orderedBudgets,
+          signal: observedSignal,
+        },
+      ),
+    ).toThrowError(expect.objectContaining({ name: 'AbortError' }));
+    expect(reads).toBeGreaterThanOrEqual(40);
+
+    expect(() =>
+      decodeBlueprintDeciderOrderedControlBehavior(jsonValue(behavior([row()])), networks, {
+        budgets: { ...orderedBudgets, maxConditionRows: Number.NaN },
+      }),
+    ).toThrow(RangeError);
+    expect(() =>
+      decodeBlueprintDeciderOrderedControlBehavior(
+        jsonValue(behavior([row()])),
+        networks,
+        {} as never,
+      ),
+    ).toThrow(TypeError);
+  });
+
   test('decodes ordered copy and constant outputs, optional masks and else branch presence', () => {
     const result = decode(
       behavior(
@@ -737,6 +992,10 @@ describe('inverse Decider control_behavior conversion', () => {
   });
 
   test('applies pre-traversal condition and combined output row bounds and byte budget', () => {
+    expectBlocked(
+      { decider_conditions: { conditions: Array.from({ length: 1025 }, () => null) } },
+      '.decider_conditions.conditions',
+    );
     expectBlocked(
       behavior(
         [row()],

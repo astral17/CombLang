@@ -52,9 +52,67 @@ export interface BlueprintDeciderInputNetworks {
   readonly green?: NetworkId;
 }
 
+/** @internal Explicit per-call limits for host-side ordered-row validation. */
+export interface BlueprintDeciderOrderedBudgets {
+  readonly maxConditionRows: number;
+  readonly maxOutputRows: number;
+  readonly maxWorkUnits: number;
+  readonly maxRetainedBytes: number;
+}
+
+/** @internal Options for validating a native Decider without building its logical tree. */
+export interface DecodeBlueprintDeciderOrderedOptions {
+  readonly path?: string;
+  readonly signal?: AbortSignal;
+  readonly budgets: BlueprintDeciderOrderedBudgets;
+}
+
+/** @internal One normalized comparison row with its native OR-group boundary. */
+export interface BlueprintDeciderOrderedCondition {
+  readonly sourceIndex: number;
+  readonly startsGroup: boolean;
+  readonly comparison: Extract<LogicalDeciderCondition, { kind: 'compare' }>;
+}
+
+/** @internal Lossless source slices are shared by reference for exact verification. */
+export interface BlueprintDeciderOrderedSource {
+  readonly conditions: LosslessJsonArray;
+  readonly outputs: LosslessJsonArray;
+  readonly elseOutputs?: LosslessJsonArray;
+}
+
+/** @internal Bounded host representation; not yet a simulator or DSL configuration. */
+export interface BlueprintDeciderOrderedConfiguration {
+  readonly conditions: readonly BlueprintDeciderOrderedCondition[];
+  readonly outputs: readonly LogicalDeciderOutput[];
+  readonly elseOutputs: readonly LogicalDeciderOutput[];
+  readonly elseOutputsPresent: boolean;
+  readonly source: BlueprintDeciderOrderedSource;
+  /** Deterministic accounting estimate for newly retained normalized data. */
+  readonly retainedBytes: number;
+  readonly workUnits: number;
+}
+
+/** @internal Result for bounded host validation of native condition rows. */
+export type BlueprintDeciderOrderedImportResult =
+  | {
+      readonly state: 'complete';
+      readonly ordered: BlueprintDeciderOrderedConfiguration;
+      readonly diagnostics: readonly [];
+    }
+  | {
+      readonly state: 'blocked';
+      readonly ordered: undefined;
+      readonly diagnostics: readonly [BlueprintDeciderImportDiagnostic];
+    };
+
 interface ResolvedOptions {
   readonly path: string;
   readonly signal: AbortSignal | undefined;
+}
+
+interface ResolvedOrderedOptions extends ResolvedOptions {
+  readonly budgets: BlueprintDeciderOrderedBudgets;
 }
 
 interface ResolvedNetworks {
@@ -64,6 +122,26 @@ interface ResolvedNetworks {
 
 interface StringByteBudget {
   bytes: number;
+  maxBytes: number;
+  ordered: OrderedBudgetState | undefined;
+}
+
+interface OrderedBudgetState {
+  readonly maxWorkUnits: number;
+  readonly maxRetainedBytes: number;
+  workUnits: number;
+  retainedBytes: number;
+  path: string;
+}
+
+class OrderedBudgetExceeded extends Error {
+  readonly path: string;
+
+  constructor(message: string, path: string) {
+    super(message);
+    this.name = 'OrderedBudgetExceeded';
+    this.path = path;
+  }
 }
 
 type DecodedSignal =
@@ -130,6 +208,100 @@ function resolveOptions(
   return { path, signal };
 }
 
+function resolveOrderedBudgets(value: unknown): BlueprintDeciderOrderedBudgets {
+  if (
+    typeof value !== 'object' ||
+    value === null ||
+    Array.isArray(value) ||
+    (Object.getPrototypeOf(value) !== Object.prototype && Object.getPrototypeOf(value) !== null)
+  ) {
+    throw new TypeError('Blueprint Decider ordered budgets must be a plain object.');
+  }
+  const values: Partial<Record<keyof BlueprintDeciderOrderedBudgets, number>> = {};
+  const allowed = new Set<keyof BlueprintDeciderOrderedBudgets>([
+    'maxConditionRows',
+    'maxOutputRows',
+    'maxWorkUnits',
+    'maxRetainedBytes',
+  ]);
+  for (const key of Reflect.ownKeys(value)) {
+    if (typeof key !== 'string' || !allowed.has(key as keyof BlueprintDeciderOrderedBudgets)) {
+      throw new TypeError(`Unknown Blueprint Decider ordered budget: ${String(key)}.`);
+    }
+    const descriptor = Object.getOwnPropertyDescriptor(value, key);
+    if (descriptor === undefined || !('value' in descriptor)) {
+      throw new TypeError(`Blueprint Decider ordered budget ${key} must be a data property.`);
+    }
+    if (
+      typeof descriptor.value !== 'number' ||
+      !Number.isSafeInteger(descriptor.value) ||
+      descriptor.value <= 0
+    ) {
+      throw new RangeError(
+        `Blueprint Decider ordered budget ${key} must be a positive safe integer.`,
+      );
+    }
+    values[key as keyof BlueprintDeciderOrderedBudgets] = descriptor.value;
+  }
+  for (const key of allowed) {
+    if (values[key] === undefined) {
+      throw new TypeError(`Blueprint Decider ordered budget ${key} is required.`);
+    }
+  }
+  return Object.freeze(values) as BlueprintDeciderOrderedBudgets;
+}
+
+function resolveOrderedOptions(
+  options: DecodeBlueprintDeciderOrderedOptions,
+): ResolvedOrderedOptions {
+  if (
+    typeof options !== 'object' ||
+    options === null ||
+    Array.isArray(options) ||
+    (Object.getPrototypeOf(options) !== Object.prototype && Object.getPrototypeOf(options) !== null)
+  ) {
+    throw new TypeError('Blueprint Decider ordered decoder options must be a plain object.');
+  }
+  let path = '$';
+  let signal: AbortSignal | undefined;
+  let budgets: BlueprintDeciderOrderedBudgets | undefined;
+  for (const key of Reflect.ownKeys(options)) {
+    if (typeof key !== 'string' || (key !== 'path' && key !== 'signal' && key !== 'budgets')) {
+      throw new TypeError(`Unknown Blueprint Decider ordered decoder option: ${String(key)}.`);
+    }
+    const descriptor = Object.getOwnPropertyDescriptor(options, key);
+    if (descriptor === undefined || !('value' in descriptor)) {
+      throw new TypeError(
+        `Blueprint Decider ordered decoder option ${key} must be a data property.`,
+      );
+    }
+    if (key === 'path') {
+      if (descriptor.value !== undefined && typeof descriptor.value !== 'string') {
+        throw new TypeError('Blueprint Decider ordered decoder path must be a string.');
+      }
+      if (typeof descriptor.value === 'string') path = descriptor.value;
+    } else if (key === 'signal') {
+      if (descriptor.value !== undefined) {
+        const candidate: unknown = descriptor.value;
+        if (
+          typeof candidate !== 'object' ||
+          candidate === null ||
+          typeof (candidate as AbortSignal).aborted !== 'boolean'
+        ) {
+          throw new TypeError('Blueprint Decider ordered decoder signal must be an AbortSignal.');
+        }
+        signal = candidate as AbortSignal;
+      }
+    } else {
+      budgets = resolveOrderedBudgets(descriptor.value);
+    }
+  }
+  if (budgets === undefined) {
+    throw new TypeError('Blueprint Decider ordered decoder requires explicit budgets.');
+  }
+  return { path, signal, budgets };
+}
+
 function checkAborted(signal: AbortSignal | undefined): void {
   if (!signal?.aborted) return;
   const error = new Error('Blueprint Decider decoding was cancelled.');
@@ -191,6 +363,57 @@ function complete(configuration: DeciderProducerConfig): BlueprintDeciderImportR
   return Object.freeze({ state: 'complete', configuration, diagnostics });
 }
 
+function orderedBlocked(message: string, path: string): BlueprintDeciderOrderedImportResult {
+  const diagnostics: readonly [BlueprintDeciderImportDiagnostic] = Object.freeze([
+    diagnostic(message, path),
+  ]);
+  return Object.freeze({ state: 'blocked', ordered: undefined, diagnostics });
+}
+
+function orderedBlockedFrom(
+  result: BlueprintDeciderImportResult,
+): BlueprintDeciderOrderedImportResult {
+  const entry = result.diagnostics[0];
+  if (entry === undefined) throw new TypeError('A complete Decider result cannot be blocked.');
+  const diagnostics: readonly [BlueprintDeciderImportDiagnostic] = Object.freeze([entry]);
+  return Object.freeze({
+    state: 'blocked',
+    ordered: undefined,
+    diagnostics,
+  });
+}
+
+function chargeWork(budget: StringByteBudget, units: number, path: string): void {
+  const ordered = budget.ordered;
+  if (ordered === undefined) return;
+  ordered.path = path;
+  ordered.workUnits += units;
+  if (ordered.workUnits > ordered.maxWorkUnits) {
+    throw new OrderedBudgetExceeded(
+      `Ordered Decider validation exceeds the work limit of ${ordered.maxWorkUnits} units.`,
+      path,
+    );
+  }
+}
+
+function chargeRetainedBytes(budget: StringByteBudget, bytes: number, path: string): void {
+  const ordered = budget.ordered;
+  if (ordered === undefined) return;
+  ordered.path = path;
+  ordered.retainedBytes += bytes;
+  if (ordered.retainedBytes > ordered.maxRetainedBytes) {
+    throw new OrderedBudgetExceeded(
+      `Ordered Decider representation exceeds the retained-size limit of ${ordered.maxRetainedBytes} bytes.`,
+      path,
+    );
+  }
+}
+
+function chargeStructure(budget: StringByteBudget, bytes: number, path: string): void {
+  chargeWork(budget, 1, path);
+  chargeRetainedBytes(budget, bytes, path);
+}
+
 function isObjectNode(value: LosslessJsonValue | undefined): value is LosslessJsonObject {
   return (
     value instanceof LosslessJsonObject &&
@@ -216,9 +439,11 @@ function unknownField(
   allowed: readonly string[],
   path: string,
   signal: AbortSignal | undefined,
+  budget?: StringByteBudget,
 ): BlueprintDeciderImportDiagnostic | undefined {
   for (const [key] of value.entries) {
     checkAborted(signal);
+    if (budget !== undefined) chargeWork(budget, 1 + key.length, path);
     if (!allowed.includes(key))
       return diagnostic(`Unsupported field ${key}.`, pathForKey(path, key));
   }
@@ -229,8 +454,13 @@ function has(value: LosslessJsonObject, key: string): boolean {
   return value.get(key) !== undefined;
 }
 
-function exactInt32(value: LosslessJsonValue | undefined): number | undefined {
+function exactInt32(
+  value: LosslessJsonValue | undefined,
+  budget: StringByteBudget,
+  path: string,
+): number | undefined {
   if (!(value instanceof LosslessJsonNumber)) return undefined;
+  chargeWork(budget, value.lexeme.length, path);
   const number = value.toNumberIfExact();
   return number !== undefined &&
     Number.isInteger(number) &&
@@ -244,7 +474,10 @@ function jsonStringByteLength(
   value: string,
   stopAfter: number,
   signal: AbortSignal | undefined,
+  budget: StringByteBudget,
+  path: string,
 ): number {
+  chargeWork(budget, value.length, path);
   let bytes = 2;
   if (bytes > stopAfter) return bytes;
   for (let index = 0; index < value.length; index += 1) {
@@ -274,13 +507,21 @@ function addBudgetString(
   budget: StringByteBudget,
   signal: AbortSignal | undefined,
 ): void {
-  const remaining = constantConfigurationLimits.maxBytes - budget.bytes;
-  const bytes = jsonStringByteLength(value, remaining, signal);
+  const path = budget.ordered?.path ?? '$';
+  const remaining = budget.maxBytes - budget.bytes;
+  const bytes = jsonStringByteLength(value, remaining, signal, budget, path);
   if (bytes > remaining) {
+    if (budget.ordered !== undefined) {
+      throw new OrderedBudgetExceeded(
+        `Ordered Decider representation exceeds the retained-size limit of ${budget.ordered.maxRetainedBytes} bytes.`,
+        path,
+      );
+    }
     throw new RangeError(
       `Decider configuration exceeds the byte limit of ${constantConfigurationLimits.maxBytes}.`,
     );
   }
+  chargeRetainedBytes(budget, bytes, path);
   budget.bytes += bytes;
 }
 
@@ -291,8 +532,9 @@ function decodedSignal(
   signal: AbortSignal | undefined,
   allowWildcard: boolean,
 ): DecodedSignal | BlueprintDeciderImportResult {
+  if (budget.ordered !== undefined) budget.ordered.path = path;
   if (!isObjectNode(value)) return blocked('Expected a signal object.', path);
-  const unknown = unknownField(value, ['name', 'type', 'quality'], path, signal);
+  const unknown = unknownField(value, ['name', 'type', 'quality'], path, signal, budget);
   if (unknown !== undefined) return blocked(unknown.message, unknown.path);
 
   const namePath = `${path}.name`;
@@ -335,6 +577,7 @@ function decodedSignal(
     const quantifier = quantifierFromWildcard[nameValue]!;
     addBudgetString('wildcard', budget, signal);
     addBudgetString(quantifier, budget, signal);
+    chargeStructure(budget, 40, path);
     return Object.freeze({ kind: 'wildcard', value: quantifier });
   }
 
@@ -342,6 +585,7 @@ function decodedSignal(
   addBudgetString(type, budget, signal);
   addBudgetString(nameValue, budget, signal);
   if (qualityValue !== undefined) addBudgetString(qualityValue, budget, signal);
+  chargeStructure(budget, 80, path);
   checkAborted(signal);
   try {
     return Object.freeze({
@@ -361,12 +605,13 @@ function selectedNetworks(
   budget: StringByteBudget,
   signal: AbortSignal | undefined,
 ): LogicalNetworkRef | BlueprintDeciderImportResult {
+  if (budget.ordered !== undefined) budget.ordered.path = path;
   if (value !== undefined && !isObjectNode(value)) {
     return blocked('Expected an input network mask object.', path);
   }
   const mask = value;
   if (mask !== undefined) {
-    const unknown = unknownField(mask, ['red', 'green'], path, signal);
+    const unknown = unknownField(mask, ['red', 'green'], path, signal, budget);
     if (unknown !== undefined) return blocked(unknown.message, unknown.path);
   }
 
@@ -389,6 +634,7 @@ function selectedNetworks(
     const greenNetwork = hostNetworks.green!;
     addBudgetString(redNetwork, budget, signal);
     addBudgetString(greenNetwork, budget, signal);
+    chargeStructure(budget, 48, path);
     return Object.freeze({
       refKind: 'pair',
       networks: Object.freeze([redNetwork, greenNetwork] as const),
@@ -397,6 +643,7 @@ function selectedNetworks(
   addBudgetString('single', budget, signal);
   const network = redValue ? hostNetworks.red! : hostNetworks.green!;
   addBudgetString(network, budget, signal);
+  chargeStructure(budget, 32, path);
   return Object.freeze({ refKind: 'single', network });
 }
 
@@ -407,6 +654,7 @@ function leftOperand(
   budget: StringByteBudget,
   signal: AbortSignal | undefined,
 ): LogicalConditionLeft | BlueprintDeciderImportResult {
+  if (budget.ordered !== undefined) budget.ordered.path = path;
   const signalPath = `${path}.first_signal`;
   const networksPath = `${path}.first_signal_networks`;
   const decoded = decodedSignal(row.get('first_signal'), signalPath, budget, signal, true);
@@ -419,6 +667,7 @@ function leftOperand(
     signal,
   );
   if ('state' in reference) return reference;
+  chargeStructure(budget, 32, path);
   return Object.freeze({ ...decoded, ...reference }) as LogicalConditionLeft;
 }
 
@@ -429,6 +678,7 @@ function rightOperand(
   budget: StringByteBudget,
   signal: AbortSignal | undefined,
 ): LogicalConditionRight | BlueprintDeciderImportResult {
+  if (budget.ordered !== undefined) budget.ordered.path = path;
   const constantPresent = has(row, 'constant');
   const signalPresent = has(row, 'second_signal');
   const networksPresent = has(row, 'second_signal_networks');
@@ -446,15 +696,17 @@ function rightOperand(
     if (networksPresent) {
       return blocked('A constant right operand cannot have an input network mask.', networksPath);
     }
+    chargeStructure(budget, 32, path);
     return Object.freeze({ kind: 'constant', value: 0 });
   }
   if (constantPresent) {
     if (networksPresent) {
       return blocked('A constant right operand cannot have an input network mask.', networksPath);
     }
-    const value = exactInt32(row.get('constant'));
+    const value = exactInt32(row.get('constant'), budget, constantPath);
     if (value === undefined)
       return blocked('Expected an exact signed int32 constant.', constantPath);
+    chargeStructure(budget, 32, path);
     return Object.freeze({ kind: 'constant', value });
   }
   const decoded = decodedSignal(row.get('second_signal'), signalPath, budget, signal, true);
@@ -470,6 +722,7 @@ function rightOperand(
     signal,
   );
   if ('state' in reference) return reference;
+  chargeStructure(budget, 32, path);
   return Object.freeze({ ...decoded, ...reference }) as LogicalConditionRight;
 }
 
@@ -480,6 +733,7 @@ function comparison(
   budget: StringByteBudget,
   signal: AbortSignal | undefined,
 ): Extract<LogicalDeciderCondition, { kind: 'compare' }> | BlueprintDeciderImportResult {
+  if (budget.ordered !== undefined) budget.ordered.path = path;
   const comparatorPath = `${path}.comparator`;
   const comparatorValue =
     row.get('comparator') ?? (has(row, 'comparator') ? row.get('comparator') : '<');
@@ -489,11 +743,13 @@ function comparison(
   ) {
     return blocked('Expected an exact supported Decider comparator.', comparatorPath);
   }
+  if (budget.ordered !== undefined) addBudgetString(comparatorValue, budget, signal);
   const left = leftOperand(row, path, hostNetworks, budget, signal);
   if ('state' in left) return left;
   checkAborted(signal);
   const right = rightOperand(row, path, hostNetworks, budget, signal);
   if ('state' in right) return right;
+  chargeStructure(budget, 48, path);
   return Object.freeze({
     kind: 'compare',
     left,
@@ -508,8 +764,10 @@ function outputSignal(
   budget: StringByteBudget,
   signal: AbortSignal | undefined,
 ): LogicalDeciderOutputSignal | BlueprintDeciderImportResult {
+  if (budget.ordered !== undefined) budget.ordered.path = path;
   const decoded = decodedSignal(value, path, budget, signal, true);
   if ('state' in decoded) return decoded;
+  chargeStructure(budget, 24, path);
   return decoded.kind === 'wildcard'
     ? Object.freeze({ kind: 'wildcard', value: decoded.value })
     : Object.freeze({ kind: 'signal', signal: decoded.signal });
@@ -522,12 +780,14 @@ function outputEntry(
   budget: StringByteBudget,
   signal: AbortSignal | undefined,
 ): LogicalDeciderOutput | BlueprintDeciderImportResult {
+  if (budget.ordered !== undefined) budget.ordered.path = path;
   if (!isObjectNode(value)) return blocked('Expected an output object.', path);
   const unknown = unknownField(
     value,
     ['signal', 'copy_count_from_input', 'networks', 'constant'],
     path,
     signal,
+    budget,
   );
   if (unknown !== undefined) return blocked(unknown.message, unknown.path);
 
@@ -560,21 +820,163 @@ function outputEntry(
     if (constantPresent) {
       return blocked('A copied-count output cannot specify a constant.', constantPath);
     }
+    chargeStructure(budget, 48, path);
     return Object.freeze({
       mode: 'copy',
       signal: decodedSignalValue,
       ...(input === undefined ? {} : { input }),
     });
   }
-  const constant = constantPresent ? exactInt32(value.get('constant')) : 1;
+  const constant = constantPresent ? exactInt32(value.get('constant'), budget, constantPath) : 1;
   if (constant === undefined)
     return blocked('Expected an exact signed int32 constant.', constantPath);
+  chargeStructure(budget, 48, path);
   return Object.freeze({
     mode: 'constant',
     signal: decodedSignalValue,
     value: constant,
     ...(input === undefined ? {} : { input }),
   });
+}
+
+interface DeciderEnvelope {
+  readonly conditions: LosslessJsonArray;
+  readonly outputs: LosslessJsonArray;
+  readonly elseOutputs: LosslessJsonArray | undefined;
+  readonly elseOutputsPresent: boolean;
+  readonly conditionsPath: string;
+  readonly outputsPath: string;
+  readonly elseOutputsPath: string;
+}
+
+function deciderEnvelope(
+  value: LosslessJsonValue | undefined,
+  path: string,
+  signal: AbortSignal | undefined,
+  maxConditionRows: number,
+  rowLimitMessage: string,
+  budget?: StringByteBudget,
+): DeciderEnvelope | BlueprintDeciderImportResult {
+  if (budget?.ordered !== undefined) budget.ordered.path = path;
+  if (!isObjectNode(value)) return blocked('Expected a control_behavior object.', path);
+  const rootUnknown = unknownField(value, ['decider_conditions'], path, signal, budget);
+  if (rootUnknown !== undefined) return blocked(rootUnknown.message, rootUnknown.path);
+
+  const deciderPath = `${path}.decider_conditions`;
+  const decider = value.get('decider_conditions');
+  if (!isObjectNode(decider)) {
+    return blocked('Required decider_conditions object is missing.', deciderPath);
+  }
+  const deciderUnknown = unknownField(
+    decider,
+    ['conditions', 'outputs', 'else_outputs'],
+    deciderPath,
+    signal,
+    budget,
+  );
+  if (deciderUnknown !== undefined) return blocked(deciderUnknown.message, deciderUnknown.path);
+
+  const conditionsPath = `${deciderPath}.conditions`;
+  const conditions = decider.get('conditions');
+  if (!isArrayNode(conditions)) {
+    return blocked('Required conditions array is missing.', conditionsPath);
+  }
+  if (conditions.items.length === 0) {
+    return blocked('At least one Decider condition row is required.', conditionsPath);
+  }
+  if (conditions.items.length > maxConditionRows) {
+    return blocked(rowLimitMessage, conditionsPath);
+  }
+
+  const outputsPath = `${deciderPath}.outputs`;
+  const outputs = decider.get('outputs');
+  if (!isArrayNode(outputs)) return blocked('Required outputs array is missing.', outputsPath);
+
+  const elseOutputsPresent = has(decider, 'else_outputs');
+  const elseOutputsPath = `${deciderPath}.else_outputs`;
+  const elseOutputsValue = elseOutputsPresent ? decider.get('else_outputs') : undefined;
+  if (elseOutputsPresent && !isArrayNode(elseOutputsValue)) {
+    return blocked('Expected an else_outputs array.', elseOutputsPath);
+  }
+  if (budget?.ordered !== undefined) chargeStructure(budget, 96, deciderPath);
+  return {
+    conditions,
+    outputs,
+    elseOutputs: isArrayNode(elseOutputsValue) ? elseOutputsValue : undefined,
+    elseOutputsPresent,
+    conditionsPath,
+    outputsPath,
+    elseOutputsPath,
+  };
+}
+
+interface DecodedConditionRow {
+  readonly startsGroup: boolean;
+  readonly comparison: Extract<LogicalDeciderCondition, { kind: 'compare' }>;
+}
+
+function decodeConditionRow(
+  rowValue: LosslessJsonValue,
+  index: number,
+  conditionsPath: string,
+  hostNetworks: ResolvedNetworks,
+  budget: StringByteBudget,
+  signal: AbortSignal | undefined,
+): DecodedConditionRow | BlueprintDeciderImportResult {
+  const rowPath = `${conditionsPath}[${index}]`;
+  chargeWork(budget, 1, rowPath);
+  if (budget.ordered !== undefined) budget.ordered.path = rowPath;
+  if (!isObjectNode(rowValue)) return blocked('Expected a Decider condition object.', rowPath);
+  const rowUnknown = unknownField(
+    rowValue,
+    [
+      'first_signal',
+      'first_signal_networks',
+      'comparator',
+      'second_signal',
+      'second_signal_networks',
+      'constant',
+      'compare_type',
+    ],
+    rowPath,
+    signal,
+    budget,
+  );
+  if (rowUnknown !== undefined) return blocked(rowUnknown.message, rowUnknown.path);
+
+  const compareTypePath = `${rowPath}.compare_type`;
+  const compareType =
+    rowValue.get('compare_type') ??
+    (has(rowValue, 'compare_type') ? rowValue.get('compare_type') : 'or');
+  if (compareType !== 'and' && compareType !== 'or') {
+    return blocked('Expected an explicit and/or comparison connector.', compareTypePath);
+  }
+  checkAborted(signal);
+  const decoded = comparison(rowValue, rowPath, hostNetworks, budget, signal);
+  if ('state' in decoded) return decoded;
+  chargeStructure(budget, 32, rowPath);
+  return Object.freeze({ startsGroup: index === 0 || compareType === 'or', comparison: decoded });
+}
+
+function decodeOutputRows(
+  rows: LosslessJsonArray | undefined,
+  path: string,
+  hostNetworks: ResolvedNetworks,
+  budget: StringByteBudget,
+  signal: AbortSignal | undefined,
+): readonly LogicalDeciderOutput[] | BlueprintDeciderImportResult {
+  const outputs: LogicalDeciderOutput[] = [];
+  if (rows === undefined) return Object.freeze(outputs);
+  for (let index = 0; index < rows.items.length; index += 1) {
+    checkAborted(signal);
+    const rowPath = `${path}[${index}]`;
+    chargeWork(budget, 1, rowPath);
+    const output = outputEntry(rows.items[index], rowPath, hostNetworks, budget, signal);
+    if ('state' in output) return output;
+    chargeStructure(budget, 8, rowPath);
+    outputs.push(output);
+  }
+  return Object.freeze(outputs);
 }
 
 function groupNode(
@@ -602,92 +1004,44 @@ export function decodeBlueprintDeciderControlBehavior(
   checkAborted(resolved.signal);
   const hostNetworks = resolveNetworks(inputNetworks, resolved.signal);
   checkAborted(resolved.signal);
-
-  if (!isObjectNode(value)) return blocked('Expected a control_behavior object.', resolved.path);
-  const rootUnknown = unknownField(value, ['decider_conditions'], resolved.path, resolved.signal);
-  if (rootUnknown !== undefined) return blocked(rootUnknown.message, rootUnknown.path);
-
-  const deciderPath = `${resolved.path}.decider_conditions`;
-  const decider = value.get('decider_conditions');
-  if (!isObjectNode(decider)) {
-    return blocked('Required decider_conditions object is missing.', deciderPath);
-  }
-  const deciderUnknown = unknownField(
-    decider,
-    ['conditions', 'outputs', 'else_outputs'],
-    deciderPath,
+  const budget: StringByteBudget = {
+    bytes: 0,
+    maxBytes: constantConfigurationLimits.maxBytes,
+    ordered: undefined,
+  };
+  const envelope = deciderEnvelope(
+    value,
+    resolved.path,
     resolved.signal,
+    maxConditionRows,
+    `Decider conditions exceed the ${maxConditionRows}-row host limit.`,
+    budget,
   );
-  if (deciderUnknown !== undefined) return blocked(deciderUnknown.message, deciderUnknown.path);
-
-  const conditionsPath = `${deciderPath}.conditions`;
-  const conditionsValue = decider.get('conditions');
-  if (!isArrayNode(conditionsValue)) {
-    return blocked('Required conditions array is missing.', conditionsPath);
-  }
-  if (conditionsValue.items.length === 0) {
-    return blocked('At least one Decider condition row is required.', conditionsPath);
-  }
-  if (conditionsValue.items.length > maxConditionRows) {
-    return blocked(
-      `Decider conditions exceed the ${maxConditionRows}-row host limit.`,
-      conditionsPath,
-    );
-  }
-
-  const outputsPath = `${deciderPath}.outputs`;
-  const outputsValue = decider.get('outputs');
-  if (!isArrayNode(outputsValue)) return blocked('Required outputs array is missing.', outputsPath);
-
-  const elseOutputsPresent = has(decider, 'else_outputs');
-  const elseOutputsPath = `${deciderPath}.else_outputs`;
-  const elseOutputsValue = elseOutputsPresent ? decider.get('else_outputs') : undefined;
-  if (elseOutputsPresent && !isArrayNode(elseOutputsValue)) {
-    return blocked('Expected an else_outputs array.', elseOutputsPath);
-  }
-  const elseOutputCount = isArrayNode(elseOutputsValue) ? elseOutputsValue.items.length : 0;
-  if (outputsValue.items.length + elseOutputCount > maxOutputRows) {
+  if ('state' in envelope) return envelope;
+  const elseOutputCount = envelope.elseOutputs?.items.length ?? 0;
+  if (envelope.outputs.items.length + elseOutputCount > maxOutputRows) {
     return blocked(
       `Combined Decider outputs exceed the ${maxOutputRows}-row host limit.`,
-      outputsValue.items.length > maxOutputRows ? outputsPath : elseOutputsPath,
+      envelope.outputs.items.length > maxOutputRows
+        ? envelope.outputsPath
+        : envelope.elseOutputsPath,
     );
   }
 
-  const budget: StringByteBudget = { bytes: 0 };
   const groups: Array<Array<Extract<LogicalDeciderCondition, { kind: 'compare' }>>> = [[]];
-  for (let index = 0; index < conditionsValue.items.length; index += 1) {
+  for (let index = 0; index < envelope.conditions.items.length; index += 1) {
     checkAborted(resolved.signal);
-    const rowPath = `${conditionsPath}[${index}]`;
-    const rowValue = conditionsValue.items[index];
-    if (!isObjectNode(rowValue)) return blocked('Expected a Decider condition object.', rowPath);
-    const rowUnknown = unknownField(
-      rowValue,
-      [
-        'first_signal',
-        'first_signal_networks',
-        'comparator',
-        'second_signal',
-        'second_signal_networks',
-        'constant',
-        'compare_type',
-      ],
-      rowPath,
+    const decoded = decodeConditionRow(
+      envelope.conditions.items[index]!,
+      index,
+      envelope.conditionsPath,
+      hostNetworks,
+      budget,
       resolved.signal,
     );
-    if (rowUnknown !== undefined) return blocked(rowUnknown.message, rowUnknown.path);
-
-    const compareTypePath = `${rowPath}.compare_type`;
-    const compareType =
-      rowValue.get('compare_type') ??
-      (has(rowValue, 'compare_type') ? rowValue.get('compare_type') : 'or');
-    if (compareType !== 'and' && compareType !== 'or') {
-      return blocked('Expected an explicit and/or comparison connector.', compareTypePath);
-    }
-    if (compareType === 'or' && index > 0) groups.push([]);
-    checkAborted(resolved.signal);
-    const decoded = comparison(rowValue, rowPath, hostNetworks, budget, resolved.signal);
     if ('state' in decoded) return decoded;
-    groups[groups.length - 1]!.push(decoded);
+    if (decoded.startsGroup && index > 0) groups.push([]);
+    groups[groups.length - 1]!.push(decoded.comparison);
   }
 
   const conditionGroups = groups.map(groupNode);
@@ -696,40 +1050,27 @@ export function decodeBlueprintDeciderControlBehavior(
       ? conditionGroups[0]!
       : Object.freeze({ kind: 'or', conditions: Object.freeze(conditionGroups) });
 
-  const outputs: LogicalDeciderOutput[] = [];
-  for (let index = 0; index < outputsValue.items.length; index += 1) {
-    checkAborted(resolved.signal);
-    const output = outputEntry(
-      outputsValue.items[index],
-      `${outputsPath}[${index}]`,
-      hostNetworks,
-      budget,
-      resolved.signal,
-    );
-    if ('state' in output) return output;
-    outputs.push(output);
-  }
-
-  const elseOutputs: LogicalDeciderOutput[] = [];
-  if (isArrayNode(elseOutputsValue)) {
-    for (let index = 0; index < elseOutputsValue.items.length; index += 1) {
-      checkAborted(resolved.signal);
-      const output = outputEntry(
-        elseOutputsValue.items[index],
-        `${elseOutputsPath}[${index}]`,
-        hostNetworks,
-        budget,
-        resolved.signal,
-      );
-      if ('state' in output) return output;
-      elseOutputs.push(output);
-    }
-  }
+  const outputs = decodeOutputRows(
+    envelope.outputs,
+    envelope.outputsPath,
+    hostNetworks,
+    budget,
+    resolved.signal,
+  );
+  if ('state' in outputs) return outputs;
+  const elseOutputs = decodeOutputRows(
+    envelope.elseOutputs,
+    envelope.elseOutputsPath,
+    hostNetworks,
+    budget,
+    resolved.signal,
+  );
+  if ('state' in elseOutputs) return elseOutputs;
 
   checkAborted(resolved.signal);
   const configuration: DeciderProducerConfig = Object.freeze({
     condition,
-    outputs: Object.freeze(outputs),
+    outputs,
     ...(elseOutputs.length > 0 ? { elseOutputs: Object.freeze(elseOutputs) } : {}),
   });
   if (serializedByteLength(configuration) > constantConfigurationLimits.maxBytes) {
@@ -739,4 +1080,115 @@ export function decodeBlueprintDeciderControlBehavior(
   }
   checkAborted(resolved.signal);
   return complete(configuration);
+}
+
+/**
+ * @internal Validates native ordered condition rows without expanding them into a logical
+ * OR/AND tree or applying the ordinary Decider configuration byte/node limits.
+ * Every call must provide explicit bounded row, work, and retained-size budgets.
+ */
+export function decodeBlueprintDeciderOrderedControlBehavior(
+  value: LosslessJsonValue | undefined,
+  inputNetworks: BlueprintDeciderInputNetworks,
+  options: DecodeBlueprintDeciderOrderedOptions,
+): BlueprintDeciderOrderedImportResult {
+  const resolved = resolveOrderedOptions(options);
+  checkAborted(resolved.signal);
+  const hostNetworks = resolveNetworks(inputNetworks, resolved.signal);
+  checkAborted(resolved.signal);
+
+  const budgetState: OrderedBudgetState = {
+    maxWorkUnits: resolved.budgets.maxWorkUnits,
+    maxRetainedBytes: resolved.budgets.maxRetainedBytes,
+    workUnits: 0,
+    retainedBytes: 0,
+    path: resolved.path,
+  };
+  const budget: StringByteBudget = {
+    bytes: 0,
+    maxBytes: resolved.budgets.maxRetainedBytes,
+    ordered: budgetState,
+  };
+
+  try {
+    chargeStructure(budget, 128, resolved.path);
+    const envelope = deciderEnvelope(
+      value,
+      resolved.path,
+      resolved.signal,
+      resolved.budgets.maxConditionRows,
+      `Ordered Decider conditions exceed the row limit of ${resolved.budgets.maxConditionRows}.`,
+      budget,
+    );
+    if ('state' in envelope) return orderedBlockedFrom(envelope);
+    const elseOutputCount = envelope.elseOutputs?.items.length ?? 0;
+    if (envelope.outputs.items.length + elseOutputCount > resolved.budgets.maxOutputRows) {
+      return orderedBlocked(
+        `Combined Decider outputs exceed the output row limit of ${resolved.budgets.maxOutputRows}.`,
+        envelope.outputs.items.length > resolved.budgets.maxOutputRows
+          ? envelope.outputsPath
+          : envelope.elseOutputsPath,
+      );
+    }
+
+    const conditions: BlueprintDeciderOrderedCondition[] = [];
+    for (let index = 0; index < envelope.conditions.items.length; index += 1) {
+      checkAborted(resolved.signal);
+      const row = decodeConditionRow(
+        envelope.conditions.items[index]!,
+        index,
+        envelope.conditionsPath,
+        hostNetworks,
+        budget,
+        resolved.signal,
+      );
+      if ('state' in row) return orderedBlockedFrom(row);
+      const rowPath = `${envelope.conditionsPath}[${index}]`;
+      chargeStructure(budget, 8, rowPath);
+      conditions.push(
+        Object.freeze({
+          sourceIndex: index,
+          startsGroup: row.startsGroup,
+          comparison: row.comparison,
+        }),
+      );
+    }
+
+    const outputs = decodeOutputRows(
+      envelope.outputs,
+      envelope.outputsPath,
+      hostNetworks,
+      budget,
+      resolved.signal,
+    );
+    if ('state' in outputs) return orderedBlockedFrom(outputs);
+    const elseOutputs = decodeOutputRows(
+      envelope.elseOutputs,
+      envelope.elseOutputsPath,
+      hostNetworks,
+      budget,
+      resolved.signal,
+    );
+    if ('state' in elseOutputs) return orderedBlockedFrom(elseOutputs);
+    checkAborted(resolved.signal);
+
+    const ordered: BlueprintDeciderOrderedConfiguration = Object.freeze({
+      conditions: Object.freeze(conditions),
+      outputs,
+      elseOutputs,
+      elseOutputsPresent: envelope.elseOutputsPresent,
+      source: Object.freeze({
+        conditions: envelope.conditions,
+        outputs: envelope.outputs,
+        ...(envelope.elseOutputs === undefined ? {} : { elseOutputs: envelope.elseOutputs }),
+      }),
+      retainedBytes: budgetState.retainedBytes,
+      workUnits: budgetState.workUnits,
+    });
+    const diagnostics: readonly [] = Object.freeze([]);
+    return Object.freeze({ state: 'complete', ordered, diagnostics });
+  } catch (error) {
+    if (error instanceof OrderedBudgetExceeded) return orderedBlocked(error.message, error.path);
+    throw error;
+  }
 }
