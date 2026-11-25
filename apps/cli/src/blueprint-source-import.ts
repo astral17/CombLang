@@ -4,12 +4,12 @@ import {
   BLUEPRINT_EXCHANGE_MARKER,
   DEFAULT_BLUEPRINT_CODEC_LIMITS,
   decodeBlueprintExchange,
-  stringifyLosslessJson,
 } from '@comblang/blueprint';
 import type { Diagnostic } from '@comblang/shared';
 import { offsetToPosition } from '@comblang/shared';
 import {
   importCanonicalBlueprintSource,
+  importCanonicalBlueprintSourceFromDocument,
   type BlueprintSourceImportDiagnostic,
   type BlueprintSourceImportDiagnosticContext,
 } from '@comblang/runtime/blueprint-source-import';
@@ -270,11 +270,15 @@ export async function runSourceBlueprintImport(
       inputPath,
       DEFAULT_BLUEPRINT_CODEC_LIMITS.maxDecompressedBytes,
     );
-    const input = inputText.trimStart().startsWith(BLUEPRINT_EXCHANGE_MARKER)
-      ? stringifyLosslessJson(await decodeBlueprintExchange(inputText))
-      : inputText;
     const sourcePath = resolve(options.output ?? `${inputPath}.factorio.ts`);
-    const result = importCanonicalBlueprintSource(input, { path: sourcePath }, environment);
+    const source = { path: sourcePath };
+    const result = inputText.trimStart().startsWith(BLUEPRINT_EXCHANGE_MARKER)
+      ? importCanonicalBlueprintSourceFromDocument(
+          await decodeBlueprintExchange(inputText),
+          source,
+          environment,
+        )
+      : importCanonicalBlueprintSource(inputText, source, environment);
     diagnostics = result.diagnostics;
     sourceForFormatting = result.diagnosticContext;
     if (sourceForFormatting !== undefined) {

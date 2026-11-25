@@ -16,7 +16,6 @@ import {
   type LoadedPrototypeInput,
   type PrototypeProvider,
 } from '@comblang/prototypes';
-import { stringifyLosslessJson } from '@comblang/blueprint/document';
 import { BlueprintDocumentError, BlueprintExchangeError } from '@comblang/blueprint/errors';
 import { decodeBlueprintExchange } from '@comblang/blueprint/exchange-codec';
 import { BlueprintImportAnalysisError } from '@comblang/blueprint/import-analysis';
@@ -38,7 +37,10 @@ import {
   conservativeEntityProvisioningPolicy,
   EntityProvisioningService,
 } from '@comblang/runtime/entity-provisioning';
-import { importCanonicalBlueprintSource } from '@comblang/runtime/blueprint-source-import';
+import {
+  importCanonicalBlueprintSource,
+  importCanonicalBlueprintSourceFromDocument,
+} from '@comblang/runtime/blueprint-source-import';
 import { BlueprintParameterError } from '../../../packages/compiler/src/blueprint-parameters.js';
 
 import { compileOwnedSource } from './compile-source.js';
@@ -333,15 +335,15 @@ export class CompilerWorkerRuntime {
     }
 
     try {
-      const documentText =
+      const source = { path: request.sourcePath };
+      const result =
         request.document.format === 'exchange'
-          ? stringifyLosslessJson(await decodeBlueprintExchange(request.document.text))
-          : request.document.text;
-      const result = importCanonicalBlueprintSource(
-        documentText,
-        { path: request.sourcePath },
-        resolved.environment,
-      );
+          ? importCanonicalBlueprintSourceFromDocument(
+              await decodeBlueprintExchange(request.document.text),
+              source,
+              resolved.environment,
+            )
+          : importCanonicalBlueprintSource(request.document.text, source, resolved.environment);
       const response: CompilerWorkerImportedResponse = {
         kind: 'blueprint-imported',
         revision: request.revision,

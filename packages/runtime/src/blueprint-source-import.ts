@@ -111,6 +111,31 @@ function blocked(
   });
 }
 
+function validateSourcePath(source: BlueprintSourceImportPath): void {
+  if (
+    typeof source?.path !== 'string' ||
+    source.path.trim().length === 0 ||
+    source.path.includes('\0')
+  ) {
+    throw new TypeError('path must be a nonempty string without NUL.');
+  }
+}
+
+function isLosslessJsonValue(value: unknown): value is LosslessJsonValue {
+  if (value === null || typeof value === 'boolean' || typeof value === 'string') return true;
+  if (typeof value !== 'object') return false;
+  if (value instanceof LosslessJsonNumber) {
+    return Object.getPrototypeOf(value) === LosslessJsonNumber.prototype;
+  }
+  if (value instanceof LosslessJsonArray) {
+    return Object.getPrototypeOf(value) === LosslessJsonArray.prototype;
+  }
+  return (
+    value instanceof LosslessJsonObject &&
+    Object.getPrototypeOf(value) === LosslessJsonObject.prototype
+  );
+}
+
 function selectCanonicalProfiles(
   entities: readonly BlueprintImportEntity[],
   context: TrustedEntityReplayContext,
@@ -219,13 +244,7 @@ export function importCanonicalBlueprintSource(
   source: BlueprintSourceImportPath,
   environment: SourceCompilationEnvironment,
 ): CanonicalBlueprintSourceImportResult {
-  if (
-    typeof source?.path !== 'string' ||
-    source.path.trim().length === 0 ||
-    source.path.includes('\0')
-  ) {
-    throw new TypeError('path must be a nonempty string without NUL.');
-  }
+  validateSourcePath(source);
   if (typeof documentText !== 'string') {
     throw new BlueprintDocumentError('BPD1001', 'JSON input must be a string.', { path: '$' });
   }
@@ -236,7 +255,29 @@ export function importCanonicalBlueprintSource(
     throw new BlueprintDocumentError('BPD1004', 'JSON input byte limit exceeded.', { path: '$' });
   }
 
-  const document = parseLosslessJson(documentText);
+  return importCanonicalBlueprintSourceFromDocument(
+    parseLosslessJson(documentText),
+    source,
+    environment,
+  );
+}
+
+/**
+ * @internal Intake seam for immutable documents returned by parseLosslessJson or
+ * decodeBlueprintExchange. Do not pass arbitrary JavaScript objects here.
+ */
+export function importCanonicalBlueprintSourceFromDocument(
+  document: LosslessJsonValue,
+  source: BlueprintSourceImportPath,
+  environment: SourceCompilationEnvironment,
+): CanonicalBlueprintSourceImportResult {
+  validateSourcePath(source);
+  if (!isLosslessJsonValue(document)) {
+    throw new BlueprintDocumentError('BPD1005', 'Expected a validated lossless JSON document.', {
+      path: '$',
+    });
+  }
+
   const classification = classifyBlueprintDocument(document);
   const analysis = analyzeBlueprintImport(classification);
   const inventoryDiagnostics = [...analysis.diagnostics, ...analysis.coverage];

@@ -1569,13 +1569,17 @@ describe('blueprint source import CLI', () => {
     expect(error).not.toHaveBeenCalled();
   });
 
-  test('imports JSON and exchange files through the same core once with equal verified results', async () => {
+  test('imports raw JSON and decoded exchange documents with equal verified results', async () => {
     const host = await canonicalHost();
     const sourceText = blueprintDocument({ metadata: true });
     const jsonPath = await temporaryFile('equal.json', sourceText);
     const exchange = await encodeBlueprintExchange(parseLosslessJson(sourceText));
     const { log } = capture();
     const importCore = vi.spyOn(blueprintImportApi, 'importCanonicalBlueprintSource');
+    const importDocument = vi.spyOn(
+      blueprintImportApi,
+      'importCanonicalBlueprintSourceFromDocument',
+    );
     const compile = vi.spyOn(sourceApi, 'compileSourceProgram');
 
     expect(await run(['blueprint', 'import', '--json', jsonPath], host.environment)).toBe(0);
@@ -1585,11 +1589,10 @@ describe('blueprint source import CLI', () => {
     expect(await run(['blueprint', 'import', '--json', jsonPath], host.environment)).toBe(0);
     const exchangeReport = reportAt(log);
 
-    expect(importCore).toHaveBeenCalledTimes(2);
+    expect(importCore).toHaveBeenCalledTimes(1);
     expect(importCore.mock.calls[0]?.[0]).toBe(sourceText);
-    expect(importCore.mock.calls[1]?.[0]).toBe(
-      stringifyLosslessJson(parseLosslessJson(sourceText)),
-    );
+    expect(importDocument).toHaveBeenCalledTimes(1);
+    expect(stringifyLosslessJson(importDocument.mock.calls[0]?.[0]!)).toBe(sourceText);
     expect(compile).toHaveBeenCalledTimes(2);
     expect(exchangeReport.source.text).toBe(jsonReport.source.text);
     expect(exchangeReport.correspondence).toEqual(jsonReport.correspondence);

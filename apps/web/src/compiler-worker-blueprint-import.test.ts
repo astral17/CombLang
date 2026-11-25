@@ -2285,10 +2285,14 @@ describe('compiler Worker blueprint import endpoint', () => {
     },
   );
 
-  test('round-trips exchange input through the lossless codec and imports exactly once per success', async () => {
+  test('passes decoded exchange documents directly into the import pipeline', async () => {
     const text = blueprintDocument();
     const exchange = await blueprintExchangeCodec.encodeBlueprintExchange(parseLosslessJson(text));
     const importCore = vi.spyOn(blueprintImportApi, 'importCanonicalBlueprintSource');
+    const importDocument = vi.spyOn(
+      blueprintImportApi,
+      'importCanonicalBlueprintSourceFromDocument',
+    );
     const compile = vi.spyOn(sourceCompilation, 'compileSourceProgram');
     const worker = runtime();
     const json = await worker.handleImport(formattedRequest(1083, text, 'json'));
@@ -2302,8 +2306,10 @@ describe('compiler Worker blueprint import endpoint', () => {
     expect(encoded.result.source).toEqual(json.result.source);
     expect(encoded.result.correspondence).toEqual(json.result.correspondence);
     expect(encoded.result.verification).toEqual(json.result.verification);
-    expect(importCore).toHaveBeenCalledTimes(2);
-    expect(importCore.mock.calls.map(([input]) => input)).toEqual([text, text]);
+    expect(importCore).toHaveBeenCalledTimes(1);
+    expect(importCore.mock.calls[0]?.[0]).toBe(text);
+    expect(importDocument).toHaveBeenCalledTimes(1);
+    expect(importDocument.mock.calls[0]?.[0]).toEqual(parseLosslessJson(text));
     expect(compile).toHaveBeenCalledTimes(2);
   });
 
@@ -2384,6 +2390,10 @@ describe('compiler Worker blueprint import endpoint', () => {
   test('recognizes surrounding exchange whitespace without retrying malformed payloads as JSON', async () => {
     const decode = vi.spyOn(blueprintExchangeCodec, 'decodeBlueprintExchange');
     const importCore = vi.spyOn(blueprintImportApi, 'importCanonicalBlueprintSource');
+    const importDocument = vi.spyOn(
+      blueprintImportApi,
+      'importCanonicalBlueprintSourceFromDocument',
+    );
     const worker = runtime();
     const exchange = await blueprintExchangeCodec.encodeBlueprintExchange(
       parseLosslessJson(blueprintDocument()),
@@ -2395,13 +2405,14 @@ describe('compiler Worker blueprint import endpoint', () => {
     );
     expect(accepted.result.state).toBe('verified');
     expect(decode).toHaveBeenCalledWith(text);
-    expect(importCore).toHaveBeenCalledOnce();
+    expect(importCore).not.toHaveBeenCalled();
+    expect(importDocument).toHaveBeenCalledOnce();
     const malformed = ' 0AAAA\r\n';
     const refused = await worker.handleImport(
       formattedRequest(10883, malformed, blueprintImportDocumentFormat(malformed)),
     );
     expect(refused.result).toMatchObject({ state: 'blocked', error: { code: 'BEX1005' } });
-    expect(importCore).toHaveBeenCalledOnce();
+    expect(importDocument).toHaveBeenCalledOnce();
   });
 
   test('preserves strict negative-zero verification refusal after exchange decode', async () => {

@@ -301,9 +301,10 @@ export function parseLosslessJson(
     };
     const charge = (bytes: number): void => {
       localBytes += bytes;
-      if (localBytes > limits.maxStringBytes || stringBytes + localBytes > limits.maxStringBytes) {
-        throw documentError('BPD1004', 'JSON string byte limit exceeded.', path);
-      }
+      if (localBytes > limits.maxStringBytes)
+        throw documentError('BPD1004', 'JSON string exceeds the per-string byte limit.', path);
+      if (stringBytes + localBytes > limits.maxStringBytes)
+        throw documentError('BPD1004', 'JSON aggregate string byte limit exceeded.', path);
     };
     let rawStart = cursor;
     while (cursor < input.length) {

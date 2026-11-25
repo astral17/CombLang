@@ -78,7 +78,19 @@ describe('lossless JSON document', () => {
 
   test('enforces UTF-8 input and aggregate decoded string byte limits', () => {
     expect(parseError('"€"', { maxDecompressedBytes: 4 }).code).toBe('BPD1004');
-    expect(parseError('["ab","cd"]', { maxStringBytes: 3 }).path).toBe('$[1]');
+    const individual = parseError('"abcd"', { maxStringBytes: 3 });
+    expect(individual).toMatchObject({
+      code: 'BPD1004',
+      path: '$',
+      message: expect.stringContaining('per-string'),
+    });
+
+    const aggregate = parseError('["ab","cd"]', { maxStringBytes: 3 });
+    expect(aggregate).toMatchObject({
+      code: 'BPD1004',
+      path: '$[1]',
+      message: expect.stringContaining('aggregate'),
+    });
   });
 
   test('rejects invalid Unicode and unsafe container construction', () => {
