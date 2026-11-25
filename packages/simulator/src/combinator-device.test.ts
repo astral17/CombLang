@@ -18,6 +18,13 @@ import {
   SelectorCombinatorDevice,
 } from './combinator-device.js';
 import { knownBus, unknownBus } from './bus-value.js';
+import {
+  evaluateDecider,
+  preparedDeciderIndexFor,
+  registerPreparedDeciderIndex,
+  type DeciderCombinatorConfig,
+  type DeciderCondition,
+} from './decider.js';
 import { SimulationKernel } from './kernel.js';
 import { ValueSimulationKernel } from './value-kernel.js';
 
@@ -513,5 +520,393 @@ describe('combinator simulation devices', () => {
       expect(value.kind).toBe('known');
       if (value.kind === 'known') expect(value.bus.get(a)).toBe(expected);
     }
+  });
+
+  it('uses one registered index in both known-input Decider device paths', () => {
+    const combinator = {
+      condition: {
+        kind: 'or' as const,
+        conditions: [
+          {
+            kind: 'compare' as const,
+            left: { kind: 'wildcard' as const, value: 'each' as const },
+            comparator: '=' as const,
+            right: { kind: 'constant' as const, value: 1 },
+          },
+          {
+            kind: 'compare' as const,
+            left: { kind: 'wildcard' as const, value: 'each' as const },
+            comparator: '=' as const,
+            right: { kind: 'constant' as const, value: 2 },
+          },
+        ],
+      },
+      outputs: [
+        { mode: 'copy' as const, signal: { kind: 'wildcard' as const, value: 'each' as const } },
+      ],
+    };
+    registerPreparedDeciderIndex(combinator);
+    expect(preparedDeciderIndexFor(combinator)).toBeDefined();
+
+    const concrete = new SimulationKernel();
+    concrete.setInitialNetwork(
+      input,
+      new SparseBus([
+        [a, 1],
+        [b, 2],
+      ]),
+    );
+    concrete.addDevice(
+      new DeciderCombinatorDevice({
+        id: 'device:indexed-concrete' as DeviceId,
+        inputNetworks: { red: input },
+        outputNetworks: [output],
+        combinator,
+      }),
+    );
+    expect(concrete.step().read(output).toJSON()).toEqual([
+      { signal: a, value: 1 },
+      { signal: b, value: 2 },
+    ]);
+
+    const knownValue = new ValueSimulationKernel();
+    knownValue.setInitialNetwork(
+      input,
+      knownBus(
+        new SparseBus([
+          [a, 1],
+          [b, 2],
+        ]),
+      ),
+    );
+    knownValue.addDevice(
+      new DeciderValueCombinatorDevice({
+        id: 'device:indexed-value' as DeviceId,
+        inputNetworks: { red: input },
+        outputNetworks: [output],
+        combinator,
+      }),
+    );
+    const knownResult = knownValue.step().read(output);
+    expect(knownResult.kind).toBe('known');
+    if (knownResult.kind === 'known') {
+      expect(knownResult.bus.toJSON()).toEqual([
+        { signal: a, value: 1 },
+        { signal: b, value: 2 },
+      ]);
+    }
+
+    const unknownValue = new ValueSimulationKernel();
+    unknownValue.setInitialNetwork(
+      input,
+      unknownBus([{ id: 'object:indexed-input', description: 'unknown Each input' }]),
+    );
+    unknownValue.addDevice(
+      new DeciderValueCombinatorDevice({
+        id: 'device:indexed-unknown' as DeviceId,
+        inputNetworks: { red: input },
+        outputNetworks: [output],
+        combinator,
+      }),
+    );
+    expect(unknownValue.step().read(output)).toEqual({
+      kind: 'unknown',
+      origins: [
+        {
+          id: 'object:indexed-input',
+          description: 'unknown Each input',
+          path: ['device:indexed-unknown'],
+        },
+      ],
+    });
+  });
+
+  it('keeps directly supplied mutable Decider configs live in both device types', () => {
+    const makeMutableConfig = (id: string) => {
+      const right = { kind: 'constant' as const, value: 0 };
+      const combinator = {
+        condition: {
+          kind: 'compare' as const,
+          left: { kind: 'wildcard' as const, value: 'each' as const },
+          comparator: '>' as const,
+          right,
+        },
+        outputs: [
+          { mode: 'copy' as const, signal: { kind: 'wildcard' as const, value: 'each' as const } },
+        ],
+      };
+      return {
+        right,
+        config: {
+          id: id as DeviceId,
+          inputNetworks: { red: input },
+          outputNetworks: [input],
+          combinator,
+        },
+      };
+    };
+
+    const concreteConfig = makeMutableConfig('device:mutable-concrete');
+    const concrete = new SimulationKernel();
+    concrete.setInitialNetwork(input, new SparseBus([[a, 1]]));
+    concrete.addDevice(new DeciderCombinatorDevice(concreteConfig.config));
+    expect(concrete.step().read(input).get(a)).toBe(1);
+    concreteConfig.right.value = 1;
+    expect(concrete.step().read(input).get(a)).toBe(0);
+
+    const valueConfig = makeMutableConfig('device:mutable-value');
+    const value = new ValueSimulationKernel();
+    value.setInitialNetwork(input, knownBus(new SparseBus([[a, 1]])));
+    value.addDevice(new DeciderValueCombinatorDevice(valueConfig.config));
+    const first = value.step().read(input);
+    expect(first.kind).toBe('known');
+    if (first.kind === 'known') expect(first.bus.get(a)).toBe(1);
+    valueConfig.right.value = 1;
+    const second = value.step().read(input);
+    expect(second.kind).toBe('known');
+    if (second.kind === 'known') expect(second.bus.get(a)).toBe(0);
+  });
+
+  it('uses the prepared dependency mask for Unknown on used and unused lanes', () => {
+    const combinator = {
+      condition: {
+        kind: 'compare' as const,
+        left: {
+          kind: 'wildcard' as const,
+          value: 'each' as const,
+          networks: { red: true, green: false },
+        },
+        comparator: '=' as const,
+        right: { kind: 'constant' as const, value: 1 },
+      },
+      outputs: [
+        { mode: 'constant' as const, signal: { kind: 'signal' as const, signal: a }, value: 9 },
+      ],
+    };
+    registerPreparedDeciderIndex(combinator);
+    expect(preparedDeciderIndexFor(combinator)).toBeDefined();
+
+    const usedLane = new ValueSimulationKernel();
+    usedLane.setInitialNetwork(
+      input,
+      unknownBus([{ id: 'object:used-red', description: 'red input' }]),
+    );
+    usedLane.addDevice(
+      new DeciderValueCombinatorDevice({
+        id: 'device:prepared-used-lane' as DeviceId,
+        inputNetworks: { red: input },
+        outputNetworks: [output],
+        combinator,
+      }),
+    );
+    expect(usedLane.step().read(output)).toMatchObject({ kind: 'unknown' });
+
+    const unusedLane = new ValueSimulationKernel();
+    unusedLane.setInitialNetwork(input, knownBus(new SparseBus([[a, 1]])));
+    unusedLane.setInitialNetwork(
+      secondInput,
+      unknownBus([{ id: 'object:unused-green', description: 'green input' }]),
+    );
+    unusedLane.addDevice(
+      new DeciderValueCombinatorDevice({
+        id: 'device:prepared-unused-lane' as DeviceId,
+        inputNetworks: { red: input, green: secondInput },
+        outputNetworks: [output],
+        combinator,
+      }),
+    );
+    expect(unusedLane.step().read(output)).toEqual({
+      kind: 'known',
+      bus: new SparseBus([[a, 9]]),
+    });
+
+    const emptyMaskConfig = {
+      condition: {
+        kind: 'compare' as const,
+        left: {
+          kind: 'wildcard' as const,
+          value: 'each' as const,
+          networks: { red: false, green: false },
+        },
+        comparator: '=' as const,
+        right: { kind: 'constant' as const, value: 1 },
+      },
+      outputs: [
+        { mode: 'constant' as const, signal: { kind: 'signal' as const, signal: a }, value: 5 },
+      ],
+    };
+    registerPreparedDeciderIndex(emptyMaskConfig);
+    expect(preparedDeciderIndexFor(emptyMaskConfig)?.valueDependencyMask).toEqual({
+      red: false,
+      green: false,
+    });
+    const emptyMask = new ValueSimulationKernel();
+    emptyMask.setInitialNetwork(
+      input,
+      unknownBus([{ id: 'object:empty-red', description: 'red' }]),
+    );
+    emptyMask.setInitialNetwork(
+      secondInput,
+      unknownBus([{ id: 'object:empty-green', description: 'green' }]),
+    );
+    emptyMask.addDevice(
+      new DeciderValueCombinatorDevice({
+        id: 'device:prepared-empty-mask' as DeviceId,
+        inputNetworks: { red: input, green: secondInput },
+        outputNetworks: [output],
+        combinator: emptyMaskConfig,
+      }),
+    );
+    expect(emptyMask.step().read(output)).toEqual({ kind: 'known', bus: new SparseBus() });
+  });
+
+  it('keeps directly supplied mutable condition groups live in both device types', () => {
+    const compareEach = (value: number): DeciderCondition => ({
+      kind: 'compare',
+      left: { kind: 'wildcard', value: 'each', networks: { red: true, green: false } },
+      comparator: '=',
+      right: { kind: 'constant', value },
+    });
+    const conditions: DeciderCondition[] = [compareEach(1)];
+    const combinator: DeciderCombinatorConfig = {
+      condition: { kind: 'or', conditions },
+      outputs: [
+        {
+          mode: 'copy',
+          signal: { kind: 'wildcard', value: 'each' },
+          networks: { red: true, green: false },
+        },
+      ],
+    };
+    const inputBus = new SparseBus([
+      [a, 1],
+      [b, 2],
+    ]);
+    const concrete = new DeciderCombinatorDevice({
+      id: 'device:mutable-groups-concrete' as DeviceId,
+      inputNetworks: { red: input },
+      outputNetworks: [output],
+      combinator,
+    });
+    const concreteSnapshot = { tick: 0, read: () => inputBus.clone() };
+    const value = new DeciderValueCombinatorDevice({
+      id: 'device:mutable-groups-value' as DeviceId,
+      inputNetworks: { red: input },
+      outputNetworks: [output],
+      combinator,
+    });
+    const valueSnapshot = { tick: 0, read: () => knownBus(inputBus) };
+
+    const expectedA = [{ signal: a, value: 1 }];
+    expect(concrete.evaluate(concreteSnapshot)[0]?.values.toJSON()).toEqual(expectedA);
+    expect(value.evaluate(valueSnapshot)[0]?.value).toEqual({
+      kind: 'known',
+      bus: new SparseBus([[a, 1]]),
+    });
+
+    conditions[0] = compareEach(2);
+    const expectedB = [{ signal: b, value: 2 }];
+    expect(concrete.evaluate(concreteSnapshot)[0]?.values.toJSON()).toEqual(expectedB);
+    expect(value.evaluate(valueSnapshot)[0]?.value).toEqual({
+      kind: 'known',
+      bus: new SparseBus([[b, 2]]),
+    });
+  });
+
+  it('matches full buses between prepared and regular device paths', () => {
+    const inputConfig: DeciderCombinatorConfig = {
+      condition: {
+        kind: 'and',
+        conditions: [
+          {
+            kind: 'compare',
+            left: { kind: 'wildcard', value: 'each', networks: { red: false, green: true } },
+            comparator: '>=',
+            right: { kind: 'constant', value: 1 },
+          },
+          {
+            kind: 'compare',
+            left: { kind: 'wildcard', value: 'each', networks: { red: false, green: true } },
+            comparator: '<=',
+            right: { kind: 'constant', value: 2 },
+          },
+          {
+            kind: 'compare',
+            left: { kind: 'signal', signal: a, networks: { red: true, green: false } },
+            comparator: '>',
+            right: { kind: 'constant', value: 0 },
+          },
+        ],
+      },
+      outputs: [
+        {
+          mode: 'copy',
+          signal: { kind: 'wildcard', value: 'each' },
+          networks: { red: false, green: true },
+        },
+      ],
+      elseOutputs: [{ mode: 'constant', signal: { kind: 'signal', signal: b }, value: -3 }],
+    };
+    const fallbackConfig: DeciderCombinatorConfig = {
+      condition: {
+        kind: 'compare',
+        left: { kind: 'wildcard', value: 'each', networks: { red: false, green: true } },
+        comparator: '>',
+        right: { kind: 'wildcard', value: 'each', networks: { red: true, green: false } },
+      },
+      outputs: [
+        {
+          mode: 'copy',
+          signal: { kind: 'wildcard', value: 'each' },
+          networks: { red: false, green: true },
+        },
+      ],
+    };
+    const buses = {
+      red: new SparseBus([
+        [a, 1],
+        [b, 1],
+      ]),
+      green: new SparseBus([
+        [a, 3],
+        [b, 2],
+      ]),
+    };
+    const runAndCompare = (id: string, combinator: DeciderCombinatorConfig, prepared: boolean) => {
+      if (prepared) registerPreparedDeciderIndex(combinator);
+      expect(preparedDeciderIndexFor(combinator) !== undefined).toBe(prepared);
+      const expected = evaluateDecider(combinator, buses).toJSON();
+
+      const concrete = new SimulationKernel();
+      concrete.setInitialNetwork(input, buses.red);
+      concrete.setInitialNetwork(secondInput, buses.green);
+      concrete.addDevice(
+        new DeciderCombinatorDevice({
+          id: `device:${id}-concrete` as DeviceId,
+          inputNetworks: { red: input, green: secondInput },
+          outputNetworks: [output],
+          combinator,
+        }),
+      );
+      expect(concrete.step().read(output).toJSON()).toEqual(expected);
+
+      const value = new ValueSimulationKernel();
+      value.setInitialNetwork(input, knownBus(buses.red));
+      value.setInitialNetwork(secondInput, knownBus(buses.green));
+      value.addDevice(
+        new DeciderValueCombinatorDevice({
+          id: `device:${id}-value` as DeviceId,
+          inputNetworks: { red: input, green: secondInput },
+          outputNetworks: [output],
+          combinator,
+        }),
+      );
+      const result = value.step().read(output);
+      expect(result.kind).toBe('known');
+      if (result.kind === 'known') expect(result.bus.toJSON()).toEqual(expected);
+    };
+
+    runAndCompare('prepared-parity', inputConfig, true);
+    runAndCompare('fallback-parity', fallbackConfig, false);
   });
 });

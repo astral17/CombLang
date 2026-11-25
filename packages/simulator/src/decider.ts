@@ -272,13 +272,17 @@ function collectEachCandidates(
   }
   for (const operand of [condition.left, condition.right]) {
     if (operand.kind !== 'wildcard' || operand.value !== 'each') continue;
-    const mask = Number(readsRed(operand.networks)) | (Number(readsGreen(operand.networks)) << 1);
+    const mask = effectiveInputMask(operand.networks);
     if (visitedMasks.has(mask)) continue;
     visitedMasks.add(mask);
     for (const [candidate] of selectedInput(operand.networks).entries()) {
       candidates.set(signalKey(candidate), candidate);
     }
   }
+}
+
+function effectiveInputMask(selection?: CircuitNetworkSelection): number {
+  return Number(readsRed(selection)) | (Number(readsGreen(selection)) << 1);
 }
 
 export function evaluateDecider(config: DeciderCombinatorConfig, input: CircuitInput): SparseBus {
@@ -307,4 +311,216 @@ export function evaluateDecider(config: DeciderCombinatorConfig, input: CircuitI
   emitOutputs(result, config.outputs, selectedInput, passed, compareSignals);
   emitOutputs(result, config.elseOutputs ?? [], selectedInput, failed, compareSignals);
   return result;
+}
+
+const maxPreparedConditionTerms = 200_000;
+const maxPreparedComparisonChecks = 500_000;
+const maxPreparedIndexEntries = 100_000;
+const maxPreparedFallbackClauses = 50_000;
+const maxPreparedIntervalSize = 17;
+const minInt32 = -(2 ** 31);
+const maxInt32 = 2 ** 31 - 1;
+
+interface PreparedClause {
+  readonly order: number;
+  readonly condition: DeciderCondition;
+}
+
+export interface PreparedDeciderIndex {
+  readonly evaluate: (input: CircuitInput) => SparseBus;
+  readonly candidateMask: number;
+  readonly valueDependencyMask: CircuitNetworkSelection;
+  readonly indexedClauseCount: number;
+  readonly fallbackClauseCount: number;
+  readonly indexEntryCount: number;
+}
+
+/**
+ * @internal Prepare the supported subset without changing the public evaluator.
+ * The config must be a private simulator-owned snapshot and stay unchanged for
+ * the lifetime of the index. Direct mutable device configs use evaluateDecider.
+ */
+export function prepareDeciderIndex(
+  config: DeciderCombinatorConfig,
+): PreparedDeciderIndex | undefined {
+  const preparedCondition = config.condition;
+  const branches =
+    preparedCondition.kind === 'or' ? preparedCondition.conditions : [preparedCondition];
+  if (branches.length === 0) return undefined;
+
+  const indexedByValue = new Map<number, PreparedClause[]>();
+  const fallbackClauses: PreparedClause[] = [];
+  let candidateMask: number | undefined;
+  let preparationTerms = 0;
+  let preparationComparisonChecks = 0;
+  let indexEntryCount = 0;
+  let indexedClauseCount = 0;
+  let valueDependencyMask = 0;
+
+  const addFallbackClause = (clause: PreparedClause): boolean => {
+    fallbackClauses.push(clause);
+    return fallbackClauses.length <= maxPreparedFallbackClauses;
+  };
+
+  for (let order = 0; order < branches.length; order += 1) {
+    const branch = branches[order]!;
+    const terms =
+      branch.kind === 'and' ? branch.conditions : branch.kind === 'compare' ? [branch] : undefined;
+    if (terms === undefined || terms.length === 0) return undefined;
+    preparationTerms += terms.length;
+    if (preparationTerms > maxPreparedConditionTerms) return undefined;
+
+    let lower = minInt32;
+    let upper = maxInt32;
+    let hasEach = false;
+    const eachTerms: { readonly comparator: Comparator; readonly value: CircuitValue }[] = [];
+    for (const term of terms) {
+      if (term.kind !== 'compare' || term.right.kind !== 'constant') return undefined;
+      valueDependencyMask |= effectiveInputMask(term.left.networks);
+      if (term.left.kind === 'signal') continue;
+      if (term.left.value !== 'each') return undefined;
+
+      const mask = effectiveInputMask(term.left.networks);
+      if (candidateMask !== undefined && candidateMask !== mask) return undefined;
+      candidateMask = mask;
+      hasEach = true;
+
+      const value = int32(term.right.value);
+      eachTerms.push({ comparator: term.comparator, value });
+      switch (term.comparator) {
+        case '=':
+          lower = Math.max(lower, value);
+          upper = Math.min(upper, value);
+          break;
+        case '>':
+          lower = Math.max(lower, value + 1);
+          break;
+        case '>=':
+          lower = Math.max(lower, value);
+          break;
+        case '<':
+          upper = Math.min(upper, value - 1);
+          break;
+        case '<=':
+          upper = Math.min(upper, value);
+          break;
+        case '!=':
+          break;
+      }
+    }
+
+    const clause = { order, condition: branch };
+    if (!hasEach) {
+      if (!addFallbackClause(clause)) return undefined;
+      continue;
+    }
+
+    lower = Math.max(lower, minInt32);
+    upper = Math.min(upper, maxInt32);
+    if (lower > upper) continue;
+    if (upper - lower + 1 > maxPreparedIntervalSize) {
+      if (!addFallbackClause(clause)) return undefined;
+      continue;
+    }
+
+    let indexed = false;
+    for (let value = lower; value <= upper; value += 1) {
+      let accepted = true;
+      for (const term of eachTerms) {
+        preparationComparisonChecks += 1;
+        if (preparationComparisonChecks > maxPreparedComparisonChecks) return undefined;
+        if (!compare(value, term.comparator, term.value)) {
+          accepted = false;
+          break;
+        }
+      }
+      if (!accepted) continue;
+      indexEntryCount += 1;
+      if (indexEntryCount > maxPreparedIndexEntries) return undefined;
+      if (!indexed) {
+        indexedClauseCount += 1;
+        indexed = true;
+      }
+      const clauses = indexedByValue.get(value);
+      if (clauses === undefined) indexedByValue.set(value, [clause]);
+      else clauses.push(clause);
+    }
+  }
+
+  if (candidateMask === undefined) return undefined;
+  for (const output of [...config.outputs, ...(config.elseOutputs ?? [])]) {
+    if (
+      output.mode === 'copy' ||
+      (output.signal.kind === 'wildcard' && output.signal.value !== 'each')
+    ) {
+      valueDependencyMask |= effectiveInputMask(output.networks);
+    }
+  }
+  const selection = { red: Boolean(candidateMask & 1), green: Boolean(candidateMask & 2) };
+  const dependencySelection = Object.freeze({
+    red: Boolean(valueDependencyMask & 1),
+    green: Boolean(valueDependencyMask & 2),
+  });
+  const compareSignals = config.compareSignals ?? compareSignalIds;
+  return {
+    candidateMask,
+    valueDependencyMask: dependencySelection,
+    indexedClauseCount,
+    fallbackClauseCount: fallbackClauses.length,
+    indexEntryCount,
+    evaluate(input) {
+      const selected = createCircuitInputSelectionResolver(input);
+      const passed: SignalId[] = [];
+      const failed: SignalId[] = [];
+      const candidates = selected(selection).entries();
+      for (const [candidate, value] of candidates) {
+        const indexedClauses = indexedByValue.get(value);
+        let indexedIndex = 0;
+        let fallbackIndex = 0;
+        let matches = false;
+        while (
+          indexedIndex < (indexedClauses?.length ?? 0) ||
+          fallbackIndex < fallbackClauses.length
+        ) {
+          const indexedClause = indexedClauses?.[indexedIndex];
+          const fallbackClause = fallbackClauses[fallbackIndex];
+          const clause =
+            fallbackClause === undefined ||
+            (indexedClause !== undefined && indexedClause.order < fallbackClause.order)
+              ? indexedClause!
+              : fallbackClause;
+          if (clause === indexedClause) indexedIndex += 1;
+          else fallbackIndex += 1;
+          if (evaluateDeciderConditionWithSelection(clause.condition, input, selected, candidate)) {
+            matches = true;
+            break;
+          }
+        }
+        (matches ? passed : failed).push(candidate);
+      }
+
+      const result = new SparseBus();
+      emitOutputs(result, config.outputs, selected, passed, compareSignals);
+      emitOutputs(result, config.elseOutputs ?? [], selected, failed, compareSignals);
+      return result;
+    },
+  };
+}
+
+const preparedDeciderIndexes = new WeakMap<DeciderCombinatorConfig, PreparedDeciderIndex>();
+
+/** @internal Register only configs created and privately owned by runtime elaboration. */
+export function registerPreparedDeciderIndex(config: DeciderCombinatorConfig): void {
+  preparedDeciderIndexes.delete(config);
+  const prepared = prepareDeciderIndex(config);
+  if (prepared !== undefined && prepared.indexedClauseCount > 0) {
+    preparedDeciderIndexes.set(config, prepared);
+  }
+}
+
+/** @internal Device constructors use this for runtime-owned immutable-lifetime configs. */
+export function preparedDeciderIndexFor(
+  config: DeciderCombinatorConfig,
+): PreparedDeciderIndex | undefined {
+  return preparedDeciderIndexes.get(config);
 }

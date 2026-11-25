@@ -16,6 +16,8 @@ import {
   deciderConditionUsesEach,
   evaluateDecider,
   evaluateDeciderCondition,
+  preparedDeciderIndexFor,
+  type PreparedDeciderIndex,
   type DeciderCombinatorConfig,
   type DeciderCondition,
 } from './decider.js';
@@ -146,6 +148,17 @@ function outputSelections(
     .map((output) => output.networks);
 }
 
+function evaluateDeciderWithPreparation(
+  config: DeciderCombinatorConfig,
+  input: CircuitInput,
+  prepared:
+    { readonly config: DeciderCombinatorConfig; readonly index: PreparedDeciderIndex } | undefined,
+): SparseBus {
+  return prepared?.config === config
+    ? prepared.index.evaluate(input)
+    : evaluateDecider(config, input);
+}
+
 type ValueConditionResult =
   | { readonly kind: 'known'; readonly value: boolean }
   | Extract<BusValue, { readonly kind: 'unknown' }>;
@@ -206,16 +219,23 @@ export class ArithmeticCombinatorDevice implements SynchronousDevice {
 export class DeciderCombinatorDevice implements SynchronousDevice {
   readonly id: DeviceId;
   readonly #config: DeciderDeviceConfig;
+  readonly #prepared:
+    { readonly config: DeciderCombinatorConfig; readonly index: PreparedDeciderIndex } | undefined;
 
   constructor(config: DeciderDeviceConfig) {
     validateNetworks(config);
     this.id = config.id;
     this.#config = config;
+    const index = preparedDeciderIndexFor(config.combinator);
+    this.#prepared = index === undefined ? undefined : { config: config.combinator, index };
   }
 
   evaluate(snapshot: SimulationReader): readonly NetworkOutput[] {
     const input = readInputs(snapshot, this.#config.inputNetworks);
-    return broadcast(evaluateDecider(this.#config.combinator, input), this.#config.outputNetworks);
+    return broadcast(
+      evaluateDeciderWithPreparation(this.#config.combinator, input, this.#prepared),
+      this.#config.outputNetworks,
+    );
   }
 }
 
@@ -308,16 +328,24 @@ export class ArithmeticValueCombinatorDevice implements ValueSynchronousDevice {
 export class DeciderValueCombinatorDevice implements ValueSynchronousDevice {
   readonly id: DeviceId;
   readonly #config: DeciderDeviceConfig;
+  readonly #prepared:
+    { readonly config: DeciderCombinatorConfig; readonly index: PreparedDeciderIndex } | undefined;
 
   constructor(config: DeciderDeviceConfig) {
     validateNetworks(config);
     this.id = config.id;
     this.#config = config;
+    const index = preparedDeciderIndexFor(config.combinator);
+    this.#prepared = index === undefined ? undefined : { config: config.combinator, index };
   }
 
   evaluate(snapshot: ValueSimulationReader): readonly ValueNetworkOutput[] {
     const input = readValueInputs(snapshot, this.#config.inputNetworks);
-    if (!deciderConditionUsesEach(this.#config.combinator.condition)) {
+    const prepared =
+      this.#prepared?.config === this.#config.combinator ? this.#prepared.index : undefined;
+    const usesEach =
+      prepared !== undefined || deciderConditionUsesEach(this.#config.combinator.condition);
+    if (!usesEach) {
       const condition = evaluateValueCondition(this.#config.combinator.condition, input);
       if (condition.kind === 'unknown') {
         return valueBroadcast(throughDevice(condition, this.id), this.#config.outputNetworks);
@@ -331,22 +359,37 @@ export class DeciderValueCombinatorDevice implements ValueSynchronousDevice {
       const output =
         outputDependency.kind === 'unknown'
           ? throughDevice(outputDependency, this.id)
-          : knownBus(evaluateDecider(this.#config.combinator, concreteInput(input)));
+          : knownBus(
+              evaluateDeciderWithPreparation(
+                this.#config.combinator,
+                concreteInput(input),
+                this.#prepared,
+              ),
+            );
       return valueBroadcast(output, this.#config.outputNetworks);
     }
 
     // Each can select a different branch per signal. Until the value kernel
     // models partial buses, retain the conservative whole-bus dependency rule.
-    const selections = [
-      ...conditionSelections(this.#config.combinator.condition),
-      ...outputSelections(this.#config.combinator.outputs),
-      ...outputSelections(this.#config.combinator.elseOutputs ?? []),
-    ];
+    const selections =
+      prepared === undefined
+        ? [
+            ...conditionSelections(this.#config.combinator.condition),
+            ...outputSelections(this.#config.combinator.outputs),
+            ...outputSelections(this.#config.combinator.elseOutputs ?? []),
+          ]
+        : [prepared.valueDependencyMask];
     const dependency = aggregateBusValues(selectedValues(input, selections));
     const output =
       dependency.kind === 'unknown'
         ? throughDevice(dependency, this.id)
-        : knownBus(evaluateDecider(this.#config.combinator, concreteInput(input)));
+        : knownBus(
+            evaluateDeciderWithPreparation(
+              this.#config.combinator,
+              concreteInput(input),
+              this.#prepared,
+            ),
+          );
     return valueBroadcast(output, this.#config.outputNetworks);
   }
 }

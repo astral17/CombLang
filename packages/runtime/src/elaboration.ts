@@ -19,6 +19,7 @@ import type {
   PlacementOrigin,
 } from '@comblang/compiler/ir';
 import { constantConfigurationFromOutputs, SparseBus, type SignalId } from '@comblang/factorio';
+import { registerPreparedDeciderIndex } from '../../simulator/src/decider.js';
 import {
   ArithmeticCombinatorDevice,
   ArithmeticValueCombinatorDevice,
@@ -262,6 +263,7 @@ function unique<T>(values: Iterable<T>): T[] {
 
 type SimulatableNativeCircuitIr = Pick<NativeCircuitIr, 'networks' | 'producers'>;
 
+/** Build private device configs as snapshots of the caller-owned IR. */
 function simulationDevicesForIr(ir: SimulatableNativeCircuitIr): {
   readonly concrete: readonly SynchronousDevice[];
   readonly value: readonly ValueSynchronousDevice[];
@@ -309,8 +311,18 @@ function simulationDevicesForIr(ir: SimulatableNativeCircuitIr): {
       concrete.push(new ConstantCombinatorDevice(config));
       value.push(new ConstantValueCombinatorDevice(config));
     } else if (producer.kind === 'decider') {
-      const scalar = (value: LogicalConditionRight): ScalarOperand =>
-        value.kind === 'constant' ? value : { ...value, networks: selection(value) };
+      const stableSignal = (value: SignalId): SignalId => Object.freeze({ ...value });
+      const scalar = (value: LogicalConditionRight): ScalarOperand => {
+        if (value.kind === 'constant') return { kind: 'constant', value: value.value };
+        if (value.kind === 'signal') {
+          return {
+            kind: 'signal',
+            signal: stableSignal(value.signal),
+            networks: selection(value),
+          };
+        }
+        return { kind: 'wildcard', value: value.value, networks: selection(value) };
+      };
       const condition = (value: LogicalDeciderCondition): DeciderCondition =>
         value.kind === 'and' || value.kind === 'or'
           ? { kind: value.kind, conditions: value.conditions.map(condition) }
@@ -320,24 +332,28 @@ function simulationDevicesForIr(ir: SimulatableNativeCircuitIr): {
                 value.left.kind === 'signal'
                   ? {
                       kind: 'signal',
-                      signal: value.left.signal,
+                      signal: stableSignal(value.left.signal),
                       networks: selection(value.left),
                     }
                   : { ...value.left, networks: selection(value.left) },
               comparator: value.comparator,
               right: scalar(value.right),
             };
+      const outputSignal = (value: LogicalDeciderOutputSignal): DeciderOutput['signal'] =>
+        value.kind === 'signal'
+          ? { kind: 'signal', signal: stableSignal(value.signal) }
+          : { ...value };
       const output = (value: DeciderProducerConfig['outputs'][number]): DeciderOutput =>
         value.mode === 'constant'
           ? {
               mode: 'constant',
-              signal: value.signal,
+              signal: outputSignal(value.signal),
               value: value.value,
               ...(value.input === undefined ? {} : { networks: selection(value.input) }),
             }
           : {
               mode: 'copy',
-              signal: value.signal,
+              signal: outputSignal(value.signal),
               ...(value.input === undefined ? {} : { networks: selection(value.input) }),
             };
       const combinator: DeciderCombinatorConfig = {
@@ -347,10 +363,11 @@ function simulationDevicesForIr(ir: SimulatableNativeCircuitIr): {
           ? {}
           : { elseOutputs: producer.config.elseOutputs.map(output) }),
       };
+      registerPreparedDeciderIndex(combinator);
       const config = {
         id: producer.id as unknown as DeviceId,
         inputNetworks: inputNetworks(producer),
-        outputNetworks: producer.destinations,
+        outputNetworks: [...producer.destinations],
         combinator,
       };
       concrete.push(new DeciderCombinatorDevice(config));
