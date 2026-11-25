@@ -1,6 +1,8 @@
 import {
   compareSignalIds,
   int32,
+  readsGreen,
+  readsRed,
   sameSignal,
   signalKey,
   type CircuitNetworkSelection,
@@ -199,6 +201,16 @@ function emitOutputs(
 ): void {
   const eachMode = activeCandidates !== undefined;
   for (const output of outputs) {
+    if (eachMode && output.mode === 'constant' && output.signal.kind === 'signal') {
+      if (activeCandidates.length > 0) {
+        destination.add(
+          output.signal.signal,
+          Math.imul(int32(output.value), activeCandidates.length),
+        );
+      }
+      continue;
+    }
+
     const outputInput = selectedInput(output.networks);
     if (output.signal.kind === 'signal') {
       if (eachMode) {
@@ -251,14 +263,18 @@ function collectEachCandidates(
   condition: DeciderCondition,
   selectedInput: CircuitInputSelectionResolver,
   candidates: Map<string, SignalId>,
+  visitedMasks: Set<number>,
 ): void {
   if (condition.kind === 'and' || condition.kind === 'or') {
     for (const child of condition.conditions)
-      collectEachCandidates(child, selectedInput, candidates);
+      collectEachCandidates(child, selectedInput, candidates, visitedMasks);
     return;
   }
   for (const operand of [condition.left, condition.right]) {
     if (operand.kind !== 'wildcard' || operand.value !== 'each') continue;
+    const mask = Number(readsRed(operand.networks)) | (Number(readsGreen(operand.networks)) << 1);
+    if (visitedMasks.has(mask)) continue;
+    visitedMasks.add(mask);
     for (const [candidate] of selectedInput(operand.networks).entries()) {
       candidates.set(signalKey(candidate), candidate);
     }
@@ -279,7 +295,7 @@ export function evaluateDecider(config: DeciderCombinatorConfig, input: CircuitI
   }
 
   const candidateMap = new Map<string, SignalId>();
-  collectEachCandidates(config.condition, selectedInput, candidateMap);
+  collectEachCandidates(config.condition, selectedInput, candidateMap, new Set());
   const passed: SignalId[] = [];
   const failed: SignalId[] = [];
   for (const candidate of candidateMap.values()) {

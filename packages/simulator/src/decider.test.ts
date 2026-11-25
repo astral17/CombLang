@@ -37,14 +37,17 @@ function denseInput(size: number) {
 function measureFullBusEntries(run: () => SparseBus): {
   readonly result: SparseBus;
   readonly enumeratedEntries: number;
+  readonly entryEnumerations: number;
 } {
   const originalEntries = SparseBus.prototype.entries;
   let enumeratedEntries = 0;
+  let entryEnumerations = 0;
   const spy = vi.spyOn(SparseBus.prototype, 'entries').mockImplementation(function (
     this: SparseBus,
   ) {
     const result = originalEntries.call(this);
     enumeratedEntries += result.length;
+    entryEnumerations += 1;
     return result;
   });
   let result: SparseBus | undefined;
@@ -54,7 +57,7 @@ function measureFullBusEntries(run: () => SparseBus): {
     spy.mockRestore();
   }
   if (result === undefined) throw new Error('Decider evaluation did not return a bus.');
-  return { result, enumeratedEntries };
+  return { result, enumeratedEntries, entryEnumerations };
 }
 
 describe('decider combinator semantics', () => {
@@ -578,6 +581,31 @@ describe('decider combinator semantics', () => {
     expect(result.get(out)).toBe(12);
   });
 
+  it('multiplies fixed Each constants with int32 wrap and skips empty branches', () => {
+    const output = {
+      mode: 'constant' as const,
+      signal: { kind: 'signal' as const, signal: out },
+      value: 2 ** 30,
+    };
+    const result = evaluateDecider(
+      { condition: eachPositive, outputs: [output] },
+      singleWireInput(
+        new SparseBus([
+          [a, 1],
+          [b, 2],
+          [c, 3],
+        ]),
+      ),
+    );
+    expect(result.get(out)).toBe(-(2 ** 30));
+    expect(
+      evaluateDecider(
+        { condition: eachPositive, outputs: [output] },
+        singleWireInput(new SparseBus()),
+      ).entries(),
+    ).toEqual([]);
+  });
+
   it('treats concrete copy output as one contribution per matching Each signal', () => {
     const input = singleWireInput(
       new SparseBus([
@@ -728,6 +756,71 @@ describe('decider combinator semantics', () => {
       },
     );
     expect(result.toJSON()).toEqual([{ signal: b, value: 7 }]);
+  });
+
+  it('enumerates Each candidates once for each normalized red/green mask', () => {
+    const input = {
+      red: new SparseBus([
+        [a, 2],
+        [b, 3],
+      ]),
+      green: new SparseBus([
+        [c, 4],
+        [out, 5],
+      ]),
+    };
+    const { result, enumeratedEntries, entryEnumerations } = measureFullBusEntries(() =>
+      evaluateDecider(
+        {
+          condition: {
+            kind: 'or',
+            conditions: [
+              {
+                kind: 'compare',
+                left: { kind: 'wildcard', value: 'each' },
+                comparator: '>',
+                right: { kind: 'constant', value: 0 },
+              },
+              {
+                kind: 'compare',
+                left: { kind: 'wildcard', value: 'each', networks: { red: true, green: true } },
+                comparator: '>',
+                right: { kind: 'constant', value: 0 },
+              },
+              {
+                kind: 'compare',
+                left: { kind: 'wildcard', value: 'each', networks: { red: true, green: false } },
+                comparator: '>',
+                right: { kind: 'constant', value: 0 },
+              },
+              {
+                kind: 'compare',
+                left: { kind: 'signal', signal: a },
+                comparator: '<',
+                right: { kind: 'wildcard', value: 'each', networks: { red: false, green: true } },
+              },
+              {
+                kind: 'compare',
+                left: { kind: 'wildcard', value: 'each', networks: { red: false, green: false } },
+                comparator: '>',
+                right: { kind: 'constant', value: 0 },
+              },
+            ],
+          },
+          outputs: [{ mode: 'constant', signal: { kind: 'wildcard', value: 'each' }, value: 1 }],
+        },
+        input,
+      ),
+    );
+
+    expect(result.toJSON()).toEqual([
+      { signal: a, value: 1 },
+      { signal: b, value: 1 },
+      { signal: c, value: 1 },
+      { signal: out, value: 1 },
+    ]);
+    expect(entryEnumerations).toBe(8);
+    expect(enumeratedEntries).toBe(16);
   });
 
   it('uses current input values on a later public evaluation', () => {
