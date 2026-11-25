@@ -14,6 +14,7 @@ import { lowerNativeBlueprintConfig } from './blueprint-native-config.js';
 import {
   decodeBlueprintDeciderControlBehavior,
   decodeBlueprintDeciderOrderedControlBehavior,
+  materializeBlueprintDeciderOrderedImport,
   type BlueprintDeciderOrderedBudgets,
 } from './blueprint-import-decider.js';
 import { nativeDeciderConditionGroups } from './native-decider-conditions.js';
@@ -713,6 +714,50 @@ describe('inverse Decider control_behavior conversion', () => {
     if (empty.ordered.source.elseOutputs instanceof LosslessJsonArray) {
       expect(empty.ordered.source.elseOutputs.items).toHaveLength(0);
     }
+  });
+
+  test('materializes ordered rows as the existing OR-of-AND IR without copying comparisons', () => {
+    const complete = decodeOrdered(
+      behavior(
+        [
+          row(),
+          row({ first_signal: { name: 'B' }, compare_type: 'and' }),
+          row({ compare_type: 'or' }),
+        ],
+        [copyOutput()],
+        { else_outputs: [] },
+      ),
+    );
+    expect(complete.state).toBe('complete');
+    if (complete.state !== 'complete') return;
+
+    const materialized = materializeBlueprintDeciderOrderedImport(complete);
+    expect(materialized.state).toBe('complete');
+    if (materialized.state !== 'complete') return;
+    const { ordered } = complete;
+    const { configuration } = materialized;
+    const groups = nativeDeciderConditionGroups(configuration.condition, 8);
+    const comparisons = groups.flat();
+    expect(groups.map((group) => group.length)).toEqual([2, 1]);
+    expect(comparisons).toHaveLength(ordered.conditions.length);
+    comparisons.forEach((comparison, index) => {
+      expect(comparison).toBe(ordered.conditions[index]?.comparison);
+    });
+    expect(configuration.outputs).toBe(ordered.outputs);
+    expect(configuration.elseOutputs).toBe(ordered.elseOutputs);
+    expect(configuration.elseOutputs).toHaveLength(0);
+
+    const absent = materializeBlueprintDeciderOrderedImport(decodeOrdered(behavior([row()], [])));
+    expect(absent.state).toBe('complete');
+    if (absent.state === 'complete') {
+      expect(absent.configuration).not.toHaveProperty('elseOutputs');
+    }
+
+    const malformed = decodeOrdered(behavior([row({ comparator: 'approximately' })]));
+    expect(malformed.state).toBe('blocked');
+    const forwarded = materializeBlueprintDeciderOrderedImport(malformed);
+    expect(forwarded.state).toBe('blocked');
+    expect(forwarded.diagnostics).toEqual(malformed.diagnostics);
   });
 
   test('keeps exact native condition integer lexemes within signed int32 semantics', () => {

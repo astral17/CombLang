@@ -1192,3 +1192,66 @@ export function decodeBlueprintDeciderOrderedControlBehavior(
     throw error;
   }
 }
+
+/**
+ * Materializes bounded ordered native rows into the existing Decider IR. Comparisons and
+ * output rows are shared by reference; only the OR/AND group wrappers are created here.
+ */
+export function materializeBlueprintDeciderOrderedImport(
+  result: BlueprintDeciderOrderedImportResult,
+): BlueprintDeciderImportResult {
+  if (result.state === 'blocked') {
+    const entry = result.diagnostics[0];
+    return entry === undefined
+      ? blocked('Ordered Decider validation was blocked without a diagnostic.', '$')
+      : blocked(entry.message, entry.path);
+  }
+
+  const ordered = result.ordered;
+  if (
+    !Array.isArray(ordered.conditions) ||
+    ordered.conditions.length === 0 ||
+    !Array.isArray(ordered.outputs) ||
+    !Array.isArray(ordered.elseOutputs) ||
+    !(ordered.source.conditions instanceof LosslessJsonArray) ||
+    !(ordered.source.outputs instanceof LosslessJsonArray) ||
+    ordered.conditions.length !== ordered.source.conditions.items.length ||
+    ordered.outputs.length !== ordered.source.outputs.items.length ||
+    typeof ordered.elseOutputsPresent !== 'boolean' ||
+    ordered.elseOutputsPresent !== (ordered.source.elseOutputs !== undefined) ||
+    ordered.elseOutputs.length !== (ordered.source.elseOutputs?.items.length ?? 0) ||
+    (ordered.source.elseOutputs !== undefined &&
+      !(ordered.source.elseOutputs instanceof LosslessJsonArray))
+  ) {
+    return blocked('Ordered Decider rows do not match their validated source arrays.', '$');
+  }
+
+  const groups: Array<Array<Extract<LogicalDeciderCondition, { kind: 'compare' }>>> = [];
+  for (let index = 0; index < ordered.conditions.length; index += 1) {
+    const row = ordered.conditions[index];
+    if (
+      row === undefined ||
+      row.sourceIndex !== index ||
+      typeof row.startsGroup !== 'boolean' ||
+      row.comparison?.kind !== 'compare' ||
+      (index === 0 && !row.startsGroup)
+    ) {
+      return blocked('Ordered Decider condition row is malformed.', `$.conditions[${index}]`);
+    }
+    if (row.startsGroup) groups.push([]);
+    groups[groups.length - 1]!.push(row.comparison);
+  }
+
+  const conditionGroups = groups.map(groupNode);
+  const condition: LogicalDeciderCondition =
+    conditionGroups.length === 1
+      ? conditionGroups[0]!
+      : Object.freeze({ kind: 'or', conditions: Object.freeze(conditionGroups) });
+  return complete(
+    Object.freeze({
+      condition,
+      outputs: ordered.outputs,
+      ...(ordered.elseOutputsPresent ? { elseOutputs: ordered.elseOutputs } : {}),
+    }),
+  );
+}

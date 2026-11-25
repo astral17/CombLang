@@ -336,11 +336,64 @@ function conditionEntries(
   selection: NetworkSelection,
   maxRows: number,
 ): Record<string, unknown>[] {
+  const directGroups = directOrAndGroups(condition, maxRows);
+  if (directGroups !== undefined) {
+    return directGroups.flatMap((group, groupIndex) =>
+      group.map((comparison, index) =>
+        conditionEntry(comparison, groupIndex > 0 && index === 0 ? 'or' : 'and', selection),
+      ),
+    );
+  }
   return nativeDeciderConditionGroups(condition, maxRows).flatMap((group, groupIndex) =>
     group.map((condition, index) =>
       conditionEntry(condition, groupIndex > 0 && index === 0 ? 'or' : 'and', selection),
     ),
   );
+}
+
+type DeciderComparison = Extract<LogicalDeciderCondition, { kind: 'compare' }>;
+
+/** Recognizes the flat row form directly, avoiding DNF expansion for imported ordered rows. */
+function directOrAndGroups(
+  condition: LogicalDeciderCondition,
+  maxRows: number,
+): readonly (readonly DeciderComparison[])[] | undefined {
+  let rowCount = 0;
+  const countRow = (): void => {
+    rowCount += 1;
+    if (rowCount > maxRows) {
+      throw new RangeError(
+        `Decider condition expansion exceeds the blueprint preview limit of ${maxRows} rows.`,
+      );
+    }
+  };
+  const asGroup = (node: LogicalDeciderCondition): readonly DeciderComparison[] | undefined => {
+    if (node.kind === 'compare') {
+      countRow();
+      return [node];
+    }
+    if (node.kind !== 'and' || node.conditions.length === 0) return undefined;
+    const comparisons: DeciderComparison[] = [];
+    for (const child of node.conditions) {
+      if (child.kind !== 'compare') return undefined;
+      countRow();
+      comparisons.push(child);
+    }
+    return comparisons;
+  };
+
+  if (condition.kind !== 'or') {
+    const group = asGroup(condition);
+    return group === undefined ? undefined : [group];
+  }
+  if (condition.conditions.length === 0) return undefined;
+  const groups: Array<readonly DeciderComparison[]> = [];
+  for (const child of condition.conditions) {
+    const group = asGroup(child);
+    if (group === undefined) return undefined;
+    groups.push(group);
+  }
+  return groups;
 }
 
 function outputEntry(
