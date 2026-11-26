@@ -566,6 +566,14 @@ export function validateDslSemantics(file: ParsedSourceFile): readonly Diagnosti
       }
       if (ts.isPropertyAccessExpression(node.expression)) {
         const method = node.expression.name.text;
+        if (
+          method === 'fromAsset' &&
+          ts.isIdentifier(node.expression.expression) &&
+          node.expression.expression.text === 'Decider' &&
+          isDslBuiltin('Decider')
+        ) {
+          return 'producer';
+        }
         if ((method === 'then' || method === 'else') && isWhenBuilderCall(node)) return 'producer';
         if (method === 'as' || method === 'at') {
           return producerCertainty(node.expression.expression);
@@ -634,6 +642,14 @@ export function validateDslSemantics(file: ParsedSourceFile): readonly Diagnosti
       return undefined;
     }
     if (ts.isPropertyAccessExpression(node.expression)) {
+      if (
+        node.expression.name.text === 'fromAsset' &&
+        ts.isIdentifier(node.expression.expression) &&
+        node.expression.expression.text === 'Decider' &&
+        isDslBuiltin('Decider')
+      ) {
+        return 'decider';
+      }
       if (
         (node.expression.name.text === 'then' || node.expression.name.text === 'else') &&
         isWhenBuilderCall(node)
@@ -1461,6 +1477,22 @@ export function validateDslSemantics(file: ParsedSourceFile): readonly Diagnosti
       const receiver = node.expression.expression;
       const method = node.expression.name.text;
       const hasSpread = node.arguments.some(ts.isSpreadElement);
+      if (
+        method === 'fromAsset' &&
+        ts.isIdentifier(receiver) &&
+        receiver.text === 'Decider' &&
+        isDslBuiltin('Decider') &&
+        (node.expression.questionDotToken !== undefined ||
+          node.arguments.length !== 3 ||
+          hasSpread ||
+          !ts.isStringLiteral(node.arguments[0]!))
+      ) {
+        report(
+          'CL1051',
+          'Decider.fromAsset(assetId, redNetwork, greenNetwork) requires three non-spread arguments and a string literal asset ID.',
+          node,
+        );
+      }
       if (
         method === 'as' &&
         node.arguments.length === 1 &&

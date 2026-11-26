@@ -94,8 +94,6 @@ function validateDeciderOrigins(
     if (producer.elseOutputOrigins !== undefined)
       invalid(`${path}.elseOutputOrigins`, 'else output origins require else outputs.');
   } else {
-    if (producer.elseOutputs.length === 0)
-      invalid(`${path}.elseOutputs`, 'empty elseOutputs must be omitted.');
     if (!Array.isArray(producer.elseOutputOrigins))
       invalid(`${path}.elseOutputOrigins`, 'else output origins are required.');
     if (producer.elseOutputOrigins.length !== producer.elseOutputs.length)

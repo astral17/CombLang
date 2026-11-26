@@ -164,6 +164,10 @@ import type {
   LogicalNetworkRef,
   SelectorProducerConfig,
 } from '@comblang/compiler/ir';
+import {
+  decodeNativeDeciderAssetConfiguration,
+  type NativeDeciderAssetReference,
+} from './native-decider-asset-decoder.js';
 import type { ArithmeticOperation } from '@comblang/compiler/ir';
 import {
   BlueprintEntitySignalConversionError,
@@ -729,6 +733,10 @@ export interface ElaborationExecutionOptions {
   readonly trustedEntityReplayContext?: TrustedEntityReplayContext;
   /** Narrow prototype lookup used by internal Entity construction tests. */
   readonly entityPrototypeResolver?: EntityPrototypeResolver;
+  /** Host-only manifest-selected source assets; never exposed through the executed DSL API. */
+  readonly nativeDeciderAssets?: ReadonlyMap<string, NativeDeciderAssetReference>;
+  /** Host-only load failures attached to matching source call sites. */
+  readonly nativeDeciderAssetErrors?: ReadonlyMap<string, string>;
   /** @deprecated Use dslCallBudget. */
   readonly operationBudget?: number;
 }
@@ -943,6 +951,8 @@ class ElaborationRecorder {
   readonly #entityPrototypeResolver: EntityPrototypeResolver | undefined;
   readonly #entityRegistry: EntityRegistry | undefined;
   readonly #parameterCapture: BlueprintParameterCapture | undefined;
+  readonly #nativeDeciderAssets: ReadonlyMap<string, NativeDeciderAssetReference> | undefined;
+  readonly #nativeDeciderAssetErrors: ReadonlyMap<string, string> | undefined;
   readonly #entityAuthorities = new WeakMap<object, EntityAuthorityView>();
   readonly #entityAuthorityList: EntityAuthorityView[] = [];
   readonly #linkedProducerByIdentity = new WeakMap<object, LinkedProducerAssociation>();
@@ -994,6 +1004,8 @@ class ElaborationRecorder {
     entityContext: TrustedEntityReplayContext | undefined,
     entityPrototypeResolver: EntityPrototypeResolver | undefined,
     parameterCapture: BlueprintParameterCapture | undefined,
+    nativeDeciderAssets: ReadonlyMap<string, NativeDeciderAssetReference> | undefined,
+    nativeDeciderAssetErrors: ReadonlyMap<string, string> | undefined,
   ) {
     this.#fileId = fileId;
     this.#dslCallBudget = dslCallBudget;
@@ -1001,6 +1013,8 @@ class ElaborationRecorder {
     this.#entityContext = entityContext;
     this.#entityPrototypeResolver = entityPrototypeResolver;
     this.#parameterCapture = parameterCapture;
+    this.#nativeDeciderAssets = nativeDeciderAssets;
+    this.#nativeDeciderAssetErrors = nativeDeciderAssetErrors;
     this.#entityRegistry =
       entityContext === undefined || entityPrototypeResolver === undefined
         ? undefined
@@ -1634,7 +1648,7 @@ class ElaborationRecorder {
             output: normal.outputs[0] ?? alternate.outputs[0]!,
             outputs: normal.outputs,
             outputOrigins: normal.origins,
-            ...(alternate.outputs.length === 0
+            ...(configuration.elseOutputs === undefined
               ? {}
               : { elseOutputs: alternate.outputs, elseOutputOrigins: alternate.origins }),
             source: this.#span(rawSpan),
@@ -1645,6 +1659,117 @@ class ElaborationRecorder {
         // #createCombinator records the exact Decider association after the
         // descriptor is complete; exact and ergonomic forms share one link.
         return producer;
+      }),
+    deciderFromAsset: (arguments_: readonly CallArgument[], rawSpan: RawSpan): CombinatorValue =>
+      this.#withTopologyTransaction(rawSpan, () => {
+        this.#recordDslCall();
+        if (!Array.isArray(arguments_) || arguments_.length !== 3) {
+          throw new ElaborationExecutionError(
+            'Decider.fromAsset(assetId, redNetwork, greenNetwork) requires exactly three arguments.',
+            this.#span(rawSpan),
+            'RT2027',
+          );
+        }
+        const assetArgument = arguments_[0]!;
+        const redArgument = arguments_[1]!;
+        const greenArgument = arguments_[2]!;
+        if (typeof assetArgument.value !== 'string' || assetArgument.value.length === 0) {
+          throw new ElaborationExecutionError(
+            'Decider.fromAsset requires a non-empty literal manifest asset ID.',
+            this.#span(assetArgument.source),
+            'RT2027',
+          );
+        }
+        if (!this.#isNetwork(redArgument.value)) {
+          throw new ElaborationExecutionError(
+            'Decider.fromAsset red input must be a Network.',
+            this.#span(redArgument.source),
+            'RT2027',
+          );
+        }
+        if (!this.#isNetwork(greenArgument.value)) {
+          throw new ElaborationExecutionError(
+            'Decider.fromAsset green input must be a Network.',
+            this.#span(greenArgument.source),
+            'RT2027',
+          );
+        }
+        const red = redArgument.value;
+        const green = greenArgument.value;
+        this.#assertReadableNetwork(red, redArgument.source, 'Decider.fromAsset red input');
+        this.#assertReadableNetwork(green, greenArgument.source, 'Decider.fromAsset green input');
+        this.#requireNetworkColor(red, 'readonly', 'red', rawSpan);
+        this.#requireNetworkColor(green, 'readonly', 'green', rawSpan);
+
+        const assetId = assetArgument.value;
+        const loadError = this.#nativeDeciderAssetErrors?.get(assetId);
+        if (loadError !== undefined) {
+          throw new ElaborationExecutionError(
+            `Cannot load Decider asset ${JSON.stringify(assetId)}: ${loadError}`,
+            this.#span(rawSpan),
+            'RT2027',
+          );
+        }
+        const asset = this.#nativeDeciderAssets?.get(assetId);
+        if (asset === undefined) {
+          throw new ElaborationExecutionError(
+            `Decider asset ${JSON.stringify(assetId)} is not available. Declare it in this project's dataAssets and compile with --project.`,
+            this.#span(rawSpan),
+            'RT2027',
+          );
+        }
+
+        let configuration: ReturnType<typeof decodeNativeDeciderAssetConfiguration>;
+        try {
+          configuration = decodeNativeDeciderAssetConfiguration(asset, {
+            red: red.name as NetworkId,
+            green: green.name as NetworkId,
+          });
+        } catch (error) {
+          throw new ElaborationExecutionError(
+            error instanceof Error ? error.message : 'Invalid native Decider asset.',
+            this.#span(rawSpan),
+            'RT2027',
+            undefined,
+            { cause: error },
+          );
+        }
+
+        const instancePath = this.#path();
+        const source = this.#span(rawSpan);
+        const normal = this.#deciderRowsWithOrigins(
+          configuration.outputs.map((output) => ({
+            output: this.#planDeciderOutputFromLogical(output),
+            source,
+            instancePath,
+            syntaxIntent: 'exact' as const,
+          })),
+          'normal',
+        );
+        const alternate = this.#deciderRowsWithOrigins(
+          (configuration.elseOutputs ?? []).map((output) => ({
+            output: this.#planDeciderOutputFromLogical(output),
+            source,
+            instancePath,
+            syntaxIntent: 'exact' as const,
+          })),
+          'else',
+        );
+        return this.#createCombinator(
+          {
+            kind: 'decider',
+            condition: planDeciderConditionFromLogical(configuration.condition),
+            output: normal.outputs[0] ?? alternate.outputs[0]!,
+            outputs: normal.outputs,
+            outputOrigins: normal.origins,
+            ...(configuration.elseOutputs === undefined
+              ? {}
+              : { elseOutputs: alternate.outputs, elseOutputOrigins: alternate.origins }),
+            source,
+            instancePath,
+          },
+          rawSpan,
+        );
       }),
     selectorOverload: (
       arguments_: readonly CallArgument[],
@@ -5658,7 +5783,7 @@ class ElaborationRecorder {
           mode: 'decider',
           condition: installedCondition,
           outputs,
-          ...(elseOutputs.length === 0 ? {} : { elseOutputs }),
+          ...(installed.elseOutputs === undefined ? {} : { elseOutputs }),
         };
         const association: LinkedDeciderAssociation = {
           kind: 'decider',
@@ -8537,10 +8662,15 @@ class ElaborationRecorder {
           kind: 'signal-constant',
           signal: output.signal.signal,
           value: output.value,
+          ...(output.input === undefined ? {} : { input: reference(output.input) }),
         };
       }
       if (output.signal.value === 'each') {
-        return { kind: 'each-constant', value: output.value };
+        return {
+          kind: 'each-constant',
+          value: output.value,
+          ...(output.input === undefined ? {} : { input: reference(output.input) }),
+        };
       }
       if (output.signal.value === 'anything' || output.signal.value === 'everything') {
         return {
@@ -8590,7 +8720,9 @@ class ElaborationRecorder {
       };
     }
     const input =
-      output.kind === 'wildcard-constant'
+      output.kind === 'wildcard-constant' ||
+      output.kind === 'signal-constant' ||
+      output.kind === 'each-constant'
         ? output.input === undefined
           ? undefined
           : output.input.refKind === 'single'
@@ -11209,6 +11341,8 @@ function executeElaborationProgramInternal(
         ? undefined
         : entityPrototypeResolverFromProvider(options.prototypes)),
     parameterCapture,
+    options.nativeDeciderAssets,
+    options.nativeDeciderAssetErrors,
   );
   try {
     Function(program.runtimeParameter, `"use strict";\n${program.code}`)(recorder.executionApi());

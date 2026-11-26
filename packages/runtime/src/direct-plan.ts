@@ -508,6 +508,9 @@ function executeDirectPlan(
             mode: 'constant',
             signal: { kind: 'wildcard', value: 'each' },
             value: output.value,
+            ...(output.input === undefined
+              ? {}
+              : lowerOutputInputs(output.input, networks, source)),
           }
         : output.kind === 'wildcard-constant'
           ? {
@@ -523,6 +526,9 @@ function executeDirectPlan(
                 mode: 'constant',
                 signal: { kind: 'signal', signal: output.signal },
                 value: output.value,
+                ...(output.input === undefined
+                  ? {}
+                  : lowerOutputInputs(output.input, networks, source)),
               }
             : output.kind === 'wildcard'
               ? {
@@ -886,7 +892,12 @@ function physicalDeciderConfiguration(
   };
   const output = (value: DirectPlanDecider['output']): LogicalDeciderOutput => {
     if (value.kind === 'each-constant')
-      return { mode: 'constant', signal: { kind: 'wildcard', value: 'each' }, value: value.value };
+      return {
+        mode: 'constant',
+        signal: { kind: 'wildcard', value: 'each' },
+        value: value.value,
+        ...(value.input === undefined ? {} : { input: physicalNetworkRef(value.input, ids) }),
+      };
     if (value.kind === 'wildcard-constant')
       return {
         mode: 'constant',
@@ -899,6 +910,7 @@ function physicalDeciderConfiguration(
         mode: 'constant',
         signal: { kind: 'signal', signal: value.signal },
         value: value.value,
+        ...(value.input === undefined ? {} : { input: physicalNetworkRef(value.input, ids) }),
       };
     if (value.kind === 'each')
       return {

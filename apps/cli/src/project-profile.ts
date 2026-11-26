@@ -190,6 +190,7 @@ export async function resolveProjectOptions(
     files,
     prototypePath: resolve(base, profile.prototypes.path),
     ...(prototypeIdentity === undefined ? {} : { prototypeIdentity }),
+    projectDataAssets: profile.dataAssets ?? [],
     ...(profile.diagnostics === undefined ? {} : { diagnosticPolicy: profile.diagnostics }),
   };
 }

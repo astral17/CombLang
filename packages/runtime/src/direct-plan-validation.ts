@@ -503,10 +503,14 @@ function validateDeciderOutput(
   span: SourceSpan,
 ): DirectPlanEnvelopeValidationResult | undefined {
   if (!isRecord(value)) return payloadFailure(path, 'expected a Decider output.', span);
-  if (value.kind === 'each-constant')
-    return isCircuitValue(value.value)
-      ? undefined
-      : payloadFailure(`${path}.value`, 'expected a signed int32 circuit value.', span);
+  if (value.kind === 'each-constant') {
+    if (!isCircuitValue(value.value))
+      return payloadFailure(`${path}.value`, 'expected a signed int32 circuit value.', span);
+    if (!Object.hasOwn(value, 'input')) return undefined;
+    if (!isRecord(value.input))
+      return payloadFailure(`${path}.input`, 'expected a Network reference.', span);
+    return validateNetworkRef(value.input, `${path}.input`, declarations, span);
+  }
   if (value.kind === 'wildcard-constant') {
     if (value.wildcard !== 'anything' && value.wildcard !== 'everything')
       return payloadFailure(`${path}.wildcard`, 'unknown Decider wildcard.', span);
@@ -520,9 +524,12 @@ function validateDeciderOutput(
   if (value.kind === 'signal-constant') {
     if (!isSignalId(value.signal))
       return payloadFailure(`${path}.signal`, 'expected a valid SignalID.', span);
-    return isCircuitValue(value.value)
-      ? undefined
-      : payloadFailure(`${path}.value`, 'expected a signed int32 circuit value.', span);
+    if (!isCircuitValue(value.value))
+      return payloadFailure(`${path}.value`, 'expected a signed int32 circuit value.', span);
+    if (!Object.hasOwn(value, 'input')) return undefined;
+    if (!isRecord(value.input))
+      return payloadFailure(`${path}.input`, 'expected a Network reference.', span);
+    return validateNetworkRef(value.input, `${path}.input`, declarations, span);
   }
   if (value.kind === 'signal' && !isSignalId(value.signal))
     return payloadFailure(`${path}.signal`, 'expected a valid SignalID.', span);
@@ -1015,7 +1022,13 @@ type PlanDeciderOutput = Extract<DirectPlanProducer, { kind: 'decider' }>['outpu
 function canonicalDeciderOutput(value: unknown): PlanDeciderOutput {
   const output = value as Record<string, unknown>;
   if (output.kind === 'each-constant')
-    return Object.freeze({ kind: 'each-constant', value: output.value as number });
+    return Object.freeze({
+      kind: 'each-constant',
+      value: output.value as number,
+      ...(output.input === undefined
+        ? {}
+        : { input: canonicalNetworkRef(output.input as Record<string, unknown>) }),
+    });
   if (output.kind === 'wildcard-constant')
     return Object.freeze({
       kind: 'wildcard-constant',
@@ -1030,6 +1043,9 @@ function canonicalDeciderOutput(value: unknown): PlanDeciderOutput {
       kind: 'signal-constant',
       signal: canonicalSignal(output.signal),
       value: output.value as number,
+      ...(output.input === undefined
+        ? {}
+        : { input: canonicalNetworkRef(output.input as Record<string, unknown>) }),
     });
   return Object.freeze({
     kind: output.kind as 'each' | 'signal' | 'wildcard',

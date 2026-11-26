@@ -151,14 +151,19 @@ export interface DirectPlanDecider {
   readonly condition: PlanDeciderCondition;
   readonly output:
     | ({ readonly kind: 'each' } & PlanNetworkRef)
-    | { readonly kind: 'each-constant'; readonly value: number }
+    | { readonly kind: 'each-constant'; readonly value: number; readonly input?: PlanNetworkRef }
     | {
         readonly kind: 'wildcard-constant';
         readonly wildcard: 'anything' | 'everything';
         readonly value: number;
         readonly input?: PlanNetworkRef;
       }
-    | { readonly kind: 'signal-constant'; readonly signal: SignalId; readonly value: number }
+    | {
+        readonly kind: 'signal-constant';
+        readonly signal: SignalId;
+        readonly value: number;
+        readonly input?: PlanNetworkRef;
+      }
     | ({
         readonly kind: 'wildcard';
         readonly wildcard: 'anything' | 'everything';

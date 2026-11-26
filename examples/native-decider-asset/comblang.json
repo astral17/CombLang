@@ -1,0 +1,18 @@
+{
+  "schemaVersion": 1,
+  "source": "main.factorio.ts",
+  "tests": "circuit.test.js",
+  "prototypes": {
+    "path": "../../packages/prototypes/generated/space-age-2.1.24.json"
+  },
+  "dataAssets": [
+    {
+      "id": "starter-decider",
+      "kind": "native-decider-control-behavior",
+      "version": 1,
+      "path": "assets/starter-decider.json",
+      "byteLength": 823,
+      "sha256": "3ad98b0908f4213aee16cad80110068b279cf8ae72aea35cdc674400be7fa1cc"
+    }
+  ]
+}

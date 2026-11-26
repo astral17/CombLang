@@ -6,6 +6,7 @@ import type {
   DirectPlanProducer,
   PlanArithmeticOperand,
   PlanDeciderCondition,
+  PlanNetworkRef,
 } from '@comblang/compiler/direct-plan-schema';
 import type {
   ArithmeticProducerConfig,
@@ -13,6 +14,7 @@ import type {
   LogicalArithmeticOperand,
   LogicalDeciderCondition,
   LogicalDeciderOutput,
+  LogicalNetworkRef,
   NativeCircuitIr,
 } from '@comblang/compiler/ir';
 
@@ -143,6 +145,22 @@ function materializeDeciderCondition(
   return pairMaterializationFailure();
 }
 
+function sameNetworkReference(
+  planned: PlanNetworkRef | undefined,
+  concrete: LogicalNetworkRef | undefined,
+): boolean {
+  if (planned === undefined || concrete === undefined) return planned === concrete;
+  return (
+    planned.refKind === concrete.refKind &&
+    (planned.refKind === 'single' && concrete.refKind === 'single'
+      ? planned.network === concrete.network
+      : planned.refKind === 'pair' &&
+        concrete.refKind === 'pair' &&
+        planned.networks[0] === concrete.networks[0] &&
+        planned.networks[1] === concrete.networks[1])
+  );
+}
+
 function materializeDeciderOutput(
   planned: DirectPlanDecider['output'],
   concrete: LogicalDeciderOutput,
@@ -151,24 +169,15 @@ function materializeDeciderOutput(
     if (
       concrete.mode !== 'constant' ||
       concrete.signal.kind !== 'wildcard' ||
-      concrete.signal.value !== 'each'
+      concrete.signal.value !== 'each' ||
+      !sameNetworkReference(planned.input, concrete.input)
     ) {
       return pairMaterializationFailure();
     }
     return { ...planned, value: concrete.value };
   }
   if (planned.kind === 'wildcard-constant') {
-    const sameInput =
-      planned.input === undefined
-        ? concrete.input === undefined
-        : concrete.input !== undefined &&
-          planned.input.refKind === concrete.input.refKind &&
-          (planned.input.refKind === 'single' && concrete.input.refKind === 'single'
-            ? planned.input.network === concrete.input.network
-            : planned.input.refKind === 'pair' &&
-              concrete.input.refKind === 'pair' &&
-              planned.input.networks[0] === concrete.input.networks[0] &&
-              planned.input.networks[1] === concrete.input.networks[1]);
+    const sameInput = sameNetworkReference(planned.input, concrete.input);
     if (
       concrete.mode !== 'constant' ||
       concrete.signal.kind !== 'wildcard' ||
@@ -180,7 +189,11 @@ function materializeDeciderOutput(
     return { ...planned, value: concrete.value };
   }
   if (planned.kind === 'signal-constant') {
-    if (concrete.mode !== 'constant' || concrete.signal.kind !== 'signal') {
+    if (
+      concrete.mode !== 'constant' ||
+      concrete.signal.kind !== 'signal' ||
+      !sameNetworkReference(planned.input, concrete.input)
+    ) {
       return pairMaterializationFailure();
     }
     return { ...planned, signal: concrete.signal.signal, value: concrete.value };

@@ -1,19 +1,24 @@
 import { mkdtemp, mkdir, readFile, rm, symlink, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
-import { dirname, join } from 'node:path';
+import { dirname, join, resolve } from 'node:path';
 
 import { parseLosslessJson, stringifyLosslessJson } from '@comblang/blueprint/document';
 import { SparseBus, signal } from '@comblang/factorio';
 import { sha256Utf8Hex, type NetworkId } from '@comblang/shared';
+import { compileSourceProgram } from '@comblang/runtime/source-compilation';
 import {
   createNativeDeciderAssetCircuit,
   createSimulationFromNativeCircuitIr,
 } from '@comblang/runtime';
 import type { NativeCircuitIr } from '@comblang/compiler';
-import { afterEach, describe, expect, test } from 'vitest';
+import { afterEach, describe, expect, test, vi } from 'vitest';
 
-import { loadProjectDeciderAsset } from './project-decider-assets.js';
-import { parseProjectProfile } from './project-profile.js';
+import { run } from './main.js';
+import {
+  loadProjectDeciderAsset,
+  loadReferencedProjectDeciderAssets,
+} from './project-decider-assets.js';
+import { parseProjectProfile, type ProjectDataAssetEntry } from './project-profile.js';
 
 const red = 'network:asset-red' as NetworkId;
 const green = 'network:asset-green' as NetworkId;
@@ -43,6 +48,7 @@ function hostContext() {
 }
 
 afterEach(async () => {
+  vi.restoreAllMocks();
   await Promise.all(directories.splice(0).map((directory) => rm(directory, { recursive: true })));
 });
 
@@ -77,6 +83,51 @@ async function projectWithAsset(
   return { projectPath, assetPath };
 }
 
+async function projectWithAssets(
+  assets: readonly { readonly id: string; readonly content: string }[],
+  sourceText: string,
+): Promise<{ readonly projectPath: string; readonly sourcePath: string }> {
+  const directory = await mkdtemp(join(tmpdir(), 'comblang-decider-assets-'));
+  directories.push(directory);
+  const entries: ProjectDataAssetEntry[] = [];
+  for (const asset of assets) {
+    const assetPath = join(directory, 'assets', `${asset.id}.json`);
+    await mkdir(dirname(assetPath), { recursive: true });
+    await writeFile(assetPath, asset.content, 'utf8');
+    entries.push({
+      id: asset.id,
+      kind: 'native-decider-control-behavior',
+      version: 1,
+      path: `assets/${asset.id}.json`,
+      byteLength: Buffer.byteLength(asset.content, 'utf8'),
+      sha256: sha256Utf8Hex(asset.content),
+    });
+  }
+  const projectPath = join(directory, 'comblang.json');
+  const sourcePath = join(directory, 'main.factorio.ts');
+  await writeFile(sourcePath, sourceText, 'utf8');
+  await writeFile(
+    projectPath,
+    JSON.stringify({
+      ...profile,
+      source: 'main.factorio.ts',
+      prototypes: { path: resolve('packages/prototypes/generated/space-age-2.1.24.json') },
+      dataAssets: entries,
+    }),
+    'utf8',
+  );
+  return { projectPath, sourcePath };
+}
+
+function sourceUsingAssets(ids: readonly string[]): string {
+  return [
+    'const redInput: Network<R> = new Network<R>();',
+    'const greenInput: Network<G> = new Network<G>();',
+    'const output = new Network();',
+    ...ids.map((id) => `output += Decider.fromAsset('${id}', redInput, greenInput);`),
+  ].join('\n');
+}
+
 function outputsFromAsset(document: ReturnType<typeof parseLosslessJson>) {
   const built = createNativeDeciderAssetCircuit({ id: 'starter-decider', document }, hostContext());
   const simulation = createSimulationFromNativeCircuitIr(built.ir, [
@@ -93,6 +144,160 @@ function outputsFromAsset(document: ReturnType<typeof parseLosslessJson>) {
 }
 
 describe('CLI project Decider assets', () => {
+  test('runs the checked-in project through independent check, test and export reloads', async () => {
+    const projectPath = resolve('examples/native-decider-asset/comblang.json');
+    const log = vi.spyOn(console, 'log').mockImplementation(() => undefined);
+    vi.spyOn(console, 'error').mockImplementation(() => undefined);
+    vi.spyOn(console, 'warn').mockImplementation(() => undefined);
+
+    const checkExit = await run(['check', '--json', '--project', projectPath]);
+    const checkReport = JSON.parse(String(log.mock.calls.at(-1)?.[0]));
+    expect({ exitCode: checkExit, report: checkReport }).toMatchObject({
+      exitCode: 0,
+      report: { diagnostics: [], producerCount: 4 },
+    });
+
+    log.mockClear();
+    const firstTestExit = await run(['test', '--json', '--project', projectPath]);
+    const firstTestReport = JSON.parse(String(log.mock.calls.at(-1)?.[0]));
+    expect({ exitCode: firstTestExit, report: firstTestReport }).toMatchObject({
+      exitCode: 0,
+      report: {
+        diagnostics: [],
+        tests: { passed: 1, failed: 0, results: [{ status: 'passed' }] },
+      },
+    });
+
+    log.mockClear();
+    expect(await run(['test', '--json', '--project', projectPath])).toBe(0);
+    expect(JSON.parse(String(log.mock.calls.at(-1)?.[0]))).toEqual(firstTestReport);
+
+    log.mockClear();
+    expect(await run(['blueprint', 'export', '--json', '--project', projectPath])).toBe(0);
+    const response = JSON.parse(String(log.mock.calls.at(-1)?.[0]));
+    expect(response.ok).toBe(true);
+    const deciders = response.document.blueprint.entities.filter(
+      ({ name }: { name: string }) => name === 'decider-combinator',
+    );
+    expect(deciders).toHaveLength(2);
+    expect(deciders[0].control_behavior.decider_conditions).toMatchObject({
+      conditions: [
+        {
+          first_signal: { type: 'virtual', name: 'signal-A' },
+          first_signal_networks: { red: true, green: false },
+          constant: 0,
+        },
+      ],
+      outputs: [
+        {
+          signal: { type: 'virtual', name: 'signal-result' },
+          copy_count_from_input: false,
+          constant: 2,
+          networks: { red: true, green: false },
+        },
+        {
+          signal: { type: 'virtual', name: 'signal-B' },
+          copy_count_from_input: true,
+          networks: { red: false, green: true },
+        },
+      ],
+      else_outputs: [
+        {
+          signal: { type: 'virtual', name: 'signal-fallback' },
+          copy_count_from_input: false,
+          constant: 3,
+        },
+      ],
+    });
+  });
+
+  test('deduplicates references and applies aggregate byte and retained-node budgets', async () => {
+    const assets = [
+      { id: 'asset-a', content: nativeJson },
+      { id: 'asset-b', content: nativeJson },
+    ] as const;
+    const sourceText = sourceUsingAssets(assets.map(({ id }) => id));
+    const { projectPath, sourcePath } = await projectWithAssets(assets, sourceText);
+    const totalBytes = assets.reduce((total, asset) => total + Buffer.byteLength(asset.content), 0);
+
+    const byteLimited = await loadReferencedProjectDeciderAssets(
+      projectPath,
+      [{ path: sourcePath, text: sourceText }],
+      { budget: { maxReferencedBytes: totalBytes - 1 } },
+    );
+    expect(byteLimited.nativeDeciderAssets).toBeUndefined();
+    expect([...byteLimited.nativeDeciderAssetErrors!.keys()]).toEqual(['asset-a', 'asset-b']);
+    expect(byteLimited.nativeDeciderAssetErrors!.get('asset-a')).toMatch(/shared import budget/i);
+
+    const compilation = compileSourceProgram(
+      { path: sourcePath, text: sourceText },
+      {
+        ...(byteLimited.nativeDeciderAssetErrors === undefined
+          ? {}
+          : { nativeDeciderAssetErrors: byteLimited.nativeDeciderAssetErrors }),
+      },
+    );
+    const diagnostic = compilation.compilerDiagnostics.find(({ code }) => code === 'RT2027');
+    expect(diagnostic?.span).toBeDefined();
+    expect(sourceText.slice(diagnostic!.span!.start, diagnostic!.span!.end)).toContain("'asset-a'");
+
+    const nodeLimited = await loadReferencedProjectDeciderAssets(
+      projectPath,
+      [{ path: sourcePath, text: sourceText }],
+      { budget: { maxRetainedJsonNodes: 10 } },
+    );
+    expect(nodeLimited.nativeDeciderAssetErrors!.get('asset-a')).toMatch(
+      /shared Decider asset JSON-node budget .* exceeded/i,
+    );
+    expect(nodeLimited.nativeDeciderAssetErrors!.get('asset-b')).toMatch(
+      /JSON-node budget .* exhausted before loading/i,
+    );
+
+    const repeatedSource = sourceUsingAssets(['asset-a', 'asset-a']);
+    const deduplicated = await loadReferencedProjectDeciderAssets(
+      projectPath,
+      [{ path: sourcePath, text: repeatedSource }],
+      { budget: { maxReferencedBytes: Buffer.byteLength(nativeJson, 'utf8') } },
+    );
+    expect([...deduplicated.nativeDeciderAssets!.keys()]).toEqual(['asset-a']);
+    expect(deduplicated.nativeDeciderAssetErrors).toBeUndefined();
+  });
+
+  test('preserves absent and explicitly empty ELSE through CLI project export', async () => {
+    const sourceText = sourceUsingAssets(['starter-decider']);
+    const explicitEmptyElse = nativeJson.replace(
+      /,"else_outputs":\[[^\]]*\]/,
+      ',"else_outputs":[]',
+    );
+    const absentElse = nativeJson.replace(/,"else_outputs":\[[^\]]*\]/, '');
+    for (const [content, expectedPresent] of [
+      [explicitEmptyElse, true],
+      [absentElse, false],
+    ] as const) {
+      const { projectPath } = await projectWithAssets(
+        [{ id: 'starter-decider', content }],
+        sourceText,
+      );
+      const log = vi.spyOn(console, 'log').mockImplementation(() => undefined);
+      vi.spyOn(console, 'error').mockImplementation(() => undefined);
+      vi.spyOn(console, 'warn').mockImplementation(() => undefined);
+
+      const exitCode = await run(['blueprint', 'export', '--json', '--project', projectPath]);
+      if (exitCode !== 0) {
+        throw new Error(log.mock.calls.map(([message]) => String(message)).join('\n'));
+      }
+      const response = JSON.parse(String(log.mock.calls.at(-1)?.[0]));
+      const decider = response.document.blueprint.entities.find(
+        ({ name }: { name: string }) => name === 'decider-combinator',
+      );
+      const configuration = decider.control_behavior.decider_conditions;
+      expect(Object.hasOwn(configuration, 'else_outputs')).toBe(expectedPresent);
+      if (expectedPresent) expect(configuration.else_outputs).toEqual([]);
+      log.mockRestore();
+      vi.restoreAllMocks();
+    }
+  });
+
   test('keeps manifest v1 compatible when no asset list is present', () => {
     expect(parseProjectProfile(JSON.stringify(profile), 'project.json')).toMatchObject(profile);
   });

@@ -119,6 +119,9 @@ import {
   type NativeIngredientSignalUse,
 } from './source-native-ingredient-export.js';
 import { collectResolvedNativeNumericSlots } from './source-preinstallation-number-slots.js';
+import type { NativeDeciderAssetReference } from './native-decider-asset-decoder.js';
+
+export type { NativeDeciderAssetReference } from './native-decider-asset-decoder.js';
 
 const spaceAge2124FootprintReachDatabaseIdentity =
   'comblang-prototypes-v1-sha256:e88f39bb2f7558b20cd92796e1b04211c8cf47d53ab0531ad518954b4806e138';
@@ -133,6 +136,10 @@ export interface SourceCompilationEnvironment {
   readonly trustedEntityReplayContext?: TrustedEntityReplayContext;
   /** Host-only resolver used by synthetic or otherwise injected Entity environments. */
   readonly entityPrototypeResolver?: EntityPrototypeResolver;
+  /** Host-only manifest-selected native Decider assets; excluded from worker artifacts. */
+  readonly nativeDeciderAssets?: ReadonlyMap<string, NativeDeciderAssetReference>;
+  /** Host-only asset loading failures reported at each source call site. */
+  readonly nativeDeciderAssetErrors?: ReadonlyMap<string, string>;
 }
 
 /** Serializable result safe to send through a browser Worker boundary. */

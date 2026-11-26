@@ -4,6 +4,31 @@ import { parseFile } from './parser.js';
 import { classifyDslSemantics, validateDslSemantics } from './semantic.js';
 
 describe('DSL semantic classifier', () => {
+  test('accepts a literal Decider asset producer in a Network write', () => {
+    const parsed = parseFile({
+      path: 'decider-from-asset.ts',
+      text: `const red = new Network<R>();
+const green = new Network<G>();
+const output = new Network();
+output += Decider.fromAsset('starter-decider', red, green);`,
+    });
+
+    expect(validateDslSemantics(parsed)).toEqual([]);
+  });
+
+  test('requires a literal ID and exactly two explicit input Networks for a Decider asset', () => {
+    const parsed = parseFile({
+      path: 'decider-from-asset-invalid.ts',
+      text: `const red = new Network<R>();
+const green = new Network<G>();
+const assetId = 'starter-decider';
+Decider.fromAsset(assetId, red, green);
+Decider.fromAsset('starter-decider', red);`,
+    });
+
+    expect(validateDslSemantics(parsed).filter(({ code }) => code === 'CL1051')).toHaveLength(2);
+  });
+
   test('resolves function annotations lexically instead of matching shadowed names', () => {
     const parsed = parseFile({
       path: 'shadowed-functions.ts',

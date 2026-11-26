@@ -1,29 +1,17 @@
-import type { LosslessJsonValue } from '@comblang/blueprint/document';
 import type { NetworkId, ProducerId } from '@comblang/shared';
 
-import {
-  decodeBlueprintDeciderOrderedControlBehavior,
-  materializeBlueprintDeciderOrderedImport,
-  type BlueprintDeciderOrderedBudgets,
-} from '../../compiler/src/blueprint-import-decider.js';
 import {
   buildNativeBlueprintProjection,
   type NativeBlueprintProjectionOptions,
   type NativeBlueprintProjection,
 } from '../../compiler/src/native-blueprint-projector.js';
 import type { NativeCircuitIr } from '../../compiler/src/ir.js';
+import {
+  decodeNativeDeciderAssetConfiguration,
+  type NativeDeciderAssetReference,
+} from './native-decider-asset-decoder.js';
 
-const orderedBudgets: BlueprintDeciderOrderedBudgets = Object.freeze({
-  maxConditionRows: 200_000,
-  maxOutputRows: 2_000,
-  maxWorkUnits: 100_000_000,
-  maxRetainedBytes: 256 * 1024 * 1024,
-});
-
-export interface NativeDeciderAssetReference {
-  readonly id: string;
-  readonly document: LosslessJsonValue;
-}
+export type { NativeDeciderAssetReference } from './native-decider-asset-decoder.js';
 
 export interface NativeDeciderAssetNetworks {
   readonly red: NetworkId;
@@ -74,28 +62,10 @@ export function createNativeDeciderAssetCircuit(
     throw new TypeError('Host output Network ID does not resolve in the circuit.');
   }
 
-  const decoded = decodeBlueprintDeciderOrderedControlBehavior(
-    asset.document,
-    { red: networks.red, green: networks.green },
-    {
-      path: `project.dataAssets[${JSON.stringify(asset.id)}]`,
-      budgets: orderedBudgets,
-    },
-  );
-  if (decoded.state !== 'complete') {
-    const diagnostic = decoded.diagnostics[0];
-    throw new TypeError(
-      `${diagnostic?.path ?? 'project Decider asset'}: ${diagnostic?.message ?? 'invalid native Decider configuration.'}`,
-    );
-  }
-
-  const materialized = materializeBlueprintDeciderOrderedImport(decoded);
-  if (materialized.state !== 'complete') {
-    const diagnostic = materialized.diagnostics[0];
-    throw new TypeError(
-      `${diagnostic?.path ?? 'project Decider asset'}: ${diagnostic?.message ?? 'unable to materialize native Decider configuration.'}`,
-    );
-  }
+  const configuration = decodeNativeDeciderAssetConfiguration(asset, {
+    red: networks.red,
+    green: networks.green,
+  });
 
   const producerId = `producer:project-decider-asset:${asset.id}` as ProducerId;
   if (circuit.producers.some(({ id }) => id === producerId)) {
@@ -112,7 +82,7 @@ export function createNativeDeciderAssetCircuit(
       Object.freeze({
         id: producerId,
         kind: 'decider' as const,
-        config: materialized.configuration,
+        config: configuration,
         destinations: Object.freeze([networks.output]),
         provenance,
       }),
@@ -121,7 +91,7 @@ export function createNativeDeciderAssetCircuit(
   const projection = buildNativeBlueprintProjection(ir, {
     ...host.projectionOptions,
     label: `project Decider asset ${asset.id}`,
-    maxDeciderConditionRows: orderedBudgets.maxConditionRows,
+    maxDeciderConditionRows: 200_000,
     internalJsonValidationLimits: {
       maxJsonDepth: 128,
       maxJsonNodes: 5_000_000,

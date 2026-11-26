@@ -689,7 +689,8 @@ function planConditionShape(value: unknown, path: string, depth = 0): void {
 function planDeciderOutputShape(value: unknown, path: string): void {
   const record = dataRecord(value, path);
   if (record.kind === 'each-constant') {
-    exactKeys(record, ['kind', 'value'], path);
+    exactKeys(record, ['kind', 'value', 'input'], path);
+    if (Object.hasOwn(record, 'input')) planNetworkRefShape(record.input, `${path}.input`);
     return;
   }
   if (record.kind === 'wildcard-constant') {
@@ -701,8 +702,9 @@ function planDeciderOutputShape(value: unknown, path: string): void {
     return;
   }
   if (record.kind === 'signal-constant') {
-    exactKeys(record, ['kind', 'signal', 'value'], path);
+    exactKeys(record, ['kind', 'signal', 'value', 'input'], path);
     planSignalShape(record.signal, `${path}.signal`);
+    if (Object.hasOwn(record, 'input')) planNetworkRefShape(record.input, `${path}.input`);
     return;
   }
   if (record.kind === 'each') {

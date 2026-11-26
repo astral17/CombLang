@@ -47,6 +47,7 @@ import {
 } from '@comblang/runtime/source-compilation';
 import { offsetToPosition, type Diagnostic, type DiagnosticPolicy } from '@comblang/shared';
 import { resolveProjectOptions } from './project-profile.js';
+import { loadReferencedProjectDeciderAssets } from './project-decider-assets.js';
 import { BlueprintCliError, runBlueprintCommand } from './blueprint-command.js';
 import { parseSourceTestOptions } from './source-test-options.js';
 import {
@@ -74,6 +75,7 @@ import {
   parseCompilationOptions,
   selectPrototypeProvider,
 } from './prototype-options.js';
+import type { ProjectDataAssetEntry } from './project-profile.js';
 
 const usage = `factorio-dsl
 
@@ -226,6 +228,8 @@ async function check(
   fileNames: readonly string[],
   json: boolean,
   environment: CliCompilationEnvironment,
+  projectPath?: string,
+  projectDataAssets?: readonly ProjectDataAssetEntry[],
 ): Promise<number> {
   if (fileNames.length === 0) {
     console.error(usage);
@@ -242,6 +246,10 @@ async function check(
     }),
   );
   const project = parseProject(sources);
+  const assetEnvironment = await loadReferencedProjectDeciderAssets(projectPath, sources, {
+    ...(projectDataAssets === undefined ? {} : { dataAssets: projectDataAssets }),
+  });
+  const compilationEnvironment = { ...environment, ...assetEnvironment };
   const byId = new Map(
     [...project.files].map(([id, file]) => [id as string, { path: file.path, text: file.text }]),
   );
@@ -252,7 +260,7 @@ async function check(
   const networkTransfers: DirectPlanNetworkTransfer[] = [];
   const networkPairs: DirectPlanNetworkPair[] = [];
   for (const file of project.files.values()) {
-    const compiled = compileParsedSourceProgram(file, environment);
+    const compiled = compileParsedSourceProgram(file, compilationEnvironment);
     diagnostics.push(...compiled.pipelineDiagnostics);
     if (compiled.plan === undefined) continue;
     producerCount += compiled.plan.producers.length;
@@ -296,6 +304,8 @@ async function testCircuit(
   json: boolean,
   environment: CliCompilationEnvironment,
   overrides?: { readonly values: unknown },
+  projectPath?: string,
+  projectDataAssets?: readonly ProjectDataAssetEntry[],
 ): Promise<number> {
   if (fileNames.length !== 2) {
     console.error(usage);
@@ -310,12 +320,16 @@ async function testCircuit(
   };
   const testSource = await readFile(absoluteTest, 'utf8');
   const project = parseProject([source]);
+  const assetEnvironment = await loadReferencedProjectDeciderAssets(projectPath, [source], {
+    ...(projectDataAssets === undefined ? {} : { dataAssets: projectDataAssets }),
+  });
+  const compilationEnvironment = { ...environment, ...assetEnvironment };
   const file = [...project.files.values()][0];
   const diagnostics: Diagnostic[] = [...projectOnlyDiagnostics(project)];
   let compilation: LocalSourceCompilation | undefined;
 
   if (file !== undefined && !diagnostics.some(({ severity }) => severity === 'error')) {
-    compilation = compileParsedSourceProgram(file, environment);
+    compilation = compileParsedSourceProgram(file, compilationEnvironment);
     diagnostics.push(...compilation.pipelineDiagnostics);
   }
 
@@ -758,8 +772,15 @@ export async function run(
       );
     }
     return command === 'check'
-      ? await check(options.files, json, selected)
-      : await testCircuit(options.files, json, selected, overrides);
+      ? await check(options.files, json, selected, options.projectPath, options.projectDataAssets)
+      : await testCircuit(
+          options.files,
+          json,
+          selected,
+          overrides,
+          options.projectPath,
+          options.projectDataAssets,
+        );
   } catch (error) {
     const message = error instanceof Error ? error.message : String(error);
     const action = command === 'prototypes' ? 'process prototype data' : `${command} source files`;

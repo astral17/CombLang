@@ -3,6 +3,7 @@ import { resolve } from 'node:path';
 
 import { loadPrototypeDatabaseJson, type PrototypeProvider } from '@comblang/prototypes';
 import type { DiagnosticPolicy } from '@comblang/shared';
+import type { ProjectDataAssetEntry } from './project-profile.js';
 
 export class CliInputError extends Error {
   constructor(
@@ -20,6 +21,8 @@ export interface CompilationOptions {
   readonly prototypePath?: string;
   readonly prototypeIdentity?: string;
   readonly projectPath?: string;
+  /** Parsed host-side project assets are shared with the bounded source asset loader. */
+  readonly projectDataAssets?: readonly ProjectDataAssetEntry[];
   readonly diagnosticPolicy?: DiagnosticPolicy;
 }
 

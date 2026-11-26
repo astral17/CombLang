@@ -139,6 +139,21 @@ export function transformCallOrElementNode(
   if (
     ts.isCallExpression(node) &&
     node.questionDotToken === undefined &&
+    ts.isPropertyAccessExpression(node.expression) &&
+    node.expression.questionDotToken === undefined &&
+    ts.isIdentifier(node.expression.expression) &&
+    node.expression.expression.text === 'Decider' &&
+    node.expression.name.text === 'fromAsset'
+  ) {
+    return context.dslCall('deciderFromAsset', [
+      callArguments(node.arguments),
+      context.spanLiteral(node),
+    ]);
+  }
+
+  if (
+    ts.isCallExpression(node) &&
+    node.questionDotToken === undefined &&
     ts.isIdentifier(node.expression)
   ) {
     const wildcard = wildcardDslNames[node.expression.text as keyof typeof wildcardDslNames];

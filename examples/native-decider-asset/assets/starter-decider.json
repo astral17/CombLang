@@ -1,0 +1,32 @@
+{
+  "decider_conditions": {
+    "conditions": [
+      {
+        "first_signal": { "type": "virtual", "name": "signal-A" },
+        "first_signal_networks": { "red": true, "green": false },
+        "comparator": ">",
+        "constant": 0
+      }
+    ],
+    "outputs": [
+      {
+        "signal": { "type": "virtual", "name": "signal-result" },
+        "copy_count_from_input": false,
+        "constant": 2,
+        "networks": { "red": true, "green": false }
+      },
+      {
+        "signal": { "type": "virtual", "name": "signal-B" },
+        "copy_count_from_input": true,
+        "networks": { "red": false, "green": true }
+      }
+    ],
+    "else_outputs": [
+      {
+        "signal": { "type": "virtual", "name": "signal-fallback" },
+        "copy_count_from_input": false,
+        "constant": 3
+      }
+    ]
+  }
+}

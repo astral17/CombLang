@@ -16,6 +16,7 @@ import { createSourceParameterBindingSession } from '@comblang/runtime/source-pa
 import type { Diagnostic, SourceSpan } from '@comblang/shared';
 import { emitNativeBlueprintJson } from '../../../packages/compiler/src/native-blueprint-emitter.js';
 import { BlueprintCliError, readBoundedUtf8File, writeExclusiveText } from './blueprint-command.js';
+import { loadReferencedProjectDeciderAssets } from './project-decider-assets.js';
 import type { CliCompilationEnvironment } from './main.js';
 import {
   CliInputError,
@@ -220,7 +221,19 @@ export async function runSourceBlueprintExport(
       path,
       DEFAULT_BLUEPRINT_CODEC_LIMITS.maxDecompressedBytes,
     );
-    const compilation = compileSourceProgram({ path, text }, environment);
+    const assetEnvironment = await loadReferencedProjectDeciderAssets(
+      options.projectPath,
+      [{ path, text }],
+      {
+        ...(options.projectDataAssets === undefined
+          ? {}
+          : { dataAssets: options.projectDataAssets }),
+      },
+    );
+    const compilation = compileSourceProgram(
+      { path, text },
+      { ...environment, ...assetEnvironment },
+    );
     diagnostics = compilation.pipelineDiagnostics;
     format = (diagnostic) =>
       formatSourceDiagnostic(diagnostic, { path, text, fileId: compilation.fileId });

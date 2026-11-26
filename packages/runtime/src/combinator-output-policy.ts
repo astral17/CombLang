@@ -104,7 +104,12 @@ export function bindCombinatorOutputSignal(
       };
     }
     if (candidate.kind === 'each-constant') {
-      return { kind: 'signal-constant', signal, value: candidate.value };
+      return {
+        kind: 'signal-constant',
+        signal,
+        value: candidate.value,
+        ...(candidate.input === undefined ? {} : { input: candidate.input }),
+      };
     }
     return outputBindingFailure(
       'Wildcard decider output cannot be rebound to a concrete Signal.',

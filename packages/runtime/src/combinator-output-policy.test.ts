@@ -52,6 +52,33 @@ describe('Combinator output binding policy', () => {
     });
   });
 
+  test('retains the input mask when an Each constant output becomes a concrete Signal', () => {
+    const value: CombinatorDescriptor = {
+      kind: 'decider',
+      condition: {
+        kind: 'compare-each',
+        comparator: '>',
+        constant: 0,
+        refKind: 'single',
+        network,
+      },
+      output: { kind: 'each-constant', value: 2, input: { refKind: 'single', network } },
+      source: creation,
+      instancePath: [],
+    };
+
+    const bound = bindCombinatorOutputSignal(value, B, binding);
+
+    expect(bound).toMatchObject({
+      output: {
+        kind: 'signal-constant',
+        signal: B,
+        value: 2,
+        input: { refKind: 'single', network },
+      },
+    });
+  });
+
   test('reports a source-aware conflict without mutating the descriptor', () => {
     const value: CombinatorDescriptor = {
       kind: 'decider',

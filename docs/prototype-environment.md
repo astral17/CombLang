@@ -207,11 +207,16 @@ project-relative segments and must resolve inside the project directory,
 including after symlink resolution. The UTF-8 file is limited to 64 MiB and
 must match both the declared exact byte length and SHA-256 digest. The digest
 identifies content and detects mismatch; it does not authenticate prototype
-authority. The bounded Decider asset loader is an explicit host entry point:
-ordinary `check`, `test`, `blueprint export` and `parameters list` commands do
-not load assets implicitly. This checkpoint preserves native JSON field
-presence and number spelling through the lossless decoder, but does not yet
-edit the canonical source or persist assets in browser IndexedDB.
+authority. In project source, `Decider.fromAsset('starter-decider', red, green)`
+references a declared ID with explicit red and green Network inputs. Project
+`check`, `test` and `blueprint export` load only the unique literal IDs used by
+the selected source. The CLI reads the manifest once and loads assets
+sequentially, with a shared per-command limit of 64 MiB across declared UTF-8
+asset sizes and 5,000,000 retained JSON value nodes. These aggregate limits
+apply in addition to the per-file byte and JSON limits. Asset bytes remain on
+the host; the canonical source and normalized blueprint export retain supported
+Decider behavior without promising byte-for-byte preservation of asset JSON.
+`parameters list` does not load Decider assets.
 
 ```powershell
 npm run cli -- check --project comblang.json
