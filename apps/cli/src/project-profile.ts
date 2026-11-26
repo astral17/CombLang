@@ -4,12 +4,25 @@ import { dirname, resolve } from 'node:path';
 import { CliInputError, type CompilationOptions } from './prototype-options.js';
 import { parseDiagnosticPolicy, type DiagnosticPolicy } from '@comblang/shared';
 
+export const MAX_PROJECT_DATA_ASSET_BYTES = 64 * 1024 * 1024;
+
+export interface ProjectDataAssetEntry {
+  readonly id: string;
+  readonly kind: 'native-decider-control-behavior';
+  readonly version: 1;
+  readonly path: string;
+  readonly byteLength: number;
+  /** Content identity and corruption check; this digest does not authenticate prototype trust. */
+  readonly sha256: string;
+}
+
 interface ProjectProfile {
   readonly schemaVersion: 1;
   readonly source: string;
   readonly tests?: string;
   readonly prototypes: { readonly path: string; readonly identity?: string };
   readonly diagnostics?: DiagnosticPolicy;
+  readonly dataAssets?: readonly ProjectDataAssetEntry[];
 }
 
 /** This v1 file is data only: no imports, executable config, or implicit parent search. */
@@ -46,6 +59,7 @@ export function parseProjectProfile(text: string, path: string): ProjectProfile 
     'tests',
     'prototypes',
     'diagnostics',
+    'dataAssets',
   ]);
   if (root.schemaVersion !== 1) invalid('Unsupported project schemaVersion; expected 1.');
   const prototypes = object(root.prototypes, 'prototypes', ['path', 'identity']);
@@ -59,6 +73,59 @@ export function parseProjectProfile(text: string, path: string): ProjectProfile 
       );
     }
   }
+  let dataAssets: readonly ProjectDataAssetEntry[] | undefined;
+  if (root.dataAssets !== undefined) {
+    if (!Array.isArray(root.dataAssets)) return invalid('dataAssets must be an array.');
+    const assetEntries: readonly unknown[] = root.dataAssets;
+    const ids = new Set<string>();
+    dataAssets = assetEntries.map((value, index): ProjectDataAssetEntry => {
+      const field = `dataAssets[${index}]`;
+      const asset = object(value, field, ['id', 'kind', 'version', 'path', 'byteLength', 'sha256']);
+      const id = string(asset.id, `${field}.id`);
+      if (!/^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/.test(id)) {
+        invalid(`${field}.id must be a simple identifier of at most 64 characters.`);
+      }
+      if (ids.has(id)) invalid(`Duplicate data asset ID: ${id}.`);
+      ids.add(id);
+      if (asset.kind !== 'native-decider-control-behavior') {
+        invalid(`${field}.kind is unsupported.`);
+      }
+      if (asset.version !== 1) invalid(`${field}.version is unsupported; expected 1.`);
+      const assetPath = string(asset.path, `${field}.path`);
+      const segments = assetPath.split('/');
+      if (
+        assetPath.includes('\\') ||
+        assetPath.startsWith('/') ||
+        /^[A-Za-z]:/.test(assetPath) ||
+        segments.some((segment) => segment.length === 0 || segment === '.' || segment === '..')
+      ) {
+        invalid(`${field}.path must be a normalized project-relative path.`);
+      }
+      const byteLength = asset.byteLength;
+      if (
+        typeof byteLength !== 'number' ||
+        !Number.isSafeInteger(byteLength) ||
+        byteLength < 1 ||
+        byteLength > MAX_PROJECT_DATA_ASSET_BYTES
+      ) {
+        return invalid(
+          `${field}.byteLength must be between 1 and ${MAX_PROJECT_DATA_ASSET_BYTES}.`,
+        );
+      }
+      const sha256 = asset.sha256;
+      if (typeof sha256 !== 'string' || !/^[0-9a-f]{64}$/.test(sha256)) {
+        return invalid(`${field}.sha256 must be 64 lowercase hexadecimal characters.`);
+      }
+      return {
+        id,
+        kind: 'native-decider-control-behavior',
+        version: 1,
+        path: assetPath,
+        byteLength,
+        sha256,
+      };
+    });
+  }
   return {
     schemaVersion: 1,
     source: string(root.source, 'source'),
@@ -70,6 +137,7 @@ export function parseProjectProfile(text: string, path: string): ProjectProfile 
         : { identity: string(prototypes.identity, 'prototypes.identity') }),
     },
     ...(diagnostics === undefined ? {} : { diagnostics }),
+    ...(dataAssets === undefined ? {} : { dataAssets }),
   };
 }
 

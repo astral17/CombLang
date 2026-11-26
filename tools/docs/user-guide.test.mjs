@@ -50,9 +50,11 @@ describe('runnable user documentation', () => {
     });
   });
   test('loads the literal environment metadata with every bundled dependency named', async () => {
-    const examples = blocks(read('prototype-environment.md'), 'json');
-    expect(examples).toHaveLength(2);
-    const metadata = JSON.parse(examples[0]);
+    const metadataText = blocks(read('prototype-environment.md'), 'json').find((example) =>
+      Object.hasOwn(JSON.parse(example), 'factorioVersion'),
+    );
+    if (metadataText === undefined) throw new Error('Missing documented environment metadata.');
+    const metadata = JSON.parse(metadataText);
     expect(metadata).toEqual(
       JSON.parse(
         readFileSync(
@@ -72,7 +74,7 @@ describe('runnable user documentation', () => {
         'recipe-category': {},
         'virtual-signal': {},
       }),
-      { factorioDumpMetadata: examples[0] },
+      { factorioDumpMetadata: metadataText },
     );
     expect(loaded.format).toBe('factorio-data-raw');
     expect(loaded.database.environment).toMatchObject(metadata);

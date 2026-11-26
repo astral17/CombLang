@@ -185,6 +185,34 @@ database, or omit `identity` to accept its current contents. `schemaVersion`,
 `source` and `prototypes.path` are required; `tests`, the identity pin and
 an optional [diagnostic policy](diagnostics.md) are not.
 
+Version 1 projects may also declare bounded native Decider assets:
+
+```json
+{
+  "dataAssets": [
+    {
+      "id": "starter-decider",
+      "kind": "native-decider-control-behavior",
+      "version": 1,
+      "path": "assets/starter-decider.json",
+      "byteLength": 246,
+      "sha256": "<64 lowercase hexadecimal characters>"
+    }
+  ]
+}
+```
+
+Asset IDs are unique within the project. Paths use normalized `/`-separated
+project-relative segments and must resolve inside the project directory,
+including after symlink resolution. The UTF-8 file is limited to 64 MiB and
+must match both the declared exact byte length and SHA-256 digest. The digest
+identifies content and detects mismatch; it does not authenticate prototype
+authority. The bounded Decider asset loader is an explicit host entry point:
+ordinary `check`, `test`, `blueprint export` and `parameters list` commands do
+not load assets implicitly. This checkpoint preserves native JSON field
+presence and number spelling through the lossless decoder, but does not yet
+edit the canonical source or persist assets in browser IndexedDB.
+
 ```powershell
 npm run cli -- check --project comblang.json
 npm run cli -- test --project comblang.json --json

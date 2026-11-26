@@ -18,6 +18,7 @@ export {
 } from './elaboration-program.js';
 export type { ElaborationExecutionOptions } from './elaboration-program.js';
 export * from './elaboration.js';
+export * from './native-decider-asset.js';
 export * from './resolved-circuit.js';
 export * from './execution-diagnostic.js';
 export {
