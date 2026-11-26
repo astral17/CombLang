@@ -32,6 +32,7 @@ import type {
   NativeBlueprintFcir,
   NativeBlueprintJsonObject,
   NativeBlueprintWireEndpoint,
+  NativeBlueprintJsonValidationLimits,
 } from './native-blueprint-ir.js';
 import {
   assessCircuitWireReach,
@@ -78,6 +79,8 @@ export interface NativeBlueprintProjectionOptions {
     readonly maxTotalRelays?: number;
     readonly maxCandidateProbes?: number;
   };
+  /** @internal Shared native JSON limits for bounded host projection only. */
+  readonly internalJsonValidationLimits?: NativeBlueprintJsonValidationLimits;
 }
 
 export interface CircuitWireReachProfileFact {
@@ -1582,7 +1585,7 @@ export function buildNativeBlueprintProjection(
     entities,
     wires,
   });
-  validateNativeBlueprintFcir(fcir);
+  validateNativeBlueprintFcir(fcir, options.internalJsonValidationLimits);
   const presentationEntities: BlueprintPresentationEntity[] = fcir.entities.map(
     ({ entityNumber }) => {
       const owners = ownersByEntityNumber.get(entityNumber);

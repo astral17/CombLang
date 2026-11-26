@@ -75,6 +75,56 @@ describe('native blueprint FCIR contract', () => {
     });
   });
 
+  test('enforces per-call JSON depth, node and aggregate-string limits while keeping defaults', () => {
+    const candidate = validFcir();
+    expect(() => validateNativeBlueprintFcir(candidate)).not.toThrow();
+    expect(() =>
+      validateNativeBlueprintFcir(candidate, {
+        maxJsonDepth: 1,
+        maxJsonNodes: 1_000_000,
+        maxAggregateStringBytes: 4_194_304,
+      }),
+    ).toThrowError(expect.objectContaining({ message: expect.stringContaining('depth limit') }));
+    expect(() =>
+      validateNativeBlueprintFcir(candidate, {
+        maxJsonDepth: 128,
+        maxJsonNodes: 1,
+        maxAggregateStringBytes: 4_194_304,
+      }),
+    ).toThrowError(expect.objectContaining({ message: expect.stringContaining('node limit') }));
+    expect(() =>
+      validateNativeBlueprintFcir(candidate, {
+        maxJsonDepth: 128,
+        maxJsonNodes: 1_000_000,
+        maxAggregateStringBytes: 1,
+      }),
+    ).toThrowError(
+      expect.objectContaining({ message: expect.stringContaining('string byte limit') }),
+    );
+
+    const largeValue = 'x'.repeat(4_194_305);
+    const oversized = deepFreeze({
+      ...candidate,
+      entities: [
+        {
+          ...candidate.entities[0]!,
+          native: { ...candidate.entities[0]!.native, largeValue },
+        },
+        ...candidate.entities.slice(1),
+      ],
+    });
+    expect(() => validateNativeBlueprintFcir(oversized)).toThrowError(
+      expect.objectContaining({ message: expect.stringContaining('string byte limit') }),
+    );
+    expect(() =>
+      validateNativeBlueprintFcir(oversized, {
+        maxJsonDepth: 128,
+        maxJsonNodes: 1_000_000,
+        maxAggregateStringBytes: 4_200_000,
+      }),
+    ).not.toThrow();
+  });
+
   test('rejects duplicate physical numbers at the duplicate Entity source', () => {
     const value = validFcir();
     const duplicateSource = Object.freeze({ ...entitySource, start: 80, end: 92 });

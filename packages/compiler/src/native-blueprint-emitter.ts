@@ -1,10 +1,17 @@
 import type { FactorioBlueprintJson } from './blueprint-json.js';
-import type { NativeBlueprintFcir } from './native-blueprint-ir.js';
+import type {
+  NativeBlueprintFcir,
+  NativeBlueprintJsonValidationLimits,
+} from './native-blueprint-ir.js';
 import { validateNativeBlueprintFcir } from './native-blueprint-ir.js';
 
 /** Emits only exportable FCIR fields; provenance stays diagnostic-only. */
-export function emitNativeBlueprintJson(fcir: NativeBlueprintFcir): FactorioBlueprintJson {
-  validateNativeBlueprintFcir(fcir);
+export function emitNativeBlueprintJson(
+  fcir: NativeBlueprintFcir,
+  /** @internal Must match the limits used for its projection. */
+  internalJsonValidationLimits?: NativeBlueprintJsonValidationLimits,
+): FactorioBlueprintJson {
+  validateNativeBlueprintFcir(fcir, internalJsonValidationLimits);
   return {
     blueprint: {
       ...fcir.header,

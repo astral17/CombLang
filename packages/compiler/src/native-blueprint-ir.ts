@@ -79,19 +79,76 @@ export interface NativeBlueprintFcir {
   readonly parameters?: readonly NativeBlueprintParameter[];
 }
 
+/** @internal Per-call host limits for validating a native blueprint projection. */
+export interface NativeBlueprintJsonValidationLimits {
+  readonly maxJsonDepth: number;
+  readonly maxJsonNodes: number;
+  readonly maxAggregateStringBytes: number;
+}
+
 type DataRecord = Record<string, unknown>;
 
-const maxNativeJsonDepth = 128;
-const maxNativeJsonNodes = 1_000_000;
-const maxNativeStringBytes = 4_194_304;
+const defaultNativeBlueprintJsonValidationLimits: NativeBlueprintJsonValidationLimits =
+  Object.freeze({
+    maxJsonDepth: 128,
+    maxJsonNodes: 1_000_000,
+    maxAggregateStringBytes: 4_194_304,
+  });
 
 interface NativeJsonBudget {
+  readonly limits: NativeBlueprintJsonValidationLimits;
   nodes: number;
   stringBytes: number;
 }
 
 function fail(message: string, span?: SourceSpan): never {
   throw new BlueprintJsonError(message, span);
+}
+
+/** @internal Resolves explicit host validation limits into a detached immutable policy. */
+export function resolveNativeBlueprintJsonValidationLimits(
+  value: NativeBlueprintJsonValidationLimits | undefined,
+): NativeBlueprintJsonValidationLimits {
+  if (value === undefined) return defaultNativeBlueprintJsonValidationLimits;
+  if (
+    typeof value !== 'object' ||
+    value === null ||
+    Array.isArray(value) ||
+    (Object.getPrototypeOf(value) !== Object.prototype && Object.getPrototypeOf(value) !== null)
+  ) {
+    throw new TypeError('Native blueprint JSON validation limits must be a plain object.');
+  }
+  const limits: Record<string, number> = {};
+  const allowed = new Set(['maxJsonDepth', 'maxJsonNodes', 'maxAggregateStringBytes']);
+  for (const key of Reflect.ownKeys(value)) {
+    if (typeof key !== 'string' || !allowed.has(key)) {
+      throw new TypeError(`Unknown native blueprint JSON validation limit: ${String(key)}.`);
+    }
+    const descriptor = Object.getOwnPropertyDescriptor(value, key);
+    if (descriptor === undefined || !('value' in descriptor)) {
+      throw new TypeError(`Native blueprint JSON validation limit ${key} must be a data property.`);
+    }
+    if (
+      typeof descriptor.value !== 'number' ||
+      !Number.isSafeInteger(descriptor.value) ||
+      descriptor.value < 1
+    ) {
+      throw new RangeError(
+        `Native blueprint JSON validation limit ${key} must be a positive safe integer.`,
+      );
+    }
+    limits[key] = descriptor.value;
+  }
+  for (const key of allowed) {
+    if (!Object.hasOwn(limits, key)) {
+      throw new TypeError(`Native blueprint JSON validation limit ${key} is required.`);
+    }
+  }
+  return Object.freeze({
+    maxJsonDepth: limits.maxJsonDepth!,
+    maxJsonNodes: limits.maxJsonNodes!,
+    maxAggregateStringBytes: limits.maxAggregateStringBytes!,
+  });
 }
 
 function frozenRecord(value: unknown, path: string, span?: SourceSpan): DataRecord {
@@ -171,7 +228,7 @@ function chargeString(
   span: SourceSpan | undefined,
   budget: NativeJsonBudget,
 ): void {
-  if (value.length > maxNativeStringBytes - budget.stringBytes) {
+  if (value.length > budget.limits.maxAggregateStringBytes - budget.stringBytes) {
     fail(`${path}: native JSON string byte limit exceeded.`, span);
   }
   let bytes = 0;
@@ -188,7 +245,7 @@ function chargeString(
       fail(`${path}: unpaired low surrogate in native JSON string.`, span);
     } else bytes += code <= 0x7f ? 1 : code <= 0x7ff ? 2 : 3;
   }
-  if (bytes > maxNativeStringBytes - budget.stringBytes) {
+  if (bytes > budget.limits.maxAggregateStringBytes - budget.stringBytes) {
     fail(`${path}: native JSON string byte limit exceeded.`, span);
   }
   budget.stringBytes += bytes;
@@ -202,9 +259,11 @@ function validateJsonValue(
   budget: NativeJsonBudget,
   depth: number,
 ): void {
-  if (depth > maxNativeJsonDepth) fail(`${path}: native JSON depth limit exceeded.`, span);
+  if (depth > budget.limits.maxJsonDepth) fail(`${path}: native JSON depth limit exceeded.`, span);
   budget.nodes += 1;
-  if (budget.nodes > maxNativeJsonNodes) fail(`${path}: native JSON node limit exceeded.`, span);
+  if (budget.nodes > budget.limits.maxJsonNodes) {
+    fail(`${path}: native JSON node limit exceeded.`, span);
+  }
   if (typeof value === 'string') {
     chargeString(value, path, span, budget);
     return;
@@ -219,7 +278,7 @@ function validateJsonValue(
   active.add(value);
   try {
     if (Array.isArray(value)) {
-      if (value.length > maxNativeJsonNodes - budget.nodes) {
+      if (value.length > budget.limits.maxJsonNodes - budget.nodes) {
         fail(`${path}: native JSON node limit exceeded.`, span);
       }
       const values = frozenArray(value, path, span);
@@ -258,12 +317,17 @@ function positiveSafeInteger(value: unknown, path: string, span?: SourceSpan): n
   return value as number;
 }
 
-function validateHeader(value: unknown, budget: NativeJsonBudget): NativeBlueprintHeader {
+function validateHeader(
+  value: unknown,
+  budget: NativeJsonBudget,
+  includeAllStrings: boolean,
+): NativeBlueprintHeader {
+  if (includeAllStrings) validateJsonValue(value, '$.header', undefined, new WeakSet(), budget, 0);
   const header = frozenRecord(value, '$.header');
   exactKeys(header, ['item', 'label', 'version', 'icons'], '$.header');
   if (header.item !== 'blueprint') fail('$.header.item: expected "blueprint".');
   if (typeof header.label !== 'string') fail('$.header.label: expected a string.');
-  chargeString(header.label, '$.header.label', undefined, budget);
+  if (!includeAllStrings) chargeString(header.label, '$.header.label', undefined, budget);
   if (!Number.isSafeInteger(header.version) || (header.version as number) < 0) {
     fail('$.header.version: expected a non-negative safe integer.');
   }
@@ -415,12 +479,19 @@ function validateParameters(value: unknown, budget: NativeJsonBudget): void {
 }
 
 /** Runtime boundary check for internal callers before FCIR reaches a JSON emitter. */
-export function validateNativeBlueprintFcir(value: unknown): asserts value is NativeBlueprintFcir {
+export function validateNativeBlueprintFcir(
+  value: unknown,
+  limits?: NativeBlueprintJsonValidationLimits,
+): asserts value is NativeBlueprintFcir {
   const root = frozenRecord(value, '$');
   exactKeys(root, ['header', 'entities', 'wires', 'parameters'], '$');
-  const budget: NativeJsonBudget = { nodes: 0, stringBytes: 0 };
-  validateHeader(root.header, budget);
-  if (Array.isArray(root.entities) && root.entities.length > maxNativeJsonNodes) {
+  const budget: NativeJsonBudget = {
+    limits: resolveNativeBlueprintJsonValidationLimits(limits),
+    nodes: 0,
+    stringBytes: 0,
+  };
+  validateHeader(root.header, budget, limits !== undefined);
+  if (Array.isArray(root.entities) && root.entities.length > budget.limits.maxJsonNodes) {
     fail('$.entities: native JSON node limit exceeded.');
   }
   const entities = frozenArray(root.entities, '$.entities');
@@ -433,7 +504,10 @@ export function validateNativeBlueprintFcir(value: unknown): asserts value is Na
     entityNumbers.add(entity.entityNumber);
   });
 
-  if (Array.isArray(root.wires) && root.wires.length > maxNativeJsonNodes - entities.length) {
+  if (
+    Array.isArray(root.wires) &&
+    root.wires.length > budget.limits.maxJsonNodes - entities.length
+  ) {
     fail('$.wires: native JSON node limit exceeded.');
   }
   const wires = frozenArray(root.wires, '$.wires');
