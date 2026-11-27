@@ -8,8 +8,10 @@ import {
   createWebBlueprintCompressionAdapter,
   decodeBlueprintExchange,
   encodeBlueprintExchange,
+  stringifyLosslessJson,
   type BlueprintCompressionAdapter,
 } from './index.js';
+import { encodeValidatedBlueprintExchangeText } from './exchange-codec.js';
 
 function passthroughAdapter(): BlueprintCompressionAdapter {
   return {
@@ -56,6 +58,56 @@ async function compressDeflate(bytes: Uint8Array): Promise<Uint8Array> {
 }
 
 describe('bounded blueprint exchange codec', () => {
+  test('encodes validated JSON text directly and preserves exact number lexemes', async () => {
+    const json = '{"blueprint":{"signals":[9007199254740993],"label":"π circuit"}}';
+    const exchange = await encodeValidatedBlueprintExchangeText(json);
+
+    expect(exchange[0]).toBe('0');
+    expect(stringifyLosslessJson(await decodeBlueprintExchange(exchange))).toBe(json);
+  });
+
+  test('bounds direct text encoding before compression, compressed bytes and final framing', async () => {
+    const json = '{"blueprint":{"label":"bounded"}}';
+    await expect(
+      encodeValidatedBlueprintExchangeText(json, { limits: { maxDecompressedBytes: 8 } }),
+    ).rejects.toMatchObject({ code: 'BEX1003' });
+    await expect(
+      encodeValidatedBlueprintExchangeText(json, {
+        compression: passthroughAdapter(),
+        limits: { maxCompressedBytes: 1 },
+      }),
+    ).rejects.toMatchObject({ code: 'BEX1003' });
+    await expect(
+      encodeValidatedBlueprintExchangeText(json, {
+        compression: passthroughAdapter(),
+        limits: { maxEncodedCharacters: 1 },
+      }),
+    ).rejects.toMatchObject({ code: 'BEX1003' });
+  });
+
+  test('streams UTF-8 chunks without splitting a surrogate pair at a chunk boundary', async () => {
+    const json = `{"value":"${'x'.repeat(65_525)}😀"}`;
+    const received: Uint8Array[] = [];
+    const adapter: BlueprintCompressionAdapter = {
+      capabilities: { deflate: true },
+      async *compress(chunks) {
+        for await (const chunk of chunks) received.push(new Uint8Array(chunk));
+        yield new Uint8Array([1]);
+      },
+      async *decompress() {
+        yield new Uint8Array([1]);
+      },
+    };
+
+    const exchange = await encodeValidatedBlueprintExchangeText(json, { compression: adapter });
+
+    expect(exchange).toBe('0AQ==');
+    expect(received.length).toBeGreaterThan(1);
+    expect(Buffer.concat(received.map((chunk) => Buffer.from(chunk)))).toEqual(
+      Buffer.from(json, 'utf8'),
+    );
+  });
+
   test('round-trips lossless documents through standard Web zlib/deflate streams', async () => {
     // Generated locally for codec behavior only; this is not Factorio-export evidence.
     const document = new LosslessJsonObject([

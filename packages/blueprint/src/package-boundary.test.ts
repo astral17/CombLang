@@ -17,6 +17,7 @@ describe('blueprint package boundary', () => {
       'errors.ts',
       'exchange.ts',
       'exchange-codec.ts',
+      'exchange-codec-api.ts',
       'index.ts',
       'import-analysis.ts',
       'import-connectivity.ts',

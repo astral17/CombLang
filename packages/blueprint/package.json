@@ -10,7 +10,7 @@
     "./document": "./src/document.ts",
     "./errors": "./src/errors.ts",
     "./exchange": "./src/exchange.ts",
-    "./exchange-codec": "./src/exchange-codec.ts",
+    "./exchange-codec": "./src/exchange-codec-api.ts",
     "./limits": "./src/limits.ts",
     "./import-analysis": "./src/import-analysis.ts",
     "./import-connectivity": "./src/import-connectivity.ts",

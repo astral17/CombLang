@@ -18,6 +18,7 @@ import {
 import { createSourceParameterBindingSession } from '@comblang/runtime/source-parameter-binding';
 import type { Diagnostic, ProducerId, SourceSpan } from '@comblang/shared';
 import { emitNativeBlueprintJson } from '../../../packages/compiler/src/native-blueprint-emitter.js';
+import { encodeValidatedBlueprintExchangeText } from '../../../packages/blueprint/src/exchange-codec.js';
 import {
   emitBoundedNativeBlueprintJson,
   type NativeBlueprintHostJsonLimits,
@@ -33,12 +34,14 @@ import {
 
 export const sourceExportUsage = `Usage:
   factorio-dsl blueprint export [--json] [--modeled-wire-reach] [--modeled-circuit-relays] [--parameters | --overrides <values.json>] [--label <text>] [--output <document.json>] [--prototypes <database.json>] [--prototype-identity <id>] <source.factorio.ts>
-  factorio-dsl blueprint export [--json] [--modeled-wire-reach] [--modeled-circuit-relays] [--parameters | --overrides <values.json>] [--label <text>] [--output <document.json>] --project <comblang.json> [--prototype-identity <id>] [source.factorio.ts]`;
+  factorio-dsl blueprint export [--json] [--modeled-wire-reach] [--modeled-circuit-relays] [--parameters | --overrides <values.json>] [--label <text>] [--output <document.json>] --project <comblang.json> [--prototype-identity <id>] [source.factorio.ts]
+  factorio-dsl blueprint export [--json] --exchange [--modeled-wire-reach] [--label <text>] --output <exchange.txt> --project <comblang.json> [--prototype-identity <id>] [source.factorio.ts]`;
 
 export interface SourceExportOptions extends CompilationOptions {
   readonly parameters: boolean;
   readonly modeledWireReach: boolean;
   readonly modeledCircuitRelays: boolean;
+  readonly exchange: boolean;
   readonly label?: string;
   readonly output?: string;
   readonly overridesFile?: string;
@@ -62,6 +65,7 @@ export function parseSourceExportOptions(args: readonly string[]): SourceExportO
     }
     if (
       argument === '--json' ||
+      argument === '--exchange' ||
       argument === '--parameters' ||
       argument === '--modeled-wire-reach' ||
       argument === '--modeled-circuit-relays' ||
@@ -77,6 +81,7 @@ export function parseSourceExportOptions(args: readonly string[]): SourceExportO
       seen.add(argument);
       if (argument === '--json') common.push(argument);
       else if (
+        argument !== '--exchange' &&
         argument !== '--parameters' &&
         argument !== '--modeled-wire-reach' &&
         argument !== '--modeled-circuit-relays'
@@ -125,11 +130,19 @@ export function parseSourceExportOptions(args: readonly string[]): SourceExportO
   const label = values.get('--label');
   const output = values.get('--output');
   const overridesFile = values.get('--overrides');
+  const exchange = seen.has('--exchange');
+  if (exchange && options.projectPath === undefined) {
+    throw new BlueprintCliError('CLIBP1001', '--exchange requires --project.');
+  }
+  if (exchange && output === undefined) {
+    throw new BlueprintCliError('CLIBP1001', '--exchange requires --output <exchange.txt>.');
+  }
   return {
     ...options,
     parameters: seen.has('--parameters'),
     modeledWireReach: seen.has('--modeled-wire-reach'),
     modeledCircuitRelays: seen.has('--modeled-circuit-relays'),
+    exchange,
     ...(label === undefined ? {} : { label }),
     ...(output === undefined ? {} : { output }),
     ...(overridesFile === undefined ? {} : { overridesFile }),
@@ -422,7 +435,12 @@ export async function runSourceBlueprintExport(
         nativeAssetExportJsonLimits,
         assetRows.rowLimits,
       );
-      const destination = await writeExclusiveText(options.output, emission.json);
+      const artifact = options.exchange
+        ? await encodeValidatedBlueprintExchangeText(emission.json, {
+            limits: { maxDecompressedBytes: nativeAssetExportJsonLimits.maxEmittedBytes },
+          })
+        : emission.json;
+      const destination = await writeExclusiveText(options.output, artifact);
       if (!options.json) for (const diagnostic of diagnostics) console.error(format(diagnostic));
       for (const advisory of [
         ...(emission.circuitWireReachAdvisories ?? []),
@@ -435,7 +453,12 @@ export async function runSourceBlueprintExport(
             {
               ok: true,
               output: destination,
-              emittedBytes: emission.emittedBytes,
+              emittedBytes: options.exchange
+                ? Buffer.byteLength(artifact, 'utf8')
+                : emission.emittedBytes,
+              ...(options.exchange
+                ? { format: 'exchange', documentBytes: emission.emittedBytes }
+                : {}),
               entityCount: emission.entityCount,
               wireCount: emission.wireCount,
               ...(diagnostics.length === 0 ? {} : { diagnostics }),
@@ -446,6 +469,12 @@ export async function runSourceBlueprintExport(
         );
       } else console.log(`Wrote ${destination}`);
       return 0;
+    }
+    if (options.exchange) {
+      throw new BlueprintCliError(
+        'CLIBP1001',
+        '--exchange is currently supported only for project exports with a Decider asset above 1,024 condition rows.',
+      );
     }
     let document: ReturnType<typeof generateBlueprintJsonProjection>['blueprint'];
     if (options.overridesFile !== undefined) {

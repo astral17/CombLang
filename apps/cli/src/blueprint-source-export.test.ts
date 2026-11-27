@@ -203,6 +203,22 @@ describe('source blueprint export CLI', () => {
     });
     expect(
       parseSourceExportOptions([
+        '--exchange',
+        '--project',
+        'comblang.json',
+        '--output',
+        'circuit.exchange.txt',
+      ]),
+    ).toMatchObject({
+      exchange: true,
+      projectPath: 'comblang.json',
+      output: 'circuit.exchange.txt',
+    });
+    expect(() =>
+      parseSourceExportOptions(['--exchange', '--project', 'comblang.json']),
+    ).toThrowError(expect.objectContaining({ code: 'CLIBP1001' }));
+    expect(
+      parseSourceExportOptions([
         '--project',
         'comblang.json',
         'alternate.factorio.ts',

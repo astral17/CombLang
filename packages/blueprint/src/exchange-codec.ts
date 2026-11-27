@@ -41,8 +41,26 @@ async function* oneChunk(bytes: Uint8Array): AsyncGenerator<Uint8Array> {
   yield bytes;
 }
 
+async function* utf8TextChunks(text: string): AsyncGenerator<Uint8Array> {
+  const encoder = new TextEncoder();
+  const chunkSize = 65_536;
+  for (let start = 0; start < text.length;) {
+    let end = Math.min(start + chunkSize, text.length);
+    if (end < text.length) {
+      const lastCode = text.charCodeAt(end - 1);
+      if (lastCode >= 0xd800 && lastCode <= 0xdbff) end -= 1;
+    }
+    yield encoder.encode(text.slice(start, end));
+    start = end;
+  }
+}
+
+function asChunks(input: Uint8Array | AsyncIterable<Uint8Array>): AsyncIterable<Uint8Array> {
+  return input instanceof Uint8Array ? oneChunk(input) : input;
+}
+
 async function collectTransformedBytes(
-  input: Uint8Array,
+  input: Uint8Array | AsyncIterable<Uint8Array>,
   mode: 'compress' | 'decompress',
   options: BlueprintCodecOptions,
   limit: number,
@@ -53,10 +71,11 @@ async function collectTransformedBytes(
   const operation = operationOptions(signal);
   let chunks: AsyncIterable<Uint8Array>;
   try {
+    const inputChunks = asChunks(input);
     chunks =
       mode === 'compress'
-        ? adapter.compress(oneChunk(input), operation)
-        : adapter.decompress(oneChunk(input), operation);
+        ? adapter.compress(inputChunks, operation)
+        : adapter.decompress(inputChunks, operation);
     const ownedChunks: Uint8Array[] = [];
     let total = 0;
     for await (const chunk of chunks) {
@@ -253,6 +272,33 @@ export async function encodeBlueprintExchange(
   const jsonBytes = new TextEncoder().encode(jsonText);
   const compressed = await collectTransformedBytes(
     jsonBytes,
+    'compress',
+    options,
+    limits.maxCompressedBytes,
+  );
+  if (compressed.byteLength === 0) {
+    throw exchangeError('BEX1005', 'Deflate compressor produced an empty stream.');
+  }
+  const base64Length = Math.ceil(compressed.byteLength / 3) * 4;
+  if (base64Length + BLUEPRINT_EXCHANGE_MARKER.length > limits.maxEncodedCharacters) {
+    throw exchangeError('BEX1003', 'Encoded blueprint character limit exceeded.');
+  }
+  return BLUEPRINT_EXCHANGE_MARKER + encodeBase64(compressed);
+}
+
+/** @internal Encodes validated native blueprint JSON text without building a lossless JSON tree. */
+export async function encodeValidatedBlueprintExchangeText(
+  jsonText: string,
+  options: BlueprintCodecOptions = {},
+): Promise<string> {
+  const limits = resolveBlueprintCodecLimits(options.limits);
+  throwIfAborted(options.signal);
+  const jsonBytesLength = utf8ByteLength(jsonText);
+  if (jsonBytesLength > limits.maxDecompressedBytes) {
+    throw exchangeError('BEX1003', 'JSON input byte limit exceeded before compression.');
+  }
+  const compressed = await collectTransformedBytes(
+    utf8TextChunks(jsonText),
     'compress',
     options,
     limits.maxCompressedBytes,

@@ -3,6 +3,7 @@ import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 
 import { parseLosslessJson, stringifyLosslessJson } from '@comblang/blueprint/document';
+import { decodeBlueprintExchange } from '@comblang/blueprint';
 import {
   createTrustedEntityReplayContext,
   syntheticZeroPortEntityProfile,
@@ -509,6 +510,69 @@ greenInput += decider;`;
       ),
     );
     expect(connectors).toEqual(new Set([1, 2, 3, 4]));
+  });
+
+  test('writes a large asset export as exchange and preserves an existing output file', async () => {
+    const content = JSON.stringify({
+      decider_conditions: {
+        conditions: Array.from({ length: 1_025 }, (_, index) => ({
+          first_signal: { type: 'virtual', name: 'signal-A' },
+          first_signal_networks: { red: true, green: false },
+          comparator: '=',
+          constant: index,
+        })),
+        outputs: [
+          {
+            signal: { type: 'virtual', name: 'signal-A' },
+            copy_count_from_input: true,
+          },
+        ],
+        else_outputs: [],
+      },
+    });
+    const { projectPath } = await projectWithAssets(
+      [{ id: 'large-decider', content }],
+      sourceUsingAssets(['large-decider']),
+    );
+    const outputPath = join(dirname(projectPath), 'large-blueprint.exchange.txt');
+    const log = vi.spyOn(console, 'log').mockImplementation(() => undefined);
+    vi.spyOn(console, 'error').mockImplementation(() => undefined);
+
+    const args = [
+      'blueprint',
+      'export',
+      '--exchange',
+      '--json',
+      '--project',
+      projectPath,
+      '--output',
+      outputPath,
+    ];
+    expect(await run(args)).toBe(0);
+    const report = JSON.parse(String(log.mock.calls.at(-1)?.[0]));
+    const exchange = await readFile(outputPath, 'utf8');
+    expect(report).toMatchObject({
+      ok: true,
+      output: outputPath,
+      format: 'exchange',
+      emittedBytes: Buffer.byteLength(exchange),
+      documentBytes: expect.any(Number),
+      entityCount: 1,
+      wireCount: 0,
+    });
+    const decoded = await decodeBlueprintExchange(exchange);
+    const document = JSON.parse(stringifyLosslessJson(decoded));
+    const decider = document.blueprint.entities[0];
+    expect(decider.control_behavior.decider_conditions.conditions).toHaveLength(1_025);
+    expect(decider.control_behavior.decider_conditions.else_outputs).toEqual([]);
+
+    log.mockClear();
+    expect(await run(args)).toBe(2);
+    expect(JSON.parse(String(log.mock.calls.at(-1)?.[0]))).toMatchObject({
+      ok: false,
+      error: { code: 'CLIBP1003', path: outputPath },
+    });
+    expect(await readFile(outputPath, 'utf8')).toBe(exchange);
   });
 
   test('keeps an unrelated source Decider at the ordinary 1,024-row cap beside an asset', async () => {

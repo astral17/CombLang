@@ -22,6 +22,7 @@ remain the test command's own contract; native `--parameters` export is separate
 factorio-dsl parameters list [--json] [--project <comblang.json>] [--prototypes <database.json>] [--prototype-identity <id>] [source.factorio.ts]
 factorio-dsl blueprint export [--json] [--modeled-wire-reach] [--modeled-circuit-relays] [--parameters | --overrides <values.json>] [--label <text>] [--output <document.json>] [--prototypes <database.json>] [--prototype-identity <id>] <source.factorio.ts>
 factorio-dsl blueprint export [--json] [--modeled-wire-reach] [--modeled-circuit-relays] [--parameters | --overrides <values.json>] [--label <text>] [--output <document.json>] --project <comblang.json> [--prototype-identity <id>] [source.factorio.ts]
+factorio-dsl blueprint export [--json] --exchange [--modeled-wire-reach] [--label <text>] --output <exchange.txt> --project <comblang.json> [--prototype-identity <id>] [source.factorio.ts]
 ```
 
 Save this parameter-free source as `simple.factorio.ts`:
@@ -90,22 +91,36 @@ host-only bounded path:
 node apps/cli/dist/main.js blueprint export --project comblang.json --output circuit.json
 ```
 
-This path verifies the manifest asset digest and source-call identity, then
-emits plain native blueprint JSON directly to the required output file. It
-allows at most 200,000 condition rows per authenticated asset Decider and
+Use `--exchange` to write the same bounded project export in Factorio's exchange
+format instead:
+
+```sh
+node apps/cli/dist/main.js blueprint export --exchange --project comblang.json --output circuit.exchange.txt
+```
+
+The format is selected only by `--exchange`; the output filename suffix does not
+change it. This option requires `--project`, `--output`, and an authenticated
+Decider asset above 1,024 condition rows. Without it, the command continues to
+write plain native JSON. Both forms require a concrete circuit and do not support
+`--parameters`, `--overrides` or `--modeled-circuit-relays`.
+
+The project path verifies the manifest asset digest and source-call identity,
+then emits bounded native blueprint JSON. By default that JSON is written
+directly to the required output file; with `--exchange`, the JSON text is encoded
+to Factorio exchange format before the exclusive file is created. It allows at
+most 200,000 condition rows per authenticated asset Decider and
 applies aggregate limits of 5,000,000 JSON nodes, 64 MiB of strings and 64 MiB
 of emitted JSON. Other Deciders keep the 1,024-row limit; ordinary compiler and
-web exports keep their existing limits. Large asset exports require a concrete
-circuit and do not support `--parameters`, `--overrides` or
-`--modeled-circuit-relays`. The JSON success report contains the output path and
-size/count summary rather than embedding the exported document. Exchange
-encoding remains a separate operation subject to the default blueprint codec
-limits. The Tetris 0.9.1 export is 23,760,520 bytes, below the default
-25,165,824-byte document limit, but `blueprint encode` currently stops at
-`BPD1004` when aggregate JSON strings exceed 4,194,304 bytes (observed at
-`$.blueprint.entities[1].control_behavior.decider_conditions.conditions[40838].first_signal.name`).
-The plain JSON export remains available; exchange support for this asset needs a
-separate bounded codec change.
+web exports keep their existing limits. Exchange encoding streams UTF-8 text
+from the bounded emitter without building a lossless JSON tree. It permits up to
+64 MiB of uncompressed JSON while retaining the codec defaults of 6 MiB for
+compressed data and 8 MiB for the final exchange string. A JSON success report
+contains the output path and size/count summary rather than embedding the
+artifact; exchange reports also include `format: "exchange"` and
+`documentBytes`. The Tetris 0.9.1 JSON export is 23,760,520 bytes, below the
+default 25,165,824-byte document limit, but ordinary `blueprint encode` still
+stops at `BPD1004` when aggregate JSON strings exceed 4,194,304 bytes (observed
+at `$.blueprint.entities[1].control_behavior.decider_conditions.conditions[40838].first_signal.name`).
 
 Save this numeric example as `numeric.factorio.ts`:
 
@@ -251,9 +266,10 @@ with optional error fields and a nonempty diagnostic list for compile errors.
 Compiler/export codes such as `CP1002` are retained. Arguments are validated
 before source execution. Exactly one source is accepted without `--project`; a
 project accepts zero or one explicit source. `--` ends option parsing for literal
-filenames beginning with `-`. Project linking, `--format`, and `--exchange` are
-unsupported here. Exchange encoding is a separate command. The web panel also
-offers both [concrete parameter controls](#optional-worker-local-parameter-binding)
+filenames beginning with `-`. Project linking and `--format` are unsupported
+here. `--exchange` is limited to the bounded large-asset project export described
+above; ordinary source exports remain native JSON. The web panel also offers
+both [concrete parameter controls](#optional-worker-local-parameter-binding)
 and the separate [numeric native-metadata export mode](#web-blueprint-panel).
 
 ## Mapping
