@@ -128,7 +128,11 @@ async function projectWithAsset(
 }
 
 async function projectWithAssets(
-  assets: readonly { readonly id: string; readonly content: string }[],
+  assets: readonly {
+    readonly id: string;
+    readonly content: string;
+    readonly playerDescription?: string;
+  }[],
   sourceText: string,
 ): Promise<{ readonly projectPath: string; readonly sourcePath: string }> {
   const directory = await mkdtemp(join(tmpdir(), 'comblang-decider-assets-'));
@@ -145,6 +149,9 @@ async function projectWithAssets(
       path: `assets/${asset.id}.json`,
       byteLength: Buffer.byteLength(asset.content, 'utf8'),
       sha256: sha256Utf8Hex(asset.content),
+      ...(asset.playerDescription === undefined
+        ? {}
+        : { playerDescription: asset.playerDescription }),
     });
   }
   const projectPath = join(directory, 'comblang.json');
@@ -389,6 +396,99 @@ for (let index = 0; index < 2; index++) {
     });
   });
 
+  test('keeps asset descriptions portable across project copies and harmless source edits', async () => {
+    const source = sourceUsingAssets(['asset-a', 'asset-b', 'asset-c']).replace(
+      "output += Decider.fromAsset('asset-a'",
+      "// This ordinary source note differs from the retained native label.\noutput += Decider.fromAsset('asset-a'",
+    );
+    const { projectPath } = await projectWithAssets(
+      [
+        {
+          id: 'asset-a',
+          content: nativeJson,
+          playerDescription: 'machine 🧪\nwest side',
+        },
+        { id: 'asset-b', content: nativeJson, playerDescription: '' },
+        { id: 'asset-c', content: nativeJson },
+      ],
+      source,
+    );
+    const manifest = JSON.parse(await readFile(projectPath, 'utf8')) as {
+      dataAssets: Array<Record<string, unknown>>;
+    };
+    const sharedPath = manifest.dataAssets[0]!.path;
+    manifest.dataAssets[1]!.path = sharedPath;
+    manifest.dataAssets[2]!.path = sharedPath;
+    await writeFile(projectPath, JSON.stringify(manifest), 'utf8');
+
+    const copiedDirectory = await mkdtemp(join(tmpdir(), 'comblang-decider-assets-copy-'));
+    directories.push(copiedDirectory);
+    await mkdir(join(copiedDirectory, 'assets'), { recursive: true });
+    const copiedProjectPath = join(copiedDirectory, 'comblang.json');
+    await writeFile(copiedProjectPath, JSON.stringify(manifest), 'utf8');
+    await writeFile(join(copiedDirectory, 'assets', 'asset-a.json'), nativeJson, 'utf8');
+    await writeFile(
+      join(copiedDirectory, 'main.factorio.ts'),
+      `// harmless edit changes all source spans\n${source}`,
+      'utf8',
+    );
+
+    const log = vi.spyOn(console, 'log').mockImplementation(() => undefined);
+    vi.spyOn(console, 'error').mockImplementation(() => undefined);
+
+    const outputs: Array<Array<string | undefined>> = [];
+    for (const path of [projectPath, copiedProjectPath]) {
+      log.mockClear();
+      const exit = await run(['blueprint', 'export', '--json', '--project', path]);
+      expect(exit, String(log.mock.calls.at(-1)?.[0])).toBe(0);
+      const response = JSON.parse(String(log.mock.calls.at(-1)?.[0]));
+      const deciders = response.document.blueprint.entities.filter(
+        ({ name }: { name: string }) => name === 'decider-combinator',
+      );
+      expect(deciders).toHaveLength(3);
+      expect(
+        deciders.map((entity: Record<string, unknown>) =>
+          Object.hasOwn(entity, 'player_description'),
+        ),
+      ).toEqual([true, true, false]);
+      outputs.push(
+        deciders.map(
+          ({ player_description }: { player_description?: string }) => player_description,
+        ),
+      );
+    }
+    expect(outputs).toEqual([
+      ['machine 🧪\nwest side', '', undefined],
+      ['machine 🧪\nwest side', '', undefined],
+    ]);
+  });
+
+  test('does not apply descriptions from a different asset ID with the same source config', async () => {
+    const source = sourceUsingAssets(['asset-a']);
+    const { projectPath } = await projectWithAssets(
+      [
+        { id: 'asset-a', content: nativeJson },
+        { id: 'asset-b', content: nativeJson, playerDescription: 'other asset' },
+      ],
+      source,
+    );
+    const manifest = JSON.parse(await readFile(projectPath, 'utf8')) as {
+      dataAssets: Array<Record<string, unknown>>;
+    };
+    manifest.dataAssets[1]!.path = manifest.dataAssets[0]!.path;
+    await writeFile(projectPath, JSON.stringify(manifest), 'utf8');
+    const log = vi.spyOn(console, 'log').mockImplementation(() => undefined);
+    vi.spyOn(console, 'error').mockImplementation(() => undefined);
+
+    const exit = await run(['blueprint', 'export', '--json', '--project', projectPath]);
+    expect(exit, String(log.mock.calls.at(-1)?.[0])).toBe(0);
+    const document = JSON.parse(String(log.mock.calls.at(-1)?.[0])).document;
+    const decider = document.blueprint.entities.find(
+      ({ name }: { name: string }) => name === 'decider-combinator',
+    );
+    expect(Object.hasOwn(decider, 'player_description')).toBe(false);
+  });
+
   test('exports ordered asset rows above the ordinary cap with their lane masks and wire endpoints', async () => {
     const conditions = Array.from({ length: 1_025 }, (_, index) => ({
       first_signal: { type: 'virtual', name: 'signal-A' },
@@ -430,7 +530,10 @@ greenInput += CC(5 * A);
 const decider = Decider.fromAsset('large-decider', redInput, greenInput);
 redInput += decider;
 greenInput += decider;`;
-    const { projectPath } = await projectWithAssets([{ id: 'large-decider', content }], source);
+    const { projectPath } = await projectWithAssets(
+      [{ id: 'large-decider', content, playerDescription: 'large native label' }],
+      source,
+    );
     const outputPath = join(dirname(projectPath), 'large-blueprint.json');
     const log = vi.spyOn(console, 'log').mockImplementation(() => undefined);
     vi.spyOn(console, 'error').mockImplementation(() => undefined);
@@ -455,6 +558,7 @@ greenInput += decider;`;
     const entities = document.blueprint.entities;
     expect(entities).toHaveLength(3);
     const decider = entities.find(({ name }: { name: string }) => name === 'decider-combinator');
+    expect(decider.player_description).toBe('large native label');
     const native = decider.control_behavior.decider_conditions;
     expect(native.conditions).toHaveLength(conditions.length);
     expect(native.conditions[0]).toMatchObject({

@@ -43,6 +43,8 @@ export interface FactorioBlueprintJson {
 
 export interface BlueprintJsonOptions {
   readonly label?: string;
+  /** @internal Authenticated project-owned native metadata for exact source Decider instances. */
+  readonly playerDescriptionsBySourceIdentity?: ReadonlyMap<string, string>;
   /** Export-time expansion guard, not a language/DSL operation limit. Default: 1024. */
   readonly maxDeciderConditionRows?: number;
   /** Trusted, detached reach facts from the provider that owns this compilation. */
@@ -78,6 +80,9 @@ export function generateBlueprintJsonProjection(
   const projection = buildNativeBlueprintProjection(ir, {
     label: options.label ?? 'CombLang generated circuit',
     maxDeciderConditionRows: options.maxDeciderConditionRows ?? 1024,
+    ...(options.playerDescriptionsBySourceIdentity === undefined
+      ? {}
+      : { playerDescriptionsBySourceIdentity: options.playerDescriptionsBySourceIdentity }),
     ...(options.circuitWireReachProfiles === undefined
       ? {}
       : { circuitWireReachProfiles: options.circuitWireReachProfiles }),

@@ -218,6 +218,24 @@ the host; the canonical source and normalized blueprint export retain supported
 Decider behavior without promising byte-for-byte preservation of asset JSON.
 `parameters list` does not load Decider assets.
 
+An asset entry may also contain this optional field for the native Deciders that
+select that asset ID:
+
+```json
+{
+  "playerDescription": "machine"
+}
+```
+
+The description is associated with the literal asset ID, so it remains stable
+when a project is copied or source edits move the call. Distinct IDs may refer
+to the same asset path and digest when their native descriptions differ. The
+value must be valid Unicode and at most 65,536 UTF-8 bytes; multiline and empty
+strings are preserved. Omit `playerDescription` to keep
+`player_description` absent; an explicit empty string emits
+`player_description: ""`. This is project data, not executable source or a
+source-comment override.
+
 ```powershell
 npm run cli -- check --project comblang.json
 npm run cli -- test --project comblang.json --json

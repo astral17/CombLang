@@ -63,6 +63,8 @@ const maxInternalRelayPreviewProbes = 4096;
 export interface NativeBlueprintProjectionOptions {
   readonly label: string;
   readonly maxDeciderConditionRows: number;
+  /** @internal Authenticated project-owned native metadata keyed by exact source-call identity. */
+  readonly playerDescriptionsBySourceIdentity?: ReadonlyMap<string, string>;
   /** Trusted, detached facts from the selected compilation profile. */
   readonly circuitWireReachProfiles?: readonly CircuitWireReachProfileFact[];
   /** Trusted, detached tile reservation dimensions from the selected provider. */
@@ -150,6 +152,10 @@ export interface NativeBlueprintProjection {
 
 type BlueprintFail = (message: string) => never;
 type DataRecord = Record<string, unknown>;
+
+function sourceCallIdentity(source: SourceSpan, instancePath: readonly string[]): string {
+  return `${source.fileId}:${source.start}:${source.end}:${JSON.stringify(instancePath)}`;
+}
 
 function dataRecord(value: unknown, path: string, fail: BlueprintFail): DataRecord {
   if (value === null || typeof value !== 'object' || Array.isArray(value))
@@ -761,6 +767,24 @@ export function buildNativeBlueprintProjectionWithDeciderConditionRowLimits(
         rowLimit > 200_000
       ) {
         throw new RangeError('Invalid host Decider condition row allowance.');
+      }
+    }
+  }
+  if (options.playerDescriptionsBySourceIdentity !== undefined) {
+    const producerCountByIdentity = new Map<string, number>();
+    for (const producer of ir.producers) {
+      if (producer.kind !== 'decider' || producer.provenance.source === undefined) continue;
+      const identity = sourceCallIdentity(
+        producer.provenance.source,
+        producer.provenance.instancePath,
+      );
+      producerCountByIdentity.set(identity, (producerCountByIdentity.get(identity) ?? 0) + 1);
+    }
+    for (const [identity, description] of options.playerDescriptionsBySourceIdentity) {
+      if (producerCountByIdentity.get(identity) !== 1 || typeof description !== 'string') {
+        throw new BlueprintJsonError(
+          'Native player descriptions must identify exactly one emitted source Decider instance.',
+        );
       }
     }
   }
@@ -1568,6 +1592,18 @@ export function buildNativeBlueprintProjectionWithDeciderConditionRowLimits(
           'Linked Entity requires Constant, Arithmetic, Decider, or Selector configuration.',
           linked.provenance.source,
         );
+      }
+      if (
+        options.playerDescriptionsBySourceIdentity !== undefined &&
+        producer.kind === 'decider' &&
+        producer.provenance.source !== undefined
+      ) {
+        const identity = sourceCallIdentity(
+          producer.provenance.source,
+          producer.provenance.instancePath,
+        );
+        const description = options.playerDescriptionsBySourceIdentity.get(identity);
+        if (description !== undefined) native = { ...native, player_description: description };
       }
       const source = immutableSource(linked?.provenance.source ?? producer.provenance.source);
       return {

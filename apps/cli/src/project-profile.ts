@@ -5,6 +5,7 @@ import { CliInputError, type CompilationOptions } from './prototype-options.js';
 import { parseDiagnosticPolicy, type DiagnosticPolicy } from '@comblang/shared';
 
 export const MAX_PROJECT_DATA_ASSET_BYTES = 64 * 1024 * 1024;
+export const MAX_PROJECT_NATIVE_DECIDER_DESCRIPTION_BYTES = 64 * 1024;
 
 export interface ProjectDataAssetEntry {
   readonly id: string;
@@ -14,6 +15,8 @@ export interface ProjectDataAssetEntry {
   readonly byteLength: number;
   /** Content identity and corruption check; this digest does not authenticate prototype trust. */
   readonly sha256: string;
+  /** Optional native label applied to Decider instances that select this asset ID. */
+  readonly playerDescription?: string;
 }
 
 interface ProjectProfile {
@@ -53,6 +56,23 @@ export function parseProjectProfile(text: string, path: string): ProjectProfile 
       return invalid(`${field} must be a non-empty string without NUL.`);
     return input;
   };
+  const unicodeUtf8ByteLength = (input: string): number | undefined => {
+    let bytes = 0;
+    for (let index = 0; index < input.length; index += 1) {
+      const code = input.charCodeAt(index);
+      if (code >= 0xd800 && code <= 0xdbff) {
+        const next = input.charCodeAt(index + 1);
+        if (!(next >= 0xdc00 && next <= 0xdfff)) return undefined;
+        bytes += 4;
+        index += 1;
+      } else if (code >= 0xdc00 && code <= 0xdfff) {
+        return undefined;
+      } else {
+        bytes += code <= 0x7f ? 1 : code <= 0x7ff ? 2 : 3;
+      }
+    }
+    return bytes;
+  };
   const root = object(value, 'project', [
     'schemaVersion',
     'source',
@@ -80,7 +100,15 @@ export function parseProjectProfile(text: string, path: string): ProjectProfile 
     const ids = new Set<string>();
     dataAssets = assetEntries.map((value, index): ProjectDataAssetEntry => {
       const field = `dataAssets[${index}]`;
-      const asset = object(value, field, ['id', 'kind', 'version', 'path', 'byteLength', 'sha256']);
+      const asset = object(value, field, [
+        'id',
+        'kind',
+        'version',
+        'path',
+        'byteLength',
+        'sha256',
+        'playerDescription',
+      ]);
       const id = string(asset.id, `${field}.id`);
       if (!/^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/.test(id)) {
         invalid(`${field}.id must be a simple identifier of at most 64 characters.`);
@@ -116,6 +144,22 @@ export function parseProjectProfile(text: string, path: string): ProjectProfile 
       if (typeof sha256 !== 'string' || !/^[0-9a-f]{64}$/.test(sha256)) {
         return invalid(`${field}.sha256 must be 64 lowercase hexadecimal characters.`);
       }
+      let playerDescription: string | undefined;
+      if (asset.playerDescription !== undefined) {
+        if (typeof asset.playerDescription !== 'string') {
+          return invalid(`${field}.playerDescription must be a string.`);
+        }
+        const descriptionBytes = unicodeUtf8ByteLength(asset.playerDescription);
+        if (descriptionBytes === undefined) {
+          return invalid(`${field}.playerDescription must contain valid Unicode.`);
+        }
+        if (descriptionBytes > MAX_PROJECT_NATIVE_DECIDER_DESCRIPTION_BYTES) {
+          return invalid(
+            `${field}.playerDescription must be at most ${MAX_PROJECT_NATIVE_DECIDER_DESCRIPTION_BYTES} UTF-8 bytes.`,
+          );
+        }
+        playerDescription = asset.playerDescription;
+      }
       return {
         id,
         kind: 'native-decider-control-behavior',
@@ -123,6 +167,7 @@ export function parseProjectProfile(text: string, path: string): ProjectProfile 
         path: assetPath,
         byteLength,
         sha256,
+        ...(playerDescription === undefined ? {} : { playerDescription }),
       };
     });
   }

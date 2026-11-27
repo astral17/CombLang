@@ -711,6 +711,9 @@ function publicJsonOptionsFromProjectionOptions(
   return {
     label: options.label,
     maxDeciderConditionRows: options.maxDeciderConditionRows,
+    ...(options.playerDescriptionsBySourceIdentity === undefined
+      ? {}
+      : { playerDescriptionsBySourceIdentity: options.playerDescriptionsBySourceIdentity }),
     ...(options.circuitWireReachProfiles === undefined
       ? {}
       : { circuitWireReachProfiles: options.circuitWireReachProfiles }),
@@ -750,6 +753,9 @@ export function sourceCompilationBlueprintProjection(
   const projectionOptions = sourceCompilationBlueprintProjectionOptions(compilation, circuit, {
     label: options.label ?? 'CombLang generated circuit',
     maxDeciderConditionRows: options.maxDeciderConditionRows ?? 1024,
+    ...(options.playerDescriptionsBySourceIdentity === undefined
+      ? {}
+      : { playerDescriptionsBySourceIdentity: options.playerDescriptionsBySourceIdentity }),
     ...(options.reportUnknownReachStatus === undefined
       ? {}
       : { reportUnknownReachStatus: options.reportUnknownReachStatus }),

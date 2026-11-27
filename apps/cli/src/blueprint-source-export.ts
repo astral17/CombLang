@@ -25,6 +25,7 @@ import {
 } from '../../../packages/compiler/src/native-blueprint-host.js';
 import { BlueprintCliError, readBoundedUtf8File, writeExclusiveText } from './blueprint-command.js';
 import { loadReferencedProjectDeciderAssets } from './project-decider-assets.js';
+import type { ProjectDataAssetEntry } from './project-profile.js';
 import type { CliCompilationEnvironment } from './main.js';
 import {
   CliInputError,
@@ -217,6 +218,7 @@ class SourceBlueprintAssetExportError extends BlueprintCliError {
 
 interface NativeAssetExportRows {
   readonly rowLimits: ReadonlyMap<ProducerId, number>;
+  readonly playerDescriptionsBySourceIdentity: ReadonlyMap<string, string>;
   readonly largeAssetSource?: SourceSpan;
 }
 
@@ -235,16 +237,20 @@ function assetConditionRowCount(document: unknown): number | undefined {
 /** Maps authenticated source references to exactly one resolved producer before raising its row cap. */
 function nativeAssetExportRows(
   compilation: ReturnType<typeof compileSourceProgram>,
+  projectDataAssets: readonly ProjectDataAssetEntry[] | undefined,
 ): NativeAssetExportRows {
   const references =
     compilation.plan?.producers.filter(
       (producer) => producer.kind === 'decider' && producer.nativeAssetReference !== undefined,
     ) ?? [];
-  if (references.length === 0) return { rowLimits: new Map() };
+  if (references.length === 0)
+    return { rowLimits: new Map(), playerDescriptionsBySourceIdentity: new Map() };
 
   const assets = sourceCompilationNativeDeciderAssets(compilation);
   const circuit = compilation.resolvedCircuit?.ir;
   const rowLimits = new Map<ProducerId, number>();
+  const playerDescriptionsBySourceIdentity = new Map<string, string>();
+  const projectAssetsById = new Map((projectDataAssets ?? []).map((asset) => [asset.id, asset]));
   let largeAssetSource: SourceSpan | undefined;
   const seenIdentities = new Set<string>();
   for (const reference of references) {
@@ -261,6 +267,18 @@ function nativeAssetExportRows(
       );
     }
     seenIdentities.add(identity);
+    const projectAsset = projectAssetsById.get(reference.nativeAssetReference.assetId);
+    if (projectAsset?.playerDescription !== undefined) {
+      if (
+        projectAsset.sha256.toLowerCase() !== reference.nativeAssetReference.sha256.toLowerCase()
+      ) {
+        throw new SourceBlueprintAssetExportError(
+          'Project Decider description does not match the source-linked asset identity.',
+          span,
+        );
+      }
+      playerDescriptionsBySourceIdentity.set(identity, projectAsset.playerDescription);
+    }
     const asset = assets?.get(reference.nativeAssetReference.assetId);
     if (
       asset === undefined ||
@@ -306,6 +324,7 @@ function nativeAssetExportRows(
   }
   return {
     rowLimits,
+    playerDescriptionsBySourceIdentity,
     ...(largeAssetSource === undefined ? {} : { largeAssetSource }),
   };
 }
@@ -383,9 +402,13 @@ export async function runSourceBlueprintExport(
         format,
       );
     }
+    const assetRows = nativeAssetExportRows(compilation, options.projectDataAssets);
     const projection = {
       label: options.label ?? 'CombLang generated circuit',
       maxDeciderConditionRows: 1024,
+      ...(assetRows.playerDescriptionsBySourceIdentity.size === 0
+        ? {}
+        : { playerDescriptionsBySourceIdentity: assetRows.playerDescriptionsBySourceIdentity }),
       ...(options.modeledWireReach ? { modeledWireReach: true } : {}),
       ...(options.modeledCircuitRelays ? { modeledCircuitRelays: true } : {}),
     };
@@ -398,7 +421,6 @@ export async function runSourceBlueprintExport(
       options.overridesFile === undefined && !options.parameters
         ? 0
         : listSourceCompilationParameters(compilation).length;
-    const assetRows = nativeAssetExportRows(compilation);
     if (assetRows.largeAssetSource !== undefined) {
       const source = assetRows.largeAssetSource;
       if (
@@ -427,6 +449,9 @@ export async function runSourceBlueprintExport(
       const projectionOptions = sourceCompilationBlueprintProjectionOptions(compilation, circuit, {
         label: projection.label,
         maxDeciderConditionRows: 1024,
+        ...(projection.playerDescriptionsBySourceIdentity === undefined
+          ? {}
+          : { playerDescriptionsBySourceIdentity: projection.playerDescriptionsBySourceIdentity }),
         ...(options.modeledWireReach ? { modeledWireReach: true } : {}),
       });
       const emission = emitBoundedNativeBlueprintJson(

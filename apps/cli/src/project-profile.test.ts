@@ -61,6 +61,86 @@ describe('CLI project profile', () => {
     );
   });
 
+  test('retains optional native Decider descriptions including empty and Unicode values', () => {
+    const value = {
+      ...profile,
+      dataAssets: [
+        {
+          id: 'decider',
+          kind: 'native-decider-control-behavior',
+          version: 1,
+          path: 'assets/decider.json',
+          byteLength: 2,
+          sha256: 'a'.repeat(64),
+          playerDescription: 'machine 🧪\nsecond line',
+        },
+        {
+          id: 'empty-decider',
+          kind: 'native-decider-control-behavior',
+          version: 1,
+          path: 'assets/decider.json',
+          byteLength: 2,
+          sha256: 'a'.repeat(64),
+          playerDescription: '',
+        },
+      ],
+    };
+
+    const parsed = parseProjectProfile(JSON.stringify(value), 'project.json');
+    expect(parsed.dataAssets?.map(({ playerDescription }) => playerDescription)).toEqual([
+      'machine 🧪\nsecond line',
+      '',
+    ]);
+  });
+
+  test('accepts a description at the exact UTF-8 byte limit', () => {
+    const description = 'é'.repeat(32_768);
+    const parsed = parseProjectProfile(
+      JSON.stringify({
+        ...profile,
+        dataAssets: [
+          {
+            id: 'decider',
+            kind: 'native-decider-control-behavior',
+            version: 1,
+            path: 'assets/decider.json',
+            byteLength: 2,
+            sha256: 'a'.repeat(64),
+            playerDescription: description,
+          },
+        ],
+      }),
+      'project.json',
+    );
+    expect(parsed.dataAssets?.[0]?.playerDescription).toBe(description);
+  });
+
+  test.each([
+    { playerDescription: null },
+    { playerDescription: 3 },
+    { playerDescription: '\ud800' },
+    { playerDescription: 'é'.repeat(32_769) },
+    { nativeInstances: [] },
+  ])('rejects invalid native Decider asset metadata %j', (metadata) => {
+    const value = {
+      ...profile,
+      dataAssets: [
+        {
+          id: 'decider',
+          kind: 'native-decider-control-behavior',
+          version: 1,
+          path: 'assets/decider.json',
+          byteLength: 2,
+          sha256: 'a'.repeat(64),
+          ...metadata,
+        },
+      ],
+    };
+    expect(() => parseProjectProfile(JSON.stringify(value), 'project.json')).toThrowError(
+      expect.objectContaining({ code: 'CLI1005' }),
+    );
+  });
+
   test('resolves configured paths against the project directory, leaving explicit files unchanged', async () => {
     const path = await projectFile();
     const check = await resolveProjectOptions(
