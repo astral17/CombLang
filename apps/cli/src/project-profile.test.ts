@@ -115,6 +115,73 @@ describe('CLI project profile', () => {
     expect(parsed.dataAssets?.[0]?.playerDescription).toBe(description);
   });
 
+  test('retains an imported blueprint header with ordered native icon signal fields', () => {
+    const blueprintHeader = {
+      label: 'Imported board',
+      version: 562_954_249_895_936,
+      icons: [
+        {
+          signal: { type: 'item', name: 'decider-combinator', quality: 'rare' },
+          index: 1,
+        },
+        { signal: { name: 'iron-plate' }, index: 2 },
+        { signal: { type: 'virtual', name: 'signal-A' }, index: 3 },
+      ],
+    };
+    const parsed = parseProjectProfile(
+      JSON.stringify({ ...profile, blueprintHeader }),
+      'project.json',
+    );
+
+    expect(parsed.blueprintHeader).toEqual(blueprintHeader);
+  });
+
+  test.each([
+    ['version', '{"version":562954249895936.01}'],
+    ['icons[0].index', '{"icons":[{"index":0.99999999999999999,"signal":{"name":"iron-plate"}}]}'],
+  ])('rejects inexact %s even when JSON.parse rounds to a valid integer', (field, header) => {
+    const text = JSON.stringify({ ...profile, blueprintHeader: 'HEADER_PLACEHOLDER' }).replace(
+      '"HEADER_PLACEHOLDER"',
+      header,
+    );
+    expect(() => parseProjectProfile(text, 'project.json')).toThrow(
+      `blueprintHeader.${field} must be an exact integer.`,
+    );
+  });
+
+  test.each([
+    { blueprintHeader: null },
+    { blueprintHeader: { label: 42 } },
+    { blueprintHeader: { version: 1.5 } },
+    { blueprintHeader: { version: Number.MAX_SAFE_INTEGER + 1 } },
+    { blueprintHeader: { icons: [] } },
+    { blueprintHeader: { icons: [{ signal: { type: 'item', name: 'iron-plate' }, index: 2 }] } },
+    {
+      blueprintHeader: {
+        icons: Array.from({ length: 5 }, (_, index) => ({
+          signal: { type: 'item', name: `item-${index}` },
+          index: index + 1,
+        })),
+      },
+    },
+    { blueprintHeader: { icons: [{ signal: { type: 'unknown', name: 'iron-plate' }, index: 1 }] } },
+    { blueprintHeader: { icons: [{ signal: { type: 'item', name: '' }, index: 1 }] } },
+    {
+      blueprintHeader: {
+        icons: [{ signal: { type: 'item', name: 'iron-plate', quality: '' }, index: 1 }],
+      },
+    },
+    {
+      blueprintHeader: {
+        icons: [{ signal: { type: 'item', name: 'iron-plate', extra: true }, index: 1 }],
+      },
+    },
+  ])('rejects invalid native blueprint header metadata %j', (metadata) => {
+    expect(() =>
+      parseProjectProfile(JSON.stringify({ ...profile, ...metadata }), 'project.json'),
+    ).toThrowError(expect.objectContaining({ code: 'CLI1005' }));
+  });
+
   test.each([
     { playerDescription: null },
     { playerDescription: 3 },

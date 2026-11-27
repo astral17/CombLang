@@ -1,5 +1,9 @@
 import type { NativeCircuitIr } from './ir.js';
-import type { NativeBlueprintParameter } from './native-blueprint-ir.js';
+import type {
+  NativeBlueprintHeader,
+  NativeBlueprintHeaderProjectionOptions,
+  NativeBlueprintParameter,
+} from './native-blueprint-ir.js';
 import { emitNativeBlueprintJson } from './native-blueprint-emitter.js';
 import {
   buildNativeBlueprintProjection,
@@ -25,16 +29,14 @@ export type {
 export type { NativeBlueprintEntityFootprintFact } from './native-blueprint-geometry.js';
 
 export { BlueprintJsonError } from './blueprint-native-config.js';
+export { validateNativeBlueprintHeaderMetadata } from './native-blueprint-ir.js';
+export type {
+  NativeBlueprintHeaderMetadata,
+  NativeBlueprintHeaderProjectionOptions,
+} from './native-blueprint-ir.js';
 
 export interface FactorioBlueprintJson {
-  readonly blueprint: {
-    readonly item: 'blueprint';
-    readonly label: string;
-    readonly version: number;
-    readonly icons: readonly {
-      readonly signal: { readonly type: 'item'; readonly name: 'blueprint' };
-      readonly index: 1;
-    }[];
+  readonly blueprint: NativeBlueprintHeader & {
     readonly entities: readonly Record<string, unknown>[];
     readonly wires: readonly (readonly [number, number, number, number])[];
     readonly parameters?: readonly NativeBlueprintParameter[];
@@ -43,6 +45,8 @@ export interface FactorioBlueprintJson {
 
 export interface BlueprintJsonOptions {
   readonly label?: string;
+  /** Imported native version and ordered icon slots; label uses the separate override below. */
+  readonly nativeHeader?: NativeBlueprintHeaderProjectionOptions;
   /** @internal Authenticated project-owned native metadata for exact source Decider instances. */
   readonly playerDescriptionsBySourceIdentity?: ReadonlyMap<string, string>;
   /** Export-time expansion guard, not a language/DSL operation limit. Default: 1024. */
@@ -80,6 +84,7 @@ export function generateBlueprintJsonProjection(
   const projection = buildNativeBlueprintProjection(ir, {
     label: options.label ?? 'CombLang generated circuit',
     maxDeciderConditionRows: options.maxDeciderConditionRows ?? 1024,
+    ...(options.nativeHeader === undefined ? {} : { nativeHeader: options.nativeHeader }),
     ...(options.playerDescriptionsBySourceIdentity === undefined
       ? {}
       : { playerDescriptionsBySourceIdentity: options.playerDescriptionsBySourceIdentity }),

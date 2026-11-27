@@ -30,6 +30,7 @@ import {
 import type {
   NativeBlueprintEntity,
   NativeBlueprintFcir,
+  NativeBlueprintHeaderProjectionOptions,
   NativeBlueprintJsonObject,
   NativeBlueprintWireEndpoint,
   NativeBlueprintJsonValidationLimits,
@@ -51,9 +52,12 @@ import {
   type NativeBlueprintLayoutCandidate,
 } from './native-blueprint-geometry.js';
 import { mandatoryCircuitWireEndpointNetworks } from './mandatory-circuit-wires.js';
-import { validateNativeBlueprintFcir } from './native-blueprint-ir.js';
+import {
+  DEFAULT_NATIVE_BLUEPRINT_ICONS,
+  DEFAULT_NATIVE_BLUEPRINT_VERSION,
+  validateNativeBlueprintFcir,
+} from './native-blueprint-ir.js';
 
-const FACTORIO_2_0_VERSION = 562_949_953_421_312;
 const maxInternalRelayPreviewAttempts = 64;
 const defaultInternalRelayPreviewAttempts = 32;
 const maxInternalRelayPreviewRelays = 64;
@@ -62,6 +66,7 @@ const maxInternalRelayPreviewProbes = 4096;
 
 export interface NativeBlueprintProjectionOptions {
   readonly label: string;
+  readonly nativeHeader?: NativeBlueprintHeaderProjectionOptions;
   readonly maxDeciderConditionRows: number;
   /** @internal Authenticated project-owned native metadata keyed by exact source-call identity. */
   readonly playerDescriptionsBySourceIdentity?: ReadonlyMap<string, string>;
@@ -1644,8 +1649,8 @@ export function buildNativeBlueprintProjectionWithDeciderConditionRowLimits(
     header: {
       item: 'blueprint' as const,
       label: options.label,
-      version: FACTORIO_2_0_VERSION,
-      icons: [{ signal: { type: 'item' as const, name: 'blueprint' as const }, index: 1 as const }],
+      version: options.nativeHeader?.version ?? DEFAULT_NATIVE_BLUEPRINT_VERSION,
+      icons: options.nativeHeader?.icons ?? DEFAULT_NATIVE_BLUEPRINT_ICONS,
     },
     entities,
     wires,

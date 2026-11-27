@@ -489,6 +489,66 @@ for (let index = 0; index < 2; index++) {
     expect(Object.hasOwn(decider, 'player_description')).toBe(false);
   });
 
+  test('exports imported, default and CLI-overridden blueprint headers through copied projects', async () => {
+    const source = `const A = Signal('virtual', 'signal-A');
+const output = new Network();
+output += CC(5 * A);`;
+    const { projectPath } = await projectWithAssets([], source);
+    const importedHeader = {
+      label: 'Imported board',
+      version: 562_954_249_895_936,
+      icons: [
+        {
+          signal: { type: 'item', name: 'decider-combinator', quality: 'rare' },
+          index: 1,
+        },
+        { signal: { name: 'iron-plate' }, index: 2 },
+        { signal: { type: 'virtual', name: 'signal-A' }, index: 3 },
+      ],
+    };
+    const manifest = JSON.parse(await readFile(projectPath, 'utf8')) as Record<string, unknown>;
+    manifest.blueprintHeader = importedHeader;
+    await writeFile(projectPath, JSON.stringify(manifest), 'utf8');
+
+    const copiedDirectory = await mkdtemp(join(tmpdir(), 'comblang-blueprint-header-copy-'));
+    directories.push(copiedDirectory);
+    const copiedProjectPath = join(copiedDirectory, 'comblang.json');
+    const copiedManifest = {
+      ...manifest,
+      source: 'renamed.factorio.ts',
+    };
+    await writeFile(copiedProjectPath, JSON.stringify(copiedManifest), 'utf8');
+    await writeFile(join(copiedDirectory, 'renamed.factorio.ts'), source, 'utf8');
+
+    const defaultProject = await projectWithAssets([], source);
+    const log = vi.spyOn(console, 'log').mockImplementation(() => undefined);
+    vi.spyOn(console, 'error').mockImplementation(() => undefined);
+    const exportHeader = async (path: string, extra: readonly string[] = []) => {
+      log.mockClear();
+      const exit = await run(['blueprint', 'export', '--json', ...extra, '--project', path]);
+      expect(exit, String(log.mock.calls.at(-1)?.[0])).toBe(0);
+      return JSON.parse(String(log.mock.calls.at(-1)?.[0])).document.blueprint;
+    };
+
+    const imported = await exportHeader(projectPath);
+    expect({ label: imported.label, version: imported.version, icons: imported.icons }).toEqual(
+      importedHeader,
+    );
+    const relocated = await exportHeader(copiedProjectPath);
+    expect({ label: relocated.label, version: relocated.version, icons: relocated.icons }).toEqual(
+      importedHeader,
+    );
+    const overridden = await exportHeader(copiedProjectPath, ['--label', 'CLI override']);
+    expect(overridden.label).toBe('CLI override');
+    expect(overridden.version).toBe(importedHeader.version);
+    expect(overridden.icons).toEqual(importedHeader.icons);
+
+    const defaults = await exportHeader(defaultProject.projectPath);
+    expect(defaults.label).toBe('CombLang generated circuit');
+    expect(defaults.version).toBe(562_949_953_421_312);
+    expect(defaults.icons).toEqual([{ signal: { type: 'item', name: 'blueprint' }, index: 1 }]);
+  });
+
   test('exports ordered asset rows above the ordinary cap with their lane masks and wire endpoints', async () => {
     const conditions = Array.from({ length: 1_025 }, (_, index) => ({
       first_signal: { type: 'virtual', name: 'signal-A' },

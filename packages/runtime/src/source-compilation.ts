@@ -711,6 +711,7 @@ function publicJsonOptionsFromProjectionOptions(
   return {
     label: options.label,
     maxDeciderConditionRows: options.maxDeciderConditionRows,
+    ...(options.nativeHeader === undefined ? {} : { nativeHeader: options.nativeHeader }),
     ...(options.playerDescriptionsBySourceIdentity === undefined
       ? {}
       : { playerDescriptionsBySourceIdentity: options.playerDescriptionsBySourceIdentity }),
@@ -753,6 +754,7 @@ export function sourceCompilationBlueprintProjection(
   const projectionOptions = sourceCompilationBlueprintProjectionOptions(compilation, circuit, {
     label: options.label ?? 'CombLang generated circuit',
     maxDeciderConditionRows: options.maxDeciderConditionRows ?? 1024,
+    ...(options.nativeHeader === undefined ? {} : { nativeHeader: options.nativeHeader }),
     ...(options.playerDescriptionsBySourceIdentity === undefined
       ? {}
       : { playerDescriptionsBySourceIdentity: options.playerDescriptionsBySourceIdentity }),

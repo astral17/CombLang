@@ -1,8 +1,18 @@
 import { readFile } from 'node:fs/promises';
 import { dirname, resolve } from 'node:path';
 
+import {
+  LosslessJsonArray,
+  LosslessJsonNumber,
+  LosslessJsonObject,
+  parseLosslessJson,
+} from '@comblang/blueprint/document';
 import { CliInputError, type CompilationOptions } from './prototype-options.js';
 import { parseDiagnosticPolicy, type DiagnosticPolicy } from '@comblang/shared';
+import {
+  validateNativeBlueprintHeaderMetadata,
+  type NativeBlueprintHeaderMetadata,
+} from '@comblang/compiler/blueprint-json';
 
 export const MAX_PROJECT_DATA_ASSET_BYTES = 64 * 1024 * 1024;
 export const MAX_PROJECT_NATIVE_DECIDER_DESCRIPTION_BYTES = 64 * 1024;
@@ -19,6 +29,8 @@ export interface ProjectDataAssetEntry {
   readonly playerDescription?: string;
 }
 
+export type ProjectBlueprintHeader = NativeBlueprintHeaderMetadata;
+
 interface ProjectProfile {
   readonly schemaVersion: 1;
   readonly source: string;
@@ -26,6 +38,7 @@ interface ProjectProfile {
   readonly prototypes: { readonly path: string; readonly identity?: string };
   readonly diagnostics?: DiagnosticPolicy;
   readonly dataAssets?: readonly ProjectDataAssetEntry[];
+  readonly blueprintHeader?: ProjectBlueprintHeader;
 }
 
 /** This v1 file is data only: no imports, executable config, or implicit parent search. */
@@ -80,6 +93,7 @@ export function parseProjectProfile(text: string, path: string): ProjectProfile 
     'prototypes',
     'diagnostics',
     'dataAssets',
+    'blueprintHeader',
   ]);
   if (root.schemaVersion !== 1) invalid('Unsupported project schemaVersion; expected 1.');
   const prototypes = object(root.prototypes, 'prototypes', ['path', 'identity']);
@@ -171,6 +185,35 @@ export function parseProjectProfile(text: string, path: string): ProjectProfile 
       };
     });
   }
+  let blueprintHeader: ProjectBlueprintHeader | undefined;
+  if (root.blueprintHeader !== undefined) {
+    try {
+      blueprintHeader = validateNativeBlueprintHeaderMetadata(root.blueprintHeader);
+      const document = parseLosslessJson(text);
+      const header = document instanceof LosslessJsonObject && document.get('blueprintHeader');
+      if (header instanceof LosslessJsonObject) {
+        const version = header.get('version');
+        if (version instanceof LosslessJsonNumber && version.toNumberIfExact() === undefined) {
+          throw new TypeError('blueprintHeader.version must be an exact integer.');
+        }
+        const icons = header.get('icons');
+        if (icons instanceof LosslessJsonArray) {
+          for (const [index, icon] of icons.items.entries()) {
+            const slot = icon instanceof LosslessJsonObject && icon.get('index');
+            if (slot instanceof LosslessJsonNumber && slot.toNumberIfExact() === undefined) {
+              throw new TypeError(
+                `blueprintHeader.icons[${index}].index must be an exact integer.`,
+              );
+            }
+          }
+        }
+      }
+    } catch (error) {
+      return invalid(
+        `blueprintHeader is invalid: ${error instanceof Error ? error.message : String(error)}`,
+      );
+    }
+  }
   return {
     schemaVersion: 1,
     source: string(root.source, 'source'),
@@ -183,6 +226,7 @@ export function parseProjectProfile(text: string, path: string): ProjectProfile 
     },
     ...(diagnostics === undefined ? {} : { diagnostics }),
     ...(dataAssets === undefined ? {} : { dataAssets }),
+    ...(blueprintHeader === undefined ? {} : { blueprintHeader }),
   };
 }
 
@@ -236,6 +280,9 @@ export async function resolveProjectOptions(
     prototypePath: resolve(base, profile.prototypes.path),
     ...(prototypeIdentity === undefined ? {} : { prototypeIdentity }),
     projectDataAssets: profile.dataAssets ?? [],
+    ...(profile.blueprintHeader === undefined
+      ? {}
+      : { projectBlueprintHeader: profile.blueprintHeader }),
     ...(profile.diagnostics === undefined ? {} : { diagnosticPolicy: profile.diagnostics }),
   };
 }

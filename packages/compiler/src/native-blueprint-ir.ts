@@ -1,4 +1,5 @@
 import type { SourceSpan } from '@comblang/shared';
+import { signalTypes, type SignalType } from '@comblang/factorio';
 
 import { BlueprintJsonError } from './blueprint-native-config.js';
 
@@ -14,14 +15,44 @@ export interface NativeBlueprintJsonObject {
   readonly [key: string]: NativeBlueprintJsonValue;
 }
 
+export interface NativeBlueprintIconSignal {
+  /** Omitted type is the native item-signal shorthand and is preserved as written. */
+  readonly type?: SignalType;
+  readonly name: string;
+  readonly quality?: string;
+}
+
+export interface NativeBlueprintIcon {
+  readonly signal: NativeBlueprintIconSignal;
+  readonly index: number;
+}
+
+/** Optional native header fields accepted by portable CLI project manifests. */
+export interface NativeBlueprintHeaderMetadata {
+  readonly label?: string;
+  readonly version?: number;
+  readonly icons?: readonly NativeBlueprintIcon[];
+}
+
+/** Header fields that can be selected during a native blueprint projection. */
+export interface NativeBlueprintHeaderProjectionOptions {
+  readonly version?: number;
+  readonly icons?: readonly NativeBlueprintIcon[];
+}
+
+export const DEFAULT_NATIVE_BLUEPRINT_VERSION = 562_949_953_421_312;
+export const DEFAULT_NATIVE_BLUEPRINT_ICONS: readonly NativeBlueprintIcon[] = Object.freeze([
+  Object.freeze({
+    signal: Object.freeze({ type: 'item' as const, name: 'blueprint' }),
+    index: 1,
+  }),
+]);
+
 export interface NativeBlueprintHeader {
   readonly item: 'blueprint';
   readonly label: string;
   readonly version: number;
-  readonly icons: readonly {
-    readonly signal: { readonly type: 'item'; readonly name: 'blueprint' };
-    readonly index: 1;
-  }[];
+  readonly icons: readonly NativeBlueprintIcon[];
 }
 
 /** Native entity fields are exportable JSON; source provenance is diagnostic-only. */
@@ -332,16 +363,138 @@ function validateHeader(
     fail('$.header.version: expected a non-negative safe integer.');
   }
   const icons = frozenArray(header.icons, '$.header.icons');
-  if (icons.length !== 1) fail('$.header.icons: exactly one blueprint icon is required.');
-  const icon = frozenRecord(icons[0], '$.header.icons[0]');
-  exactKeys(icon, ['signal', 'index'], '$.header.icons[0]');
-  if (icon.index !== 1) fail('$.header.icons[0].index: expected 1.');
-  const signal = frozenRecord(icon.signal, '$.header.icons[0].signal');
-  exactKeys(signal, ['type', 'name'], '$.header.icons[0].signal');
-  if (signal.type !== 'item' || signal.name !== 'blueprint') {
-    fail('$.header.icons[0].signal: expected the blueprint item signal.');
+  if (icons.length < 1 || icons.length > 4) {
+    fail('$.header.icons: expected between one and four ordered icon slots.');
   }
+  icons.forEach((value, index) => {
+    const path = `$.header.icons[${index}]`;
+    const icon = frozenRecord(value, path);
+    exactKeys(icon, ['signal', 'index'], path);
+    if (icon.index !== index + 1) fail(`${path}.index: expected ${index + 1}.`);
+    const signal = frozenRecord(icon.signal, `${path}.signal`);
+    exactKeys(signal, ['type', 'name', 'quality'], `${path}.signal`);
+    if (
+      Object.hasOwn(signal, 'type') &&
+      (typeof signal.type !== 'string' || !signalTypes.includes(signal.type as SignalType))
+    ) {
+      fail(`${path}.signal.type: expected a supported native signal type.`);
+    }
+    if (typeof signal.name !== 'string' || signal.name.length === 0 || signal.name.includes('\0')) {
+      fail(`${path}.signal.name: expected a non-empty name without NUL.`);
+    }
+    if (
+      Object.hasOwn(signal, 'quality') &&
+      (typeof signal.quality !== 'string' ||
+        signal.quality.length === 0 ||
+        signal.quality.includes('\0'))
+    ) {
+      fail(`${path}.signal.quality: expected a non-empty quality without NUL.`);
+    }
+  });
   return value as NativeBlueprintHeader;
+}
+
+function mutableJsonRecord(value: unknown, path: string): DataRecord {
+  if (value === null || typeof value !== 'object' || Array.isArray(value)) {
+    fail(`${path}: expected an object.`);
+  }
+  const prototype = Object.getPrototypeOf(value);
+  if (prototype !== Object.prototype && prototype !== null)
+    fail(`${path}: expected a plain object.`);
+  for (const key of Reflect.ownKeys(value)) {
+    if (typeof key !== 'string') fail(`${path}: symbol keys are not supported.`);
+    const descriptor = Object.getOwnPropertyDescriptor(value, key)!;
+    if (!('value' in descriptor) || !descriptor.enumerable) {
+      fail(`${path}.${key}: expected an enumerable data property.`);
+    }
+  }
+  return value as DataRecord;
+}
+
+function mutableJsonArray(value: unknown, path: string): readonly unknown[] {
+  if (!Array.isArray(value) || Object.getPrototypeOf(value) !== Array.prototype) {
+    fail(`${path}: expected an array.`);
+  }
+  if (value.length < 1 || value.length > 4) {
+    fail(`${path}: expected between one and four ordered icon slots.`);
+  }
+  for (const key of Reflect.ownKeys(value)) {
+    if (typeof key !== 'string') fail(`${path}: symbol keys are not supported.`);
+    if (key === 'length') continue;
+    if (!/^(0|[1-9][0-9]*)$/.test(key) || Number(key) >= value.length) {
+      fail(`${path}.${key}: unknown array field.`);
+    }
+    const descriptor = Object.getOwnPropertyDescriptor(value, key)!;
+    if (!('value' in descriptor) || !descriptor.enumerable) {
+      fail(`${path}[${key}]: expected an enumerable data property.`);
+    }
+  }
+  for (let index = 0; index < value.length; index += 1) {
+    if (!Object.prototype.hasOwnProperty.call(value, index))
+      fail(`${path}[${index}]: array holes are not supported.`);
+  }
+  return value;
+}
+
+/** Validates and detaches optional imported native header metadata. */
+export function validateNativeBlueprintHeaderMetadata(
+  value: unknown,
+  validationLimits?: NativeBlueprintJsonValidationLimits,
+): NativeBlueprintHeaderMetadata {
+  const limits = resolveNativeBlueprintJsonValidationLimits(validationLimits);
+  const budget: NativeJsonBudget = { limits, nodes: 0, stringBytes: 0 };
+  const metadata = mutableJsonRecord(value, '$.blueprintHeader');
+  exactKeys(metadata, ['label', 'version', 'icons'], '$.blueprintHeader');
+
+  let label: string | undefined;
+  if (Object.hasOwn(metadata, 'label')) {
+    if (typeof metadata.label !== 'string') fail('$.blueprintHeader.label: expected a string.');
+    label = metadata.label;
+  }
+  let version: number | undefined;
+  if (Object.hasOwn(metadata, 'version')) {
+    if (!Number.isSafeInteger(metadata.version) || (metadata.version as number) < 0) {
+      fail('$.blueprintHeader.version: expected a non-negative safe integer.');
+    }
+    version = metadata.version as number;
+  }
+
+  let icons: readonly NativeBlueprintIcon[] | undefined;
+  if (Object.hasOwn(metadata, 'icons')) {
+    const values = mutableJsonArray(metadata.icons, '$.blueprintHeader.icons');
+    if (values.length < 1 || values.length > 4) {
+      fail('$.blueprintHeader.icons: expected between one and four ordered icon slots.');
+    }
+    icons = Object.freeze(
+      values.map((value, index): NativeBlueprintIcon => {
+        const path = `$.blueprintHeader.icons[${index}]`;
+        const icon = mutableJsonRecord(value, path);
+        exactKeys(icon, ['signal', 'index'], path);
+        if (icon.index !== index + 1) fail(`${path}.index: expected ${index + 1}.`);
+        const rawSignal = mutableJsonRecord(icon.signal, `${path}.signal`);
+        exactKeys(rawSignal, ['type', 'name', 'quality'], `${path}.signal`);
+        const signal = Object.freeze({
+          ...(Object.hasOwn(rawSignal, 'type') ? { type: rawSignal.type } : {}),
+          name: rawSignal.name,
+          ...(Object.hasOwn(rawSignal, 'quality') ? { quality: rawSignal.quality } : {}),
+        });
+        return Object.freeze({ signal, index: index + 1 }) as NativeBlueprintIcon;
+      }),
+    );
+  }
+
+  const header = Object.freeze({
+    item: 'blueprint' as const,
+    label: label ?? '',
+    version: version ?? DEFAULT_NATIVE_BLUEPRINT_VERSION,
+    icons: icons ?? DEFAULT_NATIVE_BLUEPRINT_ICONS,
+  });
+  validateHeader(header, budget, true);
+  return Object.freeze({
+    ...(label === undefined ? {} : { label }),
+    ...(version === undefined ? {} : { version }),
+    ...(icons === undefined ? {} : { icons }),
+  });
 }
 
 function validatePosition(value: unknown, path: string, span: SourceSpan | undefined): void {

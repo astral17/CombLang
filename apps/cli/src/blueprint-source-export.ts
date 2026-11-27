@@ -403,9 +403,18 @@ export async function runSourceBlueprintExport(
       );
     }
     const assetRows = nativeAssetExportRows(compilation, options.projectDataAssets);
+    const projectHeader = options.projectBlueprintHeader;
     const projection = {
-      label: options.label ?? 'CombLang generated circuit',
+      label: options.label ?? projectHeader?.label ?? 'CombLang generated circuit',
       maxDeciderConditionRows: 1024,
+      ...(projectHeader === undefined
+        ? {}
+        : {
+            nativeHeader: {
+              ...(projectHeader.version === undefined ? {} : { version: projectHeader.version }),
+              ...(projectHeader.icons === undefined ? {} : { icons: projectHeader.icons }),
+            },
+          }),
       ...(assetRows.playerDescriptionsBySourceIdentity.size === 0
         ? {}
         : { playerDescriptionsBySourceIdentity: assetRows.playerDescriptionsBySourceIdentity }),
@@ -449,6 +458,7 @@ export async function runSourceBlueprintExport(
       const projectionOptions = sourceCompilationBlueprintProjectionOptions(compilation, circuit, {
         label: projection.label,
         maxDeciderConditionRows: 1024,
+        ...(projection.nativeHeader === undefined ? {} : { nativeHeader: projection.nativeHeader }),
         ...(projection.playerDescriptionsBySourceIdentity === undefined
           ? {}
           : { playerDescriptionsBySourceIdentity: projection.playerDescriptionsBySourceIdentity }),

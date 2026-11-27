@@ -185,6 +185,32 @@ database, or omit `identity` to accept its current contents. `schemaVersion`,
 `source` and `prototypes.path` are required; `tests`, the identity pin and
 an optional [diagnostic policy](diagnostics.md) are not.
 
+An imported blueprint's native header can be retained in the project manifest
+for the existing `blueprint export` route:
+
+```json
+{
+  "blueprintHeader": {
+    "label": "Imported circuit",
+    "version": 562954249895936,
+    "icons": [
+      {
+        "signal": { "type": "item", "name": "decider-combinator" },
+        "index": 1
+      }
+    ]
+  }
+}
+```
+
+Each field is optional. Versions must be non-negative safe integers. Icons must
+contain one to four contiguous ordered slots, with supported native signal
+types and non-empty signal names; omitted signal type keeps Factorio's item
+shorthand. The header strings and values use the native blueprint JSON
+validation budgets. The CLI's `--label` option overrides only the project
+label, leaving its icons and version intact. Projects without this option keep
+the generated label, version and blueprint icon defaults.
+
 Version 1 projects may also declare bounded native Decider assets:
 
 ```json
