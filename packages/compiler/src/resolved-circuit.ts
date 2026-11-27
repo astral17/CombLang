@@ -47,6 +47,7 @@ import type {
   LogicalConditionLeft,
   LogicalConditionRight,
   LogicalDeciderCondition,
+  LogicalOrderedDeciderCondition,
   LogicalDeciderOutput,
   LogicalDeciderOutputSignal,
   LogicalNetworkRef,
@@ -105,12 +106,18 @@ const arithmeticOperations = new Set<ArithmeticOperation>([
 const comparators = new Set<EntityNativeComparator>(['>', '<', '=', '>=', '<=', '!=']);
 const identifierPattern = /^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/;
 const maximumArrayLength = 100_000;
+const maximumOrderedDeciderConditionRows = 200_000;
 const maximumConditionDepth = 128;
 const planFingerprintPattern = /^plan-fnv1a64:[0-9a-f]{16}$/;
 // Plan condition/debug limits count semantic levels; serialization also counts arrays/records.
 const maximumFingerprintDepth = 512;
 
-function stableJson(value: unknown, active = new WeakSet<object>(), depth = 0): string {
+function stableJson(
+  value: unknown,
+  active = new WeakSet<object>(),
+  depth = 0,
+  maximumLength = maximumArrayLength,
+): string {
   if (depth > maximumFingerprintDepth) {
     throw new TypeError('Plan fingerprint data exceeds the nesting limit.');
   }
@@ -130,7 +137,7 @@ function stableJson(value: unknown, active = new WeakSet<object>(), depth = 0): 
   ) {
     throw new TypeError('Plan fingerprint data requires plain records and arrays.');
   }
-  if (array && value.length > maximumArrayLength) {
+  if (array && value.length > maximumLength) {
     throw new TypeError('Plan fingerprint array exceeds the item limit.');
   }
   const descriptors = Object.getOwnPropertyDescriptors(value);
@@ -159,7 +166,7 @@ function stableJson(value: unknown, active = new WeakSet<object>(), depth = 0): 
         if (descriptor === undefined || descriptor.value === undefined) {
           throw new TypeError('Plan fingerprint arrays cannot have holes or undefined items.');
         }
-        items.push(stableJson(descriptor.value, active, depth + 1));
+        items.push(stableJson(descriptor.value, active, depth + 1, maximumLength));
       }
       return `[${items.join(',')}]`;
     }
@@ -167,7 +174,8 @@ function stableJson(value: unknown, active = new WeakSet<object>(), depth = 0): 
       .filter((key) => descriptors[key]!.value !== undefined)
       .sort()
       .map(
-        (key) => `${JSON.stringify(key)}:${stableJson(descriptors[key]!.value, active, depth + 1)}`,
+        (key) =>
+          `${JSON.stringify(key)}:${stableJson(descriptors[key]!.value, active, depth + 1, maximumLength)}`,
       )
       .join(',')}}`;
   } finally {
@@ -233,12 +241,16 @@ function exactKeys(record: DataRecord, allowed: readonly string[], path: string)
   }
 }
 
-function dataArray(value: unknown, path: string): readonly unknown[] {
+function dataArray(
+  value: unknown,
+  path: string,
+  maximumLength = maximumArrayLength,
+): readonly unknown[] {
   if (!Array.isArray(value) || Object.getPrototypeOf(value) !== Array.prototype) {
     invalid(path, 'expected a plain array.');
   }
-  if (value.length > maximumArrayLength) {
-    invalid(path, `array exceeds the ${maximumArrayLength} item limit.`);
+  if (value.length > maximumLength) {
+    invalid(path, `array exceeds the ${maximumLength} item limit.`);
   }
   for (const key of Reflect.ownKeys(value)) {
     if (typeof key !== 'string') invalid(`${path}[${String(key)}]`, 'symbol keys are not allowed.');
@@ -579,6 +591,37 @@ function deciderCondition(
   invalid(`${path}.kind`, 'unknown Decider condition tag.');
 }
 
+function orderedDeciderConditions(
+  value: unknown,
+  path: string,
+  networkIds: ReadonlySet<string>,
+  cache: WeakMap<object, LogicalOrderedDeciderCondition['rows']>,
+): LogicalOrderedDeciderCondition['rows'] {
+  if (Array.isArray(value)) {
+    const cached = cache.get(value);
+    if (cached !== undefined) return cached;
+  }
+  const rows = dataArray(value, path, maximumOrderedDeciderConditionRows);
+  if (rows.length === 0) invalid(path, 'ordered Decider conditions cannot be empty.');
+  const parsed = Object.freeze(
+    rows.map((entry, index) => {
+      const rowPath = `${path}[${index}]`;
+      const record = dataRecord(entry, rowPath);
+      exactKeys(record, ['startsGroup', 'comparison'], rowPath);
+      if (typeof record.startsGroup !== 'boolean' || (index === 0 && !record.startsGroup)) {
+        invalid(`${rowPath}.startsGroup`, 'the first ordered row must start a group.');
+      }
+      const comparison = deciderCondition(record.comparison, `${rowPath}.comparison`, networkIds);
+      if (comparison.kind !== 'compare') {
+        invalid(`${rowPath}.comparison`, 'ordered rows must contain one comparison.');
+      }
+      return Object.freeze({ startsGroup: record.startsGroup, comparison });
+    }),
+  );
+  if (Array.isArray(value)) cache.set(value, parsed);
+  return parsed;
+}
+
 function outputSignal(value: unknown, path: string): LogicalDeciderOutputSignal {
   const record = dataRecord(value, path);
   if (record.kind === 'signal') {
@@ -698,6 +741,7 @@ function physicalConfiguration(
   value: unknown,
   path: string,
   networkIds: ReadonlySet<string>,
+  orderedConditionCache: WeakMap<object, LogicalOrderedDeciderCondition['rows']>,
 ): EntityPhysicalConfiguration {
   const record = dataRecord(value, path);
   if (record.mode === 'constant') {
@@ -729,7 +773,7 @@ function physicalConfiguration(
     });
   }
   if (record.mode === 'decider') {
-    exactKeys(record, ['mode', 'condition', 'outputs', 'elseOutputs'], path);
+    exactKeys(record, ['mode', 'condition', 'orderedConditions', 'outputs', 'elseOutputs'], path);
     const outputs = dataArray(record.outputs, `${path}.outputs`).map((entry, index) =>
       deciderOutput(entry, `${path}.outputs[${index}]`, networkIds),
     );
@@ -742,6 +786,16 @@ function physicalConfiguration(
     return Object.freeze({
       mode: 'decider',
       condition: deciderCondition(record.condition, `${path}.condition`, networkIds),
+      ...(record.orderedConditions === undefined
+        ? {}
+        : {
+            orderedConditions: orderedDeciderConditions(
+              record.orderedConditions,
+              `${path}.orderedConditions`,
+              networkIds,
+              orderedConditionCache,
+            ),
+          }),
       outputs: Object.freeze(outputs),
       ...(elseOutputs === undefined ? {} : { elseOutputs: Object.freeze(elseOutputs) }),
     });
@@ -904,6 +958,7 @@ function entity(
   path: string,
   contextDatabase: { schemaVersion: number; identity: string },
   networkIds: ReadonlySet<string>,
+  orderedConditionCache: WeakMap<object, LogicalOrderedDeciderCondition['rows']>,
 ): EntityPhysicalRecord {
   const record = dataRecord(value, path);
   exactKeys(
@@ -1011,6 +1066,7 @@ function entity(
             record.configuration,
             `${path}.configuration`,
             networkIds,
+            orderedConditionCache,
           ),
         }),
     connectorBindings: Object.freeze(bindings),
@@ -1293,6 +1349,7 @@ function producer(
   value: unknown,
   path: string,
   networkIds: ReadonlySet<string>,
+  orderedConditionCache: WeakMap<object, LogicalOrderedDeciderCondition['rows']>,
 ): CircuitProducerNode {
   const record = dataRecord(value, path);
   const producerKeys = [
@@ -1425,7 +1482,11 @@ function producer(
   }
   if (record.kind === 'decider') {
     const config = dataRecord(record.config, `${path}.config`);
-    exactKeys(config, ['condition', 'outputs', 'elseOutputs'], `${path}.config`);
+    exactKeys(
+      config,
+      ['condition', 'orderedConditions', 'outputs', 'elseOutputs'],
+      `${path}.config`,
+    );
     const parseOutputs = (value: unknown, outputPath: string) =>
       Object.freeze(
         dataArray(value, outputPath).map((entry, index) =>
@@ -1469,6 +1530,16 @@ function producer(
       kind: 'decider',
       config: {
         condition: deciderCondition(config.condition, `${path}.config.condition`, networkIds),
+        ...(config.orderedConditions === undefined
+          ? {}
+          : {
+              orderedConditions: orderedDeciderConditions(
+                config.orderedConditions,
+                `${path}.config.orderedConditions`,
+                networkIds,
+                orderedConditionCache,
+              ),
+            }),
         outputs,
         ...(elseOutputs === undefined ? {} : { elseOutputs }),
       },
@@ -1541,6 +1612,16 @@ function validateConditionColors(
   if (condition.right.kind !== 'constant') {
     validateNetworkRefColors(condition.right, `${path}.right`, colors);
   }
+}
+
+function validateOrderedConditionColors(
+  rows: LogicalOrderedDeciderCondition['rows'],
+  path: string,
+  colors: ReadonlyMap<string, CircuitColor>,
+): void {
+  rows.forEach(({ comparison }, index) =>
+    validateConditionColors(comparison, `${path}[${index}].comparison`, colors),
+  );
 }
 
 function validateDeciderOutputColors(
@@ -1626,7 +1707,13 @@ function validateResolvedEntityAssociations(ir: NativeCircuitIr): void {
         'linked Entity configuration family does not match its producer.',
       );
     if (
-      stableJson(entity.configuration) !== stableJson(expectedResolvedEntityConfiguration(producer))
+      stableJson(entity.configuration, new WeakSet(), 0, maximumOrderedDeciderConditionRows) !==
+      stableJson(
+        expectedResolvedEntityConfiguration(producer),
+        new WeakSet(),
+        0,
+        maximumOrderedDeciderConditionRows,
+      )
     )
       invalid(
         `${entityPath}.configuration`,
@@ -1674,6 +1761,13 @@ function validatePhysicalInvariants(ir: NativeCircuitIr): void {
       validateArithmeticOperandColors(producer.config.right, `${path}.config.right`, colors);
     } else if (producer.kind === 'decider') {
       validateConditionColors(producer.config.condition, `${path}.config.condition`, colors);
+      if (producer.config.orderedConditions !== undefined) {
+        validateOrderedConditionColors(
+          producer.config.orderedConditions,
+          `${path}.config.orderedConditions`,
+          colors,
+        );
+      }
       producer.config.outputs.forEach((output, index) =>
         validateDeciderOutputColors(output, `${path}.config.outputs[${index}]`, colors),
       );
@@ -1723,8 +1817,9 @@ function ir(value: unknown): NativeCircuitIr {
   );
   const networkIds = new Set(networks.map(({ id }) => id));
   if (networkIds.size !== networks.length) invalid('$.ir.networks', 'Network IDs must be unique.');
+  const orderedConditionCache = new WeakMap<object, LogicalOrderedDeciderCondition['rows']>();
   const producers = dataArray(record.producers, '$.ir.producers').map((entry, index) =>
-    producer(entry, `$.ir.producers[${index}]`, networkIds),
+    producer(entry, `$.ir.producers[${index}]`, networkIds, orderedConditionCache),
   );
   const producerIds = producers.map(({ id }) => id);
   if (new Set(producerIds).size !== producerIds.length)
@@ -1735,7 +1830,13 @@ function ir(value: unknown): NativeCircuitIr {
   if (rawEntities.length === 0 && resolvedContext !== undefined)
     invalid('$.ir.context', 'Entity-free resolved circuits must omit replay context.');
   const entities = rawEntities.map((entry, index) =>
-    entity(entry, `$.ir.entities[${index}]`, resolvedContext!.database, networkIds),
+    entity(
+      entry,
+      `$.ir.entities[${index}]`,
+      resolvedContext!.database,
+      networkIds,
+      orderedConditionCache,
+    ),
   );
   const copperWireEdges = copperWires(record.copperWires, entities);
   const entityIds = entities.map(({ id }) => id);

@@ -5,6 +5,7 @@ import type {
   PlanArithmeticOperand,
   PlanAttachment,
   PlanNetworkRef,
+  DirectPlanDeciderAssetReference,
 } from '@comblang/compiler/direct-plan-schema';
 import type { LogicalArithmeticOutput, SelectorProducerConfig } from '../../compiler/src/ir.js';
 import {
@@ -97,6 +98,7 @@ export interface CombinatorRuntimeState {
   readonly debugCaptureIds: string[];
   outputBinding?: CombinatorOutputBinding;
   outputUsed: boolean;
+  nativeAssetReference?: DirectPlanDeciderAssetReference;
 }
 
 export interface CombinatorCapture {
@@ -114,6 +116,7 @@ export interface CombinatorRegistrySnapshot {
       readonly outputBinding?: CombinatorOutputBinding;
       readonly debugCaptureIds: readonly string[];
       readonly outputUsed: boolean;
+      readonly nativeAssetReference?: DirectPlanDeciderAssetReference;
     }
   >;
 }
@@ -168,6 +171,9 @@ export class CombinatorRegistry {
             ...(state.outputBinding === undefined ? {} : { outputBinding: state.outputBinding }),
             debugCaptureIds: [...state.debugCaptureIds],
             outputUsed: state.outputUsed,
+            ...(state.nativeAssetReference === undefined
+              ? {}
+              : { nativeAssetReference: state.nativeAssetReference }),
           },
         ]),
       ),
@@ -188,6 +194,9 @@ export class CombinatorRegistry {
         debugCaptureIds: [...saved.debugCaptureIds],
         ...(saved.outputBinding === undefined ? {} : { outputBinding: saved.outputBinding }),
         outputUsed: saved.outputUsed,
+        ...(saved.nativeAssetReference === undefined
+          ? {}
+          : { nativeAssetReference: saved.nativeAssetReference }),
       });
     }
   }
@@ -621,6 +630,17 @@ export class CombinatorRegistry {
     this.stateFor(value).outputUsed = true;
   }
 
+  setNativeDeciderAssetReference(
+    value: CombinatorValue,
+    reference: DirectPlanDeciderAssetReference,
+  ): void {
+    const state = this.stateFor(value);
+    if (state.descriptor.kind !== 'decider') {
+      throw new Error('A native Decider asset reference requires a Decider producer.');
+    }
+    state.nativeAssetReference = Object.freeze({ ...reference });
+  }
+
   capture(value: CombinatorValue): CombinatorCapture {
     const state = this.stateFor(value);
     const captureId = `producer:${++this.#captureOrdinal}`;
@@ -646,6 +666,9 @@ export class CombinatorRegistry {
       .map(({ attachment }) => attachment);
     return {
       ...descriptor,
+      ...(state.nativeAssetReference === undefined
+        ? {}
+        : { nativeAssetReference: state.nativeAssetReference }),
       ...(state.debugCaptureIds.length === 0
         ? {}
         : { debugCaptureIds: Object.freeze([...state.debugCaptureIds]) }),

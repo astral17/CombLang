@@ -2,7 +2,12 @@ import { signal, SparseBus } from '@comblang/factorio';
 import { describe, expect, it, vi } from 'vitest';
 
 import { singleWireInput } from './circuit-input.js';
-import { evaluateDecider, evaluateDeciderCondition, type DeciderCondition } from './decider.js';
+import {
+  evaluateDecider,
+  evaluateDeciderCondition,
+  prepareDeciderIndex,
+  type DeciderCondition,
+} from './decider.js';
 
 const a = signal('virtual', 'signal-A');
 const b = signal('virtual', 'signal-B');
@@ -61,6 +66,72 @@ function measureFullBusEntries(run: () => SparseBus): {
 }
 
 describe('decider combinator semantics', () => {
+  it('evaluates flat native OR-of-AND rows in both direct and prepared paths', () => {
+    const config = {
+      condition: {
+        kind: 'ordered' as const,
+        rows: [
+          {
+            startsGroup: true,
+            comparison: {
+              kind: 'compare' as const,
+              left: {
+                kind: 'wildcard' as const,
+                value: 'each' as const,
+                networks: { red: true, green: false },
+              },
+              comparator: '>' as const,
+              right: { kind: 'constant' as const, value: 2 },
+            },
+          },
+          {
+            startsGroup: false,
+            comparison: {
+              kind: 'compare' as const,
+              left: { kind: 'signal' as const, signal: a, networks: { red: true, green: false } },
+              comparator: '>' as const,
+              right: { kind: 'constant' as const, value: 0 },
+            },
+          },
+          {
+            startsGroup: true,
+            comparison: {
+              kind: 'compare' as const,
+              left: {
+                kind: 'wildcard' as const,
+                value: 'each' as const,
+                networks: { red: true, green: false },
+              },
+              comparator: '=' as const,
+              right: { kind: 'constant' as const, value: 99 },
+            },
+          },
+        ],
+      },
+      outputs: [
+        { mode: 'copy' as const, signal: { kind: 'wildcard' as const, value: 'each' as const } },
+      ],
+      elseOutputs: [
+        { mode: 'constant' as const, signal: { kind: 'signal' as const, signal: out }, value: -1 },
+      ],
+    };
+    const input = {
+      red: new SparseBus([
+        [a, 3],
+        [b, 1],
+      ]),
+      green: new SparseBus(),
+    };
+    const direct = evaluateDecider(config, input);
+    const prepared = prepareDeciderIndex(config);
+    expect(prepared).toBeDefined();
+    expect(prepared!.evaluate(input).toJSON()).toEqual(direct.toJSON());
+    expect(direct.toJSON()).toEqual([
+      { signal: a, value: 3 },
+      { signal: out, value: -1 },
+    ]);
+  });
+
   it('emits Everything constant rows only for selected input candidates and adds copy rows', () => {
     const result = evaluateDecider(
       {

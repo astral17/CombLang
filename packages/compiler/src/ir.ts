@@ -133,6 +133,18 @@ export type LogicalDeciderCondition =
   | { readonly kind: 'and'; readonly conditions: readonly LogicalDeciderCondition[] }
   | { readonly kind: 'or'; readonly conditions: readonly LogicalDeciderCondition[] };
 
+/** Flat native OR-of-AND conditions, retained without a wrapper node per row. */
+export interface LogicalOrderedDeciderCondition {
+  readonly kind: 'ordered';
+  readonly rows: readonly {
+    readonly startsGroup: boolean;
+    readonly comparison: Extract<LogicalDeciderCondition, { readonly kind: 'compare' }>;
+  }[];
+}
+
+export type LogicalDeciderConfigurationCondition =
+  LogicalDeciderCondition | LogicalOrderedDeciderCondition;
+
 export type LogicalDeciderOutputSignal =
   | { readonly kind: 'signal'; readonly signal: ConcreteConfigSignal }
   | { readonly kind: 'wildcard'; readonly value: Quantifier };
@@ -153,7 +165,9 @@ export type LogicalDeciderOutput =
 export type ConcreteConfigCondition = LogicalDeciderCondition;
 
 export interface DeciderProducerConfig {
-  readonly condition: ConcreteConfigCondition;
+  /** Small compatibility preview; orderedConditions is authoritative when present. */
+  readonly condition: LogicalDeciderCondition;
+  readonly orderedConditions?: LogicalOrderedDeciderCondition['rows'];
   readonly outputs: readonly LogicalDeciderOutput[];
   readonly elseOutputs?: readonly LogicalDeciderOutput[];
 }

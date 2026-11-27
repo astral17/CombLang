@@ -18,6 +18,7 @@ import type {
   LogicalArithmeticOperand,
   LogicalArithmeticOutput,
   LogicalDeciderCondition,
+  LogicalOrderedDeciderCondition,
   LogicalDeciderOutput,
   LogicalNetworkRef,
 } from './ir.js';
@@ -354,6 +355,7 @@ export interface EntityArithmeticPhysicalConfiguration {
 export interface EntityDeciderPhysicalConfiguration {
   readonly mode: 'decider';
   readonly condition: LogicalDeciderCondition;
+  readonly orderedConditions?: LogicalOrderedDeciderCondition['rows'];
   readonly outputs: readonly LogicalDeciderOutput[];
   readonly elseOutputs?: readonly LogicalDeciderOutput[];
 }

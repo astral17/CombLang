@@ -211,7 +211,12 @@ const capturedParametersByCompilation = new WeakMap<
     readonly execution?: ExecutedDirectPlan;
     readonly plan?: DirectElaborationPlan;
     readonly resolvedCircuit?: ResolvedCircuit;
+    readonly nativeDeciderAssets?: ReadonlyMap<string, NativeDeciderAssetReference>;
   }
+>();
+const nativeDeciderAssetContextByCompilation = new WeakMap<
+  object,
+  ReadonlyMap<string, NativeDeciderAssetReference>
 >();
 const nativeBlueprintProfileContextByCompilation = new WeakMap<
   object,
@@ -323,6 +328,7 @@ function compileParsedSource(
         const lowered = tryCanonicalDirectPlan(
           canonicalPlan,
           environment.trustedEntityReplayContext,
+          environment.nativeDeciderAssets,
         );
         execution = lowered.execution;
         resolvedCircuit = lowered.resolvedCircuit;
@@ -389,7 +395,13 @@ function compileParsedSource(
       ...(privateExecution === undefined ? {} : { execution: privateExecution }),
       ...(plan === undefined ? {} : { plan }),
       ...(privateResolvedCircuit === undefined ? {} : { resolvedCircuit: privateResolvedCircuit }),
+      ...(environment.nativeDeciderAssets === undefined
+        ? {}
+        : { nativeDeciderAssets: environment.nativeDeciderAssets }),
     });
+  }
+  if (environment.nativeDeciderAssets !== undefined) {
+    nativeDeciderAssetContextByCompilation.set(compilation, environment.nativeDeciderAssets);
   }
   if (hasSourceParameterDeclarations) parameterSourceArtifacts.add(compilation);
   return compilation;
@@ -4922,8 +4934,15 @@ export function bindSourceCompilationCircuit(
     plan,
     replacement.circuit,
   ) as ResolvedCircuit;
-  executeResolvedDirectPlan(plan, resolvedCircuit);
+  executeResolvedDirectPlan(plan, resolvedCircuit, state.nativeDeciderAssets);
   return Object.freeze({ plan, resolvedCircuit });
+}
+
+/** Returns the host-only assets owned by this compilation for parameter-session replay. */
+export function sourceCompilationNativeDeciderAssets(
+  compilation: LocalSourceCompilation,
+): ReadonlyMap<string, NativeDeciderAssetReference> | undefined {
+  return nativeDeciderAssetContextByCompilation.get(compilation);
 }
 
 /** Runs the complete browser/Node-neutral compilation pipeline once. */

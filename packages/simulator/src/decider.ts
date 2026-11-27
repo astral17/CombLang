@@ -49,7 +49,14 @@ export type DeciderCondition =
       readonly right: ScalarOperand;
     }
   | { readonly kind: 'and'; readonly conditions: readonly DeciderCondition[] }
-  | { readonly kind: 'or'; readonly conditions: readonly DeciderCondition[] };
+  | { readonly kind: 'or'; readonly conditions: readonly DeciderCondition[] }
+  | {
+      readonly kind: 'ordered';
+      readonly rows: readonly {
+        readonly startsGroup: boolean;
+        readonly comparison: Extract<DeciderCondition, { readonly kind: 'compare' }>;
+      }[];
+    };
 
 export type DeciderOutputSignal =
   | { readonly kind: 'signal'; readonly signal: SignalId }
@@ -106,6 +113,9 @@ function scalarValue(
 }
 
 export function deciderConditionUsesEach(condition: DeciderCondition): boolean {
+  if (condition.kind === 'ordered') {
+    return condition.rows.some(({ comparison }) => deciderConditionUsesEach(comparison));
+  }
   if (condition.kind === 'and' || condition.kind === 'or') {
     return condition.conditions.some(deciderConditionUsesEach);
   }
@@ -136,6 +146,26 @@ function evaluateDeciderConditionWithSelection(
   selectedInput: CircuitInputSelectionResolver,
   eachSignal?: SignalId,
 ): boolean {
+  if (condition.kind === 'ordered') {
+    let hasGroup = false;
+    let groupMatches = true;
+    for (const row of condition.rows) {
+      if (row.startsGroup) {
+        if (hasGroup && groupMatches) return true;
+        hasGroup = true;
+        groupMatches = true;
+      }
+      if (groupMatches) {
+        groupMatches = evaluateDeciderConditionWithSelection(
+          row.comparison,
+          input,
+          selectedInput,
+          eachSignal,
+        );
+      }
+    }
+    return hasGroup && groupMatches;
+  }
   if (condition.kind === 'and' || condition.kind === 'or') {
     if (condition.conditions.length === 0) {
       throw new Error(`A decider ${condition.kind.toUpperCase()} group cannot be empty.`);
@@ -265,6 +295,12 @@ function collectEachCandidates(
   candidates: Map<string, SignalId>,
   visitedMasks: Set<number>,
 ): void {
+  if (condition.kind === 'ordered') {
+    for (const { comparison } of condition.rows) {
+      collectEachCandidates(comparison, selectedInput, candidates, visitedMasks);
+    }
+    return;
+  }
   if (condition.kind === 'and' || condition.kind === 'or') {
     for (const child of condition.conditions)
       collectEachCandidates(child, selectedInput, candidates, visitedMasks);
@@ -345,7 +381,33 @@ export function prepareDeciderIndex(
 ): PreparedDeciderIndex | undefined {
   const preparedCondition = config.condition;
   const branches =
-    preparedCondition.kind === 'or' ? preparedCondition.conditions : [preparedCondition];
+    preparedCondition.kind === 'ordered'
+      ? (() => {
+          const groups: DeciderCondition[] = [];
+          let current: Extract<DeciderCondition, { readonly kind: 'compare' }>[] = [];
+          for (const row of preparedCondition.rows) {
+            if (row.startsGroup && current.length > 0) {
+              groups.push(
+                current.length === 1
+                  ? current[0]!
+                  : { kind: 'and', conditions: Object.freeze(current) },
+              );
+              current = [];
+            }
+            current.push(row.comparison);
+          }
+          if (current.length > 0) {
+            groups.push(
+              current.length === 1
+                ? current[0]!
+                : { kind: 'and', conditions: Object.freeze(current) },
+            );
+          }
+          return groups;
+        })()
+      : preparedCondition.kind === 'or'
+        ? preparedCondition.conditions
+        : [preparedCondition];
   if (branches.length === 0) return undefined;
 
   const indexedByValue = new Map<number, PreparedClause[]>();

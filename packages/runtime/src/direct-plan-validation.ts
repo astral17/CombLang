@@ -546,6 +546,64 @@ function validateDeciderProducer(
   declarations: ReadonlyMap<string, DirectPlanNetwork>,
   span: SourceSpan,
 ): DirectPlanEnvelopeValidationResult | undefined {
+  if (producer.nativeAssetReference !== undefined) {
+    const reference = producer.nativeAssetReference;
+    const referencePath = `${path}.nativeAssetReference`;
+    if (!isRecord(reference))
+      return payloadFailure(referencePath, 'expected a native Decider asset reference.', span);
+    const expectedKeys = new Set([
+      'assetId',
+      'sha256',
+      'redNetwork',
+      'greenNetwork',
+      'producerIdentity',
+      'usesEach',
+    ]);
+    if (
+      Reflect.ownKeys(reference).some((key) => typeof key !== 'string' || !expectedKeys.has(key)) ||
+      [...expectedKeys].some((key) => !Object.hasOwn(reference, key))
+    ) {
+      return payloadFailure(
+        referencePath,
+        'native Decider asset reference has invalid fields.',
+        span,
+      );
+    }
+    if (typeof reference.assetId !== 'string' || reference.assetId.length === 0)
+      return payloadFailure(`${referencePath}.assetId`, 'expected a non-empty asset ID.', span);
+    if (typeof reference.sha256 !== 'string' || !/^[a-f0-9]{64}$/i.test(reference.sha256))
+      return payloadFailure(`${referencePath}.sha256`, 'expected a SHA-256 digest.', span);
+    if (
+      typeof reference.redNetwork !== 'string' ||
+      typeof reference.greenNetwork !== 'string' ||
+      reference.redNetwork === reference.greenNetwork ||
+      !declarations.has(reference.redNetwork) ||
+      !declarations.has(reference.greenNetwork)
+    ) {
+      return payloadFailure(
+        `${referencePath}.redNetwork`,
+        'red and green roles must bind distinct declared Networks.',
+        span,
+      );
+    }
+    if (typeof reference.producerIdentity !== 'string' || reference.producerIdentity.length === 0)
+      return payloadFailure(
+        `${referencePath}.producerIdentity`,
+        'expected a source-linked producer identity.',
+        span,
+      );
+    if (
+      !reference.producerIdentity.startsWith(`${String(span.fileId)}:${span.start}:${span.end}:`)
+    ) {
+      return payloadFailure(
+        `${referencePath}.producerIdentity`,
+        'producer identity must be derived from this source call.',
+        span,
+      );
+    }
+    if (typeof reference.usesEach !== 'boolean')
+      return payloadFailure(`${referencePath}.usesEach`, 'expected a boolean.', span);
+  }
   const condition = validateDeciderCondition(
     producer.condition,
     `${path}.condition`,
@@ -571,6 +629,18 @@ function validateDeciderProducer(
     }
   }
   return undefined;
+}
+
+function canonicalNativeDeciderAssetReference(value: unknown) {
+  const reference = value as Record<string, unknown>;
+  return Object.freeze({
+    assetId: reference.assetId as string,
+    sha256: (reference.sha256 as string).toLowerCase(),
+    redNetwork: reference.redNetwork as string,
+    greenNetwork: reference.greenNetwork as string,
+    producerIdentity: reference.producerIdentity as string,
+    usesEach: reference.usesEach as boolean,
+  });
 }
 
 function validateConstantProducer(
@@ -1172,6 +1242,11 @@ function canonicalProducer(value: unknown): DirectPlanProducer {
     ...(producer.elseOutputOrigins === undefined
       ? {}
       : { elseOutputOrigins: producer.elseOutputOrigins }),
+    ...(producer.nativeAssetReference === undefined
+      ? {}
+      : {
+          nativeAssetReference: canonicalNativeDeciderAssetReference(producer.nativeAssetReference),
+        }),
   }) as DirectPlanProducer;
 }
 
@@ -1618,6 +1693,7 @@ export function validateDirectPlanEnvelope(plan: unknown): DirectPlanEnvelopeVal
 
   const captureIds = new Set<string>();
   const producerKindByCapture = new Map<string, string>();
+  const nativeAssetProducerIdentities = new Set<string>();
   for (const [index, producer] of plan.producers.entries()) {
     const path = `$.producers[${index}]`;
     if (!isRecord(producer)) return payloadFailure(path, 'expected a Producer object.');
@@ -1688,6 +1764,21 @@ export function validateDirectPlanEnvelope(plan: unknown): DirectPlanEnvelopeVal
             ? validateConstantProducer(producer, path, producerSpan)
             : validateSelectorProducer(producer, path, declarations, producerSpan);
     if (invalid !== undefined) return invalid;
+    if (
+      producer.kind === 'decider' &&
+      isRecord(producer.nativeAssetReference) &&
+      typeof producer.nativeAssetReference.producerIdentity === 'string'
+    ) {
+      const identity = producer.nativeAssetReference.producerIdentity;
+      if (nativeAssetProducerIdentities.has(identity)) {
+        return payloadFailure(
+          `${path}.nativeAssetReference.producerIdentity`,
+          'native Decider producer identities must be unique per compilation instance.',
+          producerSpan,
+        );
+      }
+      nativeAssetProducerIdentities.add(identity);
+    }
   }
 
   if (plan.mandatoryCircuitWires !== undefined) {

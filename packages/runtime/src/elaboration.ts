@@ -84,7 +84,9 @@ function conditionUsesEach(condition: LogicalDeciderCondition): boolean {
 }
 
 function validateDeciderOutputModes(config: DeciderProducerConfig, span?: SourceSpan): void {
-  const usesEach = conditionUsesEach(config.condition);
+  const usesEach =
+    config.orderedConditions?.some(({ comparison }) => conditionUsesEach(comparison)) ??
+    conditionUsesEach(config.condition);
   const outputs = [...config.outputs, ...(config.elseOutputs ?? [])];
   for (const output of outputs) {
     if (output.signal.kind !== 'wildcard') continue;
@@ -197,6 +199,10 @@ export type RuntimeDeciderOutput =
 
 export interface RuntimeDeciderConfig {
   readonly condition: RuntimeDeciderCondition;
+  readonly orderedConditions?: readonly {
+    readonly startsGroup: boolean;
+    readonly comparison: Extract<RuntimeDeciderCondition, { readonly kind: 'compare' }>;
+  }[];
   readonly outputs: readonly RuntimeDeciderOutput[];
   readonly elseOutputs?: readonly RuntimeDeciderOutput[];
 }
@@ -339,6 +345,15 @@ function simulationDevicesForIr(ir: SimulatableNativeCircuitIr): {
               comparator: value.comparator,
               right: scalar(value.right),
             };
+      const orderedConditions = producer.config.orderedConditions?.map(
+        ({ startsGroup, comparison }) => ({
+          startsGroup,
+          comparison: condition(comparison) as Extract<
+            DeciderCondition,
+            { readonly kind: 'compare' }
+          >,
+        }),
+      );
       const outputSignal = (value: LogicalDeciderOutputSignal): DeciderOutput['signal'] =>
         value.kind === 'signal'
           ? { kind: 'signal', signal: stableSignal(value.signal) }
@@ -357,7 +372,10 @@ function simulationDevicesForIr(ir: SimulatableNativeCircuitIr): {
               ...(value.input === undefined ? {} : { networks: selection(value.input) }),
             };
       const combinator: DeciderCombinatorConfig = {
-        condition: condition(producer.config.condition),
+        condition:
+          orderedConditions === undefined
+            ? condition(producer.config.condition)
+            : { kind: 'ordered', rows: orderedConditions },
         outputs: producer.config.outputs.map(output),
         ...(producer.config.elseOutputs === undefined
           ? {}
@@ -572,6 +590,21 @@ export class DslRuntime {
   decider(config: RuntimeDeciderConfig, options: RuntimeProducerOptions = {}): ProducerHandle {
     const lowered: DeciderProducerConfig = Object.freeze({
       condition: this.#lowerCondition(config.condition, options.source),
+      ...(config.orderedConditions === undefined
+        ? {}
+        : {
+            orderedConditions: Object.freeze(
+              config.orderedConditions.map(({ startsGroup, comparison }) =>
+                Object.freeze({
+                  startsGroup,
+                  comparison: this.#lowerCondition(comparison, options.source) as Extract<
+                    LogicalDeciderCondition,
+                    { readonly kind: 'compare' }
+                  >,
+                }),
+              ),
+            ),
+          }),
       outputs: Object.freeze(config.outputs.map((output) => this.#lowerOutput(output))),
       ...(config.elseOutputs === undefined
         ? {}

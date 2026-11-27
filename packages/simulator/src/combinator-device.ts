@@ -127,6 +127,9 @@ function valueBroadcast(value: BusValue, networkIds: readonly NetworkId[]): Valu
 function conditionSelections(
   condition: DeciderCombinatorConfig['condition'],
 ): (CircuitNetworkSelection | undefined)[] {
+  if (condition.kind === 'ordered') {
+    return condition.rows.flatMap(({ comparison }) => conditionSelections(comparison));
+  }
   if (condition.kind === 'and' || condition.kind === 'or') {
     return condition.conditions.flatMap(conditionSelections);
   }
@@ -167,6 +170,37 @@ function evaluateValueCondition(
   condition: DeciderCondition,
   input: ValueCircuitInput,
 ): ValueConditionResult {
+  if (condition.kind === 'ordered') {
+    let hasGroup = false;
+    let groupUnknown: BusValue[] = [];
+    let groupFailed = false;
+    let anyUnknown: BusValue[] = [];
+    for (const row of condition.rows) {
+      if (row.startsGroup && hasGroup) {
+        if (!groupFailed && groupUnknown.length === 0) return { kind: 'known', value: true };
+        if (!groupFailed) anyUnknown.push(...groupUnknown);
+        groupUnknown = [];
+        groupFailed = false;
+      }
+      hasGroup = true;
+      if (groupFailed) continue;
+      const result = evaluateValueCondition(row.comparison, input);
+      if (result.kind === 'known') {
+        if (!result.value) groupFailed = true;
+      } else {
+        groupUnknown.push(result);
+      }
+    }
+    if (!hasGroup) throw new Error('An ordered decider condition cannot be empty.');
+    if (!groupFailed && groupUnknown.length === 0) return { kind: 'known', value: true };
+    if (!groupFailed) anyUnknown.push(...groupUnknown);
+    if (anyUnknown.length > 0) {
+      const result = aggregateBusValues(anyUnknown);
+      if (result.kind === 'unknown') return result;
+      throw new Error('Unknown condition dependencies unexpectedly became Known.');
+    }
+    return { kind: 'known', value: false };
+  }
   if (condition.kind === 'and' || condition.kind === 'or') {
     if (condition.conditions.length === 0) {
       throw new Error(`A decider ${condition.kind.toUpperCase()} group cannot be empty.`);

@@ -47,6 +47,7 @@ import type {
   DirectPlanDebugInstance,
   DirectPlanDebugValue,
   DirectPlanMandatoryCircuitWire,
+  DirectPlanDeciderAssetReference,
   DirectPlanCircuitWireEndpoint,
   DirectPlanProducer,
   DirectPlanSelector,
@@ -160,12 +161,14 @@ import {
 import type {
   EntityPlacement,
   LogicalDeciderCondition,
+  LogicalOrderedDeciderCondition,
   LogicalDeciderOutput,
   LogicalNetworkRef,
   SelectorProducerConfig,
 } from '@comblang/compiler/ir';
 import {
-  decodeNativeDeciderAssetConfiguration,
+  decodeNativeDeciderAssetOrderedConfiguration,
+  nativeDeciderAssetOrderedBudgets,
   type NativeDeciderAssetReference,
 } from './native-decider-asset-decoder.js';
 import type { ArithmeticOperation } from '@comblang/compiler/ir';
@@ -928,6 +931,8 @@ class ElaborationRecorder {
   #firstFailure: unknown;
   #anonymousOrdinal = 0;
   #combinatorOrdinal = 0;
+  #nativeDeciderAssetWorkUnits = 0;
+  #nativeDeciderAssetRetainedBytes = 0;
   readonly #networkNameCounts = new Map<string, number>();
   readonly #functionCallCounts = new Map<string, number>();
   readonly #debugInstanceCounts = new Map<string, number>();
@@ -1719,12 +1724,26 @@ class ElaborationRecorder {
           );
         }
 
-        let configuration: ReturnType<typeof decodeNativeDeciderAssetConfiguration>;
+        let ordered: ReturnType<typeof decodeNativeDeciderAssetOrderedConfiguration>;
         try {
-          configuration = decodeNativeDeciderAssetConfiguration(asset, {
-            red: red.name as NetworkId,
-            green: green.name as NetworkId,
-          });
+          const remainingBudgets = {
+            ...nativeDeciderAssetOrderedBudgets,
+            maxWorkUnits:
+              nativeDeciderAssetOrderedBudgets.maxWorkUnits - this.#nativeDeciderAssetWorkUnits,
+            maxRetainedBytes:
+              nativeDeciderAssetOrderedBudgets.maxRetainedBytes -
+              this.#nativeDeciderAssetRetainedBytes,
+          };
+          if (remainingBudgets.maxWorkUnits < 1 || remainingBudgets.maxRetainedBytes < 1) {
+            throw new TypeError('The compilation-wide native Decider asset budget was exhausted.');
+          }
+          ordered = decodeNativeDeciderAssetOrderedConfiguration(
+            asset,
+            { red: red.name as NetworkId, green: green.name as NetworkId },
+            remainingBudgets,
+          );
+          this.#nativeDeciderAssetWorkUnits += ordered.workUnits;
+          this.#nativeDeciderAssetRetainedBytes += ordered.retainedBytes;
         } catch (error) {
           throw new ElaborationExecutionError(
             error instanceof Error ? error.message : 'Invalid native Decider asset.',
@@ -1737,8 +1756,16 @@ class ElaborationRecorder {
 
         const instancePath = this.#path();
         const source = this.#span(rawSpan);
+        const firstComparison = ordered.conditions[0]?.comparison;
+        if (firstComparison === undefined) {
+          throw new ElaborationExecutionError(
+            'A native Decider asset must contain at least one condition row.',
+            source,
+            'RT2027',
+          );
+        }
         const normal = this.#deciderRowsWithOrigins(
-          configuration.outputs.map((output) => ({
+          ordered.outputs.map((output) => ({
             output: this.#planDeciderOutputFromLogical(output),
             source,
             instancePath,
@@ -1747,7 +1774,7 @@ class ElaborationRecorder {
           'normal',
         );
         const alternate = this.#deciderRowsWithOrigins(
-          (configuration.elseOutputs ?? []).map((output) => ({
+          ordered.elseOutputs.map((output) => ({
             output: this.#planDeciderOutputFromLogical(output),
             source,
             instancePath,
@@ -1755,21 +1782,37 @@ class ElaborationRecorder {
           })),
           'else',
         );
-        return this.#createCombinator(
+        const producer = this.#createCombinator(
           {
             kind: 'decider',
-            condition: planDeciderConditionFromLogical(configuration.condition),
+            // This preview keeps old inspector paths usable; replay resolves the asset rows.
+            condition: planDeciderConditionFromLogical(firstComparison),
             output: normal.outputs[0] ?? alternate.outputs[0]!,
             outputs: normal.outputs,
             outputOrigins: normal.origins,
-            ...(configuration.elseOutputs === undefined
-              ? {}
-              : { elseOutputs: alternate.outputs, elseOutputOrigins: alternate.origins }),
+            ...(ordered.elseOutputsPresent
+              ? { elseOutputs: alternate.outputs, elseOutputOrigins: alternate.origins }
+              : {}),
             source,
             instancePath,
           },
           rawSpan,
         );
+        const usesEach = ordered.conditions.some(
+          ({ comparison }) =>
+            (comparison.left.kind === 'wildcard' && comparison.left.value === 'each') ||
+            (comparison.right.kind === 'wildcard' && comparison.right.value === 'each'),
+        );
+        const reference: DirectPlanDeciderAssetReference = Object.freeze({
+          assetId,
+          sha256: asset.sha256,
+          redNetwork: red.name,
+          greenNetwork: green.name,
+          producerIdentity: `${source.fileId}:${source.start}:${source.end}:${JSON.stringify(instancePath)}`,
+          usesEach,
+        });
+        this.#combinators.setNativeDeciderAssetReference(producer, reference);
+        return producer;
       }),
     selectorOverload: (
       arguments_: readonly CallArgument[],
@@ -5921,7 +5964,8 @@ class ElaborationRecorder {
     for (const state of this.#combinators.states()) {
       if (state.descriptor.kind !== 'decider') continue;
       const descriptor = state.descriptor;
-      const usesEach = conditionUsesEach(descriptor.condition);
+      const usesEach =
+        state.nativeAssetReference?.usesEach ?? conditionUsesEach(descriptor.condition);
       const branches = [
         {
           outputs:

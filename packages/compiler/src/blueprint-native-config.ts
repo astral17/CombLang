@@ -11,6 +11,7 @@ import type {
   CircuitProducerNode,
   Comparator,
   LogicalDeciderCondition,
+  LogicalOrderedDeciderCondition,
   LogicalDeciderOutput,
   LogicalNetworkRef,
   LogicalConditionRight,
@@ -335,7 +336,21 @@ function conditionEntries(
   condition: LogicalDeciderCondition,
   selection: NetworkSelection,
   maxRows: number,
+  orderedConditions?: LogicalOrderedDeciderCondition['rows'],
 ): Record<string, unknown>[] {
+  if (orderedConditions !== undefined) {
+    if (orderedConditions.length > maxRows) {
+      throw new RangeError(
+        `Decider condition expansion exceeds the blueprint preview limit of ${maxRows} rows.`,
+      );
+    }
+    if (orderedConditions.length === 0 || !orderedConditions[0]!.startsGroup) {
+      throw new Error('Ordered Decider conditions require a non-empty first group.');
+    }
+    return orderedConditions.map(({ startsGroup, comparison }, index) =>
+      conditionEntry(comparison, index > 0 && startsGroup ? 'or' : 'and', selection),
+    );
+  }
   const directGroups = directOrAndGroups(condition, maxRows);
   if (directGroups !== undefined) {
     return directGroups.flatMap((group, groupIndex) =>
@@ -553,7 +568,12 @@ function deciderEntity(
 ): NativeCombinatorEntityConfig {
   let conditions: Record<string, unknown>[];
   try {
-    conditions = conditionEntries(producer.config.condition, selection, maxRows);
+    conditions = conditionEntries(
+      producer.config.condition,
+      selection,
+      maxRows,
+      producer.config.orderedConditions,
+    );
   } catch (error) {
     throw new BlueprintJsonError(
       error instanceof Error ? error.message : 'Invalid Decider conditions.',

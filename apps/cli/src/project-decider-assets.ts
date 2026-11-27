@@ -317,7 +317,10 @@ export async function loadReferencedProjectDeciderAssets(
         remainingJsonNodes,
         true,
       );
-      assets.set(entry.id, Object.freeze({ id: entry.id, document: loaded.document }));
+      assets.set(
+        entry.id,
+        Object.freeze({ id: entry.id, sha256: entry.sha256, document: loaded.document }),
+      );
       remainingJsonNodes -= countJsonNodes(loaded.document);
     } catch (error) {
       errors.set(entry.id, errorMessage(error));

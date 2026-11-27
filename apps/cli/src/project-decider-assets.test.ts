@@ -3,12 +3,21 @@ import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 
 import { parseLosslessJson, stringifyLosslessJson } from '@comblang/blueprint/document';
+import {
+  createTrustedEntityReplayContext,
+  syntheticZeroPortEntityProfile,
+} from '@comblang/compiler';
+import type { EntityProfile } from '@comblang/compiler/entity';
+import type { EntityPrototype } from '@comblang/prototypes';
 import { SparseBus, signal } from '@comblang/factorio';
 import { sha256Utf8Hex, type NetworkId } from '@comblang/shared';
 import { compileSourceProgram } from '@comblang/runtime/source-compilation';
 import {
   createNativeDeciderAssetCircuit,
   createSimulationFromNativeCircuitIr,
+  executeResolvedDirectPlan,
+  runSourceCompilationTests,
+  tryElaborateDirectPlan,
 } from '@comblang/runtime';
 import type { NativeCircuitIr } from '@comblang/compiler';
 import { afterEach, describe, expect, test, vi } from 'vitest';
@@ -45,6 +54,40 @@ function hostContext() {
     producers: [],
   };
   return { circuit, networks: { red, green, output }, projectionOptions: {} };
+}
+
+function parameterReplayEnvironment() {
+  const prototypeKey = 'entity:decider-combinator';
+  const profile: EntityProfile = {
+    ...structuredClone(syntheticZeroPortEntityProfile),
+    ref: {
+      ...syntheticZeroPortEntityProfile.ref,
+      prototypeKey,
+      profileId: 'profile:luna294-decider' as EntityProfile['ref']['profileId'],
+    },
+    prototypeType: 'decider-combinator',
+  };
+  const trustedEntityReplayContext = createTrustedEntityReplayContext({
+    database: profile.ref.database,
+    source: 'synthetic',
+    evidenceIdentity: 'luna294-parameter-replay-evidence',
+    policyIdentity: 'luna294-parameter-replay-policy',
+    profiles: [profile],
+  });
+  const entityPrototype: EntityPrototype = {
+    key: prototypeKey,
+    name: 'decider-combinator',
+    type: 'decider-combinator',
+    tileWidth: 1,
+    tileHeight: 1,
+  };
+  return {
+    trustedEntityReplayContext,
+    entityPrototypeResolver: {
+      database: trustedEntityReplayContext.database,
+      getEntity: (key: string) => (key === prototypeKey ? entityPrototype : undefined),
+    },
+  };
 }
 
 afterEach(async () => {
@@ -129,7 +172,10 @@ function sourceUsingAssets(ids: readonly string[]): string {
 }
 
 function outputsFromAsset(document: ReturnType<typeof parseLosslessJson>) {
-  const built = createNativeDeciderAssetCircuit({ id: 'starter-decider', document }, hostContext());
+  const built = createNativeDeciderAssetCircuit(
+    { id: 'starter-decider', sha256: '0'.repeat(64), document },
+    hostContext(),
+  );
   const simulation = createSimulationFromNativeCircuitIr(built.ir, [
     { network: red, values: new SparseBus([[signal('virtual', 'signal-A'), 5]]) },
   ]);
@@ -144,6 +190,116 @@ function outputsFromAsset(document: ReturnType<typeof parseLosslessJson>) {
 }
 
 describe('CLI project Decider assets', () => {
+  test('replays compact asset references only through their owning host context', async () => {
+    const sourceText = `const amount = Param.number('Amount', 5);
+const A = Signal('virtual', 'signal-A');
+const redInput: Network<R> = new Network<R>();
+const greenInput: Network<G> = new Network<G>();
+const output = new Network();
+output += Decider.fromAsset('asset-a', redInput, greenInput);
+const parameterInput = new Network();
+const parameterOutput = new Network();
+parameterOutput += Decider({ condition: parameterInput[A] > amount, outputs: [amount * A], elseOutputs: [amount * A] });`;
+    const { projectPath, sourcePath } = await projectWithAssets(
+      [{ id: 'asset-a', content: nativeJson }],
+      sourceText,
+    );
+    const assets = await loadReferencedProjectDeciderAssets(projectPath, [
+      { path: sourcePath, text: sourceText },
+    ]);
+    const parameterEnvironment = parameterReplayEnvironment();
+    const compilation = compileSourceProgram(
+      { path: sourcePath, text: sourceText },
+      { ...assets, ...parameterEnvironment },
+    );
+    expect(compilation.pipelineDiagnostics.filter(({ severity }) => severity === 'error')).toEqual(
+      [],
+    );
+    const producer = compilation.plan!.producers.find(({ kind }) => kind === 'decider');
+    expect(producer?.kind).toBe('decider');
+    if (producer?.kind !== 'decider') throw new Error('Asset Decider was not compiled.');
+    expect(producer.nativeAssetReference).toMatchObject({
+      assetId: 'asset-a',
+      sha256: assets.nativeDeciderAssets!.get('asset-a')!.sha256,
+      redNetwork: 'redInput',
+      greenNetwork: 'greenInput',
+      usesEach: false,
+    });
+    expect(producer.nativeAssetReference!.producerIdentity).toContain(producer.source.fileId);
+    expect(producer.nativeAssetReference!.producerIdentity).toContain(
+      String(producer.source.start),
+    );
+    expect(compilation.resolvedCircuit!.ir.producers[0]!.kind).toBe('decider');
+    const resolvedProducer = compilation.resolvedCircuit!.ir.producers[0]!;
+    expect(
+      resolvedProducer.kind === 'decider' && resolvedProducer.config.orderedConditions,
+    ).toHaveLength(1);
+    const resolvedAssetEntity = compilation.resolvedCircuit!.ir.entities.find(
+      ({ configuration }) =>
+        configuration?.mode === 'decider' && configuration.orderedConditions?.length === 1,
+    );
+    expect(resolvedAssetEntity?.configuration?.mode).toBe('decider');
+    if (
+      resolvedProducer.kind !== 'decider' ||
+      resolvedAssetEntity?.configuration?.mode !== 'decider'
+    ) {
+      throw new Error('Resolved asset Producer and Entity configuration were not retained.');
+    }
+    expect(resolvedAssetEntity.configuration.orderedConditions).toBe(
+      resolvedProducer.config.orderedConditions,
+    );
+
+    expect(() =>
+      executeResolvedDirectPlan(compilation.plan!, compilation.resolvedCircuit!),
+    ).toThrow(/unavailable in the originating host context/i);
+    const wrongDigest = new Map(assets.nativeDeciderAssets);
+    wrongDigest.set('asset-a', {
+      ...wrongDigest.get('asset-a')!,
+      sha256: '0'.repeat(64),
+    });
+    expect(() =>
+      executeResolvedDirectPlan(compilation.plan!, compilation.resolvedCircuit!, wrongDigest),
+    ).toThrow(/does not match the source-linked SHA-256/i);
+
+    const swappedRolesPlan = {
+      ...compilation.plan!,
+      producers: compilation.plan!.producers.map((entry) =>
+        entry.kind === 'decider' && entry.nativeAssetReference !== undefined
+          ? {
+              ...entry,
+              nativeAssetReference: {
+                ...entry.nativeAssetReference,
+                redNetwork: entry.nativeAssetReference.greenNetwork,
+                greenNetwork: entry.nativeAssetReference.redNetwork,
+              },
+            }
+          : entry,
+      ),
+    };
+    expect(
+      tryElaborateDirectPlan(
+        swappedRolesPlan,
+        parameterEnvironment.trustedEntityReplayContext,
+        assets.nativeDeciderAssets,
+      ).diagnostics,
+    ).toContainEqual(
+      expect.objectContaining({
+        code: 'RT2027',
+        message: expect.stringMatching(/red and green roles/i),
+      }),
+    );
+
+    const parameterTests = runSourceCompilationTests(
+      compilation,
+      `test('host context survives parameter binding', ({ network, tick, expectSignal }) => {
+  tick();
+  expectSignal(network('output'), Signal('virtual', 'signal-fallback')).toBe(3);
+  expectSignal(network('parameterOutput'), Signal('virtual', 'signal-A')).toBe(11);
+}, { parameters: [{ id: 0, value: 11 }] });`,
+    );
+    expect(parameterTests).toMatchObject({ passed: 1, failed: 0 });
+  });
+
   test('runs the checked-in project through independent check, test and export reloads', async () => {
     const projectPath = resolve('examples/native-decider-asset/comblang.json');
     const log = vi.spyOn(console, 'log').mockImplementation(() => undefined);
@@ -208,6 +364,27 @@ describe('CLI project Decider assets', () => {
           constant: 3,
         },
       ],
+    });
+  });
+
+  test('creates independent Deciders when one asset call runs twice in a loop', async () => {
+    const { projectPath } = await projectWithAssets(
+      [{ id: 'asset-a', content: nativeJson }],
+      `const red = new Network<R>();
+const green = new Network<G>();
+const output = new Network();
+for (let index = 0; index < 2; index++) {
+  output += Decider.fromAsset('asset-a', red, green);
+}`,
+    );
+    const log = vi.spyOn(console, 'log').mockImplementation(() => undefined);
+    vi.spyOn(console, 'error').mockImplementation(() => undefined);
+
+    const exit = await run(['check', '--json', '--project', projectPath]);
+    const report = JSON.parse(String(log.mock.calls.at(-1)?.[0]));
+    expect({ exit, report }).toMatchObject({
+      exit: 0,
+      report: { diagnostics: [], producerCount: 2 },
     });
   });
 
@@ -388,7 +565,7 @@ describe('CLI project Decider assets', () => {
     const host = hostContext();
     expect(() =>
       createNativeDeciderAssetCircuit(
-        { id: asset.entry.id, document: asset.document },
+        { id: asset.entry.id, sha256: asset.entry.sha256, document: asset.document },
         { ...host, networks: { ...host.networks, red: 'network:missing' as NetworkId } },
       ),
     ).toThrow(/resolve to matching colored Networks/i);

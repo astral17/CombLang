@@ -35,6 +35,9 @@ export function producerInputNetworkReferencesFromConfiguration(
     if (producer.config.right.kind !== 'constant') result.push(producer.config.right);
   } else if (producer.kind === 'decider') {
     conditionInputReferences(producer.config.condition, result, visit);
+    for (const { comparison } of producer.config.orderedConditions ?? []) {
+      conditionInputReferences(comparison, result, visit);
+    }
     for (const output of producer.config.outputs) {
       visit();
       if (output.input !== undefined) result.push(output.input);

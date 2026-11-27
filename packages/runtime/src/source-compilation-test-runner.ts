@@ -1,6 +1,7 @@
 import { executeResolvedDirectPlan } from './direct-plan.js';
 import {
   listSourceCompilationParameters,
+  sourceCompilationNativeDeciderAssets,
   type LocalSourceCompilation,
 } from './source-compilation.js';
 import { createSourceParameterBindingSession } from './source-parameter-binding.js';
@@ -61,7 +62,11 @@ export function runSourceCompilationTests(
       if (compilation.execution !== undefined) return compilation.execution;
       if (bindingSession !== undefined) {
         const bound = bindingSession.bind();
-        return executeResolvedDirectPlan(bound.plan, bound.resolvedCircuit);
+        return executeResolvedDirectPlan(
+          bound.plan,
+          bound.resolvedCircuit,
+          sourceCompilationNativeDeciderAssets(compilation),
+        );
       }
       throw new TypeError('Source compilation has no executable direct plan.');
     }
@@ -79,7 +84,11 @@ export function runSourceCompilationTests(
       throw new TypeError('Source parameter binding session was not created.');
     }
     const bound = bindingSession.bind(effectiveParameters);
-    return executeResolvedDirectPlan(bound.plan, bound.resolvedCircuit);
+    return executeResolvedDirectPlan(
+      bound.plan,
+      bound.resolvedCircuit,
+      sourceCompilationNativeDeciderAssets(compilation),
+    );
   };
 
   const { parameters: _parameters, ...runnerOptions } = options;

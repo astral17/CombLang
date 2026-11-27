@@ -80,6 +80,17 @@ export type PlanDeciderCondition =
       readonly conditions: readonly PlanDeciderCondition[];
     };
 
+/** Host-authorized data reference carried by a project Decider producer. */
+export interface DirectPlanDeciderAssetReference {
+  readonly assetId: string;
+  readonly sha256: string;
+  readonly redNetwork: string;
+  readonly greenNetwork: string;
+  /** Stable source-call identity; distinguishes repeated instances of one asset. */
+  readonly producerIdentity: string;
+  readonly usesEach: boolean;
+}
+
 export interface DirectPlanNetwork {
   readonly name: string;
   readonly fixedColor?: CircuitColor;
@@ -180,6 +191,8 @@ export interface DirectPlanDecider {
   readonly placementOrigin?: PlacementOrigin;
   readonly outputOrigins?: readonly DeciderOutputOrigin[];
   readonly elseOutputOrigins?: readonly DeciderOutputOrigin[];
+  /** When present, the host asset is the authoritative condition and output configuration. */
+  readonly nativeAssetReference?: DirectPlanDeciderAssetReference;
 }
 
 /** Internal row identity retained through canonical computation transport. */

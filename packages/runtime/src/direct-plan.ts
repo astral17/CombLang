@@ -31,6 +31,7 @@ import type {
   LogicalArithmeticOperand,
   LogicalDeciderCondition,
   LogicalDeciderOutput,
+  LogicalDeciderOutputSignal,
   LogicalNetworkRef,
 } from '@comblang/compiler/ir';
 import type { TrustedEntityReplayContext } from '@comblang/compiler/entity-replay-context';
@@ -79,6 +80,11 @@ import {
   type SimulationInitialValue,
 } from './elaboration.js';
 import { hydrateResolvedCircuit } from './resolved-circuit.js';
+import {
+  decodeNativeDeciderAssetOrderedConfiguration,
+  nativeDeciderAssetOrderedBudgets,
+  type NativeDeciderAssetReference,
+} from './native-decider-asset-decoder.js';
 
 export interface ExecutedDirectPlan {
   readonly circuit: ElaboratedCircuit;
@@ -90,6 +96,21 @@ export interface ExecutedDirectPlan {
   instance(index: number): ExecutedDebugInstance;
   network(name: string): NetworkHandle;
   structure(scope?: DebugScope): DebugStructureExpectation;
+}
+
+interface NativeDeciderAssetReplayContext {
+  readonly assets: ReadonlyMap<string, NativeDeciderAssetReference>;
+  readonly decoded: Map<string, ReturnType<typeof decodeNativeDeciderAssetOrderedConfiguration>>;
+  workUnits: number;
+  retainedBytes: number;
+}
+
+function nativeDeciderAssetReplayContext(
+  assets: ReadonlyMap<string, NativeDeciderAssetReference> | undefined,
+): NativeDeciderAssetReplayContext | undefined {
+  return assets === undefined
+    ? undefined
+    : { assets, decoded: new Map(), workUnits: 0, retainedBytes: 0 };
 }
 
 export type DirectPlanTestTarget = NetworkHandle | DebugNetworkEntry;
@@ -364,6 +385,145 @@ function lowerCondition(
       };
 }
 
+function resolveNativeDeciderAsset(
+  reference: NonNullable<DirectPlanDecider['nativeAssetReference']>,
+  source: SourceSpan,
+  red: NetworkId,
+  green: NetworkId,
+  context: NativeDeciderAssetReplayContext | undefined,
+) {
+  const fail = (message: string): never => {
+    throw new RuntimeDiagnosticError({ code: 'RT2027', severity: 'error', message, span: source });
+  };
+  const asset = context?.assets.get(reference.assetId);
+  if (asset === undefined) {
+    return fail(
+      `Decider asset ${JSON.stringify(reference.assetId)} is unavailable in the originating host context; recompile with the owning project.`,
+    );
+  }
+  if (asset.id !== reference.assetId || asset.sha256.toLowerCase() !== reference.sha256) {
+    return fail(
+      `Decider asset ${JSON.stringify(reference.assetId)} does not match the source-linked SHA-256 identity.`,
+    );
+  }
+  if (red === green) return fail('Decider asset red and green input roles resolve to one Network.');
+  const cacheKey = JSON.stringify([reference.assetId, reference.sha256, red, green]);
+  let ordered = context!.decoded.get(cacheKey);
+  if (ordered === undefined) {
+    const remaining = {
+      ...nativeDeciderAssetOrderedBudgets,
+      maxWorkUnits: nativeDeciderAssetOrderedBudgets.maxWorkUnits - context!.workUnits,
+      maxRetainedBytes: nativeDeciderAssetOrderedBudgets.maxRetainedBytes - context!.retainedBytes,
+    };
+    if (remaining.maxWorkUnits < 1 || remaining.maxRetainedBytes < 1) {
+      return fail('Compilation-wide native Decider asset materialization budget was exhausted.');
+    }
+    try {
+      ordered = decodeNativeDeciderAssetOrderedConfiguration(asset, { red, green }, remaining);
+    } catch (error) {
+      return fail(error instanceof Error ? error.message : 'Invalid native Decider asset.');
+    }
+    context!.decoded.set(cacheKey, ordered);
+  }
+  if (
+    ordered.workUnits > nativeDeciderAssetOrderedBudgets.maxWorkUnits - context!.workUnits ||
+    ordered.retainedBytes >
+      nativeDeciderAssetOrderedBudgets.maxRetainedBytes - context!.retainedBytes
+  ) {
+    return fail('Compilation-wide native Decider asset materialization budget was exhausted.');
+  }
+  context!.workUnits += ordered.workUnits;
+  context!.retainedBytes += ordered.retainedBytes;
+  const usesEach = ordered.conditions.some(
+    ({ comparison }) =>
+      (comparison.left.kind === 'wildcard' && comparison.left.value === 'each') ||
+      (comparison.right.kind === 'wildcard' && comparison.right.value === 'each'),
+  );
+  if (usesEach !== reference.usesEach) {
+    return fail('Decider asset Each-use metadata differs from the source-linked reference.');
+  }
+  return ordered;
+}
+
+function nativeAssetRuntimeConfiguration(
+  descriptor: DirectPlanDecider,
+  networks: ReadonlyMap<string, NetworkHandle>,
+  context: NativeDeciderAssetReplayContext | undefined,
+): RuntimeDeciderConfig | undefined {
+  const reference = descriptor.nativeAssetReference;
+  if (reference === undefined) return undefined;
+  const fail = (message: string): never => {
+    throw new RuntimeDiagnosticError({
+      code: 'RT2027',
+      severity: 'error',
+      message,
+      span: descriptor.source,
+    });
+  };
+  const red = requiredNetwork(reference.redNetwork, networks, descriptor.source);
+  const green = requiredNetwork(reference.greenNetwork, networks, descriptor.source);
+  const ordered = resolveNativeDeciderAsset(
+    reference,
+    descriptor.source,
+    red.id,
+    green.id,
+    context,
+  );
+  const handleById = new Map([...networks.values()].map((network) => [network.id, network]));
+  const networkRef = (value: LogicalNetworkRef): RuntimeNetworkRef => {
+    const handle = (id: NetworkId): NetworkHandle => {
+      const result = handleById.get(id);
+      if (result === undefined) return fail(`Decider asset references an unbound Network ${id}.`);
+      return result;
+    };
+    return value.refKind === 'single'
+      ? { refKind: 'single', network: handle(value.network) }
+      : { refKind: 'pair', networks: [handle(value.networks[0]), handle(value.networks[1])] };
+  };
+  const comparison = (
+    value: Extract<LogicalDeciderCondition, { readonly kind: 'compare' }>,
+  ): NonNullable<RuntimeDeciderConfig['orderedConditions']>[number]['comparison'] => ({
+    kind: 'compare',
+    left:
+      value.left.kind === 'signal'
+        ? { kind: 'signal', signal: value.left.signal, ...networkRef(value.left) }
+        : { kind: 'wildcard', value: value.left.value, ...networkRef(value.left) },
+    comparator: value.comparator,
+    right:
+      value.right.kind === 'constant'
+        ? value.right
+        : value.right.kind === 'signal'
+          ? { kind: 'signal', signal: value.right.signal, ...networkRef(value.right) }
+          : { kind: 'wildcard', value: 'each', ...networkRef(value.right) },
+  });
+  const outputSignal = (value: LogicalDeciderOutputSignal) =>
+    value.kind === 'signal'
+      ? { kind: 'signal' as const, signal: value.signal }
+      : { kind: 'wildcard' as const, value: value.value };
+  const output = (value: LogicalDeciderOutput): RuntimeDeciderConfig['outputs'][number] =>
+    value.mode === 'constant'
+      ? {
+          mode: 'constant',
+          signal: outputSignal(value.signal),
+          value: value.value,
+          ...(value.input === undefined ? {} : { input: networkRef(value.input) }),
+        }
+      : {
+          mode: 'copy',
+          signal: outputSignal(value.signal),
+          ...(value.input === undefined ? {} : { input: networkRef(value.input) }),
+        };
+  return {
+    condition: lowerCondition(descriptor.condition, networks, descriptor.source),
+    orderedConditions: ordered.conditions.map(({ startsGroup, comparison: row }) => ({
+      startsGroup,
+      comparison: comparison(row),
+    })),
+    outputs: ordered.outputs.map(output),
+    ...(ordered.elseOutputsPresent ? { elseOutputs: ordered.elseOutputs.map(output) } : {}),
+  };
+}
+
 /** Executes compiler-owned descriptors only; it never evaluates source text. */
 function executeDirectPlan(
   inputPlan: DirectElaborationPlan,
@@ -372,6 +532,7 @@ function executeDirectPlan(
     circuit: ElaboratedCircuit,
   ) => readonly EntityPhysicalRecord[] | void,
   beforeElaborate?: (networks: ReadonlyMap<string, NetworkHandle>, runtime: DslRuntime) => void,
+  nativeDeciderAssets?: NativeDeciderAssetReplayContext,
 ): ExecutedDirectPlan {
   const validation = validateDirectPlanEnvelope(inputPlan);
   if (validation.value === undefined) {
@@ -593,19 +754,20 @@ function executeDirectPlan(
             )
           : descriptor.kind === 'decider'
             ? runtime.decider(
-                {
-                  condition: lowerCondition(descriptor.condition, networks, descriptor.source),
-                  outputs: (descriptor.outputs ?? [descriptor.output]).map((output) =>
-                    lowerDeciderOutput(output, networks, descriptor.source),
-                  ),
-                  ...(descriptor.elseOutputs === undefined
-                    ? {}
-                    : {
-                        elseOutputs: descriptor.elseOutputs.map((output) =>
-                          lowerDeciderOutput(output, networks, descriptor.source),
-                        ),
-                      }),
-                } satisfies RuntimeDeciderConfig,
+                nativeAssetRuntimeConfiguration(descriptor, networks, nativeDeciderAssets) ??
+                  ({
+                    condition: lowerCondition(descriptor.condition, networks, descriptor.source),
+                    outputs: (descriptor.outputs ?? [descriptor.output]).map((output) =>
+                      lowerDeciderOutput(output, networks, descriptor.source),
+                    ),
+                    ...(descriptor.elseOutputs === undefined
+                      ? {}
+                      : {
+                          elseOutputs: descriptor.elseOutputs.map((output) =>
+                            lowerDeciderOutput(output, networks, descriptor.source),
+                          ),
+                        }),
+                  } satisfies RuntimeDeciderConfig),
                 provenance,
               )
             : runtime.selector(
@@ -653,6 +815,31 @@ function executeDirectPlan(
   }
   beforeElaborate?.(networks, runtime);
   const elaboratedCircuit = runtime.elaborate();
+  const resolvedColors = new Map(
+    elaboratedCircuit.ir.networks.map(({ id, color }) => [id, color] as const),
+  );
+  for (const descriptor of plan.producers) {
+    const reference = descriptor.kind === 'decider' ? descriptor.nativeAssetReference : undefined;
+    if (reference === undefined) continue;
+    const red = networks.get(reference.redNetwork);
+    const green = networks.get(reference.greenNetwork);
+    if (red === undefined || green === undefined) {
+      throw new RuntimeDiagnosticError({
+        code: 'RT2027',
+        severity: 'error',
+        message: 'Decider asset input roles do not resolve in the compiled circuit.',
+        span: descriptor.source,
+      });
+    }
+    if (resolvedColors.get(red.id) !== 'red' || resolvedColors.get(green.id) !== 'green') {
+      throw new RuntimeDiagnosticError({
+        code: 'RT2027',
+        severity: 'error',
+        message: 'Decider asset red and green roles must resolve to red and green Networks.',
+        span: descriptor.source,
+      });
+    }
+  }
   const debugEntities = resolvedNetworks?.(networks, elaboratedCircuit);
   const mandatoryCircuitWires = lowerMandatoryCircuitWires(
     plan,
@@ -779,9 +966,12 @@ function executeDirectPlan(
   });
 }
 
-function tryExecuteProducerPlan(plan: DirectElaborationPlan): DirectPlanExecutionResult {
+function tryExecuteProducerPlan(
+  plan: DirectElaborationPlan,
+  nativeDeciderAssets?: NativeDeciderAssetReplayContext,
+): DirectPlanExecutionResult {
   try {
-    const execution = executeDirectPlan(plan);
+    const execution = executeDirectPlan(plan, undefined, undefined, nativeDeciderAssets);
     return {
       execution: Object.freeze({
         ...execution,
@@ -841,6 +1031,7 @@ function physicalArithmeticOperand(
 function physicalDeciderConfiguration(
   producer: Extract<DirectPlanProducer, { readonly kind: 'decider' }>,
   ids: ReadonlyMap<string, NetworkId>,
+  nativeDeciderAssets?: NativeDeciderAssetReplayContext,
 ): EntityDeciderPhysicalConfiguration {
   const condition = (value: PlanDeciderCondition): LogicalDeciderCondition => {
     if (value.kind === 'and' || value.kind === 'or')
@@ -930,6 +1121,36 @@ function physicalDeciderConfiguration(
       input: physicalNetworkRef(value, ids),
     };
   };
+  const reference = producer.nativeAssetReference;
+  if (reference !== undefined) {
+    const red = ids.get(reference.redNetwork);
+    const green = ids.get(reference.greenNetwork);
+    if (red === undefined || green === undefined) {
+      throw new RuntimeDiagnosticError({
+        code: 'RT2027',
+        severity: 'error',
+        message: 'Decider asset input roles do not resolve in the paired host circuit.',
+        span: producer.source,
+      });
+    }
+    const ordered = resolveNativeDeciderAsset(
+      reference,
+      producer.source,
+      red,
+      green,
+      nativeDeciderAssets,
+    );
+    return {
+      mode: 'decider',
+      condition: condition(producer.condition),
+      orderedConditions: ordered.conditions.map(({ startsGroup, comparison }) => ({
+        startsGroup,
+        comparison,
+      })),
+      outputs: ordered.outputs,
+      ...(ordered.elseOutputsPresent ? { elseOutputs: ordered.elseOutputs } : {}),
+    };
+  }
   return {
     mode: 'decider',
     condition: condition(producer.condition),
@@ -944,6 +1165,7 @@ function physicalDeciderConfiguration(
 function physicalConfigurationForLinkedProducer(
   producer: DirectPlanProducer,
   ids: ReadonlyMap<string, NetworkId>,
+  nativeDeciderAssets?: NativeDeciderAssetReplayContext,
 ): EntityPhysicalConfiguration {
   if (producer.kind === 'constant') {
     return {
@@ -960,7 +1182,8 @@ function physicalConfigurationForLinkedProducer(
       output: producer.output,
     };
   }
-  if (producer.kind === 'decider') return physicalDeciderConfiguration(producer, ids);
+  if (producer.kind === 'decider')
+    return physicalDeciderConfiguration(producer, ids, nativeDeciderAssets);
   return producer.operation === 'select'
     ? {
         mode: 'selector',
@@ -1135,6 +1358,7 @@ function registerEntitySharedConnectorConstraints(
 function executeEntityPlan(
   plan: DirectElaborationPlan,
   context: TrustedEntityReplayContext,
+  nativeDeciderAssets?: NativeDeciderAssetReplayContext,
 ): EntityDirectPlanExecutionResult {
   try {
     const {
@@ -1181,6 +1405,14 @@ function executeEntityPlan(
             .filter((producer) => producer.entityId !== undefined)
             .map((producer) => [producer.entityId!, producer] as const),
         );
+        const resolvedProducersByEntityId = new Map(
+          plan.producers.flatMap((producer, index) => {
+            const resolved = solvedCircuit.ir.producers[index];
+            return producer.entityId === undefined || resolved === undefined
+              ? []
+              : [[producer.entityId, resolved] as const];
+          }),
+        );
         const colors = new Map(
           solvedCircuit.ir.networks.map(({ id, color }) => [id, color] as const),
         );
@@ -1194,9 +1426,24 @@ function executeEntityPlan(
               planned.configuration.mode !== 'typed' &&
               producer !== undefined
             ) {
+              const resolvedProducer = resolvedProducersByEntityId.get(entity.id);
+              if (
+                producer.kind === 'decider' &&
+                producer.nativeAssetReference !== undefined &&
+                resolvedProducer?.kind === 'decider'
+              ) {
+                return Object.freeze({
+                  ...entity,
+                  configuration: { mode: 'decider' as const, ...resolvedProducer.config },
+                });
+              }
               return Object.freeze({
                 ...entity,
-                configuration: physicalConfigurationForLinkedProducer(producer, ids),
+                configuration: physicalConfigurationForLinkedProducer(
+                  producer,
+                  ids,
+                  nativeDeciderAssets,
+                ),
               });
             }
             return entity;
@@ -1206,6 +1453,7 @@ function executeEntityPlan(
       },
       (resolved, runtime) =>
         registerEntitySharedConnectorConstraints(planEntities, resolved, runtime),
+      nativeDeciderAssets,
     );
     const circuit: ElaboratedEntityCircuit = Object.freeze({
       ...execution.circuit,
@@ -1519,7 +1767,9 @@ function validateResolvedEntityMapping(
 export function executeResolvedDirectPlan(
   inputPlan: DirectElaborationPlan,
   inputResolvedCircuit: unknown,
+  nativeDeciderAssets?: ReadonlyMap<string, NativeDeciderAssetReference>,
 ): ExecutedEntityDirectPlan {
+  const nativeAssetContext = nativeDeciderAssetReplayContext(nativeDeciderAssets);
   const hydrated = hydrateResolvedCircuit(inputResolvedCircuit);
   assertResolvedMapping(
     hydrated.artifact.planFingerprint === resolvedCircuitPlanFingerprint(inputPlan),
@@ -1570,6 +1820,7 @@ export function executeResolvedDirectPlan(
     (networks, runtime) => {
       registerEntitySharedConnectorConstraints(planEntities, networks, runtime);
     },
+    nativeAssetContext,
   );
   if (declaredNetworks === undefined) throw new Error('Resolved Network mapping was not created.');
 
@@ -1801,12 +2052,15 @@ function canonicalizeDirectExecution(
   pairingPlan: DirectElaborationPlan = plan,
 ): CanonicalDirectPlanExecutionResult {
   const circuit = execution.circuit;
-  const graph = canonicalCircuitGraph(circuit.graph) as ExecutedDirectPlan['circuit']['graph'];
-  const canonicalIr = canonicalNativeCircuitIr(circuit.ir) as ExecutedDirectPlan['circuit']['ir'];
-  const ir =
+  const canonicalGraph = canonicalCircuitGraph(
+    circuit.graph,
+  ) as ExecutedDirectPlan['circuit']['graph'];
+  const resolvedCircuit = canonicalResolvedCircuit(undefined, plan, circuit.ir) as ResolvedCircuit;
+  const graph =
     circuit.graph.entities === circuit.ir.entities
-      ? ({ ...canonicalIr, entities: graph.entities } as ExecutedDirectPlan['circuit']['ir'])
-      : canonicalIr;
+      ? Object.freeze({ ...canonicalGraph, entities: resolvedCircuit.ir.entities })
+      : canonicalGraph;
+  const ir = resolvedCircuit.ir as ExecutedDirectPlan['circuit']['ir'];
   const canonicalExecution = Object.freeze({
     ...execution,
     circuit: Object.freeze({ ...circuit, graph, ir }),
@@ -1815,7 +2069,7 @@ function canonicalizeDirectExecution(
   return {
     diagnostics: [],
     execution: canonicalExecution,
-    resolvedCircuit: canonicalResolvedCircuit(undefined, plan, ir) as ResolvedCircuit,
+    resolvedCircuit,
   };
 }
 
@@ -1823,18 +2077,20 @@ function canonicalizeDirectExecution(
 export function tryElaborateDirectPlan(
   input: unknown,
   context?: TrustedEntityReplayContext,
+  nativeDeciderAssets?: ReadonlyMap<string, NativeDeciderAssetReference>,
 ): CanonicalDirectPlanExecutionResult {
+  const nativeAssetContext = nativeDeciderAssetReplayContext(nativeDeciderAssets);
   const validation = validateCanonicalDirectPlan(input, context);
   if (validation.value === undefined) return { diagnostics: validation.diagnostics };
   const plan = validation.value;
   if (plan.entities.length === 0) {
-    const result = tryExecuteProducerPlan(plan);
+    const result = tryExecuteProducerPlan(plan, nativeAssetContext);
     return result.execution === undefined
       ? { diagnostics: result.diagnostics }
       : canonicalizeDirectExecution(plan, result.execution, input as DirectElaborationPlan);
   }
   if (context === undefined) throw new Error('unreachable: Entity context was validated above.');
-  const result = executeEntityPlan(plan, context);
+  const result = executeEntityPlan(plan, context, nativeAssetContext);
   return result.execution === undefined
     ? { diagnostics: result.diagnostics }
     : canonicalizeDirectExecution(plan, result.execution, input as DirectElaborationPlan);

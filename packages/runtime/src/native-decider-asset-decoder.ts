@@ -5,10 +5,11 @@ import {
   decodeBlueprintDeciderOrderedControlBehavior,
   materializeBlueprintDeciderOrderedImport,
   type BlueprintDeciderOrderedBudgets,
+  type BlueprintDeciderOrderedConfiguration,
 } from '../../compiler/src/blueprint-import-decider.js';
 import type { DeciderProducerConfig } from '../../compiler/src/ir.js';
 
-const orderedBudgets: BlueprintDeciderOrderedBudgets = Object.freeze({
+export const nativeDeciderAssetOrderedBudgets: BlueprintDeciderOrderedBudgets = Object.freeze({
   maxConditionRows: 200_000,
   maxOutputRows: 2_000,
   maxWorkUnits: 100_000_000,
@@ -17,6 +18,7 @@ const orderedBudgets: BlueprintDeciderOrderedBudgets = Object.freeze({
 
 export interface NativeDeciderAssetReference {
   readonly id: string;
+  readonly sha256: string;
   readonly document: LosslessJsonValue;
 }
 
@@ -25,14 +27,17 @@ export interface NativeDeciderAssetInputNetworks {
   readonly green: NetworkId;
 }
 
-/** Decode an already host-verified asset through the canonical ordered import path. */
-export function decodeNativeDeciderAssetConfiguration(
+/** Decode a host-verified asset while retaining its flat native row representation. */
+export function decodeNativeDeciderAssetOrderedConfiguration(
   asset: NativeDeciderAssetReference,
   networks: NativeDeciderAssetInputNetworks,
-): DeciderProducerConfig {
+  budgets: BlueprintDeciderOrderedBudgets = nativeDeciderAssetOrderedBudgets,
+): BlueprintDeciderOrderedConfiguration {
   if (
     typeof asset.id !== 'string' ||
     asset.id.length === 0 ||
+    typeof asset.sha256 !== 'string' ||
+    !/^[a-f0-9]{64}$/i.test(asset.sha256) ||
     networks.red.length === 0 ||
     networks.green.length === 0 ||
     networks.red === networks.green
@@ -45,7 +50,7 @@ export function decodeNativeDeciderAssetConfiguration(
     { red: networks.red, green: networks.green },
     {
       path: `project.dataAssets[${JSON.stringify(asset.id)}]`,
-      budgets: orderedBudgets,
+      budgets,
     },
   );
   if (decoded.state !== 'complete') {
@@ -54,8 +59,20 @@ export function decodeNativeDeciderAssetConfiguration(
       `${diagnostic?.path ?? 'project Decider asset'}: ${diagnostic?.message ?? 'invalid native Decider configuration.'}`,
     );
   }
+  return decoded.ordered;
+}
 
-  const materialized = materializeBlueprintDeciderOrderedImport(decoded);
+/** Decode an already host-verified asset through the canonical ordered import path. */
+export function decodeNativeDeciderAssetConfiguration(
+  asset: NativeDeciderAssetReference,
+  networks: NativeDeciderAssetInputNetworks,
+): DeciderProducerConfig {
+  const ordered = decodeNativeDeciderAssetOrderedConfiguration(asset, networks);
+  const materialized = materializeBlueprintDeciderOrderedImport({
+    state: 'complete',
+    ordered,
+    diagnostics: [],
+  });
   if (materialized.state !== 'complete') {
     const diagnostic = materialized.diagnostics[0];
     throw new TypeError(
