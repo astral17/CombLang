@@ -1,5 +1,5 @@
 import { constantConfigurationFromOutputs } from '@comblang/factorio';
-import type { NetworkId, SourceSpan } from '@comblang/shared';
+import type { NetworkId, ProducerId, SourceSpan } from '@comblang/shared';
 import type {
   BlueprintDeciderOrderedBudgets,
   BlueprintDeciderOrderedConfiguration,
@@ -625,6 +625,7 @@ function selectorEntity(
 export function lowerNativeBlueprintConfig(
   ir: NativeCircuitIr,
   maxDeciderConditionRows: number,
+  deciderConditionRowLimits?: ReadonlyMap<ProducerId, number>,
 ): LoweredNativeBlueprintConfig {
   const networkColors = new Map(ir.networks.map((network) => [network.id, network.color]));
   const selection = networkSelectionFromColors(networkColors);
@@ -642,7 +643,11 @@ export function lowerNativeBlueprintConfig(
               ),
             }
           : producer.kind === 'decider'
-            ? deciderEntity(producer, selection, maxDeciderConditionRows)
+            ? deciderEntity(
+                producer,
+                selection,
+                deciderConditionRowLimits?.get(producer.id) ?? maxDeciderConditionRows,
+              )
             : selectorEntity(producer);
     for (const network of producer.destinations) {
       if (!networkColors.has(network)) {

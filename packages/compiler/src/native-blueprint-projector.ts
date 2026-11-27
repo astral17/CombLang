@@ -731,9 +731,38 @@ export function buildNativeBlueprintProjection(
   ir: NativeCircuitIr,
   options: NativeBlueprintProjectionOptions,
 ): NativeBlueprintProjection {
+  return buildNativeBlueprintProjectionWithDeciderConditionRowLimits(ir, options);
+}
+
+/** @internal Host-only row limits for authenticated asset-backed Decider producers. */
+export function buildNativeBlueprintProjectionWithDeciderConditionRowLimits(
+  ir: NativeCircuitIr,
+  options: NativeBlueprintProjectionOptions,
+  deciderConditionRowLimits?: ReadonlyMap<ProducerId, number>,
+): NativeBlueprintProjection {
   const maxRows = options.maxDeciderConditionRows;
   if (!Number.isSafeInteger(maxRows) || maxRows < 1) {
     throw new RangeError('maxDeciderConditionRows must be a positive safe integer.');
+  }
+  if (deciderConditionRowLimits !== undefined) {
+    const deciders = new Map(
+      ir.producers
+        .filter(
+          (producer): producer is Extract<CircuitProducerNode, { kind: 'decider' }> =>
+            producer.kind === 'decider',
+        )
+        .map((producer) => [producer.id, producer] as const),
+    );
+    for (const [producerId, rowLimit] of deciderConditionRowLimits) {
+      if (
+        !deciders.has(producerId) ||
+        !Number.isSafeInteger(rowLimit) ||
+        rowLimit <= maxRows ||
+        rowLimit > 200_000
+      ) {
+        throw new RangeError('Invalid host Decider condition row allowance.');
+      }
+    }
   }
   const internalRelayPreview = options.internalRelayPreview;
   const relayDirection = internalRelayPreview?.direction ?? 4;
@@ -807,7 +836,7 @@ export function buildNativeBlueprintProjection(
     linkedProducerByEntityId.set(entity.id, producer);
   }
 
-  const lowered = lowerNativeBlueprintConfig(ir, maxRows);
+  const lowered = lowerNativeBlueprintConfig(ir, maxRows, deciderConditionRowLimits);
   const numbers = new Map<ProducerId, number>(
     ir.producers.map((producer, index) => [producer.id, index + 1]),
   );

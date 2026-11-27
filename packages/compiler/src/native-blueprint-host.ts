@@ -7,9 +7,12 @@ import {
   type NativeBlueprintJsonValidationLimits,
 } from './native-blueprint-ir.js';
 import {
-  buildNativeBlueprintProjection,
+  buildNativeBlueprintProjectionWithDeciderConditionRowLimits,
+  type BlueprintPlacementAdvisory,
+  type CircuitWireReachAdvisory,
   type NativeBlueprintProjectionOptions,
 } from './native-blueprint-projector.js';
+import type { ProducerId } from '@comblang/shared';
 
 /** @internal Explicit limits for one bounded host-only native blueprint emission. */
 export interface NativeBlueprintHostJsonLimits extends NativeBlueprintJsonValidationLimits {
@@ -22,6 +25,8 @@ export interface NativeBlueprintHostJsonEmission {
   readonly emittedBytes: number;
   readonly entityCount: number;
   readonly wireCount: number;
+  readonly placementAdvisories?: readonly BlueprintPlacementAdvisory[];
+  readonly circuitWireReachAdvisories?: readonly CircuitWireReachAdvisory[];
 }
 
 const hostLimitKeys = new Set([
@@ -195,13 +200,26 @@ export function emitBoundedNativeBlueprintJson(
   ir: NativeCircuitIr,
   projectionOptions: NativeBlueprintProjectionOptions,
   requestedLimits: NativeBlueprintHostJsonLimits,
+  deciderConditionRowLimits?: ReadonlyMap<ProducerId, number>,
 ): NativeBlueprintHostJsonEmission {
   const limits = resolveHostLimits(requestedLimits);
-  const projection = buildNativeBlueprintProjection(ir, {
-    ...projectionOptions,
-    internalJsonValidationLimits: limits.validation,
+  const projection = buildNativeBlueprintProjectionWithDeciderConditionRowLimits(
+    ir,
+    {
+      ...projectionOptions,
+      internalJsonValidationLimits: limits.validation,
+    },
+    deciderConditionRowLimits,
+  );
+  return Object.freeze({
+    ...emitBoundedNativeBlueprintFcirWithResolvedLimits(projection.fcir, limits),
+    ...(projection.placementAdvisories === undefined
+      ? {}
+      : { placementAdvisories: projection.placementAdvisories }),
+    ...(projection.circuitWireReachAdvisories === undefined
+      ? {}
+      : { circuitWireReachAdvisories: projection.circuitWireReachAdvisories }),
   });
-  return emitBoundedNativeBlueprintFcirWithResolvedLimits(projection.fcir, limits);
 }
 
 /** @internal Emits a caller-owned, immutable FCIR with explicit host validation and byte limits. */

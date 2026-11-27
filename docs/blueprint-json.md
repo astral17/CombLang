@@ -82,6 +82,31 @@ identity selection follow the same rules as `check` and `test`; an explicit
 Malformed export arguments are rejected before project or provider loading.
 This remains one source compilation, not multi-file project linking.
 
+Project manifests may include verified native Decider data assets. An asset
+Decider with more than 1,024 ordered condition rows can be exported through the
+host-only bounded path:
+
+```sh
+node apps/cli/dist/main.js blueprint export --project comblang.json --output circuit.json
+```
+
+This path verifies the manifest asset digest and source-call identity, then
+emits plain native blueprint JSON directly to the required output file. It
+allows at most 200,000 condition rows per authenticated asset Decider and
+applies aggregate limits of 5,000,000 JSON nodes, 64 MiB of strings and 64 MiB
+of emitted JSON. Other Deciders keep the 1,024-row limit; ordinary compiler and
+web exports keep their existing limits. Large asset exports require a concrete
+circuit and do not support `--parameters`, `--overrides` or
+`--modeled-circuit-relays`. The JSON success report contains the output path and
+size/count summary rather than embedding the exported document. Exchange
+encoding remains a separate operation subject to the default blueprint codec
+limits. The Tetris 0.9.1 export is 23,760,520 bytes, below the default
+25,165,824-byte document limit, but `blueprint encode` currently stops at
+`BPD1004` when aggregate JSON strings exceed 4,194,304 bytes (observed at
+`$.blueprint.entities[1].control_behavior.decider_conditions.conditions[40838].first_signal.name`).
+The plain JSON export remains available; exchange support for this asset needs a
+separate bounded codec change.
+
 Save this numeric example as `numeric.factorio.ts`:
 
 ```ts

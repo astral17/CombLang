@@ -388,6 +388,210 @@ for (let index = 0; index < 2; index++) {
     });
   });
 
+  test('exports ordered asset rows above the ordinary cap with their lane masks and wire endpoints', async () => {
+    const conditions = Array.from({ length: 1_025 }, (_, index) => ({
+      first_signal: { type: 'virtual', name: 'signal-A' },
+      first_signal_networks: { red: index % 2 === 0, green: index % 2 !== 0 },
+      comparator: index % 2 === 0 ? '=' : '≥',
+      constant: 1_000_000 + index,
+      ...(index === 0 ? {} : { compare_type: index % 3 === 0 ? 'or' : 'and' }),
+    }));
+    const outputs = [
+      {
+        signal: { type: 'virtual', name: 'signal-B' },
+        copy_count_from_input: false,
+        constant: 7,
+      },
+      {
+        signal: { type: 'virtual', name: 'signal-C' },
+        copy_count_from_input: true,
+      },
+    ];
+    const elseOutputs = [
+      {
+        signal: { type: 'virtual', name: 'signal-D' },
+        copy_count_from_input: false,
+        constant: 9,
+      },
+      {
+        signal: { type: 'virtual', name: 'signal-E' },
+        copy_count_from_input: true,
+      },
+    ];
+    const content = JSON.stringify({
+      decider_conditions: { conditions, outputs, else_outputs: elseOutputs },
+    });
+    const source = `const A = Signal('virtual', 'signal-A');
+const redInput: Network<R> = new Network<R>();
+const greenInput: Network<G> = new Network<G>();
+redInput += CC(3 * A);
+greenInput += CC(5 * A);
+const decider = Decider.fromAsset('large-decider', redInput, greenInput);
+redInput += decider;
+greenInput += decider;`;
+    const { projectPath } = await projectWithAssets([{ id: 'large-decider', content }], source);
+    const outputPath = join(dirname(projectPath), 'large-blueprint.json');
+    const log = vi.spyOn(console, 'log').mockImplementation(() => undefined);
+    vi.spyOn(console, 'error').mockImplementation(() => undefined);
+
+    const exitCode = await run([
+      'blueprint',
+      'export',
+      '--json',
+      '--project',
+      projectPath,
+      '--output',
+      outputPath,
+    ]);
+
+    expect(exitCode).toBe(0);
+    expect(JSON.parse(String(log.mock.calls.at(-1)?.[0]))).toMatchObject({
+      ok: true,
+      output: outputPath,
+      emittedBytes: expect.any(Number),
+    });
+    const document = JSON.parse(await readFile(outputPath, 'utf8'));
+    const entities = document.blueprint.entities;
+    expect(entities).toHaveLength(3);
+    const decider = entities.find(({ name }: { name: string }) => name === 'decider-combinator');
+    const native = decider.control_behavior.decider_conditions;
+    expect(native.conditions).toHaveLength(conditions.length);
+    expect(native.conditions[0]).toMatchObject({
+      first_signal: { type: 'virtual', name: 'signal-A' },
+      first_signal_networks: { red: true, green: false },
+      comparator: '=',
+      constant: 1_000_000,
+    });
+    expect(native.conditions[1]).toMatchObject({
+      first_signal_networks: { red: false, green: true },
+      constant: 1_000_001,
+      compare_type: 'and',
+    });
+    expect(native.conditions.at(-1)).toMatchObject({
+      first_signal_networks: { red: true, green: false },
+      constant: 1_001_024,
+      compare_type: 'and',
+    });
+    expect(native.outputs).toHaveLength(outputs.length);
+    expect(native.else_outputs).toHaveLength(elseOutputs.length);
+    expect(document.blueprint.wires).toHaveLength(4);
+    const feedbackWires = document.blueprint.wires.filter(
+      ([from, , to]: [number, number, number, number]) =>
+        from === decider.entity_number && to === decider.entity_number,
+    );
+    expect(feedbackWires).toHaveLength(2);
+    expect(
+      new Set(
+        feedbackWires.map(
+          ([, fromConnector, , toConnector]: [number, number, number, number]) =>
+            `${fromConnector}:${toConnector}`,
+        ),
+      ),
+    ).toEqual(new Set(['1:3', '2:4']));
+    expect(
+      document.blueprint.wires
+        .map((wire: [number, number, number, number]) => [wire[0], wire[2]] as const)
+        .sort(
+          (left: readonly [number, number], right: readonly [number, number]) => left[0] - right[0],
+        ),
+    ).toEqual([
+      [1, decider.entity_number],
+      [2, decider.entity_number],
+      [decider.entity_number, decider.entity_number],
+      [decider.entity_number, decider.entity_number],
+    ]);
+    const connectors = new Set<number>(
+      document.blueprint.wires.flatMap(
+        ([, fromConnector, , toConnector]: [number, number, number, number]) => [
+          fromConnector,
+          toConnector,
+        ],
+      ),
+    );
+    expect(connectors).toEqual(new Set([1, 2, 3, 4]));
+  });
+
+  test('keeps an unrelated source Decider at the ordinary 1,024-row cap beside an asset', async () => {
+    const assetSource = sourceUsingAssets(['asset-a']);
+    const condition = Array.from(
+      { length: 11 },
+      (_, index) => `(input[A] > ${index} || input[A] < ${index + 20})`,
+    ).join(' && ');
+    const source = `${assetSource}
+const A = Signal('virtual', 'signal-A');
+const input = new Network();
+const ordinaryOutput = new Network();
+ordinaryOutput += Decider({ condition: ${condition}, outputs: [input[A]] });`;
+    const { projectPath } = await projectWithAssets(
+      [{ id: 'asset-a', content: nativeJson }],
+      source,
+    );
+    const outputPath = join(dirname(projectPath), 'ordinary-cap.json');
+    const log = vi.spyOn(console, 'log').mockImplementation(() => undefined);
+    vi.spyOn(console, 'error').mockImplementation(() => undefined);
+
+    const exitCode = await run([
+      'blueprint',
+      'export',
+      '--json',
+      '--project',
+      projectPath,
+      '--output',
+      outputPath,
+    ]);
+
+    expect(exitCode).toBe(2);
+    expect(JSON.parse(String(log.mock.calls.at(-1)?.[0]))).toMatchObject({
+      ok: false,
+      error: { code: 'BP1001', message: expect.stringMatching(/1024/) },
+    });
+  });
+
+  test('reports that large asset export cannot use parameterized modes', async () => {
+    const content = JSON.stringify({
+      decider_conditions: {
+        conditions: Array.from({ length: 1_025 }, (_, index) => ({
+          first_signal: { type: 'virtual', name: 'signal-A' },
+          comparator: '=',
+          constant: index,
+        })),
+        outputs: [
+          {
+            signal: { type: 'virtual', name: 'signal-A' },
+            copy_count_from_input: true,
+          },
+        ],
+      },
+    });
+    const source = `const amount = Param.number('Amount', 5);
+const red = new Network<R>();
+const green = new Network<G>();
+const output = new Network();
+output += Decider.fromAsset('large-decider', red, green);`;
+    const { projectPath } = await projectWithAssets([{ id: 'large-decider', content }], source);
+    const log = vi.spyOn(console, 'log').mockImplementation(() => undefined);
+    vi.spyOn(console, 'error').mockImplementation(() => undefined);
+
+    const exitCode = await run([
+      'blueprint',
+      'export',
+      '--parameters',
+      '--json',
+      '--project',
+      projectPath,
+    ]);
+
+    expect(exitCode).toBe(2);
+    expect(JSON.parse(String(log.mock.calls.at(-1)?.[0]))).toMatchObject({
+      ok: false,
+      error: {
+        code: 'CLIBP1006',
+        message: expect.stringMatching(/--parameters/),
+        span: expect.any(Object),
+      },
+    });
+  });
+
   test('deduplicates references and applies aggregate byte and retained-node budgets', async () => {
     const assets = [
       { id: 'asset-a', content: nativeJson },
