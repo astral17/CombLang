@@ -13,12 +13,11 @@ or navigating the view does not replay source or export another blueprint.
 
 Open **Schematic** beside the source and test-code tabs. Blueprint export is in
 the lower workspace beside test output and blueprint import. The display uses a
-1.25-unit center pitch for each native tile and leaves a 0.25-unit gap between
-touching native footprints. It insets each scaled native footprint by half that
-gap, so a 1×1 body remains 1×1 and a 2×1 body displays as 2.25×1. The grid keeps
-native tile alignment, including for negative and fractional coordinates. The
-transform affects only the drawing; exported positions, `.at` edits, and wires
-remain in native Factorio coordinates.
+1.375-unit center pitch for each native tile. A 1×1 body remains 1×1 and a 2×1
+body displays as 2.25×1. The added space between bodies gives wires room to
+leave adjacent ports. The grid keeps native tile alignment, including for
+negative and fractional coordinates. The transform affects only the drawing.
+Exported positions, `.at` edits, and wires use native Factorio coordinates.
 Constant combinators use a known 1×1 footprint. Arithmetic and decider
 combinators and selector combinators use a 1×2 footprint, rotated for the
 exported cardinal orientation.
@@ -77,9 +76,10 @@ junction derivation also yield without discarding their state. The view cancels
 on artifact replacement, clear, or disposal. Pending or failed display routing
 stays local to the Schematic and does not invalidate an accepted source artifact
 or its native blueprint export. Congested, blocked, over-budget, or unsupported
-display geometry is reported as unresolved rather than drawn through unchecked
-bodies. Long routes use their complete display bounds for viewport culling even
-when both endpoint bodies are outside the visible area. These approximate routes
+display geometry is reported as unresolved. **Exported connections** lists both
+ends and lets you inspect the affected contacts. Modeled overlap warnings also
+appear on the affected objects. Long routes use their complete display bounds
+for viewport culling even when both endpoint bodies are outside the visible area. These approximate routes
 do not establish Factorio wire reach, exact sprites, or exact socket placement.
 
 The lower **Debug workspace** has explicit **Live** and **Test** inspection contexts

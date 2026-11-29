@@ -754,6 +754,108 @@ function assertNoAmbiguousForeignTouches(
 }
 
 describe('physical blueprint scene', () => {
+  test('routes all four automatically placed Arithmetic wires without changing native tuples', () => {
+    const source = `const A = Signal('virtual', 'signal-A');
+const input = new Network(), bus = new Network();
+for (let k = 1; k <= 3; k++) bus += input[A] + k;`;
+    const compilation = compileSourceProgram({
+      path: 'automatic-wire-regression.factorio.ts',
+      text: source,
+    });
+    if (compilation.plan === undefined || compilation.resolvedCircuit === undefined)
+      throw new Error('Expected the automatic wire regression to compile.');
+    const artifact = createSourceCircuitArtifact(compilation.plan, compilation.resolvedCircuit);
+    const nativeWires = structuredClone(artifact.blueprint.blueprint.wires);
+    const nativePositions = artifact.blueprint.blueprint.entities.map((entity) => entity.position);
+    const scene = buildPhysicalBlueprintScene(artifact);
+    const layout = routePhysicalBlueprintScene(scene);
+
+    expect(nativeWires).toHaveLength(4);
+    expect(scene.edges).toHaveLength(4);
+    expect(scene.nodes.map(({ position }) => position)).toEqual(nativePositions);
+    expect(layout.metrics).toMatchObject({ routedEdges: 4, unresolvedEdges: 0 });
+    expect(layout.routes).toHaveLength(4);
+    for (const route of layout.routes) expectExactRouteSafe(route, scene);
+    assertIndependentRouteSeparation(layout.routes, scene);
+    assertNoAmbiguousForeignTouches(layout.routes, scene);
+    expect(artifact.blueprint.blueprint.wires).toEqual(nativeWires);
+  });
+
+  test('records bounded routing progress separately for the dense 12-device fixture', () => {
+    const source = `const A = Signal('virtual', 'signal-A');
+const input = new Network(), bus = new Network();
+for (let k = 1; k <= 12; k++) bus += input[A] + k;`;
+    const compilation = compileSourceProgram({
+      path: 'dense-wire-regression.factorio.ts',
+      text: source,
+    });
+    if (compilation.plan === undefined || compilation.resolvedCircuit === undefined)
+      throw new Error('Expected the dense wire regression to compile.');
+    const artifact = createSourceCircuitArtifact(compilation.plan, compilation.resolvedCircuit);
+    const scene = buildPhysicalBlueprintScene(artifact);
+    const layout = routePhysicalBlueprintScene(scene);
+
+    expect(artifact.blueprint.blueprint.wires).toHaveLength(22);
+    expect(layout.routes).toHaveLength(22);
+    expect(layout.metrics).toMatchObject({ routedEdges: 4, unresolvedEdges: 18 });
+    expect(layout.metrics.routeWork).toBe(137_166);
+    expect(layout.metrics.routeWork).toBeLessThan(PHYSICAL_SCENE_LIMITS.sceneRouteWork);
+  });
+
+  test.each([
+    { secondX: 2, routed: 0, unresolved: 2, reason: 'blocked-escape' },
+    { secondX: 3, routed: 1, unresolved: 1, reason: 'blocked-escape' },
+    { secondX: 3.5, routed: 1, unresolved: 1, reason: 'blocked-escape' },
+    { secondX: 4, routed: 2, unresolved: 0 },
+    { secondX: 5, routed: 2, unresolved: 0 },
+  ])(
+    'preserves pinned x=$secondX placements and models overlap advisories',
+    ({ secondX, routed, unresolved, reason }) => {
+      const source = `const A = Signal('virtual', 'signal-A');
+const a = CC(5 * A).at(0.5, 0.5);
+const b = new Network(), c = new Network();
+b += (a + 1).at(2, 0.5, 4);
+c += (b + 0).at(${secondX}, 0.5, 12);`;
+      const compilation = compileSourceProgram({
+        path: 'pinned-overlap-regression.factorio.ts',
+        text: source,
+      });
+      if (compilation.plan === undefined || compilation.resolvedCircuit === undefined)
+        throw new Error('Expected the pinned overlap regression to compile.');
+      const artifact = createSourceCircuitArtifact(compilation.plan, compilation.resolvedCircuit);
+      const nativeWires = structuredClone(artifact.blueprint.blueprint.wires);
+      const scene = buildPhysicalBlueprintScene(artifact);
+      const layout = routePhysicalBlueprintScene(scene);
+
+      expect(nativeWires).toHaveLength(2);
+      expect(artifact.blueprint.blueprint.entities.map((entity) => entity.position)).toEqual([
+        { x: 0.5, y: 0.5 },
+        { x: 2, y: 0.5 },
+        { x: secondX, y: 0.5 },
+      ]);
+      expect(layout.metrics).toMatchObject({ routedEdges: routed, unresolvedEdges: unresolved });
+      if (reason === undefined) {
+        expect(scene.placementAdvisories ?? []).toHaveLength(0);
+        expect(scene.nodes.every((node) => node.placementAdvisories === undefined)).toBe(true);
+      } else {
+        expect(
+          layout.routes
+            .filter((route) => route.points === undefined)
+            .map((route) => route.unresolvedReason),
+        ).toEqual(Array.from({ length: unresolved }, () => reason));
+        expect(
+          scene.placementAdvisories?.map(({ code, entityNumbers }) => ({ code, entityNumbers })),
+        ).toEqual([{ code: 'BPPLACE001', entityNumbers: [2, 3] }]);
+        expect(
+          scene.nodes
+            .filter((node) => node.placementAdvisories?.length)
+            .map(({ entityNumber }) => entityNumber),
+        ).toEqual([2, 3]);
+      }
+      expect(artifact.blueprint.blueprint.wires).toEqual(nativeWires);
+    },
+  );
+
   test.each([
     { label: 'empty straight', scene: exactDisplayScene(), optimum: 4 },
     { label: 'empty diagonal', scene: exactDisplayScene([], 2), optimum: 6 },
@@ -851,16 +953,16 @@ describe('physical blueprint scene', () => {
       }),
     ]);
     expect(scene.approximateFootprints).toBe(1);
-    expect(scene.bounds.left).toBeLessThanOrEqual(0.4375);
+    expect(scene.bounds.left).toBeLessThanOrEqual(0.53125);
     expect(scene.bounds.right).toBeGreaterThan(15.9375);
     expect(scene.nodes[0]?.position).toEqual({ x: -1.25, y: 2.5 });
     expect(scene.nodes[0]?.rect).toEqual({ left: -1.75, top: 2, right: -0.75, bottom: 3 });
-    expect(scene.nodes[0]?.displayPosition).toEqual({ x: 0.9375, y: 0.625 });
+    expect(scene.nodes[0]?.displayPosition).toEqual({ x: 1.03125, y: 0.6875 });
     expect(scene.nodes[0]?.displayRect).toEqual({
-      left: 0.4375,
-      top: 0.125,
-      right: 1.4375,
-      bottom: 1.125,
+      left: 0.53125,
+      top: 0.1875,
+      right: 1.53125,
+      bottom: 1.1875,
     });
     expect(scene.nodes[1]?.displayFootprint).toEqual({ width: 1, height: 2.25 });
   });

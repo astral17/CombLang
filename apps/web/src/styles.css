@@ -4058,6 +4058,25 @@ body:has(.workbench-shell[data-explorer-visible='false']) {
   stroke-width: 2;
 }
 
+.physical-blueprint-node.has-placement-advisory .physical-device-body {
+  stroke: #f2bd71;
+  stroke-width: 2;
+}
+
+.physical-blueprint-node.has-placement-advisory:hover .physical-device-body,
+.physical-blueprint-node.has-placement-advisory:focus-visible .physical-device-body,
+.physical-blueprint-node.has-placement-advisory.is-selected .physical-device-body {
+  stroke: #ffe19b;
+}
+
+.physical-placement-warning {
+  fill: #f2bd71;
+  stroke: #111813;
+  stroke-width: 1.5px;
+  vector-effect: non-scaling-stroke;
+  pointer-events: none;
+}
+
 .physical-device-label,
 .physical-device-detail {
   fill: #e0e8e1;
@@ -4113,6 +4132,25 @@ body:has(.workbench-shell[data-explorer-visible='false']) {
   font-weight: 800;
 }
 
+.physical-route-contact {
+  fill: #151d18;
+  stroke: #f2bd71;
+  stroke-width: 2.5px;
+  vector-effect: non-scaling-stroke;
+  pointer-events: none;
+}
+
+.physical-route-contact.is-pending {
+  stroke: #9bb6c7;
+  stroke-dasharray: 3 2;
+}
+
+.physical-route-contact.is-inspected {
+  fill: #fff2c2;
+  stroke: #fff2c2;
+  stroke-width: 3px;
+}
+
 .physical-wire-list {
   max-height: 180px;
   overflow: auto;
@@ -4139,6 +4177,27 @@ body:has(.workbench-shell[data-explorer-visible='false']) {
 .physical-wire-list li {
   padding: 3px 0;
   overflow-wrap: anywhere;
+}
+
+.physical-unresolved-link {
+  width: 100%;
+  padding: 3px 6px;
+  border: 1px solid transparent;
+  border-radius: 4px;
+  background: transparent;
+  color: #f2bd71;
+  font: inherit;
+  text-align: left;
+  white-space: normal;
+  overflow-wrap: anywhere;
+  cursor: pointer;
+}
+
+.physical-unresolved-link:hover,
+.physical-unresolved-link:focus-visible {
+  border-color: #f2bd71;
+  background: #252b20;
+  color: #fff2c2;
 }
 
 .schematic-header,

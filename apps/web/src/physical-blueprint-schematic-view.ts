@@ -702,8 +702,13 @@ export function createPhysicalBlueprintSchematicView(
   };
   let physicalNodesByNumber = new Map<number, PhysicalBlueprintNode>();
   let physicalPortsByEntity = new Map<number, PhysicalBlueprintPort[]>();
+  let placementAdvisoriesByEntity = new Map<
+    number,
+    NonNullable<PhysicalBlueprintScene['placementAdvisories']>[number][]
+  >();
   let edgeIndex: ViewportEdgeIndex | undefined;
   let routeFailureMessage = '';
+  let selectedUnresolvedEdgeId: string | undefined;
 
   const cancelRouteJob = (): void => {
     routingGeneration += 1;
@@ -729,6 +734,7 @@ export function createPhysicalBlueprintSchematicView(
     reason: CircuitSchematicSelectionReason,
   ): void => {
     if (artifact === undefined) return;
+    selectedUnresolvedEdgeId = undefined;
     const semantic = resolveSemanticNode(artifact, entry);
     if (semantic === undefined) return;
     selected = semantic;
@@ -836,6 +842,44 @@ export function createPhysicalBlueprintSchematicView(
     );
   };
 
+  const inspectUnresolvedConnection = (edge: PhysicalBlueprintEdge): void => {
+    selectedUnresolvedEdgeId = edge.id;
+    const fromNode = physicalNodesByNumber.get(edge.from.entityNumber);
+    const toNode = physicalNodesByNumber.get(edge.to.entityNumber);
+    const fromPort = physicalPortsByEntity
+      .get(edge.from.entityNumber)
+      ?.find((port) => port.connector === edge.from.connector);
+    const toPort = physicalPortsByEntity
+      .get(edge.to.entityNumber)
+      ?.find((port) => port.connector === edge.to.connector);
+    if (
+      fromNode !== undefined &&
+      toNode !== undefined &&
+      fromPort !== undefined &&
+      toPort !== undefined
+    ) {
+      const left = Math.min(fromPort.anchor.x, toPort.anchor.x);
+      const top = Math.min(fromPort.anchor.y, toPort.anchor.y);
+      const right = Math.max(fromPort.anchor.x, toPort.anchor.x);
+      const bottom = Math.max(fromPort.anchor.y, toPort.anchor.y);
+      camera.x = (left + right) / 2;
+      camera.y = (top + bottom) / 2;
+      const size = viewportSize();
+      if (size !== undefined) {
+        const width = Math.max(0.5, right - left);
+        const height = Math.max(0.5, bottom - top);
+        camera.pixelsPerDisplayUnit = Math.max(
+          0.0001,
+          Math.min(128, size.width / (width * 1.25), size.height / (height * 1.25)),
+        );
+      }
+    }
+    selectedPhysicalIds = new Set(
+      [fromNode?.id, toNode?.id].filter((nodeId): nodeId is string => nodeId !== undefined),
+    );
+    paint();
+  };
+
   const paint = (): void => {
     if (physicalScene === undefined || sceneLayout === undefined) {
       canvas.replaceChildren();
@@ -888,10 +932,12 @@ export function createPhysicalBlueprintSchematicView(
     const nodeLayer = svg('g');
     nodeLayer.setAttribute('class', 'physical-blueprint-entities');
     for (const node of visibleNodes) {
+      const placementAdvisories = placementAdvisoriesByEntity.get(node.entityNumber) ?? [];
+      const placementWarning = placementAdvisories[0];
       const group = svg('g');
       group.setAttribute(
         'class',
-        `physical-blueprint-node${selectedPhysicalIds.has(node.id) ? ' is-selected' : ''}`,
+        `physical-blueprint-node${selectedPhysicalIds.has(node.id) ? ' is-selected' : ''}${placementWarning === undefined ? '' : ' has-placement-advisory'}`,
       );
       group.setAttribute('role', 'button');
       group.setAttribute('tabindex', '0');
@@ -902,9 +948,11 @@ export function createPhysicalBlueprintSchematicView(
         .join(', ');
       group.setAttribute(
         'aria-label',
-        `${node.name}, entity ${node.entityNumber}, at ${node.position.x}, ${node.position.y}${portsText.length === 0 ? '' : `; ports: ${portsText}`}`,
+        `${node.name}, entity ${node.entityNumber}, at ${node.position.x}, ${node.position.y}${portsText.length === 0 ? '' : `; ports: ${portsText}`}${placementWarning === undefined ? '' : `; modeled placement warning: ${placementWarning.message}`}`,
       );
       group.dataset.nodeId = node.id;
+      if (placementWarning !== undefined)
+        group.dataset.placementAdvisoryCode = placementWarning.code;
       const clip = svg('clipPath');
       clip.setAttribute('id', `physical-device-clip-${node.entityNumber}`);
       clip.setAttribute('clipPathUnits', 'userSpaceOnUse');
@@ -922,11 +970,20 @@ export function createPhysicalBlueprintSchematicView(
       body.setAttribute('height', String(node.displayFootprint.height));
       body.setAttribute(
         'class',
-        node.displayFootprint.approximate
-          ? 'physical-device-body is-approximate'
-          : 'physical-device-body',
+        `physical-device-body${node.displayFootprint.approximate ? ' is-approximate' : ''}${placementWarning === undefined ? '' : ' has-placement-advisory'}`,
       );
       group.append(body);
+      if (placementWarning !== undefined) {
+        const badge = svg('circle');
+        badge.setAttribute('cx', String(node.displayRect.left + 0.14));
+        badge.setAttribute('cy', String(node.displayRect.top + 0.14));
+        badge.setAttribute('r', '0.105');
+        badge.setAttribute('class', 'physical-placement-warning');
+        const badgeTitle = svg('title');
+        badgeTitle.textContent = placementWarning.message;
+        badge.append(badgeTitle);
+        group.append(badge);
+      }
       if (!queried.truncated && camera.pixelsPerDisplayUnit >= 24) {
         const label = svg('text');
         label.setAttribute('x', String(node.displayPosition.x));
@@ -1008,7 +1065,7 @@ export function createPhysicalBlueprintSchematicView(
         }
       }
       const tip = svg('title');
-      tip.textContent = `${node.name} · entity ${node.entityNumber} · ${node.position.x}, ${node.position.y} native tiles${node.footprint.approximate ? ' · approximate footprint' : ''}${portsText.length === 0 ? '' : ` · ${portsText}`}${summary === undefined ? '' : ` · ${summary}`}`;
+      tip.textContent = `${node.name} · entity ${node.entityNumber} · ${node.position.x}, ${node.position.y} native tiles${node.footprint.approximate ? ' · approximate footprint' : ''}${portsText.length === 0 ? '' : ` · ${portsText}`}${summary === undefined ? '' : ` · ${summary}`}${placementAdvisories.length === 0 ? '' : ` · ${placementAdvisories.map(({ message }) => message).join(' ')}`}`;
       group.append(tip);
       group.addEventListener('click', () => {
         if (drag?.moved) return;
@@ -1035,29 +1092,81 @@ export function createPhysicalBlueprintSchematicView(
     const visibleEdges = [...candidateEdges.values()].slice(0, MAX_VISIBLE_EDGES);
     const edgeLayer = svg('g');
     edgeLayer.setAttribute('class', 'physical-blueprint-wires');
+    const contactLayer = svg('g');
+    contactLayer.setAttribute('class', 'physical-unresolved-contacts');
     const unresolvedRoutes = sceneLayout.metrics.unresolvedEdges;
     let visibleEdgeCount = 0;
     let materializedEdgeCount = 0;
-    const edgeNames: string[] = [];
+    const edgeRows: {
+      readonly edge: PhysicalBlueprintEdge;
+      readonly label: string;
+      readonly unresolvedRoute?: NonNullable<ReturnType<typeof routesById.get>>;
+    }[] = [];
+    const unresolvedContacts: {
+      readonly edge: PhysicalBlueprintEdge;
+      readonly route: NonNullable<ReturnType<typeof routesById.get>>;
+      readonly endpoint: 'from' | 'to';
+      readonly port: PhysicalBlueprintPort;
+    }[] = [];
     const edgeById = new Map(physicalScene.edges.map((edge) => [edge.id, edge]));
     for (const edge of visibleEdges) {
-      const route = routesById.get(edge.id);
-      if (route === undefined) continue;
-      const fromNode = nodeByNumber.get(edge.from.entityNumber)!;
+      const route =
+        routesById.get(edge.id) ??
+        (routePresentationState === 'pending'
+          ? {
+              edgeId: edge.id,
+              approximateAnchors: true as const,
+              unresolvedReason: 'pending-work' as const,
+              work: 0,
+            }
+          : {
+              edgeId: edge.id,
+              approximateAnchors: true as const,
+              unresolvedReason: 'presentation-failed' as const,
+              work: 0,
+            });
+      const fromPort = physicalPortsByEntity
+        .get(edge.from.entityNumber)
+        ?.find((port) => port.connector === edge.from.connector);
+      const toPort = physicalPortsByEntity
+        .get(edge.to.entityNumber)
+        ?.find((port) => port.connector === edge.to.connector);
+      const endpointName = (
+        entityNumber: number,
+        connector: number,
+        port: PhysicalBlueprintPort | undefined,
+      ) => {
+        const node = nodeByNumber.get(entityNumber);
+        return `${node?.name ?? 'entity'} #${entityNumber} · ${port?.role ?? 'connector'} ${port?.color ?? port?.domain ?? ''} connector ${connector}`;
+      };
+      const fromName = endpointName(edge.from.entityNumber, edge.from.connector, fromPort);
+      const toName = endpointName(edge.to.entityNumber, edge.to.connector, toPort);
       if (route.points === undefined) {
         const candidateBounds = edgeIndex?.candidateBounds(edge.id);
         if (candidateBounds === undefined || !intersects(candidateBounds, viewBounds)) continue;
         visibleEdgeCount += 1;
         materializedEdgeCount += 1;
-        const warning = svg('text');
-        warning.setAttribute('x', String(fromNode.displayPosition.x));
-        warning.setAttribute('y', String(fromNode.displayPosition.y - 0.28));
-        warning.setAttribute('class', 'physical-route-warning');
-        warning.textContent = '!';
-        const tip = svg('title');
-        tip.textContent = `Display route unresolved (${route.unresolvedReason}); native endpoints and wire are unchanged.`;
-        warning.append(tip);
-        edgeLayer.append(warning);
+        const reason = route.unresolvedReason ?? 'blocked';
+        const stateLabel =
+          reason === 'pending-work'
+            ? 'Pending display route'
+            : reason === 'presentation-failed'
+              ? 'Display route failed'
+              : `Unresolved display route (${reason})`;
+        const label = `${stateLabel}: ${fromName} → ${toName}`;
+        edgeRows.push({ edge, label, unresolvedRoute: route });
+        for (const [endpoint, port] of [
+          ['from', fromPort],
+          ['to', toPort],
+        ] as const)
+          if (
+            port !== undefined &&
+            port.anchor.x >= viewBounds.left &&
+            port.anchor.x <= viewBounds.right &&
+            port.anchor.y >= viewBounds.top &&
+            port.anchor.y <= viewBounds.bottom
+          )
+            unresolvedContacts.push({ edge, route, endpoint, port });
       } else {
         const routedBounds = route.bounds ?? pathBounds(route.points);
         if (!intersects(routedBounds, viewBounds)) continue;
@@ -1072,20 +1181,38 @@ export function createPhysicalBlueprintSchematicView(
           `physical-wire physical-wire-${edge.kind}${edge.color === undefined ? '' : ` physical-wire-${edge.color}`}`,
         );
         path.dataset.edgeId = edge.id;
+        path.dataset.fromPortKey = `${edge.from.entityNumber}:${edge.from.connector}`;
+        path.dataset.toPortKey = `${edge.to.entityNumber}:${edge.to.connector}`;
         const tip = svg('title');
-        const fromPort = physicalPortsByEntity
-          .get(edge.from.entityNumber)
-          ?.find((port) => port.connector === edge.from.connector);
-        const toPort = physicalPortsByEntity
-          .get(edge.to.entityNumber)
-          ?.find((port) => port.connector === edge.to.connector);
         tip.textContent = `${edge.kind} · ${edge.id} · ${fromPort?.role ?? 'unknown'} ${fromPort?.color ?? fromPort?.domain ?? ''} entity ${edge.from.entityNumber} connector ${edge.from.connector} → ${toPort?.role ?? 'unknown'} ${toPort?.color ?? toPort?.domain ?? ''} entity ${edge.to.entityNumber} connector ${edge.to.connector}${edge.networkIds.length === 0 ? '' : ` · ${edge.networkIds.join(', ')}`} · approximate display anchors`;
         path.append(tip);
         edgeLayer.append(path);
+        edgeRows.push({
+          edge,
+          label: `${edge.kind}: ${edge.from.entityNumber}/${edge.from.connector} → ${edge.to.entityNumber}/${edge.to.connector}${edge.networkIds.length === 0 ? '' : ` · ${edge.networkIds.join(', ')}`}`,
+        });
       }
-      edgeNames.push(
-        `${edge.kind}: ${edge.from.entityNumber}/${edge.from.connector} → ${edge.to.entityNumber}/${edge.to.connector}${edge.networkIds.length === 0 ? '' : ` · ${edge.networkIds.join(', ')}`}`,
+    }
+    for (const contact of unresolvedContacts) {
+      const marker = svg('circle');
+      marker.setAttribute('cx', String(contact.port.anchor.x));
+      marker.setAttribute('cy', String(contact.port.anchor.y));
+      marker.setAttribute(
+        'r',
+        String(Math.min(0.2, Math.max(0.083, 5 / camera.pixelsPerDisplayUnit))),
       );
+      marker.setAttribute('vector-effect', 'non-scaling-stroke');
+      marker.setAttribute(
+        'class',
+        `physical-route-contact${contact.route.unresolvedReason === 'pending-work' ? ' is-pending' : ''}${contact.edge.id === selectedUnresolvedEdgeId ? ' is-inspected' : ''}`,
+      );
+      marker.dataset.edgeId = contact.edge.id;
+      marker.dataset.endpoint = contact.endpoint;
+      marker.dataset.portKey = contact.port.key;
+      const title = svg('title');
+      title.textContent = `${contact.route.unresolvedReason === 'pending-work' ? 'Pending display route' : `Unresolved display route (${contact.route.unresolvedReason ?? 'unknown'})`} · ${contact.endpoint === 'from' ? `${contact.edge.from.entityNumber}/${contact.edge.from.connector}` : `${contact.edge.to.entityNumber}/${contact.edge.to.connector}`} · native wire tuple is retained`;
+      marker.append(title);
+      contactLayer.append(marker);
     }
     for (const junction of sceneLayout.junctions) {
       if (
@@ -1139,19 +1266,33 @@ export function createPhysicalBlueprintSchematicView(
     grid.setAttribute('height', String(world.bottom - world.top));
     grid.setAttribute('class', 'physical-tile-grid');
     grid.setAttribute('fill', 'url(#physical-tile-pattern)');
-    canvas.replaceChildren(defs, grid, edgeLayer, nodeLayer);
+    canvas.replaceChildren(defs, grid, edgeLayer, nodeLayer, contactLayer);
     edgeList.replaceChildren();
-    for (const label of edgeNames.slice(0, 200)) {
+    for (const row of edgeRows.slice(0, 200)) {
       const item = html('li');
-      item.textContent = label;
+      if (row.unresolvedRoute === undefined) item.textContent = row.label;
+      else {
+        const button = html('button');
+        button.type = 'button';
+        button.className = 'physical-unresolved-link';
+        button.textContent = row.label;
+        button.title = `${row.label}. Native endpoints and the exported wire tuple are unchanged.`;
+        button.setAttribute('aria-label', `Inspect ${row.label}. Native wire tuple is retained.`);
+        button.dataset.unresolvedEdgeId = row.edge.id;
+        button.addEventListener('click', () => inspectUnresolvedConnection(row.edge));
+        item.append(button);
+      }
       edgeList.append(item);
     }
-    if (edgeNames.length > 200) {
+    if (edgeRows.length > 200) {
       const item = html('li');
-      item.textContent = `${edgeNames.length - 200} more exported wire tuples are available in the blueprint.`;
+      item.textContent = `${edgeRows.length - 200} more visible connections are available in the blueprint.`;
       edgeList.append(item);
     }
-    edgeSummary.textContent = `Exported connections (${physicalScene.edges.length}) · ${unresolvedRoutes} unresolved display routes`;
+    edgeSummary.textContent =
+      routePresentationState === 'pending'
+        ? `Exported connections (${physicalScene.edges.length}) · display routes pending`
+        : `Exported connections (${physicalScene.edges.length}) · ${unresolvedRoutes} unresolved display routes`;
     counters = {
       visibleNodes: queried.nodes.length,
       materializedNodes: visibleNodes.length,
@@ -1331,7 +1472,15 @@ export function createPhysicalBlueprintSchematicView(
           ports.push(port);
           physicalPortsByEntity.set(port.entityNumber, ports);
         }
+        placementAdvisoriesByEntity = new Map();
+        for (const advisory of scene.placementAdvisories ?? [])
+          for (const entityNumber of advisory.entityNumbers ?? []) {
+            const advisories = placementAdvisoriesByEntity.get(entityNumber) ?? [];
+            advisories.push(advisory);
+            placementAdvisoriesByEntity.set(entityNumber, advisories);
+          }
         routesById = new Map();
+        selectedUnresolvedEdgeId = undefined;
         edgeIndex = new ViewportEdgeIndex(scene.edges, physicalNodesByNumber, []);
         catalog = buildCircuitSchematicCatalog(nextArtifact);
         catalogPage = 0;
@@ -1453,7 +1602,9 @@ export function createPhysicalBlueprintSchematicView(
       selectedPhysicalIds = new Set();
       physicalNodesByNumber.clear();
       physicalPortsByEntity.clear();
+      placementAdvisoriesByEntity.clear();
       routesById.clear();
+      selectedUnresolvedEdgeId = undefined;
       renderCatalog();
       status.textContent = message;
       counter.textContent = '—';

@@ -2,6 +2,7 @@ import type {
   BlueprintPresentationContact,
   BlueprintPresentationOwner,
   BlueprintPresentationWire,
+  BlueprintPlacementAdvisory,
 } from '@comblang/compiler/blueprint-json';
 import type { FactorioBlueprintJson } from '@comblang/compiler/blueprint-json';
 import { isNativeCopperWireConnectorId, nativeCircuitWireConnectorColor } from '@comblang/factorio';
@@ -37,6 +38,7 @@ export interface PhysicalBlueprintNode {
   readonly displayRect: PhysicalRect;
   readonly displayFootprint: PhysicalFootprint;
   readonly owners: readonly BlueprintPresentationOwner[];
+  readonly placementAdvisories?: readonly BlueprintPlacementAdvisory[];
   readonly native: Readonly<Record<string, unknown>>;
 }
 
@@ -79,6 +81,7 @@ export interface PhysicalBlueprintScene {
   readonly bounds: PhysicalRect;
   readonly approximateFootprints: number;
   readonly unresolvedEdges: number;
+  readonly placementAdvisories?: readonly BlueprintPlacementAdvisory[];
   readonly displayGeometrySupported: boolean;
   readonly metrics: {
     readonly contactIndexBuilds: number;
@@ -142,7 +145,8 @@ export interface PhysicalBlueprintSceneLayout {
 export const PHYSICAL_DISPLAY_GEOMETRY = Object.freeze({
   nativeTile: 1,
   gap: 0.25,
-  pitch: 1.25,
+  pitch: 1.375,
+  bodyPitch: 1.25,
   clearance: 0.0625,
   trackSpacing: 0.09375,
   contactSpacing: 0.1875,
@@ -225,18 +229,17 @@ function mapDisplayNode(
   node: Omit<PhysicalBlueprintNode, 'displayPosition' | 'displayRect' | 'displayFootprint'>,
   origin: PhysicalPoint,
 ): PhysicalBlueprintNode {
-  const pitch = PHYSICAL_DISPLAY_GEOMETRY.pitch;
-  const inset = PHYSICAL_DISPLAY_GEOMETRY.gap / 2;
   const displayPosition = {
-    x: (node.position.x - origin.x) * pitch,
-    y: (node.position.y - origin.y) * pitch,
+    x: (node.position.x - origin.x) * PHYSICAL_DISPLAY_GEOMETRY.pitch,
+    y: (node.position.y - origin.y) * PHYSICAL_DISPLAY_GEOMETRY.pitch,
   };
-  const displayRect = {
-    left: (node.rect.left - origin.x) * pitch + inset,
-    top: (node.rect.top - origin.y) * pitch + inset,
-    right: (node.rect.right - origin.x) * pitch - inset,
-    bottom: (node.rect.bottom - origin.y) * pitch - inset,
-  };
+  const displayRect = centerRect(displayPosition, {
+    width:
+      node.footprint.width * PHYSICAL_DISPLAY_GEOMETRY.bodyPitch - PHYSICAL_DISPLAY_GEOMETRY.gap,
+    height:
+      node.footprint.height * PHYSICAL_DISPLAY_GEOMETRY.bodyPitch - PHYSICAL_DISPLAY_GEOMETRY.gap,
+    ...(node.footprint.approximate === true ? { approximate: true } : {}),
+  });
   return {
     ...node,
     displayPosition,
@@ -460,6 +463,14 @@ export function buildPhysicalBlueprintScene(
   knownFootprints: Readonly<Record<string, PhysicalFootprint>> = BUILTIN_FOOTPRINTS,
 ): PhysicalBlueprintScene {
   const entities = artifact.blueprintProjection.blueprint.blueprint.entities;
+  const placementAdvisories = artifact.blueprintProjection.placementAdvisories ?? [];
+  const advisoriesByEntityNumber = new Map<number, BlueprintPlacementAdvisory[]>();
+  for (const advisory of placementAdvisories)
+    for (const entityNumber of advisory.entityNumbers ?? []) {
+      const advisories = advisoriesByEntityNumber.get(entityNumber) ?? [];
+      advisories.push(advisory);
+      advisoriesByEntityNumber.set(entityNumber, advisories);
+    }
   const ownersByNumber = new Map(
     artifact.blueprintProjection.presentation.entities.map((row) => [row.entityNumber, row.owners]),
   );
@@ -501,6 +512,7 @@ export function buildPhysicalBlueprintScene(
       const direction = finite(native.direction) ? native.direction : 0;
       const position = { x: positionRecord.x, y: positionRecord.y };
       const footprint = entityFootprint(name, direction, knownFootprints);
+      const entityAdvisories = advisoriesByEntityNumber.get(number);
       return {
         id,
         entityNumber: number,
@@ -510,6 +522,7 @@ export function buildPhysicalBlueprintScene(
         rect: centerRect(position, footprint),
         footprint,
         owners,
+        ...(entityAdvisories === undefined ? {} : { placementAdvisories: entityAdvisories }),
         native,
       };
     },
@@ -640,6 +653,7 @@ export function buildPhysicalBlueprintScene(
     bounds,
     approximateFootprints: nodes.filter((node) => node.footprint.approximate === true).length,
     unresolvedEdges: edges.filter((edge) => edge.kind === 'unknown').length,
+    ...(placementAdvisories.length === 0 ? {} : { placementAdvisories }),
     displayGeometrySupported,
     metrics: {
       contactIndexBuilds: 1,

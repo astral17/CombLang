@@ -13,6 +13,7 @@ import {
 import {
   createPhysicalBlueprintRouteJob,
   PHYSICAL_DISPLAY_GEOMETRY,
+  buildPhysicalBlueprintScene,
 } from './blueprint-physical-scene.js';
 
 const createdViews: PhysicalBlueprintSchematicView[] = [];
@@ -184,6 +185,27 @@ function find(
   predicate: (element: FakeElement) => boolean,
 ): FakeElement | undefined {
   return [root, ...root.descendants()].find(predicate);
+}
+
+function compilePhysicalArtifact(path: string, text: string): SourceCircuitArtifact {
+  const compilation = compileSourceProgram({ path, text });
+  if (compilation.plan === undefined || compilation.resolvedCircuit === undefined)
+    throw new Error(`Expected ${path} to compile into a physical circuit artifact.`);
+  return createSourceCircuitArtifact(compilation.plan, compilation.resolvedCircuit);
+}
+
+function automaticArithmeticSource(count: number): string {
+  return `const A = Signal('virtual', 'signal-A');
+const input = new Network(), bus = new Network();
+for (let k = 1; k <= ${count}; k++) bus += input[A] + k;`;
+}
+
+function pinnedArithmeticSource(secondX: number): string {
+  return `const A = Signal('virtual', 'signal-A');
+const a = CC(5 * A).at(0.5, 0.5);
+const b = new Network(), c = new Network();
+b += (a + 1).at(2, 0.5, 4);
+c += (b + 0).at(${secondX}, 0.5, 12);`;
 }
 
 function largeArtifact(count: number, spacing = 1): SourceCircuitArtifact {
@@ -372,6 +394,208 @@ output += CC(3 * A).at(-2.5, 4.25);`,
     expect(after).not.toBe(before);
     expect(view.currentPage()).toEqual({ devices: 0, networks: 0, incidences: 0, wires: 0 });
     expect(projection).not.toHaveBeenCalled();
+  });
+
+  test('shows endpoint links while automatic routes are pending and exact contacts when complete', async () => {
+    vi.stubGlobal('document', new FakeDocument());
+    vi.useFakeTimers();
+    const artifact = compilePhysicalArtifact(
+      'automatic-wires-view.factorio.ts',
+      automaticArithmeticSource(3),
+    );
+    const scene = buildPhysicalBlueprintScene(artifact);
+    const pendingHost = new FakeElement('div');
+    const pendingView = createView(
+      pendingHost,
+      () => {},
+      (routeScene) => ({
+        step: () => ({
+          done: false,
+          completedEdges: 0,
+          totalEdges: routeScene.edges.length,
+          work: 1,
+        }),
+        cancel: () => {},
+      }),
+    );
+    pendingView.setArtifact(artifact, {
+      sourceRevision: 1,
+      sourceText: automaticArithmeticSource(3),
+      profileSelectionRevision: 1,
+      buildIdentity: 301,
+    });
+
+    const pendingLinks = pendingHost
+      .descendants()
+      .filter((element) => element.dataset.unresolvedEdgeId !== undefined);
+    const pendingMarkers = pendingHost
+      .descendants()
+      .filter((element) => element.className.includes('physical-route-contact'));
+    expect(pendingLinks).toHaveLength(4);
+    expect(pendingMarkers).toHaveLength(8);
+    expect(pendingLinks.every((link) => link.textContent.includes('Pending display route'))).toBe(
+      true,
+    );
+    expect(
+      pendingLinks.every((link) => link.getAttribute('aria-label')?.includes('connector')),
+    ).toBe(true);
+    expect(
+      find(pendingHost, (element) => element.className === 'physical-wire-list')?.textContent,
+    ).toContain('display routes pending');
+    expect(
+      pendingHost
+        .descendants()
+        .some((element) => element.tagName === 'path' && element.dataset.edgeId),
+    ).toBe(false);
+    pendingView.dispose();
+
+    const finalHost = new FakeElement('div');
+    const finalView = createView(finalHost);
+    finalView.setArtifact(artifact, {
+      sourceRevision: 1,
+      sourceText: automaticArithmeticSource(3),
+      profileSelectionRevision: 1,
+      buildIdentity: 302,
+    });
+    await vi.runAllTimersAsync();
+
+    expect(finalView.renderCounters()).toMatchObject({ routesBuilt: 4, unresolvedRoutes: 0 });
+    for (const edge of scene.edges) {
+      const path = find(
+        finalHost,
+        (element) => element.tagName === 'path' && element.dataset.edgeId === edge.id,
+      );
+      const fromPort = scene.ports.find(
+        (port) => port.key === `${edge.from.entityNumber}:${edge.from.connector}`,
+      )!;
+      const toPort = scene.ports.find(
+        (port) => port.key === `${edge.to.entityNumber}:${edge.to.connector}`,
+      )!;
+      expect(path?.dataset.fromPortKey).toBe(fromPort.key);
+      expect(path?.dataset.toPortKey).toBe(toPort.key);
+      expect(
+        path?.getAttribute('d')?.startsWith(`M ${fromPort.anchor.x} ${fromPort.anchor.y}`),
+      ).toBe(true);
+      expect(path?.getAttribute('d')?.endsWith(`L ${toPort.anchor.x} ${toPort.anchor.y}`)).toBe(
+        true,
+      );
+    }
+    expect(
+      finalHost.descendants().filter((element) => element.dataset.unresolvedEdgeId !== undefined),
+    ).toHaveLength(0);
+  });
+
+  test('inspects both contacts for pinned failures and shows overlap on both objects', async () => {
+    vi.stubGlobal('document', new FakeDocument());
+    vi.useFakeTimers();
+    for (const [secondX, routed, unresolved] of [
+      [2, 0, 2],
+      [3, 1, 1],
+      [3.5, 1, 1],
+      [4, 2, 0],
+    ] as const) {
+      const host = new FakeElement('div');
+      const view = createView(host);
+      view.setArtifact(
+        compilePhysicalArtifact(
+          `pinned-overlap-view-${secondX}.factorio.ts`,
+          pinnedArithmeticSource(secondX),
+        ),
+        {
+          sourceRevision: secondX,
+          sourceText: pinnedArithmeticSource(secondX),
+          profileSelectionRevision: 1,
+          buildIdentity: 310 + secondX,
+        },
+      );
+      await vi.runAllTimersAsync();
+
+      expect(view.renderCounters()).toMatchObject({ routesBuilt: 2, unresolvedRoutes: unresolved });
+      const warnedNodes = host
+        .descendants()
+        .filter((element) => element.dataset.placementAdvisoryCode === 'BPPLACE001');
+      const unresolvedLinks = host
+        .descendants()
+        .filter((element) => element.dataset.unresolvedEdgeId !== undefined);
+      const contacts = host
+        .descendants()
+        .filter((element) => element.className.includes('physical-route-contact'));
+      if (secondX < 4) {
+        expect(warnedNodes).toHaveLength(2);
+        expect(warnedNodes.map((node) => node.getAttribute('aria-label'))).toEqual(
+          expect.arrayContaining([
+            expect.stringContaining('entity 2'),
+            expect.stringContaining('entity 3'),
+          ]),
+        );
+        expect(unresolvedLinks).toHaveLength(unresolved);
+        expect(contacts).toHaveLength(unresolved * 2);
+        expect(unresolvedLinks.every((link) => link.textContent.includes('blocked-escape'))).toBe(
+          true,
+        );
+        if (secondX === 3) {
+          const failingLink = unresolvedLinks.find(
+            (link) => link.dataset.unresolvedEdgeId === 'wire:1:2:3:3:1',
+          );
+          expect(failingLink?.textContent).toContain(
+            'arithmetic-combinator #2 · output red connector 3',
+          );
+          expect(failingLink?.textContent).toContain(
+            'arithmetic-combinator #3 · input red connector 1',
+          );
+          failingLink?.click();
+          const inspectedContacts = host
+            .descendants()
+            .filter(
+              (element) =>
+                element.dataset.edgeId === 'wire:1:2:3:3:1' &&
+                element.className.includes('physical-route-contact'),
+            );
+          expect(inspectedContacts).toHaveLength(2);
+          expect(
+            inspectedContacts.every((contact) => contact.className.includes('is-inspected')),
+          ).toBe(true);
+          expect(inspectedContacts.map((contact) => contact.dataset.endpoint).sort()).toEqual([
+            'from',
+            'to',
+          ]);
+        }
+      } else {
+        expect(warnedNodes).toHaveLength(0);
+        expect(unresolvedLinks).toHaveLength(0);
+        expect(contacts).toHaveLength(0);
+      }
+      view.dispose();
+    }
+  });
+
+  test('renders overlap advisories on a candidate placement view before source changes', async () => {
+    vi.stubGlobal('document', new FakeDocument());
+    vi.useFakeTimers();
+    const unchangedSource = pinnedArithmeticSource(4);
+    const candidateSource = pinnedArithmeticSource(3.5);
+    const host = new FakeElement('div');
+    const view = createView(host);
+    view.setArtifact(compilePhysicalArtifact('candidate-placement.factorio.ts', candidateSource), {
+      sourceRevision: 1,
+      sourceText: candidateSource,
+      profileSelectionRevision: 1,
+      buildIdentity: 320,
+    });
+    await vi.runAllTimersAsync();
+
+    expect(unchangedSource).toContain('.at(4, 0.5, 12)');
+    expect(candidateSource).toContain('.at(3.5, 0.5, 12)');
+    const warnedNodes = host
+      .descendants()
+      .filter((element) => element.dataset.placementAdvisoryCode === 'BPPLACE001');
+    expect(warnedNodes).toHaveLength(2);
+    expect(
+      warnedNodes.every((node) =>
+        node.getAttribute('aria-label')?.includes('native collision is unverified'),
+      ),
+    ).toBe(true);
+    expect(view.renderCounters().unresolvedRoutes).toBe(1);
   });
 
   test('fits complete physical bounds before zooming to a crossing wire without its endpoints', async () => {
