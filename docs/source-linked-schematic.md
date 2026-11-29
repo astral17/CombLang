@@ -197,11 +197,17 @@ redirect to a nearby creation span. Source navigation never changes semantic
 schematic coordinates or source text.
 
 When one executed source site places several physical instances, the inspector
-shows that count and the instance path. For an eligible object in Live, **Move
-object** offers native x/y fields, **Preview move**, **Cancel**, and **Apply**.
-It can replace numeric literals in a uniquely attributed direct `.at(...)`
-call. For automatically placed Constant, operator Arithmetic and Decider
-expressions with a supported unique creation site, it can insert `.at(x, y)`.
+shows that count and the instance path. For an eligible object in Live, select
+it in Properties, then drag it in the schematic or enter native x/y in **Move
+object**. Dragging starts after a short movement threshold, preserves the grab
+offset and orientation, and snaps by whole native-tile deltas relative to the
+accepted center, including fractional or negative centers. A small ghost shows
+the snapped destination. Dropping and **Preview move** use the same candidate
+pipeline; numeric fields remain available for keyboard and touch input. The
+controls also provide **Cancel** and **Apply**. Editing replaces numeric
+literals in a uniquely attributed direct `.at(...)` call. For automatically
+placed Constant, operator Arithmetic and Decider expressions with a supported
+unique creation site, it can insert `.at(x, y)`.
 
 Preview compiles the candidate in a separate Worker and shows the proposed
 position on the schematic. It checks that topology, configuration, direction
@@ -249,10 +255,11 @@ source expression while remaining separately selectable. Navigation always
 uses the current source snapshot. Placement editing remains disabled for shared
 sites.
 
-## Out of scope
-
-Use the inspector's native coordinate fields to move an object. Camera movement
-and display routing leave the source and blueprint positions intact.
+Dragging a selected eligible device previews a source placement edit; it does
+not move the accepted blueprint or write source text. Apply follows the normal
+source-change pipeline. Dragging the empty schematic background continues to
+pan the camera, and display routing leaves source and blueprint positions
+intact.
 
 ## Acceptance cases
 
@@ -270,5 +277,7 @@ and display routing leave the source and blueprint positions intact.
 - View callbacks retain owner selection, search reveal, and continuous camera
   state without another source replay or blueprint export; a 10,000-entity fixture
   bounds viewport DOM materialization.
-- Browser, touch, editor visual layout, and native Factorio acceptance remain
-  separate checks; they are not established by these source and adapter tests.
+- DOM tests cover automatic and pinned device drags, fractional/negative
+  coordinates, zoom, viewport resize, touch pointer events, cancellation, and
+  separation from camera pan. Real browser/device behavior, editor visual
+  layout, and native Factorio acceptance remain separate checks.

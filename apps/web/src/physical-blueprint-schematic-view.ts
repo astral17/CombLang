@@ -92,6 +92,7 @@ export interface PhysicalBlueprintRenderCounters {
 }
 
 export interface PhysicalBlueprintSchematicView extends CircuitSchematicView {
+  setPlacementDragTarget(target: PhysicalPlacementDragTarget | undefined): void;
   previewArtifact(
     artifact: SourceCircuitArtifact,
     identity: CircuitSchematicIdentity,
@@ -100,6 +101,12 @@ export interface PhysicalBlueprintSchematicView extends CircuitSchematicView {
   clearPreview(): void;
   dispose(): void;
   renderCounters(): PhysicalBlueprintRenderCounters;
+}
+
+export interface PhysicalPlacementDragTarget {
+  readonly nodeId: string;
+  readonly contextKey: string;
+  readonly onDrop: (position: PhysicalPoint) => void;
 }
 
 export type PhysicalBlueprintRouteJobFactory = (
@@ -111,6 +118,30 @@ interface Camera {
   y: number;
   pixelsPerDisplayUnit: number;
 }
+
+type PointerGesture =
+  | {
+      readonly kind: 'camera';
+      readonly pointerId: number;
+      readonly startX: number;
+      readonly startY: number;
+      readonly cameraX: number;
+      readonly cameraY: number;
+    }
+  | {
+      readonly kind: 'placement';
+      readonly pointerId: number;
+      readonly nodeId: string;
+      readonly contextKey: string;
+      readonly startX: number;
+      readonly startY: number;
+      readonly grabOffset: PhysicalPoint;
+      readonly acceptedPosition: PhysicalPoint;
+      moved: boolean;
+      requestedPosition: PhysicalPoint;
+    };
+
+const PLACEMENT_DRAG_THRESHOLD_PX = 4;
 
 function html<K extends keyof HTMLElementTagNameMap>(
   tag: K,
@@ -682,6 +713,9 @@ export function createPhysicalBlueprintSchematicView(
   let selected: SchematicNode | undefined;
   let selectedId: string | undefined;
   let selectedPhysicalIds = new Set<string>();
+  let placementDragTarget: PhysicalPlacementDragTarget | undefined;
+  let pointerGesture: PointerGesture | undefined;
+  let suppressNodeClickId: string | undefined;
   let previewSnapshot:
     | {
         readonly artifact: SourceCircuitArtifact;
@@ -707,7 +741,6 @@ export function createPhysicalBlueprintSchematicView(
   let lastRouteSliceWork = 0;
   let maxRouteSliceWork = 0;
   let fitWhenVisible = false;
-  let drag: { x: number; y: number; cameraX: number; cameraY: number; moved: boolean } | undefined;
   let routesById = new Map<string, PhysicalBlueprintSceneLayout['routes'][number]>();
   let counters: PhysicalBlueprintRenderCounters = {
     visibleNodes: 0,
@@ -723,6 +756,32 @@ export function createPhysicalBlueprintSchematicView(
     unresolvedRoutes: 0,
   };
   let physicalNodesByNumber = new Map<number, PhysicalBlueprintNode>();
+  let physicalNodesById = new Map<string, PhysicalBlueprintNode>();
+  let placementGhostLayer: SVGGElement | undefined;
+  const paintPlacementGhost = (): void => {
+    const layer = placementGhostLayer;
+    if (layer === undefined) return;
+    layer.replaceChildren();
+    if (pointerGesture?.kind !== 'placement' || !pointerGesture.moved) return;
+    const node = physicalNodesById.get(pointerGesture.nodeId);
+    if (node === undefined) return;
+    const tilePitch = PHYSICAL_DISPLAY_GEOMETRY.pitch;
+    const deltaX = (pointerGesture.requestedPosition.x - node.position.x) * tilePitch;
+    const deltaY = (pointerGesture.requestedPosition.y - node.position.y) * tilePitch;
+    const ghost = svg('rect');
+    ghost.setAttribute('x', String(node.displayRect.left + deltaX));
+    ghost.setAttribute('y', String(node.displayRect.top + deltaY));
+    ghost.setAttribute('width', String(node.displayFootprint.width));
+    ghost.setAttribute('height', String(node.displayFootprint.height));
+    ghost.setAttribute('class', 'physical-device-placement-ghost');
+    ghost.dataset.placementGhostNodeId = node.id;
+    ghost.dataset.nativeX = String(pointerGesture.requestedPosition.x);
+    ghost.dataset.nativeY = String(pointerGesture.requestedPosition.y);
+    const ghostTitle = svg('title');
+    ghostTitle.textContent = `Preview placement at ${pointerGesture.requestedPosition.x}, ${pointerGesture.requestedPosition.y}`;
+    ghost.append(ghostTitle);
+    layer.append(ghost);
+  };
   let physicalPortsByEntity = new Map<number, PhysicalBlueprintPort[]>();
   let placementAdvisoriesByEntity = new Map<
     number,
@@ -917,6 +976,7 @@ export function createPhysicalBlueprintSchematicView(
   const paint = (): void => {
     if (physicalScene === undefined || sceneLayout === undefined) {
       canvas.replaceChildren();
+      placementGhostLayer = undefined;
       counters = {
         visibleNodes: 0,
         materializedNodes: 0,
@@ -934,6 +994,7 @@ export function createPhysicalBlueprintSchematicView(
     }
     if (!physicalScene.displayGeometrySupported) {
       canvas.replaceChildren();
+      placementGhostLayer = undefined;
       status.textContent =
         'The native blueprint is valid, but its coordinate range cannot be represented in the schematic display.';
       counter.textContent = '—';
@@ -968,10 +1029,12 @@ export function createPhysicalBlueprintSchematicView(
     for (const node of visibleNodes) {
       const placementAdvisories = placementAdvisoriesByEntity.get(node.entityNumber) ?? [];
       const placementWarning = placementAdvisories[0];
+      const placementDraggable =
+        placementDragTarget?.nodeId === node.id && physicalScene.displayGeometrySupported;
       const group = svg('g');
       group.setAttribute(
         'class',
-        `physical-blueprint-node${selectedPhysicalIds.has(node.id) ? ' is-selected' : ''}${placementWarning === undefined ? '' : ' has-placement-advisory'}`,
+        `physical-blueprint-node${selectedPhysicalIds.has(node.id) ? ' is-selected' : ''}${placementWarning === undefined ? '' : ' has-placement-advisory'}${placementDraggable ? ' is-placement-draggable' : ''}`,
       );
       group.setAttribute('role', 'button');
       group.setAttribute('tabindex', '0');
@@ -982,9 +1045,10 @@ export function createPhysicalBlueprintSchematicView(
         .join(', ');
       group.setAttribute(
         'aria-label',
-        `${node.name}, entity ${node.entityNumber}, at ${node.position.x}, ${node.position.y}${portsText.length === 0 ? '' : `; ports: ${portsText}`}${placementWarning === undefined ? '' : `; modeled placement warning: ${placementWarning.message}`}`,
+        `${node.name}, entity ${node.entityNumber}, at ${node.position.x}, ${node.position.y}${portsText.length === 0 ? '' : `; ports: ${portsText}`}${placementWarning === undefined ? '' : `; modeled placement warning: ${placementWarning.message}`}${placementDraggable ? '; drag this selected device to preview moving it' : ''}`,
       );
       group.dataset.nodeId = node.id;
+      if (placementDraggable) group.dataset.placementDragEnabled = 'true';
       if (placementWarning !== undefined)
         group.dataset.placementAdvisoryCode = placementWarning.code;
       const clip = svg('clipPath');
@@ -1102,7 +1166,10 @@ export function createPhysicalBlueprintSchematicView(
       tip.textContent = `${node.name} · entity ${node.entityNumber} · ${node.position.x}, ${node.position.y} native tiles${node.footprint.approximate ? ' · approximate footprint' : ''}${portsText.length === 0 ? '' : ` · ${portsText}`}${summary === undefined ? '' : ` · ${summary}`}${placementAdvisories.length === 0 ? '' : ` · ${placementAdvisories.map(({ message }) => message).join(' ')}`}`;
       group.append(tip);
       group.addEventListener('click', () => {
-        if (drag?.moved) return;
+        if (suppressNodeClickId === node.id) {
+          suppressNodeClickId = undefined;
+          return;
+        }
         const entry = catalog.find((candidate) => candidate.nodeId === node.id);
         if (entry !== undefined) selectionFor(entry, 'explicit');
       });
@@ -1128,6 +1195,8 @@ export function createPhysicalBlueprintSchematicView(
     edgeLayer.setAttribute('class', 'physical-blueprint-wires');
     const contactLayer = svg('g');
     contactLayer.setAttribute('class', 'physical-unresolved-contacts');
+    const ghostLayer = svg('g');
+    ghostLayer.setAttribute('class', 'physical-placement-ghost-layer');
     const unresolvedRoutes = sceneLayout.metrics.unresolvedEdges;
     let visibleEdgeCount = 0;
     let materializedEdgeCount = 0;
@@ -1300,7 +1369,9 @@ export function createPhysicalBlueprintSchematicView(
     grid.setAttribute('height', String(world.bottom - world.top));
     grid.setAttribute('class', 'physical-tile-grid');
     grid.setAttribute('fill', 'url(#physical-tile-pattern)');
-    canvas.replaceChildren(defs, grid, edgeLayer, nodeLayer, contactLayer);
+    placementGhostLayer = ghostLayer;
+    canvas.replaceChildren(defs, grid, edgeLayer, nodeLayer, contactLayer, ghostLayer);
+    paintPlacementGhost();
     edgeList.replaceChildren();
     for (const row of edgeRows.slice(0, 200)) {
       const item = html('li');
@@ -1395,6 +1466,99 @@ export function createPhysicalBlueprintSchematicView(
     catalogPage += 1;
     renderCatalog();
   });
+  const clientToDisplay = (clientX: number, clientY: number): PhysicalPoint | undefined => {
+    const size = viewportSize();
+    if (size === undefined) return undefined;
+    const bounds = viewport.getBoundingClientRect();
+    const world = visibleWorld(camera, size.width, size.height);
+    const left = bounds.left + (Number.isFinite(viewport.clientLeft) ? viewport.clientLeft : 0);
+    const top = bounds.top + (Number.isFinite(viewport.clientTop) ? viewport.clientTop : 0);
+    return {
+      x: world.left + (clientX - left) / camera.pixelsPerDisplayUnit,
+      y: world.top + (clientY - top) / camera.pixelsPerDisplayUnit,
+    };
+  };
+  const updatePlacementGesture = (clientX: number, clientY: number): boolean => {
+    const gesture = pointerGesture;
+    if (gesture?.kind !== 'placement') return false;
+    const target = placementDragTarget;
+    const node = physicalNodesById.get(gesture.nodeId);
+    if (
+      target?.nodeId !== gesture.nodeId ||
+      target.contextKey !== gesture.contextKey ||
+      node === undefined ||
+      !physicalScene?.displayGeometrySupported
+    )
+      return false;
+    const dx = clientX - gesture.startX;
+    const dy = clientY - gesture.startY;
+    if (!gesture.moved && Math.hypot(dx, dy) < PLACEMENT_DRAG_THRESHOLD_PX) return true;
+    gesture.moved = true;
+    const pointer = clientToDisplay(clientX, clientY);
+    if (pointer === undefined) return false;
+    const center = {
+      x: pointer.x + gesture.grabOffset.x,
+      y: pointer.y + gesture.grabOffset.y,
+    };
+    const nativeTilePitch = PHYSICAL_DISPLAY_GEOMETRY.pitch;
+    gesture.requestedPosition = {
+      x:
+        gesture.acceptedPosition.x +
+        Math.round((center.x - node.displayPosition.x) / nativeTilePitch),
+      y:
+        gesture.acceptedPosition.y +
+        Math.round((center.y - node.displayPosition.y) / nativeTilePitch),
+    };
+    return true;
+  };
+  const cancelPointerGesture = (releaseCapture = true): void => {
+    const gesture = pointerGesture;
+    if (gesture === undefined) return;
+    pointerGesture = undefined;
+    suppressNodeClickId = undefined;
+    delete viewport.dataset.placementDragging;
+    if (releaseCapture) {
+      try {
+        viewport.releasePointerCapture(gesture.pointerId);
+      } catch {
+        // Pointer capture may already have been released by the browser.
+      }
+    }
+    if (gesture.kind === 'placement') paintPlacementGhost();
+  };
+  const finishPointerGesture = (event: PointerEvent): void => {
+    const gesture = pointerGesture;
+    if (
+      gesture === undefined ||
+      (event.pointerId !== undefined && event.pointerId !== gesture.pointerId)
+    )
+      return;
+    if (gesture.kind === 'placement') {
+      if (
+        Number.isFinite(event.clientX) &&
+        Number.isFinite(event.clientY) &&
+        !updatePlacementGesture(event.clientX, event.clientY)
+      ) {
+        cancelPointerGesture(false);
+        return;
+      }
+      const target = placementDragTarget;
+      const shouldPreview =
+        gesture.moved &&
+        target?.nodeId === gesture.nodeId &&
+        target.contextKey === gesture.contextKey &&
+        (!Object.is(gesture.requestedPosition.x, gesture.acceptedPosition.x) ||
+          !Object.is(gesture.requestedPosition.y, gesture.acceptedPosition.y));
+      const requested = gesture.requestedPosition;
+      pointerGesture = undefined;
+      delete viewport.dataset.placementDragging;
+      if (gesture.moved) suppressNodeClickId = gesture.nodeId;
+      paintPlacementGhost();
+      if (shouldPreview) target.onDrop(requested);
+      return;
+    }
+    pointerGesture = undefined;
+  };
   viewport.addEventListener(
     'wheel',
     (event) => {
@@ -1423,32 +1587,91 @@ export function createPhysicalBlueprintSchematicView(
   );
   viewport.addEventListener('pointerdown', (event) => {
     const target = event.target as Element | null;
-    const buttonTarget = target?.closest?.('[role="button"]');
-    if (event.button !== 0 || buttonTarget != null || isCameraControlTarget(target)) return;
-    drag = {
-      x: event.clientX,
-      y: event.clientY,
+    const buttonTarget = target?.closest?.('[role="button"]') as HTMLElement | null | undefined;
+    if (
+      pointerGesture !== undefined ||
+      event.button !== 0 ||
+      event.isPrimary === false ||
+      isCameraControlTarget(target)
+    )
+      return;
+    suppressNodeClickId = undefined;
+    if (buttonTarget != null) {
+      const nodeId = buttonTarget.dataset.nodeId;
+      const dragTarget = placementDragTarget;
+      const node = nodeId === undefined ? undefined : physicalNodesById.get(nodeId);
+      if (
+        nodeId === undefined ||
+        dragTarget?.nodeId !== nodeId ||
+        node === undefined ||
+        !physicalScene?.displayGeometrySupported
+      )
+        return;
+      const pointer = clientToDisplay(event.clientX, event.clientY);
+      if (pointer === undefined) return;
+      pointerGesture = {
+        kind: 'placement',
+        pointerId: event.pointerId,
+        nodeId,
+        contextKey: dragTarget.contextKey,
+        startX: event.clientX,
+        startY: event.clientY,
+        grabOffset: {
+          x: node.displayPosition.x - pointer.x,
+          y: node.displayPosition.y - pointer.y,
+        },
+        acceptedPosition: { ...node.position },
+        moved: false,
+        requestedPosition: { ...node.position },
+      };
+      viewport.dataset.placementDragging = nodeId;
+      viewport.setPointerCapture(event.pointerId);
+      viewport.focus({ preventScroll: true });
+      return;
+    }
+    pointerGesture = {
+      kind: 'camera',
+      pointerId: event.pointerId,
+      startX: event.clientX,
+      startY: event.clientY,
       cameraX: camera.x,
       cameraY: camera.y,
-      moved: false,
     };
     viewport.setPointerCapture(event.pointerId);
   });
   viewport.addEventListener('pointermove', (event) => {
-    if (drag === undefined) return;
-    const dx = event.clientX - drag.x;
-    const dy = event.clientY - drag.y;
-    if (Math.abs(dx) + Math.abs(dy) > 3) drag.moved = true;
-    camera.x = drag.cameraX - dx / camera.pixelsPerDisplayUnit;
-    camera.y = drag.cameraY - dy / camera.pixelsPerDisplayUnit;
+    const gesture = pointerGesture;
+    if (
+      gesture === undefined ||
+      (event.pointerId !== undefined && event.pointerId !== gesture.pointerId)
+    )
+      return;
+    if (gesture.kind === 'placement') {
+      if (!updatePlacementGesture(event.clientX, event.clientY)) {
+        cancelPointerGesture();
+        return;
+      }
+      if (gesture.moved) paintPlacementGhost();
+      return;
+    }
+    const dx = event.clientX - gesture.startX;
+    const dy = event.clientY - gesture.startY;
+    camera.x = gesture.cameraX - dx / camera.pixelsPerDisplayUnit;
+    camera.y = gesture.cameraY - dy / camera.pixelsPerDisplayUnit;
     paint();
   });
-  const endDrag = (): void => {
-    drag = undefined;
+  viewport.addEventListener('pointerup', finishPointerGesture);
+  const cancelCapturedPointer = (event: PointerEvent): void => {
+    if (pointerGesture?.pointerId === event.pointerId) cancelPointerGesture(false);
   };
-  viewport.addEventListener('pointerup', endDrag);
-  viewport.addEventListener('pointercancel', endDrag);
+  viewport.addEventListener('pointercancel', cancelCapturedPointer);
+  viewport.addEventListener('lostpointercapture', cancelCapturedPointer);
   viewport.addEventListener('keydown', (event) => {
+    if (event.key === 'Escape' && pointerGesture !== undefined) {
+      event.preventDefault();
+      cancelPointerGesture();
+      return;
+    }
     if (isCameraControlTarget(event.target)) return;
     const step = 40 / camera.pixelsPerDisplayUnit;
     if (event.key === 'ArrowLeft') camera.x -= step;
@@ -1477,14 +1700,36 @@ export function createPhysicalBlueprintSchematicView(
 
   const dispose = (): void => {
     if (disposed) return;
+    cancelPointerGesture();
+    placementDragTarget = undefined;
+    delete viewport.dataset.placementDragMode;
     disposed = true;
     cancelRouteJob();
   };
   if (typeof window !== 'undefined') window.addEventListener('pagehide', dispose, { once: true });
 
   return {
+    setPlacementDragTarget(nextTarget) {
+      if (disposed) return;
+      const changed =
+        placementDragTarget?.nodeId !== nextTarget?.nodeId ||
+        placementDragTarget?.contextKey !== nextTarget?.contextKey;
+      if (
+        pointerGesture?.kind === 'placement' &&
+        (nextTarget?.nodeId !== pointerGesture.nodeId ||
+          nextTarget.contextKey !== pointerGesture.contextKey)
+      )
+        cancelPointerGesture();
+      placementDragTarget = nextTarget;
+      if (nextTarget === undefined) delete viewport.dataset.placementDragMode;
+      else viewport.dataset.placementDragMode = 'ready';
+      if (changed) paint();
+    },
     setArtifact(nextArtifact, nextIdentity) {
       if (disposed) return;
+      if (pointerGesture !== undefined) cancelPointerGesture();
+      placementDragTarget = undefined;
+      delete viewport.dataset.placementDragMode;
       if (previewSnapshot !== undefined && !installingPreview) {
         previewSnapshot = undefined;
         previewBanner.hidden = true;
@@ -1506,6 +1751,7 @@ export function createPhysicalBlueprintSchematicView(
         sceneLayout = emptyPhysicalLayout(scene, false);
         nodeIndex = new ViewportNodeIndex(scene.nodes);
         physicalNodesByNumber = new Map(scene.nodes.map((node) => [node.entityNumber, node]));
+        physicalNodesById = new Map(scene.nodes.map((node) => [node.id, node]));
         physicalPortsByEntity = new Map();
         for (const port of scene.ports) {
           const ports = physicalPortsByEntity.get(port.entityNumber) ?? [];
@@ -1593,6 +1839,7 @@ export function createPhysicalBlueprintSchematicView(
               activeRouteJob = undefined;
               routePresentationState = 'ready';
               if (
+                pointerGesture === undefined &&
                 camera.x === scheduledCamera.x &&
                 camera.y === scheduledCamera.y &&
                 camera.pixelsPerDisplayUnit === scheduledCamera.pixelsPerDisplayUnit
@@ -1612,9 +1859,12 @@ export function createPhysicalBlueprintSchematicView(
         physicalScene = undefined;
         sceneLayout = undefined;
         nodeIndex = undefined;
+        physicalNodesByNumber.clear();
+        physicalNodesById.clear();
         edgeIndex = undefined;
         catalog = [];
         routesById.clear();
+        placementGhostLayer = undefined;
         routePresentationState = 'failed';
         routeFailureMessage = error instanceof Error ? error.message : String(error);
         status.textContent = `Schematic unavailable${routeFailureMessage === '' ? '' : ` (${routeFailureMessage})`}. The accepted source remains usable.`;
@@ -1622,6 +1872,7 @@ export function createPhysicalBlueprintSchematicView(
       }
     },
     clear(message) {
+      if (pointerGesture !== undefined) cancelPointerGesture();
       previewSnapshot = undefined;
       previewBanner.hidden = true;
       previewBanner.textContent = '';
@@ -1644,7 +1895,14 @@ export function createPhysicalBlueprintSchematicView(
       selected = undefined;
       selectedId = undefined;
       selectedPhysicalIds = new Set();
+      placementDragTarget = undefined;
+      pointerGesture = undefined;
+      suppressNodeClickId = undefined;
+      delete viewport.dataset.placementDragMode;
+      delete viewport.dataset.placementDragging;
       physicalNodesByNumber.clear();
+      physicalNodesById.clear();
+      placementGhostLayer = undefined;
       physicalPortsByEntity.clear();
       placementAdvisoriesByEntity.clear();
       routesById.clear();

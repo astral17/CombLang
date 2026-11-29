@@ -490,6 +490,7 @@ const testEditorLabel = requiredElement<HTMLElement>('#test-editor-label');
 const testStatus = requiredElement<HTMLOutputElement>('#test-status');
 const testResults = requiredElement<HTMLElement>('#test-results');
 let workbenchViewState = initialWorkbenchViewState;
+let renderedPlacementInspectionContext = workbenchViewState.inspectionContext.kind;
 let selectedSchematicNode: SchematicNode | undefined;
 let sourceCommentPreviews: ReadonlyMap<string, string> = new Map();
 let placementEditController: PlacementEditController | undefined;
@@ -806,6 +807,12 @@ function renderWorkbenchView(): void {
     );
   }
   const inTestContext = workbenchViewState.inspectionContext.kind === 'test';
+  const placementInspectionContext = inTestContext ? 'test' : 'workspace';
+  if (placementInspectionContext !== renderedPlacementInspectionContext) {
+    renderedPlacementInspectionContext = placementInspectionContext;
+    if (inTestContext) circuitSchematic.setPlacementDragTarget(undefined);
+    else renderSchematicSelection();
+  }
   const showingOutput = workbenchViewState.bottomView === 'output';
   simulationToolbar.hidden = showingOutput || inTestContext;
   debugWorkspaceOutputControls.hidden = !showingOutput;
@@ -1130,6 +1137,7 @@ function renderSchematicSelection(): void {
   schematicPlacementJump.disabled = true;
   schematicPlacementReason.textContent = '';
   if (node === undefined) {
+    circuitSchematic.setPlacementDragTarget(undefined);
     placementEditControlsSection.hidden = true;
     placementEditX.disabled = true;
     placementEditY.disabled = true;
@@ -1182,8 +1190,34 @@ function renderSchematicSelection(): void {
   const placement = node.placement;
   const liveWorkspace = workbenchViewState.inspectionContext.kind === 'workspace';
   placementEditControlsSection.hidden = node.kind === 'network';
-  const placementCapability = inspectPlacementEditCapability(currentPlacementEditContext());
+  const placementContext = currentPlacementEditContext();
+  const placementCapability = inspectPlacementEditCapability(placementContext);
   const parameterBindingPending = pendingParameterOverrides !== undefined;
+  const dragEnabled =
+    fresh &&
+    liveWorkspace &&
+    !parameterBindingPending &&
+    placement !== undefined &&
+    node.kind !== 'network' &&
+    placementCapability.kind !== 'blocked';
+  circuitSchematic.setPlacementDragTarget(
+    dragEnabled
+      ? {
+          nodeId: node.id,
+          contextKey: [
+            node.id,
+            placementContext.sourceEditIdentity,
+            placementContext.currentIdentity.sourceRevision,
+            placementContext.currentIdentity.profileSelectionRevision,
+            placementContext.currentIdentity.buildIdentity,
+            placementNumberText(placement!.x),
+            placementNumberText(placement!.y),
+            placementCapability.kind,
+          ].join('|'),
+          onDrop: ({ x, y }) => placementEditController?.preview(x, y),
+        }
+      : undefined,
+  );
   const editInputIdentity =
     placement === undefined || identity === undefined
       ? ''
@@ -1220,7 +1254,9 @@ function renderSchematicSelection(): void {
   if (placementEditController?.state().proposal === undefined)
     placementEditStatus.textContent = parameterBindingPending
       ? 'Wait for the parameter values to finish binding before moving this object.'
-      : placementCapability.reason;
+      : placementCapability.kind === 'blocked'
+        ? placementCapability.reason
+        : 'Drag the selected device in the schematic, or enter X/Y here, then Preview.';
   if (placement !== undefined) {
     appendSchematicDetail(
       'Effective physical placement',
@@ -3392,6 +3428,7 @@ function scheduleTestRender(): void {
 }
 
 function render(): void {
+  circuitSchematic.setPlacementDragTarget(undefined);
   if (!profileReady) {
     refreshBlueprintImportPanel();
     return;
@@ -3425,6 +3462,7 @@ function render(): void {
 }
 
 function scheduleRender(saveDraft = true): void {
+  circuitSchematic.setPlacementDragTarget(undefined);
   placementEditController?.invalidateProposal(
     'Preview cleared because the source or profile changed.',
   );
@@ -4498,6 +4536,10 @@ prototypeProfileFile.addEventListener('change', () => {
   const files = [...(prototypeProfileFile.files ?? [])];
   if (files.length === 0) return;
   const selectionRevision = ++profileSelectionRevision;
+  circuitSchematic.setPlacementDragTarget(undefined);
+  placementEditController?.invalidateProposal(
+    'Placement preview cleared because the prototype profile changed.',
+  );
   invalidateBlueprintImportPreview('Prototype profile selection changed; convert again.');
   profileBeforeSelection = activePrototypeProfile;
   profileBeforeSelectionIsBuiltin = activePrototypeProfileIsBuiltin;
@@ -4595,6 +4637,10 @@ prototypeProfileFile.addEventListener('change', () => {
 
 prototypeProfileClear.addEventListener('click', () => {
   profileSelectionRevision += 1;
+  circuitSchematic.setPlacementDragTarget(undefined);
+  placementEditController?.invalidateProposal(
+    'Placement preview cleared because the prototype profile changed.',
+  );
   invalidateBlueprintImportPreview('Prototype profile selection changed; convert again.');
   profileReady = true;
   profileRestoreError = undefined;

@@ -4067,8 +4067,22 @@ body:has(.workbench-shell[data-explorer-visible='false']) {
   stroke-dasharray: 5 3;
 }
 
+.physical-device-placement-ghost {
+  fill: #e9d186;
+  fill-opacity: 0.18;
+  stroke: #e9d186;
+  stroke-dasharray: 4 3;
+  stroke-width: 2;
+  vector-effect: non-scaling-stroke;
+  pointer-events: none;
+}
+
 .physical-blueprint-node {
   cursor: pointer;
+}
+
+.physical-blueprint-node.is-placement-draggable {
+  cursor: grab;
 }
 
 .physical-blueprint-node:focus {

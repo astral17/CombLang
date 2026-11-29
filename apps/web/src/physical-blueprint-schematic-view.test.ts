@@ -10,6 +10,7 @@ import {
 import {
   bindPlacementEditControls,
   createPlacementEditController,
+  inspectPlacementEditCapability,
   type PlacementEditContext,
   type PlacementEditEditor,
 } from './placement-edit.js';
@@ -44,6 +45,7 @@ class FakeElement {
   clientWidth = 800;
   clientHeight = 500;
   pointerCaptureCount = 0;
+  pointerReleaseCount = 0;
 
   constructor(readonly tagName: string) {}
 
@@ -135,6 +137,12 @@ class FakeElement {
     this.pointerCaptureCount += 1;
   }
 
+  releasePointerCapture(): void {
+    this.pointerReleaseCount += 1;
+  }
+
+  focus(): void {}
+
   descendants(): FakeElement[] {
     return this.children.flatMap((child) => [child, ...child.descendants()]);
   }
@@ -195,6 +203,95 @@ function find(
   predicate: (element: FakeElement) => boolean,
 ): FakeElement | undefined {
   return [root, ...root.descendants()].find(predicate);
+}
+
+function schematicPointerPoint(
+  viewport: FakeElement,
+  canvas: FakeElement,
+  display: { readonly x: number; readonly y: number },
+): { readonly x: number; readonly y: number } {
+  const viewBox = canvas.getAttribute('viewBox')?.split(' ').map(Number);
+  if (viewBox === undefined || viewBox.length !== 4)
+    throw new Error('Expected a physical schematic viewBox.');
+  const bounds = viewport.getBoundingClientRect();
+  return {
+    x: bounds.left + (display.x - viewBox[0]!) * (viewport.clientWidth / viewBox[2]!),
+    y: bounds.top + (display.y - viewBox[1]!) * (viewport.clientHeight / viewBox[3]!),
+  };
+}
+
+function physicalNodeCenter(
+  host: FakeElement,
+  nodeId: string,
+): { readonly node: FakeElement; readonly center: { readonly x: number; readonly y: number } } {
+  const node = find(host, (element) => element.dataset.nodeId === nodeId);
+  const body = node?.children.find((element) => element.className.includes('physical-device-body'));
+  if (node === undefined || body === undefined)
+    throw new Error(`Expected rendered physical node ${nodeId}.`);
+  return {
+    node,
+    center: {
+      x: Number(body.getAttribute('x')) + Number(body.getAttribute('width')) / 2,
+      y: Number(body.getAttribute('y')) + Number(body.getAttribute('height')) / 2,
+    },
+  };
+}
+
+function dispatchPlacementDrag(
+  host: FakeElement,
+  nodeId: string,
+  deltaTiles: { readonly x: number; readonly y: number },
+  options: {
+    readonly pointerId?: number;
+    readonly pointerType?: string;
+    readonly onMove?: () => void;
+  } = {},
+): { readonly x: number; readonly y: number; readonly startViewBox: string | null } {
+  const viewport = find(host, (element) => element.className === 'physical-schematic-viewport');
+  const canvas = find(host, (element) => element.getAttribute('role') === 'group');
+  if (viewport === undefined || canvas === undefined)
+    throw new Error('Expected physical schematic viewport and canvas.');
+  const { node, center } = physicalNodeCenter(host, nodeId);
+  const viewBox = canvas.getAttribute('viewBox')?.split(' ').map(Number);
+  if (viewBox === undefined || viewBox.length !== 4)
+    throw new Error('Expected a physical schematic viewBox.');
+  const scaleX = viewport.clientWidth / viewBox[2]!;
+  const scaleY = viewport.clientHeight / viewBox[3]!;
+  const grab = { x: center.x + 0.12, y: center.y - 0.09 };
+  const start = schematicPointerPoint(viewport, canvas, grab);
+  const movement = {
+    x: deltaTiles.x * PHYSICAL_DISPLAY_GEOMETRY.pitch * scaleX * 1.12,
+    y: deltaTiles.y * PHYSICAL_DISPLAY_GEOMETRY.pitch * scaleY * 1.12,
+  };
+  const pointerId = options.pointerId ?? 71;
+  viewport.dispatch('pointerdown', {
+    target: node,
+    button: 0,
+    isPrimary: true,
+    pointerId,
+    pointerType: options.pointerType ?? 'mouse',
+    clientX: start.x,
+    clientY: start.y,
+  });
+  viewport.dispatch('pointermove', {
+    pointerId,
+    clientX: start.x + movement.x,
+    clientY: start.y + movement.y,
+  });
+  options.onMove?.();
+  const ghost = find(host, (element) => element.dataset.placementGhostNodeId === nodeId);
+  if (ghost === undefined) throw new Error('Expected a placement ghost after the drag threshold.');
+  const requested = {
+    x: Number(ghost.dataset.nativeX),
+    y: Number(ghost.dataset.nativeY),
+  };
+  const startViewBox = canvas.getAttribute('viewBox');
+  viewport.dispatch('pointerup', {
+    pointerId,
+    clientX: start.x + movement.x,
+    clientY: start.y + movement.y,
+  });
+  return { ...requested, startViewBox };
 }
 
 function compilePhysicalArtifact(path: string, text: string): SourceCircuitArtifact {
@@ -662,7 +759,7 @@ output += CC(3 * A).at(-2.5, 4.25);`,
     const cancel = new FakeElement('button');
     const apply = new FakeElement('button');
     const undo = new FakeElement('button');
-    x.value = '3.5';
+    x.value = '3';
     y.value = '0.5';
     let controller: ReturnType<typeof createPlacementEditController>;
     const editor: PlacementEditEditor = {
@@ -682,6 +779,7 @@ output += CC(3 * A).at(-2.5, 4.25);`,
         controller.sourceChanged();
       },
     };
+    let candidateCompileCount = 0;
     controller = createPlacementEditController(
       () => context,
       editor,
@@ -695,6 +793,7 @@ output += CC(3 * A).at(-2.5, 4.25);`,
           );
       },
       async (proposal) => {
+        candidateCompileCount += 1;
         const candidateArtifact = compilePhysicalArtifact(
           'pinned-preview-action.factorio.ts',
           proposal.resultText,
@@ -710,11 +809,32 @@ output += CC(3 * A).at(-2.5, 4.25);`,
     );
     bindPlacementEditControls({ x, y, preview, cancel, apply, undo }, controller);
 
-    preview.click();
+    view.setPlacementDragTarget({
+      nodeId: selected.id,
+      contextKey: 'pinned-source-placement',
+      onDrop: ({ x: nextX, y: nextY }) => controller.preview(nextX, nextY),
+    });
+    const dragResult = dispatchPlacementDrag(
+      host,
+      selected.id,
+      { x: -1, y: 0 },
+      {
+        onMove: () => {
+          expect(candidateCompileCount).toBe(0);
+          expect(currentText).toBe(sourceText);
+          expect(
+            find(host, (element) => element.dataset.placementGhostNodeId === selected.id),
+          ).toBeDefined();
+        },
+      },
+    );
+    expect(dragResult).toMatchObject({ x: 3, y: 0.5 });
+    expect(candidateCompileCount).toBe(0);
     await vi.runAllTimersAsync();
     await Promise.resolve();
     await Promise.resolve();
 
+    expect(candidateCompileCount).toBe(1);
     expect(controller.state().candidate?.requiresWarningAcceptance).toBe(true);
     expect(currentText).toBe(sourceText);
     expect(selections).toHaveLength(acceptedSelectionCount);
@@ -736,8 +856,285 @@ output += CC(3 * A).at(-2.5, 4.25);`,
     expect(currentText).toBe(sourceText);
     controller.acceptWarnings(true);
     controller.apply();
-    expect(currentText).toContain('.at(3.5, 0.5, 12)');
+    expect(currentText).toContain('.at(3, 0.5, 12)');
     expect(banner?.hidden).toBe(true);
+  });
+
+  test.each([
+    {
+      kind: 'Arithmetic',
+      sourceText:
+        "const A = Signal('virtual', 'signal-A');\nconst input = new Network(), output = new Network();\noutput += (input[A] + 1);\nfor (let k = 1; k <= 3; k++) output += input[A] + k;",
+    },
+    {
+      kind: 'Decider',
+      sourceText:
+        "const A = Signal('virtual', 'signal-A');\nconst input = new Network(), output = new Network();\noutput += when(input[A] > 0).then(input[A]);\nfor (let k = 1; k <= 3; k++) output += input[A] + k;",
+    },
+  ])(
+    'drags an eligible automatic $kind producer as a single placement request',
+    async ({ kind, sourceText }) => {
+      vi.stubGlobal('document', new FakeDocument());
+      vi.useFakeTimers();
+      const path = `automatic-${kind.toLowerCase()}-drag.factorio.ts`;
+      const artifact = compilePhysicalArtifact(path, sourceText);
+      const uniqueAutomaticExpressionEnd = sourceText.indexOf('for (');
+      const producer = buildCircuitSchematicScene(artifact).nodes.find(
+        (node) =>
+          node.kind === 'producer' &&
+          node.source !== undefined &&
+          node.source.start < uniqueAutomaticExpressionEnd,
+      );
+      if (producer?.source === undefined)
+        throw new Error(`Expected an automatically placed source-backed ${kind} producer.`);
+      const identity = {
+        sourceRevision: 1,
+        sourceText,
+        profileSelectionRevision: 2,
+        buildIdentity: 12,
+      };
+      const context: PlacementEditContext = {
+        workspace: true,
+        sourceFileId: sourceFileId(path),
+        currentIdentity: identity,
+        artifactIdentity: identity,
+        sourceEditIdentity: 4,
+        selectedNodeId: producer.id,
+        sourceOrigin: producer.source,
+        sourceInstancePath: producer.instancePath,
+        ...(producer.sourceOriginInstanceCount === undefined
+          ? {}
+          : { sourceInstanceCount: producer.sourceOriginInstanceCount }),
+      };
+
+      const host = new FakeElement('div');
+      const view = createView(host);
+      view.setArtifact(artifact, identity);
+      await vi.runAllTimersAsync();
+      expect(view.revealNode(producer.id)).toBe(true);
+      const selected = view.selectedNode();
+      if (selected?.placement === undefined)
+        throw new Error('Expected a physical placement for the selected automatic producer.');
+      const currentContext: PlacementEditContext = { ...context, placement: selected.placement };
+      expect(inspectPlacementEditCapability(currentContext).kind).toBe('insert-at');
+      const drops: { x: number; y: number }[] = [];
+      view.setPlacementDragTarget({
+        nodeId: producer.id,
+        contextKey: `automatic-${kind.toLowerCase()}-live`,
+        onDrop: (position) => drops.push(position),
+      });
+      const wireBefore = find(host, (element) => element.dataset.edgeId !== undefined);
+      if (wireBefore === undefined) throw new Error('Expected routed wire DOM for the fixture.');
+      const viewBoxBeforeDrag = find(
+        host,
+        (element) => element.getAttribute('role') === 'group',
+      )?.getAttribute('viewBox');
+
+      const result = dispatchPlacementDrag(
+        host,
+        producer.id,
+        { x: 2, y: -1 },
+        { pointerType: 'mouse' },
+      );
+      expect(result.startViewBox).toBe(viewBoxBeforeDrag);
+      expect(result).toMatchObject({
+        x: selected.placement.x + 2,
+        y: selected.placement.y - 1,
+      });
+      expect(drops).toEqual([{ x: selected.placement.x + 2, y: selected.placement.y - 1 }]);
+      expect(find(host, (element) => element.dataset.edgeId !== undefined)).toBe(wireBefore);
+    },
+  );
+
+  test('snaps a fractional negative placement through zoom and viewport resize for touch input', async () => {
+    vi.stubGlobal('document', new FakeDocument());
+    vi.useFakeTimers();
+    const sourceText = `const A = Signal('virtual', 'signal-A');
+const input = CC(5 * A).at(-0.5, 1.25);
+const output = (input + 1).at(-2.5, -1.25, 4);`;
+    const artifact = compilePhysicalArtifact('fractional-placement-drag.factorio.ts', sourceText);
+    const selected = buildCircuitSchematicScene(artifact).nodes.find(
+      (node) => node.placement?.x === -2.5 && node.placementOrigin?.kind === 'direct',
+    );
+    if (selected?.placement === undefined)
+      throw new Error('Expected the negative fractional direct placement.');
+    const host = new FakeElement('div');
+    const view = createView(host);
+    const viewport = find(host, (element) => element.className === 'physical-schematic-viewport');
+    if (viewport === undefined) throw new Error('Expected the physical viewport.');
+    viewport.clientWidth = 560;
+    viewport.clientHeight = 360;
+    view.setArtifact(artifact, {
+      sourceRevision: 3,
+      sourceText,
+      profileSelectionRevision: 1,
+      buildIdentity: 8,
+    });
+    await vi.runAllTimersAsync();
+    expect(view.revealNode(selected.id)).toBe(true);
+    viewport.dispatch('wheel', {
+      target: viewport,
+      preventDefault() {},
+      clientX: 280,
+      clientY: 180,
+      deltaY: -120,
+    });
+    viewport.clientWidth = 500;
+    viewport.clientHeight = 320;
+    FakeResizeObserver.instances[0]?.trigger();
+
+    let drops = 0;
+    let droppedPosition: { x: number; y: number } | undefined;
+    view.setPlacementDragTarget({
+      nodeId: selected.id,
+      contextKey: 'fractional-after-resize',
+      onDrop: (position) => {
+        drops += 1;
+        droppedPosition = position;
+      },
+    });
+    const result = dispatchPlacementDrag(
+      host,
+      selected.id,
+      { x: 2, y: 1 },
+      { pointerType: 'touch', pointerId: 93 },
+    );
+    expect(result).toMatchObject({ x: -0.5, y: -0.25 });
+    expect(drops).toBe(1);
+    expect(droppedPosition).toEqual({ x: -0.5, y: -0.25 });
+  });
+
+  test('cancels placement ghosts and retains ordinary background camera pan', () => {
+    vi.stubGlobal('document', new FakeDocument());
+    const sourceText = pinnedArithmeticSource(4);
+    const artifact = compilePhysicalArtifact('placement-drag-cancel.factorio.ts', sourceText);
+    const selected = buildCircuitSchematicScene(artifact).nodes.find(
+      (node) => node.placement?.x === 4 && node.placementOrigin?.kind === 'direct',
+    );
+    if (selected?.placement === undefined)
+      throw new Error('Expected a directly placed source-backed object.');
+    const host = new FakeElement('div');
+    const view = createView(host);
+    view.setArtifact(artifact, {
+      sourceRevision: 1,
+      sourceText,
+      profileSelectionRevision: 1,
+      buildIdentity: 5,
+    });
+    expect(view.revealNode(selected.id)).toBe(true);
+    const viewport = find(host, (element) => element.className === 'physical-schematic-viewport');
+    const canvas = find(host, (element) => element.getAttribute('role') === 'group');
+    if (viewport === undefined || canvas === undefined)
+      throw new Error('Expected the physical viewport and canvas.');
+    const drops: { x: number; y: number }[] = [];
+    const setTarget = (contextKey: string): void =>
+      view.setPlacementDragTarget({
+        nodeId: selected.id,
+        contextKey,
+        onDrop: (position) => drops.push(position),
+      });
+    const { node: thresholdNode, center: thresholdCenter } = physicalNodeCenter(host, selected.id);
+    const thresholdStart = schematicPointerPoint(viewport, canvas, thresholdCenter);
+    viewport.dispatch('pointerdown', {
+      target: thresholdNode,
+      button: 0,
+      isPrimary: true,
+      pointerId: 100,
+      clientX: thresholdStart.x,
+      clientY: thresholdStart.y,
+    });
+    viewport.dispatch('pointermove', {
+      pointerId: 100,
+      clientX: thresholdStart.x + 3,
+      clientY: thresholdStart.y,
+    });
+    expect(find(host, (element) => element.dataset.placementGhostNodeId !== undefined)).toBe(
+      undefined,
+    );
+    viewport.dispatch('pointerup', { pointerId: 100 });
+    expect(drops).toHaveLength(0);
+    const begin = (pointerId: number): { readonly x: number; readonly y: number } => {
+      const { node, center } = physicalNodeCenter(host, selected.id);
+      const start = schematicPointerPoint(viewport, canvas, center);
+      const viewBox = canvas.getAttribute('viewBox')!.split(' ').map(Number);
+      const movement = PHYSICAL_DISPLAY_GEOMETRY.pitch * 1.2;
+      const end = {
+        x: start.x + movement * (viewport.clientWidth / viewBox[2]!),
+        y: start.y,
+      };
+      viewport.dispatch('pointerdown', {
+        target: node,
+        button: 0,
+        isPrimary: true,
+        pointerId,
+        clientX: start.x,
+        clientY: start.y,
+      });
+      viewport.dispatch('pointermove', { pointerId, clientX: end.x, clientY: end.y });
+      expect(
+        find(host, (element) => element.dataset.placementGhostNodeId === selected.id),
+      ).toBeDefined();
+      return end;
+    };
+    setTarget('cancel-test');
+    const initialViewBox = canvas.getAttribute('viewBox');
+    begin(101);
+    viewport.dispatch('pointercancel', { pointerId: 202 });
+    viewport.dispatch('lostpointercapture', { pointerId: 202 });
+    expect(
+      find(host, (element) => element.dataset.placementGhostNodeId === selected.id),
+    ).toBeDefined();
+    viewport.dispatch('pointercancel', { pointerId: 101 });
+    expect(find(host, (element) => element.dataset.placementGhostNodeId !== undefined)).toBe(
+      undefined,
+    );
+    expect(canvas.getAttribute('viewBox')).toBe(initialViewBox);
+
+    begin(102);
+    viewport.dispatch('lostpointercapture', { pointerId: 102 });
+    expect(find(host, (element) => element.dataset.placementGhostNodeId !== undefined)).toBe(
+      undefined,
+    );
+    begin(103);
+    viewport.dispatch('keydown', { target: viewport, key: 'Escape', preventDefault() {} });
+    expect(find(host, (element) => element.dataset.placementGhostNodeId !== undefined)).toBe(
+      undefined,
+    );
+
+    begin(104);
+    setTarget('selection-or-context-changed');
+    expect(find(host, (element) => element.dataset.placementGhostNodeId !== undefined)).toBe(
+      undefined,
+    );
+    expect(drops).toHaveLength(0);
+
+    begin(105);
+    view.setArtifact(artifact, {
+      sourceRevision: 2,
+      sourceText,
+      profileSelectionRevision: 1,
+      buildIdentity: 6,
+    });
+    expect(find(host, (element) => element.dataset.placementGhostNodeId !== undefined)).toBe(
+      undefined,
+    );
+
+    const beforePan = canvas.getAttribute('viewBox');
+    viewport.dispatch('pointerdown', {
+      target: viewport,
+      button: 0,
+      isPrimary: true,
+      pointerId: 105,
+      clientX: 350,
+      clientY: 250,
+    });
+    viewport.dispatch('pointermove', {
+      pointerId: 105,
+      clientX: 390,
+      clientY: 270,
+    });
+    viewport.dispatch('pointerup', { pointerId: 105 });
+    expect(canvas.getAttribute('viewBox')).not.toBe(beforePan);
   });
 
   test('fits complete physical bounds before zooming to a crossing wire without its endpoints', async () => {
