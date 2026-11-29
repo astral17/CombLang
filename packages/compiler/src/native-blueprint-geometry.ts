@@ -955,6 +955,412 @@ export function placeNativeBlueprintEntities(
   return result;
 }
 
+export interface NativeBlueprintReachPlacementEndpoint {
+  readonly layoutId: string;
+  readonly reach: CircuitWireReachEndpoint;
+}
+
+export interface NativeBlueprintReachPlacementNetwork {
+  readonly id: string;
+  readonly endpoints: readonly NativeBlueprintReachPlacementEndpoint[];
+  readonly mandatoryEdges?: readonly MandatoryCircuitWireGeometryEdge[];
+}
+
+export interface NativeBlueprintReachPlacementResult {
+  readonly positions: ReadonlyMap<string, NativeBlueprintPosition>;
+  readonly movedLayoutIds: readonly string[];
+  readonly candidateProbes: number;
+  /** Candidate records considered by bounded occupancy scans. */
+  readonly occupancyChecks: number;
+  /** Complete modeled Network analyses performed by the search. */
+  readonly networkScoresEvaluated: number;
+  /** Conservative work units charged for scans, position copies, and reach scoring. */
+  readonly workUnits: number;
+  readonly modeledOverreachEdgesBefore: number;
+  readonly modeledOverreachEdgesAfter: number;
+  readonly probeBudgetExceeded: boolean;
+  readonly workBudgetExceeded: boolean;
+}
+
+export interface NativeBlueprintReachPlacementOptions {
+  readonly maxCandidateProbes?: number;
+  readonly maxWorkUnits?: number;
+  /** Layout IDs that belong to physical entities referenced by copper wires. */
+  readonly protectedLayoutIds?: ReadonlySet<string>;
+}
+
+export const maxNativeBlueprintReachPlacementProbes = 4096;
+export const maxNativeBlueprintReachPlacementWorkUnits = 250_000;
+
+const maxReachPlacementNetworkEndpoints = 64;
+const reachPlacementNeighborOffsets = [
+  { x: 0, y: -1 },
+  { x: -1, y: 0 },
+  { x: 1, y: 0 },
+  { x: 0, y: 1 },
+  { x: -1, y: -1 },
+  { x: 1, y: -1 },
+  { x: -1, y: 1 },
+  { x: 1, y: 1 },
+] as const;
+
+function hasKnownPlacementReach(endpoint: CircuitWireReachEndpoint): boolean {
+  return (
+    endpoint.supported === true &&
+    endpoint.quality === 'normal' &&
+    endpoint.circuitWireMaxDistance !== undefined &&
+    Number.isFinite(endpoint.circuitWireMaxDistance) &&
+    endpoint.circuitWireMaxDistance >= 0
+  );
+}
+
+function overreachEdgeKeys(
+  network: NativeBlueprintReachPlacementNetwork,
+  positions: ReadonlyMap<string, NativeBlueprintPosition>,
+  override?: { readonly layoutId: string; readonly position: NativeBlueprintPosition },
+): ReadonlySet<string> {
+  const endpoints = network.endpoints.map(({ layoutId, reach }) => {
+    const position = override?.layoutId === layoutId ? override.position : positions.get(layoutId);
+    if (position === undefined) {
+      throw new TypeError(`Reach placement omitted layout position ${layoutId}.`);
+    }
+    return { ...reach, position };
+  });
+  const analysis = analyzeCircuitWireReachability(endpoints, network.mandatoryEdges);
+  const selectedEdges =
+    analysis.status === 'reachable-within-model' ? analysis.edges : analysis.exportedEdges;
+  const endpointById = new Map(endpoints.map((endpoint) => [endpoint.id, endpoint] as const));
+  const overreach = new Set<string>();
+  for (const edge of selectedEdges) {
+    const left = endpointById.get(edge.from)!;
+    const right = endpointById.get(edge.to)!;
+    if (assessCircuitWireReach(left, right).status === 'beyond-model-reach') {
+      overreach.add(JSON.stringify(canonicalPair(edge.from, edge.to)));
+    }
+  }
+  return overreach;
+}
+
+function reachPlacementScoreWork(network: NativeBlueprintReachPlacementNetwork): number {
+  const endpoints = network.endpoints.length;
+  const mandatoryEdges = network.mandatoryEdges?.length ?? 0;
+  const sortedItems = endpoints + mandatoryEdges;
+  const sortWork = sortedItems < 2 ? sortedItems : sortedItems * Math.ceil(Math.log2(sortedItems));
+  return 4 * endpoints * endpoints + 8 * endpoints + 4 * mandatoryEdges + 4 * sortWork;
+}
+
+function introducesOverreachEdge(before: ReadonlySet<string>, after: ReadonlySet<string>): boolean {
+  for (const edge of after) if (!before.has(edge)) return true;
+  return false;
+}
+
+function occupiedPlacementRectangle(
+  candidate: NativeBlueprintLayoutCandidate,
+  position: NativeBlueprintPosition,
+): TileRectangle | undefined {
+  const footprint = candidateFootprint(candidate, position.direction);
+  if (footprint !== undefined) return tileRectangle(position, footprint);
+  const left = Math.floor(position.x);
+  const top = Math.floor(position.y);
+  return Number.isFinite(left) && Number.isFinite(top)
+    ? { left, right: left + 1, top, bottom: top + 1 }
+    : undefined;
+}
+
+function checkUnoccupiedReachPlacement(
+  movedCandidate: NativeBlueprintLayoutCandidate,
+  target: NativeBlueprintPosition,
+  candidates: readonly NativeBlueprintLayoutCandidate[],
+  positions: ReadonlyMap<string, NativeBlueprintPosition>,
+): { readonly free: boolean; readonly checks: number } {
+  const targetRectangle = occupiedPlacementRectangle(movedCandidate, target);
+  if (targetRectangle === undefined) return { free: false, checks: 0 };
+  let checks = 0;
+  for (const candidate of candidates) {
+    if (candidate.id === movedCandidate.id) continue;
+    checks += 1;
+    const position = positions.get(candidate.id);
+    if (position === undefined) continue;
+    const rectangle = occupiedPlacementRectangle(candidate, position);
+    if (rectangle !== undefined && rectanglesOverlap(targetRectangle, rectangle)) {
+      return { free: false, checks };
+    }
+  }
+  return { free: true, checks };
+}
+
+/**
+ * Tries a bounded set of neighboring positions for automatic devices. A move
+ * is accepted only when it adds no selected overreach edge to any affected
+ * Network and the aggregate count strictly decreases.
+ */
+export function improveNativeBlueprintReachPlacements(
+  candidates: readonly NativeBlueprintLayoutCandidate[],
+  initialPositions: ReadonlyMap<string, NativeBlueprintPosition>,
+  inputNetworks: readonly NativeBlueprintReachPlacementNetwork[],
+  options: NativeBlueprintReachPlacementOptions = {},
+): NativeBlueprintReachPlacementResult {
+  const maxCandidateProbes = options.maxCandidateProbes ?? maxNativeBlueprintReachPlacementProbes;
+  const maxWorkUnits = options.maxWorkUnits ?? maxNativeBlueprintReachPlacementWorkUnits;
+  const protectedLayoutIds = options.protectedLayoutIds ?? new Set<string>();
+  if (
+    !Number.isSafeInteger(maxCandidateProbes) ||
+    maxCandidateProbes < 1 ||
+    maxCandidateProbes > maxNativeBlueprintReachPlacementProbes
+  ) {
+    throw new RangeError(
+      `Reach placement probe budget must be between 1 and ${maxNativeBlueprintReachPlacementProbes}.`,
+    );
+  }
+  if (
+    !Number.isSafeInteger(maxWorkUnits) ||
+    maxWorkUnits < 1 ||
+    maxWorkUnits > maxNativeBlueprintReachPlacementWorkUnits
+  ) {
+    throw new RangeError(
+      `Reach placement work budget must be between 1 and ${maxNativeBlueprintReachPlacementWorkUnits}.`,
+    );
+  }
+
+  let workUnits = 0;
+  let occupancyChecks = 0;
+  let networkScoresEvaluated = 0;
+  let candidateProbes = 0;
+  let probeBudgetExceeded = false;
+  let workBudgetExceeded = false;
+  const movedLayoutIds: string[] = [];
+  const finish = (
+    positions: ReadonlyMap<string, NativeBlueprintPosition>,
+    modeledOverreachEdgesBefore = 0,
+    modeledOverreachEdgesAfter = modeledOverreachEdgesBefore,
+  ): NativeBlueprintReachPlacementResult =>
+    Object.freeze({
+      positions,
+      movedLayoutIds: Object.freeze(movedLayoutIds),
+      candidateProbes,
+      occupancyChecks,
+      networkScoresEvaluated,
+      workUnits,
+      modeledOverreachEdgesBefore,
+      modeledOverreachEdgesAfter,
+      probeBudgetExceeded,
+      workBudgetExceeded,
+    });
+  const charge = (units: number): boolean => {
+    if (!Number.isSafeInteger(units) || units < 0 || units > maxWorkUnits - workUnits) {
+      workBudgetExceeded = true;
+      return false;
+    }
+    workUnits += units;
+    return true;
+  };
+  const sortWork = (count: number): number =>
+    count < 2 ? count : count * Math.ceil(Math.log2(count));
+
+  const candidatesById = new Map<string, NativeBlueprintLayoutCandidate>();
+  for (const candidate of candidates) {
+    if (!charge(1)) return finish(initialPositions);
+    if (candidate.id.length === 0 || candidatesById.has(candidate.id)) {
+      throw new TypeError('Native blueprint layout candidates require unique non-empty IDs.');
+    }
+    candidatesById.set(candidate.id, candidate);
+  }
+  if (!charge(sortWork(candidates.length) + sortWork(inputNetworks.length))) {
+    return finish(initialPositions);
+  }
+  const networks = [...inputNetworks].sort((left, right) => compareText(left.id, right.id));
+  const networkIds = new Set<string>();
+  for (const { id } of networks) {
+    if (!charge(1)) return finish(initialPositions);
+    if (networkIds.has(id)) throw new TypeError('Reach placement Networks require unique IDs.');
+    networkIds.add(id);
+  }
+
+  const movableCandidates: NativeBlueprintLayoutCandidate[] = [];
+  for (const candidate of candidates) {
+    if (!charge(1)) return finish(initialPositions);
+    if (
+      candidate.placement === undefined &&
+      !protectedLayoutIds.has(candidate.id) &&
+      initialPositions.has(candidate.id) &&
+      candidateFootprint(candidate, initialPositions.get(candidate.id)?.direction) !== undefined
+    ) {
+      movableCandidates.push(candidate);
+    }
+  }
+  movableCandidates.sort((left, right) => compareText(left.id, right.id));
+  if (movableCandidates.length === 0) return finish(initialPositions);
+
+  const networkIndexesByLayoutId = new Map<string, number[]>();
+  const scoreableNetworkIndexes = new Set<number>();
+  for (const [networkIndex, network] of networks.entries()) {
+    let scoreable = network.endpoints.length <= maxReachPlacementNetworkEndpoints;
+    const layoutIdsInNetwork = new Set<string>();
+    if (!charge(1)) return finish(initialPositions);
+    for (const { layoutId, reach } of network.endpoints) {
+      if (!charge(1)) return finish(initialPositions);
+      if (!layoutIdsInNetwork.has(layoutId)) {
+        layoutIdsInNetwork.add(layoutId);
+        const indexes = networkIndexesByLayoutId.get(layoutId) ?? [];
+        indexes.push(networkIndex);
+        networkIndexesByLayoutId.set(layoutId, indexes);
+      }
+      if (
+        !candidatesById.has(layoutId) ||
+        !initialPositions.has(layoutId) ||
+        !hasKnownPlacementReach(reach)
+      ) {
+        scoreable = false;
+      }
+    }
+    if (scoreable) scoreableNetworkIndexes.add(networkIndex);
+  }
+
+  const relevantNetworkIndexes = new Set<number>();
+  for (const candidate of movableCandidates) {
+    if (!charge(1)) return finish(initialPositions);
+    for (const networkIndex of networkIndexesByLayoutId.get(candidate.id) ?? []) {
+      if (!charge(1)) return finish(initialPositions);
+      relevantNetworkIndexes.add(networkIndex);
+    }
+  }
+  if (relevantNetworkIndexes.size === 0) return finish(initialPositions);
+
+  const baselineScores = new Map<number, ReadonlySet<string>>();
+  let baselineWork = 0;
+  for (const networkIndex of relevantNetworkIndexes) {
+    if (!charge(1)) return finish(initialPositions);
+    if (!scoreableNetworkIndexes.has(networkIndex)) continue;
+    baselineWork += reachPlacementScoreWork(networks[networkIndex]!);
+    if (baselineWork > maxWorkUnits - workUnits) {
+      workBudgetExceeded = true;
+      return finish(initialPositions);
+    }
+  }
+  if (baselineWork === 0) return finish(initialPositions);
+  workUnits += baselineWork;
+  let modeledOverreachEdgesBefore = 0;
+  for (const networkIndex of relevantNetworkIndexes) {
+    if (!scoreableNetworkIndexes.has(networkIndex)) continue;
+    const score = overreachEdgeKeys(networks[networkIndex]!, initialPositions);
+    baselineScores.set(networkIndex, score);
+    modeledOverreachEdgesBefore += score.size;
+    networkScoresEvaluated += 1;
+  }
+
+  let modeledOverreachEdgesAfter = modeledOverreachEdgesBefore;
+  if (modeledOverreachEdgesBefore === 0) {
+    return finish(initialPositions, modeledOverreachEdgesBefore, modeledOverreachEdgesAfter);
+  }
+
+  const eligibleCandidates: NativeBlueprintLayoutCandidate[] = [];
+  for (const candidate of movableCandidates) {
+    if (!charge(1)) {
+      return finish(initialPositions, modeledOverreachEdgesBefore, modeledOverreachEdgesAfter);
+    }
+    const affectedNetworks = networkIndexesByLayoutId.get(candidate.id) ?? [];
+    let eligible = affectedNetworks.length > 0;
+    let hasOverreach = false;
+    for (const networkIndex of affectedNetworks) {
+      if (!charge(1)) {
+        return finish(initialPositions, modeledOverreachEdgesBefore, modeledOverreachEdgesAfter);
+      }
+      const score = baselineScores.get(networkIndex);
+      if (score === undefined) eligible = false;
+      else if (score.size > 0) hasOverreach = true;
+    }
+    if (eligible && hasOverreach) eligibleCandidates.push(candidate);
+  }
+  if (eligibleCandidates.length === 0) {
+    return finish(initialPositions, modeledOverreachEdgesBefore, modeledOverreachEdgesAfter);
+  }
+  if (!charge(initialPositions.size)) {
+    return finish(initialPositions, modeledOverreachEdgesBefore, modeledOverreachEdgesAfter);
+  }
+  const positions = new Map(initialPositions);
+
+  for (const candidate of eligibleCandidates) {
+    const affectedNetworks = networkIndexesByLayoutId.get(candidate.id) ?? [];
+    if (!charge(1 + affectedNetworks.length)) break;
+    const current = positions.get(candidate.id);
+    if (current === undefined) continue;
+
+    let bestPosition: NativeBlueprintPosition | undefined;
+    let bestScores: ReadonlySet<string>[] | undefined;
+    let bestTotal = modeledOverreachEdgesAfter;
+    for (const radius of [1, 2]) {
+      for (const offset of reachPlacementNeighborOffsets) {
+        if (candidateProbes >= maxCandidateProbes) {
+          probeBudgetExceeded = true;
+          break;
+        }
+        const target = {
+          x: current.x + offset.x * radius,
+          y: current.y + offset.y * radius,
+          direction: current.direction,
+        };
+        const maxOccupancyChecks = Math.max(0, candidates.length - 1);
+        if (maxOccupancyChecks > maxWorkUnits - workUnits) {
+          workBudgetExceeded = true;
+          break;
+        }
+        candidateProbes += 1;
+        const occupancy = checkUnoccupiedReachPlacement(candidate, target, candidates, positions);
+        occupancyChecks += occupancy.checks;
+        workUnits += occupancy.checks;
+        if (!occupancy.free) continue;
+
+        const scoreWork = affectedNetworks.reduce(
+          (total, index) => total + reachPlacementScoreWork(networks[index]!),
+          0,
+        );
+        if (scoreWork > maxWorkUnits - workUnits) {
+          workBudgetExceeded = true;
+          break;
+        }
+        workUnits += scoreWork;
+        const override = { layoutId: candidate.id, position: target };
+        const afterScores = affectedNetworks.map((index) => {
+          networkScoresEvaluated += 1;
+          return overreachEdgeKeys(networks[index]!, positions, override);
+        });
+        if (
+          afterScores.some((score, index) =>
+            introducesOverreachEdge(baselineScores.get(affectedNetworks[index]!)!, score),
+          )
+        ) {
+          continue;
+        }
+        const afterTotal =
+          modeledOverreachEdgesAfter +
+          afterScores.reduce(
+            (delta, score, index) =>
+              delta + score.size - baselineScores.get(affectedNetworks[index]!)!.size,
+            0,
+          );
+        if (afterTotal < bestTotal) {
+          bestPosition = target;
+          bestScores = afterScores;
+          bestTotal = afterTotal;
+        }
+      }
+      if (probeBudgetExceeded) break;
+    }
+
+    if (bestPosition !== undefined && bestScores !== undefined) {
+      positions.set(candidate.id, bestPosition);
+      movedLayoutIds.push(candidate.id);
+      modeledOverreachEdgesAfter = bestTotal;
+      affectedNetworks.forEach((networkIndex, index) => {
+        baselineScores.set(networkIndex, bestScores[index]!);
+      });
+    }
+    if (probeBudgetExceeded || workBudgetExceeded) break;
+  }
+
+  return finish(positions, modeledOverreachEdgesBefore, modeledOverreachEdgesAfter);
+}
+
 export type CircuitWireRelayChainColor = 'red' | 'green';
 
 export interface CircuitWireRelayCandidate {

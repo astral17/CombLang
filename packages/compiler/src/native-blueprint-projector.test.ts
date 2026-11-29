@@ -676,6 +676,205 @@ describe('NativeCircuitIr to blueprint FCIR projection', () => {
     expect(modeled.presentation.wires).toHaveLength(modeled.fcir.wires.length);
   });
 
+  test('moves an automatic alarm-bus source one legal tile to satisfy modeled reach', () => {
+    const alarmBus = network(1);
+    const statusBus = network(2);
+    const ir: NativeCircuitIr = {
+      format: 'comblang-ncir',
+      networks: [
+        { id: alarmBus, name: 'alarm-bus', color: 'red', provenance },
+        { id: statusBus, name: 'status-bus', color: 'green', provenance },
+      ],
+      producers: [
+        constantProducer(producer(1), alarmBus, 0.5, 0.5),
+        {
+          id: producer(2),
+          kind: 'constant',
+          config: { configuration: { isOn: true, sections: [] } },
+          destinations: [statusBus],
+          provenance,
+          placement: { x: 1.5, y: 0.5 },
+        },
+        {
+          id: producer(3),
+          kind: 'constant',
+          config: { configuration: { isOn: true, sections: [] } },
+          destinations: [alarmBus, statusBus],
+          provenance,
+        },
+      ],
+      entities: [],
+    };
+    const reach = {
+      ...reachProfile('constant-combinator', 0.5),
+      reachFootprint: { width: 1, height: 1 },
+    };
+    const options = {
+      label: 'automatic alarm-bus reach',
+      maxDeciderConditionRows: 1024,
+      circuitWireReachProfiles: [reach],
+    };
+    const before = buildNativeBlueprintProjection(ir, options);
+    const ordinary = buildNativeBlueprintFcir(ir, {
+      label: options.label,
+      maxDeciderConditionRows: options.maxDeciderConditionRows,
+    });
+    const modeled = buildNativeBlueprintProjection(ir, {
+      ...options,
+      modeledWireReach: true,
+    });
+    const repeated = buildNativeBlueprintProjection(ir, {
+      ...options,
+      modeledWireReach: true,
+    });
+
+    expect(before.fcir.entities.map(({ native }) => native.position)).toEqual([
+      { x: 0.5, y: 0.5 },
+      { x: 1.5, y: 0.5 },
+      { x: 0.5, y: 2.5 },
+    ]);
+    expect(before.circuitWireReachAdvisories).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({
+          code: 'BPREACH004',
+          networkId: alarmBus,
+          message: expect.stringContaining('No fully in-range alternate tree was found'),
+        }),
+        expect.objectContaining({
+          code: 'BPREACH004',
+          networkId: statusBus,
+          message: expect.stringContaining('No fully in-range alternate tree was found'),
+        }),
+      ]),
+    );
+    expect(modeled.fcir.entities.map(({ native }) => native.position)).toEqual([
+      { x: 0.5, y: 0.5 },
+      { x: 1.5, y: 0.5 },
+      { x: 0.5, y: 1.5 },
+    ]);
+    expect(modeled.fcir.wires.map(({ from, to }) => [from.entityNumber, to.entityNumber])).toEqual([
+      [1, 3],
+      [2, 3],
+    ]);
+    expect(modeled.circuitWireReachAdvisories).not.toEqual(
+      expect.arrayContaining([expect.objectContaining({ code: 'BPREACH004' })]),
+    );
+    expect(modeled.placementAdvisories).toBeUndefined();
+    expect(repeated.fcir.entities.map(({ native }) => native.position)).toEqual(
+      modeled.fcir.entities.map(({ native }) => native.position),
+    );
+    expect(repeated.fcir.wires).toEqual(modeled.fcir.wires);
+    expect(ordinary).toEqual(before.fcir);
+  });
+
+  test('keeps both automatic copper endpoints pinned during circuit reach repair', () => {
+    const alarmBus = network(1);
+    const constantConfiguration = { isOn: true, sections: [] };
+    const reachProfileFact = reachProfile('constant-combinator', 0.5);
+    const reach = {
+      ...reachProfileFact,
+      reachFootprint: { width: 1, height: 1 },
+    };
+    const linkedCopperEntity = {
+      ...physicalEntity(
+        2,
+        { mode: 'constant', value: constantConfiguration },
+        [],
+        undefined,
+        'constant-combinator',
+      ),
+      profile: reachProfileFact.profile,
+      copperWireConnectorIds: [5] as const,
+    };
+    const circuitBinding: EntityPhysicalRecord['connectorBindings'][number] = {
+      endpoint: {
+        connector: 'connector:copper-reach' as EntityConnectorKey,
+        lane: 'lane:copper-reach-red' as EntityLaneKey,
+        color: 'red',
+      },
+      network: alarmBus,
+      nativeWireConnectorId: 1,
+      generation: 0,
+      direction: 'input',
+      provenance: { source, instancePath: [], operationOrdinal: 1 },
+    };
+    const standaloneCopperEntity = {
+      ...physicalEntity(3, undefined, [circuitBinding], undefined, 'constant-combinator'),
+      profile: reachProfileFact.profile,
+      copperWireConnectorIds: [5] as const,
+    };
+    const copperWires: readonly EntityCopperWire[] = [
+      {
+        from: { entityId: linkedCopperEntity.id, nativeWireConnectorId: 5 },
+        to: { entityId: standaloneCopperEntity.id, nativeWireConnectorId: 5 },
+        provenance: { source, instancePath: [], operationOrdinal: 2 },
+      },
+    ];
+    const ir: NativeCircuitIr = {
+      format: 'comblang-ncir',
+      networks: [{ id: alarmBus, name: 'copper alarm bus', color: 'red', provenance }],
+      producers: [
+        constantProducer(producer(1), alarmBus, 0.5, 0.5),
+        {
+          id: producer(2),
+          kind: 'constant',
+          entityId: linkedCopperEntity.id,
+          config: { configuration: constantConfiguration },
+          destinations: [alarmBus],
+          provenance,
+        },
+      ],
+      entities: [linkedCopperEntity, standaloneCopperEntity],
+      copperWires,
+    };
+    const options = {
+      label: 'dual circuit and copper endpoints',
+      maxDeciderConditionRows: 1024,
+      circuitWireReachProfiles: [reach],
+    };
+    const before = buildNativeBlueprintProjection(ir, options);
+    const modeled = buildNativeBlueprintProjection(ir, {
+      ...options,
+      modeledWireReach: true,
+    });
+    const irWithoutCopper: NativeCircuitIr = {
+      format: ir.format,
+      networks: ir.networks,
+      producers: ir.producers,
+      entities: ir.entities,
+    };
+    const withoutCopper = buildNativeBlueprintProjection(irWithoutCopper, {
+      ...options,
+      modeledWireReach: true,
+    });
+
+    expect(before.fcir.entities.map(({ native }) => native.position)).toEqual([
+      { x: 0.5, y: 0.5 },
+      { x: 1.5, y: 0.5 },
+      { x: 0.5, y: 2.5 },
+    ]);
+    expect(modeled.fcir.entities.map(({ native }) => native.position)).toEqual(
+      before.fcir.entities.map(({ native }) => native.position),
+    );
+    expect(modeled.fcir.wires).toEqual(before.fcir.wires);
+    expect(
+      modeled.fcir.wires.filter(({ from, to }) => from.connector === 5 || to.connector === 5),
+    ).toEqual(
+      before.fcir.wires.filter(({ from, to }) => from.connector === 5 || to.connector === 5),
+    );
+    expect(withoutCopper.fcir.entities.map(({ native }) => native.position)).not.toEqual(
+      before.fcir.entities.map(({ native }) => native.position),
+    );
+    expect(withoutCopper.circuitWireReachAdvisories).not.toEqual(
+      expect.arrayContaining([expect.objectContaining({ code: 'BPREACH004' })]),
+    );
+    expect(modeled.circuitWireReachAdvisories).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({ code: 'BPREACH004', networkId: alarmBus }),
+      ]),
+    );
+  });
+
   test('reports an explicit overlong bind with its source span and leaves it structurally emitted', () => {
     const ir: NativeCircuitIr = {
       format: 'comblang-ncir',

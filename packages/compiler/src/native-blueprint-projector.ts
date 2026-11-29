@@ -40,6 +40,7 @@ import {
   analyzeExplicitFootprintOverlaps,
   analyzeCircuitWireReachability,
   completeCircuitWireMst,
+  improveNativeBlueprintReachPlacements,
   planStraightCircuitWireRelayChain,
   placeNativeBlueprintEntities,
   centerCircuitWireReachModel,
@@ -50,6 +51,7 @@ import {
   type CircuitWireReachabilityAnalysis,
   type NativeBlueprintEntityFootprintFact,
   type NativeBlueprintLayoutCandidate,
+  type NativeBlueprintReachPlacementNetwork,
 } from './native-blueprint-geometry.js';
 import { mandatoryCircuitWireEndpointNetworks } from './mandatory-circuit-wires.js';
 import {
@@ -995,7 +997,7 @@ export function buildNativeBlueprintProjectionWithDeciderConditionRowLimits(
     });
     legacyAutomaticIndex += 1;
   }
-  const finalPlacements = placeNativeBlueprintEntities(layoutCandidates);
+  let finalPlacements = placeNativeBlueprintEntities(layoutCandidates);
   const placementOverlapAnalysis = analyzeExplicitFootprintOverlaps(layoutCandidates);
   const placementAdvisories: BlueprintPlacementAdvisory[] = [];
   for (const overlap of placementOverlapAnalysis.overlaps) {
@@ -1042,7 +1044,8 @@ export function buildNativeBlueprintProjectionWithDeciderConditionRowLimits(
       : producerPosition(linkedProducer);
   };
   const endpoints = new Map<NetworkId, WireEndpoint[]>();
-  const addEndpoint = (network: NetworkId, endpoint: WireEndpoint) => {
+  const layoutIdByEndpointId = new Map<string, string>();
+  const addEndpoint = (network: NetworkId, endpoint: WireEndpoint, layoutId: string) => {
     const list = endpoints.get(network) ?? [];
     if (
       !list.some(
@@ -1053,6 +1056,7 @@ export function buildNativeBlueprintProjectionWithDeciderConditionRowLimits(
       list.push(endpoint);
       endpoints.set(network, list);
     }
+    layoutIdByEndpointId.set(endpoint.id, layoutId);
   };
 
   for (const { producer, inputNetworks } of lowered.combinators) {
@@ -1070,14 +1074,20 @@ export function buildNativeBlueprintProjectionWithDeciderConditionRowLimits(
         linked?.profile,
         nativeEntityQuality(linked),
       );
-      addEndpoint(network, {
-        id: `${linked?.id ?? producer.id}:circuit:${nativeConnector}`,
-        entityNumber,
-        connector: nativeConnector,
-        position,
-        reach,
-        ...(producer.provenance.source === undefined ? {} : { source: producer.provenance.source }),
-      });
+      addEndpoint(
+        network,
+        {
+          id: `${linked?.id ?? producer.id}:circuit:${nativeConnector}`,
+          entityNumber,
+          connector: nativeConnector,
+          position,
+          reach,
+          ...(producer.provenance.source === undefined
+            ? {}
+            : { source: producer.provenance.source }),
+        },
+        producerLayoutIds.get(producer.id)!,
+      );
     }
     for (const network of producer.destinations) {
       const nativeConnector = connector(producer, 'output', lowered.networkColors.get(network)!);
@@ -1092,14 +1102,20 @@ export function buildNativeBlueprintProjectionWithDeciderConditionRowLimits(
         linked?.profile,
         nativeEntityQuality(linked),
       );
-      addEndpoint(network, {
-        id: `${linked?.id ?? producer.id}:circuit:${nativeConnector}`,
-        entityNumber,
-        connector: nativeConnector,
-        position,
-        reach,
-        ...(producer.provenance.source === undefined ? {} : { source: producer.provenance.source }),
-      });
+      addEndpoint(
+        network,
+        {
+          id: `${linked?.id ?? producer.id}:circuit:${nativeConnector}`,
+          entityNumber,
+          connector: nativeConnector,
+          position,
+          reach,
+          ...(producer.provenance.source === undefined
+            ? {}
+            : { source: producer.provenance.source }),
+        },
+        producerLayoutIds.get(producer.id)!,
+      );
     }
   }
 
@@ -1174,21 +1190,29 @@ export function buildNativeBlueprintProjectionWithDeciderConditionRowLimits(
         failEntity('Missing or invalid native Entity circuit wire endpoint.');
       if (lowered.networkColors.get(binding.network) !== binding.endpoint.color)
         failEntity('Entity endpoint requires a matching resolved Network color.');
-      addEndpoint(binding.network, {
-        id: `${entity.id}:circuit:${nativeWireConnectorId}`,
-        entityNumber,
-        connector: nativeWireConnectorId,
-        position: entityPosition(entity.id),
-        reach: reachEndpoint(
-          `${entity.id}:circuit:${nativeWireConnectorId}`,
-          entityPosition(entity.id),
-          entity.prototypeName,
-          options,
-          entity.profile,
-          nativeEntityQuality(entity),
-        ),
-        source: binding.provenance.source,
-      });
+      const endpointLayoutId =
+        linkedProducer === undefined
+          ? `entity:${entity.id}`
+          : producerLayoutIds.get(linkedProducer.id)!;
+      addEndpoint(
+        binding.network,
+        {
+          id: `${entity.id}:circuit:${nativeWireConnectorId}`,
+          entityNumber,
+          connector: nativeWireConnectorId,
+          position: entityPosition(entity.id),
+          reach: reachEndpoint(
+            `${entity.id}:circuit:${nativeWireConnectorId}`,
+            entityPosition(entity.id),
+            entity.prototypeName,
+            options,
+            entity.profile,
+            nativeEntityQuality(entity),
+          ),
+          source: binding.provenance.source,
+        },
+        endpointLayoutId,
+      );
     }
   }
 
@@ -1238,6 +1262,58 @@ export function buildNativeBlueprintProjectionWithDeciderConditionRowLimits(
     mandatoryByNetwork.set(fromNetworks[0]!.network, fixed);
     mandatorySources.set(JSON.stringify([from, to].sort()), wire.provenance.source);
   }
+
+  if (options.modeledWireReach === true && options.circuitWireReachProfiles !== undefined) {
+    const copperProtectedLayoutIds = new Set<string>();
+    for (const wire of ir.copperWires ?? []) {
+      for (const endpoint of [wire.from, wire.to]) {
+        const linkedProducer = linkedProducerByEntityId.get(endpoint.entityId);
+        copperProtectedLayoutIds.add(
+          linkedProducer === undefined
+            ? `entity:${endpoint.entityId}`
+            : producerLayoutIds.get(linkedProducer.id)!,
+        );
+      }
+    }
+    const reachNetworks: NativeBlueprintReachPlacementNetwork[] = [...endpoints.entries()].map(
+      ([id, list]) => ({
+        id,
+        endpoints: list.map(({ id: endpointId, reach }) => {
+          const layoutId = layoutIdByEndpointId.get(endpointId);
+          if (layoutId === undefined) {
+            throw new BlueprintJsonError('Reach endpoint has no physical layout candidate.');
+          }
+          return { layoutId, reach };
+        }),
+        mandatoryEdges: mandatoryByNetwork.get(id) ?? [],
+      }),
+    );
+    const improved = improveNativeBlueprintReachPlacements(
+      layoutCandidates,
+      finalPlacements,
+      reachNetworks,
+      { protectedLayoutIds: copperProtectedLayoutIds },
+    );
+    if (improved.movedLayoutIds.length > 0) {
+      finalPlacements = improved.positions;
+      const movedLayoutIds = new Set(improved.movedLayoutIds);
+      for (const [network, list] of endpoints) {
+        endpoints.set(
+          network,
+          list.map((endpoint) => {
+            const layoutId = layoutIdByEndpointId.get(endpoint.id);
+            const position = layoutId === undefined ? undefined : finalPlacements.get(layoutId);
+            if (layoutId === undefined || position === undefined) {
+              throw new BlueprintJsonError('Reach endpoint has no resolved physical placement.');
+            }
+            if (!movedLayoutIds.has(layoutId)) return endpoint;
+            return { ...endpoint, position, reach: { ...endpoint.reach, position } };
+          }),
+        );
+      }
+    }
+  }
+
   for (const [network, list] of endpoints) {
     const byId = new Map(list.map((endpoint) => [endpoint.id, endpoint]));
     const hasUsableReachEndpoint = list.some(

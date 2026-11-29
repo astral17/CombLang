@@ -364,6 +364,12 @@ CLI users can opt into automatic selection from the modeled tree with
 factorio-dsl blueprint export --modeled-wire-reach --prototypes ./trusted-prototypes.json circuit.factorio.ts
 ```
 
+Before selecting wires, the option tries nearby free positions for automatic
+devices. It accepts a move when it removes at least one selected edge beyond
+modeled reach without introducing another in any affected Network. Explicit
+positions and both endpoints of every copper wire keep their positions. The
+search is bounded and can leave some overreach advisories in place.
+
 The option uses the alternate tree only when every required edge is reachable
 under the selected profile facts and the applicable reach estimate. Covered
 bundled Constant/Arithmetic contacts use the oriented-footprint estimate;

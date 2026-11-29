@@ -5,6 +5,8 @@ import {
   analyzeCircuitWireReachability,
   assessCircuitWireReach,
   completeCircuitWireMst,
+  improveNativeBlueprintReachPlacements,
+  maxNativeBlueprintReachPlacementWorkUnits,
   planStraightCircuitWireRelayChain,
   placeNativeBlueprintEntities,
   centerCircuitWireReachModel,
@@ -433,6 +435,306 @@ describe('native blueprint geometry', () => {
 
     expect(edgeIds(mst.filter(({ kind }) => kind === 'mandatory'))).toEqual(['a-b', 'a-d', 'b-d']);
     expect(edgeIds(mst.filter(({ kind }) => kind === 'automatic'))).toEqual(['b-c']);
+  });
+
+  test('rejects a move that trades one Network edge for a new overreach edge in another', () => {
+    const candidates: NativeBlueprintLayoutCandidate[] = [
+      {
+        id: 'alarm-source',
+        prototypeName: 'constant-combinator',
+        placement: { x: 2.5, y: 1.5, direction: 4 },
+      },
+      { id: 'shared-source', prototypeName: 'constant-combinator' },
+      {
+        id: 'status-near',
+        prototypeName: 'constant-combinator',
+        placement: { x: 1.5, y: 0.5, direction: 4 },
+      },
+      {
+        id: 'status-far',
+        prototypeName: 'constant-combinator',
+        placement: { x: 4, y: 0.5, direction: 4 },
+      },
+      {
+        id: 'move-blocker',
+        prototypeName: 'constant-combinator',
+        placement: { x: 1.5, y: 1.5, direction: 4 },
+      },
+    ];
+    const endpointAt = (id: string, x: number, y: number) => ({
+      layoutId: id,
+      reach: reachEndpoint(id, x, y, 1.2),
+    });
+    const initial = new Map([
+      ['alarm-source', { x: 2.5, y: 1.5, direction: 4 }],
+      ['shared-source', { x: 0.5, y: 0.5, direction: 4 }],
+      ['status-near', { x: 1.5, y: 0.5, direction: 4 }],
+      ['status-far', { x: 4, y: 0.5, direction: 4 }],
+      ['move-blocker', { x: 1.5, y: 1.5, direction: 4 }],
+    ]);
+    const overreachKeys = (endpoints: CircuitWireReachEndpoint[]) => {
+      const analysis = analyzeCircuitWireReachability(endpoints);
+      const selectedEdges =
+        analysis.status === 'reachable-within-model' ? analysis.edges : analysis.exportedEdges;
+      const endpointById = new Map(endpoints.map((value) => [value.id, value] as const));
+      return selectedEdges
+        .filter(
+          ({ from, to }) =>
+            assessCircuitWireReach(endpointById.get(from)!, endpointById.get(to)!).status ===
+            'beyond-model-reach',
+        )
+        .map(({ from, to }) => JSON.stringify([from, to]));
+    };
+    const baselineAlarm = [
+      { ...endpointAt('alarm-source', 2.5, 1.5).reach, position: initial.get('alarm-source')! },
+      { ...endpointAt('shared-source', 0.5, 0.5).reach, position: initial.get('shared-source')! },
+    ];
+    const movedSharedSource = { x: 2.5, y: 0.5, direction: 4 };
+    const baselineStatus = [
+      { ...endpointAt('shared-source', 0.5, 0.5).reach, position: initial.get('shared-source')! },
+      { ...endpointAt('status-near', 1.5, 0.5).reach, position: initial.get('status-near')! },
+      { ...endpointAt('status-far', 4, 0.5).reach, position: initial.get('status-far')! },
+    ];
+    const movedStatus = baselineStatus.map((value) =>
+      value.id === 'shared-source' ? { ...value, position: movedSharedSource } : value,
+    );
+    const baselineStatusOverreach = overreachKeys(baselineStatus);
+    const movedStatusOverreach = overreachKeys(movedStatus);
+
+    expect(overreachKeys(baselineAlarm)).toHaveLength(1);
+    expect(
+      overreachKeys(
+        baselineAlarm.map((value) =>
+          value.id === 'shared-source' ? { ...value, position: movedSharedSource } : value,
+        ),
+      ),
+    ).toHaveLength(0);
+    expect(baselineStatusOverreach).toHaveLength(1);
+    expect(movedStatusOverreach).toHaveLength(1);
+    expect(movedStatusOverreach).not.toContain(baselineStatusOverreach[0]);
+
+    const result = improveNativeBlueprintReachPlacements(candidates, initial, [
+      {
+        id: 'alarm',
+        endpoints: [endpointAt('alarm-source', 2.5, 1.5), endpointAt('shared-source', 0.5, 0.5)],
+      },
+      {
+        id: 'status',
+        endpoints: [
+          endpointAt('shared-source', 0.5, 0.5),
+          endpointAt('status-near', 1.5, 0.5),
+          endpointAt('status-far', 4, 0.5),
+        ],
+      },
+    ]);
+
+    expect(result.movedLayoutIds).toEqual([]);
+    expect(result.positions).toEqual(initial);
+    expect(result.modeledOverreachEdgesBefore).toBe(2);
+    expect(result.modeledOverreachEdgesAfter).toBe(2);
+  });
+
+  test('leaves pinned and unknown-reach Networks unchanged', () => {
+    const candidates: NativeBlueprintLayoutCandidate[] = [
+      {
+        id: 'fixed',
+        prototypeName: 'constant-combinator',
+        placement: { x: 0.5, y: 0.5, direction: 4 },
+      },
+      {
+        id: 'automatic',
+        prototypeName: 'constant-combinator',
+        placement: { x: 0.5, y: 2.5, direction: 4 },
+      },
+      {
+        id: 'unknown',
+        prototypeName: 'constant-combinator',
+        placement: { x: 4.5, y: 0.5, direction: 4 },
+      },
+    ];
+    const positions = new Map([
+      ['fixed', { x: 0.5, y: 0.5, direction: 4 }],
+      ['automatic', { x: 0.5, y: 2.5, direction: 4 }],
+      ['unknown', { x: 4.5, y: 0.5, direction: 4 }],
+    ]);
+    const knownEndpoint = (id: string, x: number, y: number) => ({
+      layoutId: id,
+      reach: reachEndpoint(id, x, y, 0.5, 'normal', true, {
+        width: 1,
+        height: 1,
+        direction: 4,
+      }),
+    });
+
+    const pinned = improveNativeBlueprintReachPlacements(candidates.slice(0, 2), positions, [
+      {
+        id: 'pinned',
+        endpoints: [knownEndpoint('fixed', 0.5, 0.5), knownEndpoint('automatic', 0.5, 2.5)],
+      },
+    ]);
+    const unknownReach = improveNativeBlueprintReachPlacements(candidates, positions, [
+      {
+        id: 'unknown-reach',
+        endpoints: [
+          knownEndpoint('fixed', 0.5, 0.5),
+          knownEndpoint('automatic', 0.5, 2.5),
+          {
+            layoutId: 'unknown',
+            reach: reachEndpoint('unknown', 4.5, 0.5, undefined, 'unresolved', false),
+          },
+        ],
+      },
+    ]);
+
+    expect(pinned.movedLayoutIds).toEqual([]);
+    expect(pinned.candidateProbes).toBe(0);
+    expect(pinned.networkScoresEvaluated).toBe(0);
+    expect(unknownReach.movedLayoutIds).toEqual([]);
+    expect(unknownReach.candidateProbes).toBe(0);
+    expect(unknownReach.modeledOverreachEdgesBefore).toBe(0);
+    expect(unknownReach.positions).toEqual(positions);
+  });
+
+  test('retains placement when the deterministic probe budget ends before an improvement', () => {
+    const candidates: NativeBlueprintLayoutCandidate[] = [
+      {
+        id: 'fixed',
+        prototypeName: 'constant-combinator',
+        placement: { x: 0.5, y: 0.5, direction: 4 },
+      },
+      { id: 'automatic', prototypeName: 'constant-combinator' },
+      {
+        id: 'blocker',
+        prototypeName: 'constant-combinator',
+        placement: { x: 0.5, y: 1.5, direction: 4 },
+      },
+    ];
+    const positions = new Map([
+      ['fixed', { x: 0.5, y: 0.5, direction: 4 }],
+      ['automatic', { x: 0.5, y: 2.5, direction: 4 }],
+      ['blocker', { x: 0.5, y: 1.5, direction: 4 }],
+    ]);
+    const network = {
+      id: 'alarm',
+      endpoints: [
+        {
+          layoutId: 'fixed',
+          reach: reachEndpoint('fixed', 0.5, 0.5, 0.5, 'normal', true, {
+            width: 1,
+            height: 1,
+            direction: 4,
+          }),
+        },
+        {
+          layoutId: 'automatic',
+          reach: reachEndpoint('automatic', 0.5, 2.5, 0.5, 'normal', true, {
+            width: 1,
+            height: 1,
+            direction: 4,
+          }),
+        },
+      ],
+    };
+
+    const result = improveNativeBlueprintReachPlacements(candidates, positions, [network], {
+      maxCandidateProbes: 1,
+    });
+
+    expect(result.candidateProbes).toBe(1);
+    expect(result.probeBudgetExceeded).toBe(true);
+    expect(result.movedLayoutIds).toEqual([]);
+    expect(result.positions).toEqual(positions);
+    expect(result.modeledOverreachEdgesAfter).toBe(result.modeledOverreachEdgesBefore);
+  });
+
+  test('keeps completed improvements when the total work budget ends mid-probe', () => {
+    const candidates: NativeBlueprintLayoutCandidate[] = [
+      {
+        id: 'fixed-a',
+        prototypeName: 'constant-combinator',
+        placement: { x: 0.5, y: 0.5, direction: 4 },
+      },
+      { id: 'auto-a', prototypeName: 'constant-combinator' },
+      {
+        id: 'fixed-b',
+        prototypeName: 'constant-combinator',
+        placement: { x: 10.5, y: 0.5, direction: 4 },
+      },
+      { id: 'auto-b', prototypeName: 'constant-combinator' },
+    ];
+    const positions = new Map([
+      ['fixed-a', { x: 0.5, y: 0.5, direction: 4 }],
+      ['auto-a', { x: 0.5, y: 2.5, direction: 4 }],
+      ['fixed-b', { x: 10.5, y: 0.5, direction: 4 }],
+      ['auto-b', { x: 10.5, y: 2.5, direction: 4 }],
+    ]);
+    const endpointAt = (id: string, x: number, y: number) => ({
+      layoutId: id,
+      reach: reachEndpoint(id, x, y, 0.5, 'normal', true, {
+        width: 1,
+        height: 1,
+        direction: 4,
+      }),
+    });
+    const networks = [
+      {
+        id: 'network-a',
+        endpoints: [endpointAt('fixed-a', 0.5, 0.5), endpointAt('auto-a', 0.5, 2.5)],
+      },
+      {
+        id: 'network-b',
+        endpoints: [endpointAt('fixed-b', 10.5, 0.5), endpointAt('auto-b', 10.5, 2.5)],
+      },
+    ];
+
+    const result = improveNativeBlueprintReachPlacements(candidates, positions, networks, {
+      maxWorkUnits: 700,
+    });
+
+    expect(result.workBudgetExceeded).toBe(true);
+    expect(result.workUnits).toBeLessThanOrEqual(700);
+    expect(result.movedLayoutIds).toEqual(['auto-a']);
+    expect(result.positions.get('auto-a')).toEqual({ x: 0.5, y: 1.5, direction: 4 });
+    expect(result.positions.get('auto-b')).toEqual({ x: 10.5, y: 2.5, direction: 4 });
+    expect(result.modeledOverreachEdgesAfter).toBe(result.modeledOverreachEdgesBefore - 1);
+  });
+
+  test('bounds placement work across many Networks and occupancy checks', () => {
+    const candidates: NativeBlueprintLayoutCandidate[] = [];
+    const positions = new Map<string, { x: number; y: number; direction: number }>();
+    const networks = [];
+    const endpointAt = (id: string, x: number, y: number) => ({
+      layoutId: id,
+      reach: reachEndpoint(id, x, y, 1),
+    });
+    for (let index = 0; index < 100; index += 1) {
+      const x = index * 20 + 0.5;
+      const fixedId = `fixed-${index}`;
+      const movingId = `moving-${index}`;
+      candidates.push({
+        id: fixedId,
+        prototypeName: 'constant-combinator',
+        placement: { x, y: 0.5, direction: 4 },
+      });
+      candidates.push({ id: movingId, prototypeName: 'constant-combinator' });
+      positions.set(fixedId, { x, y: 0.5, direction: 4 });
+      positions.set(movingId, { x, y: 10.5, direction: 4 });
+      networks.push({
+        id: `network-${index}`,
+        endpoints: [endpointAt(fixedId, x, 0.5), endpointAt(movingId, x, 10.5)],
+      });
+    }
+
+    const result = improveNativeBlueprintReachPlacements(candidates, positions, networks);
+
+    expect(result.workBudgetExceeded).toBe(true);
+    expect(result.workUnits).toBeLessThanOrEqual(maxNativeBlueprintReachPlacementWorkUnits);
+    expect(result.workUnits).toBeGreaterThan(maxNativeBlueprintReachPlacementWorkUnits - 1_000);
+    expect(result.candidateProbes).toBeLessThan(100 * 16);
+    expect(result.occupancyChecks).toBeGreaterThan(0);
+    expect(result.networkScoresEvaluated).toBeGreaterThan(100);
+    expect(result.movedLayoutIds).toEqual([]);
+    expect(result.modeledOverreachEdgesAfter).toBe(result.modeledOverreachEdgesBefore);
   });
 
   test('places known standard combinators compactly and honors exact explicit positions', () => {
