@@ -31,6 +31,7 @@ function isAssignmentOperator(kind: ts.SyntaxKind): boolean {
 /** Resolve lexical bindings directly from the already parsed AST. */
 export function createFunctionResolver(
   file: ParsedSourceFile,
+  importedFunctions: ReadonlyMap<string, ts.FunctionDeclaration> = new Map(),
 ): (identifier: ts.Identifier) => ts.FunctionDeclaration | undefined {
   const sourceScope: Scope = {
     kind: 'source',
@@ -257,7 +258,13 @@ export function createFunctionResolver(
       return;
     }
     for (const element of clause.namedBindings.elements) {
-      bindIdentifier(element.name, scope, 'other', undefined);
+      const importedFunction = importedFunctions.get(element.name.text);
+      bindIdentifier(
+        element.name,
+        scope,
+        importedFunction === undefined ? 'other' : 'function',
+        importedFunction,
+      );
     }
   };
 

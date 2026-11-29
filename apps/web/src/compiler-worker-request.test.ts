@@ -21,7 +21,11 @@ import {
 } from '@comblang/runtime/entity-provisioning';
 
 import { CompilerWorkerRuntime, handleCompilerWorkerRequest } from './compiler-worker-request.js';
-import type { CompilerWorkerProgressStage, CompilerWorkerRequest } from './worker-protocol.js';
+import type {
+  CompilerWorkerProgressStage,
+  CompilerWorkerProjectRequest,
+  CompilerWorkerRequest,
+} from './worker-protocol.js';
 import builtinPrototypeManifest from '../../../packages/prototypes/generated/space-age-2.1.24.json.manifest.json';
 import builtinPrototypeDatabaseSource from '../../../packages/prototypes/generated/space-age-2.1.24.json?raw';
 
@@ -192,6 +196,66 @@ function exactSelectorHostContext() {
 afterEach(() => {
   vi.restoreAllMocks();
   vi.unstubAllGlobals();
+});
+
+describe('Worker linked project requests', () => {
+  test('a helper edit invalidates retained bindings and linked blueprint export', async () => {
+    const runtime = new CompilerWorkerRuntime();
+    const project = (count: number): CompilerWorkerProjectRequest['project'] => ({
+      circuitEntry: 'src/main.ts',
+      files: [
+        {
+          path: 'src/main.ts',
+          text: `import { value } from '../lib/count.ts';
+const amount = Param.number('Amount', value());
+const output = new Network();
+output += CC(amount * Signal('virtual', 'signal-A'));`,
+        },
+        {
+          path: 'lib/count.ts',
+          text: `export function value(): number { return ${count}; }`,
+        },
+      ],
+    });
+    const first = await runtime.handleProject({
+      kind: 'project',
+      revision: 21,
+      project: project(5),
+      parameterBinding: true,
+      prototypeProfile: { source: builtinPrototypeDatabaseSource },
+    });
+    expect(first.parameterBinding).toMatchObject({ ok: true, parameters: [expect.any(Object)] });
+    if (first.parameterBinding?.ok !== true || first.parameterBinding.token === undefined) {
+      throw new Error('Expected a retained project parameter token.');
+    }
+
+    const edited = await runtime.handleProject({
+      kind: 'project',
+      revision: 22,
+      project: project(6),
+      parameterBinding: true,
+      prototypeProfile: { source: builtinPrototypeDatabaseSource },
+    });
+    expect(edited.parameterBinding).toMatchObject({ ok: true });
+    expect(
+      runtime.handleBinding({
+        kind: 'bind-parameters',
+        revision: 23,
+        sourceRevision: 21,
+        token: first.parameterBinding.token,
+      }).result,
+    ).toMatchObject({ ok: false, diagnostics: [{ code: 'WP1007' }] });
+    expect(
+      runtime.handleBlueprintExport({
+        kind: 'export-blueprint',
+        revision: 24,
+        sourceRevision: 22,
+      }).result,
+    ).toMatchObject({
+      ok: false,
+      diagnostics: [{ message: expect.stringContaining('linked source projects') }],
+    });
+  });
 });
 
 describe('Worker blueprint export ingress', () => {

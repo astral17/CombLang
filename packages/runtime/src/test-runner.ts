@@ -72,7 +72,11 @@ export interface DirectPlanTestRunnerOptions {
 }
 
 type TestBody = (api: DirectPlanTestApi) => unknown;
-type RegisterTest = (name: string, body: TestBody, options?: unknown) => void;
+export type DirectPlanTestRegistrar = (name: string, body: TestBody, options?: unknown) => void;
+export type DirectPlanTestSuiteExecutor = (
+  register: DirectPlanTestRegistrar,
+  signal: typeof Signal,
+) => void;
 
 interface RegisteredTest {
   readonly name: string;
@@ -310,7 +314,28 @@ export function runTestsWithExecution(
   source: string,
   options: DirectPlanTestRunnerOptions = {},
 ): DirectPlanTestRun {
-  const setup = registerTests(source, options);
+  return runTestsWithExecutionRegistrar(
+    getExecution,
+    (register, signal) => {
+      const sourceName = options.sourceName ?? 'circuit.test.js';
+      const execute = new Function(
+        'test',
+        'Signal',
+        `"use strict";\n${source}\n//# sourceURL=${sourceName}`,
+      ) as (test: DirectPlanTestRegistrar, signal: typeof Signal) => void;
+      execute(register, signal);
+    },
+    options,
+  );
+}
+
+/** Registers an already linked test graph, then runs each case against a fresh execution session. */
+export function runTestsWithExecutionRegistrar(
+  getExecution: (caseParameters?: unknown) => ExecutedDirectPlan,
+  executeSuite: DirectPlanTestSuiteExecutor,
+  options: DirectPlanTestRunnerOptions = {},
+): DirectPlanTestRun {
+  const setup = registerTestsWithExecutor(executeSuite, options);
   if ('failure' in setup) return setup.failure;
   const results = setup.registered.map((registeredTest) => {
     if (registeredTest.hasMetadataError) {
@@ -340,7 +365,28 @@ export async function runTestsWithExecutionResolver(
   source: string,
   options: DirectPlanTestRunnerOptions = {},
 ): Promise<DirectPlanTestRun> {
-  const setup = registerTests(source, options);
+  const sourceName = options.sourceName ?? 'circuit.test.js';
+  return runTestsWithSuiteExecutionResolver(
+    resolveExecution,
+    (register, signal) => {
+      const execute = new Function(
+        'test',
+        'Signal',
+        `"use strict";\n${source}\n//# sourceURL=${sourceName}`,
+      ) as (test: DirectPlanTestRegistrar, signal: typeof Signal) => void;
+      execute(register, signal);
+    },
+    options,
+  );
+}
+
+/** Registers one synchronous suite, then asynchronously resolves an isolated circuit per case. */
+export async function runTestsWithSuiteExecutionResolver(
+  resolveExecution: (caseParameters?: unknown) => Promise<ExecutedDirectPlan>,
+  executeSuite: DirectPlanTestSuiteExecutor,
+  options: DirectPlanTestRunnerOptions = {},
+): Promise<DirectPlanTestRun> {
+  const setup = registerTestsWithExecutor(executeSuite, options);
   if ('failure' in setup) return setup.failure;
   const results: DirectPlanTestCaseResult[] = [];
   for (const registeredTest of setup.registered) {
@@ -382,6 +428,21 @@ function registerTests(
   options: DirectPlanTestRunnerOptions,
 ): RegisteredTestSetup | { readonly failure: DirectPlanTestRun } {
   const sourceName = options.sourceName ?? 'circuit.test.js';
+  return registerTestsWithExecutor((test, signal) => {
+    const execute = new Function(
+      'test',
+      'Signal',
+      `"use strict";\n${source}\n//# sourceURL=${sourceName}`,
+    ) as (test: DirectPlanTestRegistrar, signal: typeof Signal) => void;
+    execute(test, signal);
+  }, options);
+}
+
+function registerTestsWithExecutor(
+  executeSuite: DirectPlanTestSuiteExecutor,
+  options: DirectPlanTestRunnerOptions,
+): RegisteredTestSetup | { readonly failure: DirectPlanTestRun } {
+  const sourceName = options.sourceName ?? 'circuit.test.js';
   const stackLineOffset = options.stackLineOffset ?? 3;
   if (/[\r\n\u2028\u2029]/.test(sourceName)) {
     throw new TypeError('Test source name cannot contain a newline.');
@@ -391,7 +452,7 @@ function registerTests(
   }
 
   const registered: RegisteredTest[] = [];
-  const test: RegisterTest = function (name, body, options) {
+  const test: DirectPlanTestRegistrar = function (name, body, options) {
     if (typeof name !== 'string' || name.trim().length === 0) {
       throw new TypeError('test(name, body) requires a non-empty name.');
     }
@@ -418,12 +479,7 @@ function registerTests(
   };
 
   try {
-    const execute = new Function(
-      'test',
-      'Signal',
-      `"use strict";\n${source}\n//# sourceURL=${sourceName}`,
-    ) as (test: RegisterTest, signal: typeof Signal) => void;
-    execute(test, Signal);
+    executeSuite(test, Signal);
   } catch (error) {
     return {
       failure: {

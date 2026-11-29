@@ -1,0 +1,167 @@
+import { describe, expect, it } from 'vitest';
+
+import {
+  linkSourceProject,
+  normalizeSourceProjectSnapshot,
+  sourceProjectLimits,
+} from './source-project.js';
+
+describe('local TypeScript project snapshots and linker', () => {
+  it('normalizes contained paths and rejects duplicate or case-colliding entries', () => {
+    const normalized = normalizeSourceProjectSnapshot({
+      circuitEntry: './src/../main.ts',
+      testEntry: 'tests/main.test.ts',
+      files: [
+        { path: 'src/../main.ts', text: '' },
+        { path: './tests/main.test.ts', text: '' },
+      ],
+    });
+    expect(normalized.snapshot).toMatchObject({
+      circuitEntry: 'main.ts',
+      testEntry: 'tests/main.test.ts',
+      files: [{ path: 'main.ts' }, { path: 'tests/main.test.ts' }],
+    });
+    expect(normalized.diagnostics).toEqual([]);
+
+    const collisions = normalizeSourceProjectSnapshot({
+      circuitEntry: 'Main.ts',
+      files: [
+        { path: 'Main.ts', text: '' },
+        { path: 'main.ts', text: '' },
+      ],
+    });
+    expect(collisions.snapshot).toBeUndefined();
+    expect(collisions.diagnostics.map(({ message }) => message)).toContain(
+      'Project paths collide under case folding: main.ts.',
+    );
+  });
+
+  it('rejects escapes, non-TypeScript paths and snapshots over central limits', () => {
+    for (const path of ['../outside.ts', '/root.ts', 'C:/drive.ts', 'lib\\count.ts', 'main.js']) {
+      const normalized = normalizeSourceProjectSnapshot({
+        circuitEntry: path,
+        files: [{ path, text: '' }],
+      });
+      expect(normalized.snapshot, path).toBeUndefined();
+      expect(normalized.diagnostics.length, path).toBeGreaterThan(0);
+    }
+    const tooMany = normalizeSourceProjectSnapshot({
+      circuitEntry: 'entry.ts',
+      files: Array.from({ length: sourceProjectLimits.files + 1 }, (_, index) => ({
+        path: `file-${index}.ts`,
+        text: '',
+      })),
+    });
+    expect(tooMany.snapshot).toBeUndefined();
+    expect(tooMany.diagnostics[0]?.message).toContain('between 1 and');
+  });
+
+  it('links each entry independently, preserves aliases and ignores unreachable syntax', () => {
+    const linked = linkSourceProject({
+      circuitEntry: 'src/main.ts',
+      testEntry: 'tests/circuit.test.ts',
+      files: [
+        {
+          path: 'src/main.ts',
+          text: `import { makeCount as count } from '../lib/count.ts';\nexport const output = count();`,
+        },
+        {
+          path: 'tests/circuit.test.ts',
+          text: `import { expected } from '../lib/count.ts';\ntest('count', () => { if (expected() !== 1) throw new Error('bad'); });`,
+        },
+        {
+          path: 'lib/count.ts',
+          text: `export function makeCount(): number { return 1; }\nexport const expected = makeCount;`,
+        },
+        { path: 'unused/broken.ts', text: 'const unreachable = ;' },
+      ],
+    });
+
+    expect(linked?.diagnostics).toEqual([]);
+    expect(linked?.circuit.modules.map(({ file }) => file.path)).toEqual([
+      'lib/count.ts',
+      'src/main.ts',
+    ]);
+    expect(linked?.test?.modules.map(({ file }) => file.path)).toEqual([
+      'lib/count.ts',
+      'tests/circuit.test.ts',
+    ]);
+    const main = linked?.circuit.modules.at(-1);
+    expect(main?.imports[0]?.bindings[0]).toMatchObject({
+      importedName: 'makeCount',
+      localName: 'count',
+      declaration: { fileId: 'file:lib/count.ts' },
+      declarationKind: 'function',
+    });
+  });
+
+  it('rejects cycles at the closing import and rejects crossing between entry graphs', () => {
+    const cycle = linkSourceProject({
+      circuitEntry: 'circuit.ts',
+      files: [
+        { path: 'circuit.ts', text: `import { b } from './helper.ts'; export const a = b;` },
+        { path: 'helper.ts', text: `import { a } from './circuit.ts'; export const b = a;` },
+      ],
+    });
+    expect(cycle?.diagnostics).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({
+          message: 'Circular local module dependency: circuit.ts -> helper.ts -> circuit.ts.',
+          span: expect.objectContaining({ fileId: 'file:helper.ts' }),
+        }),
+      ]),
+    );
+
+    const crossing = linkSourceProject({
+      circuitEntry: 'circuit.ts',
+      testEntry: 'test.ts',
+      files: [
+        {
+          path: 'circuit.ts',
+          text: `import { testValue } from './test.ts'; export const value = testValue;`,
+        },
+        { path: 'test.ts', text: 'export const testValue = 1;' },
+      ],
+    });
+    expect(crossing?.diagnostics).toContainEqual(
+      expect.objectContaining({ message: expect.stringContaining('opposite entrypoint test.ts') }),
+    );
+  });
+
+  it('enforces exact-case resolution and the named immutable value surface', () => {
+    const unsupportedImport = linkSourceProject({
+      circuitEntry: 'main.ts',
+      files: [
+        { path: 'main.ts', text: `import value from './lib.ts'; export const output = value;` },
+        { path: 'lib.ts', text: 'export let value = 1;' },
+      ],
+    });
+    expect(unsupportedImport?.diagnostics.map(({ message }) => message)).toEqual(
+      expect.arrayContaining([expect.stringContaining('named value imports')]),
+    );
+
+    const mutableExport = linkSourceProject({
+      circuitEntry: 'main.ts',
+      files: [
+        { path: 'main.ts', text: `import { value } from './lib.ts'; export const output = value;` },
+        { path: 'lib.ts', text: 'export let value = 1;' },
+      ],
+    });
+    expect(mutableExport?.diagnostics.map(({ message }) => message)).toContain(
+      'Export "value" must refer to a top-level function or const.',
+    );
+
+    const caseMismatch = linkSourceProject({
+      circuitEntry: 'main.ts',
+      files: [
+        { path: 'main.ts', text: `import { value } from './Lib.ts';` },
+        { path: 'lib.ts', text: 'export const value = 1;' },
+      ],
+    });
+    expect(caseMismatch?.diagnostics).toContainEqual(
+      expect.objectContaining({
+        message: expect.stringContaining('does not exist with exact case'),
+      }),
+    );
+  });
+});

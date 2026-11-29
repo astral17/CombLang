@@ -3,6 +3,7 @@ export * from './circuit-color-constraints.js';
 export * from './circuit-graph-metrics.js';
 export * from './blueprint-json.js';
 export * from './elaboration-transform.js';
+export * from './project-module-transform.js';
 export * from './entity.js';
 export * from './entity-configuration.js';
 export * from './entity-fixtures.js';

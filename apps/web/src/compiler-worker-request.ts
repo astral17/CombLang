@@ -20,12 +20,19 @@ import { BlueprintDocumentError, BlueprintExchangeError } from '@comblang/bluepr
 import { decodeBlueprintExchange } from '@comblang/blueprint/exchange-codec';
 import { BlueprintImportAnalysisError } from '@comblang/blueprint/import-analysis';
 import { parseDiagnosticPolicy, type Diagnostic, type DiagnosticPolicy } from '@comblang/shared';
+import {
+  linkSourceProject,
+  normalizeSourceProjectSnapshot,
+  type SourceProjectSnapshot,
+} from '@comblang/language';
 import type { EntityPrototypeResolver } from '@comblang/runtime/entity-registry';
 import type { SourceCompilationEnvironment } from '@comblang/runtime/source-compilation';
 import {
+  compileLinkedSourceProjectProgram,
   type LocalSourceCompilation,
   listSourceCompilationParameters,
   type BoundSourceCompilationCircuit,
+  sourceCompilationArtifact,
   sourceCompilationBlueprintProjection,
   sourceCompilationCircuitWireReachProfiles,
 } from '@comblang/runtime/source-compilation';
@@ -61,6 +68,7 @@ import type {
   BrowserPrototypeEnvironmentReport,
   CompilerWorkerProgressStage,
   CompilerWorkerRequest,
+  CompilerWorkerProjectRequest,
   CompilerWorkerParsedResponse,
   CompilerWorkerParameterBindingResult,
   CompilerWorkerBindRequest,
@@ -132,7 +140,7 @@ function profileFailure(error: unknown): Diagnostic {
   };
 }
 
-function readParameterBindingFlag(request: CompilerWorkerRequest): boolean {
+function readParameterBindingFlag(request: { readonly parameterBinding?: unknown }): boolean {
   const descriptor = Object.getOwnPropertyDescriptor(request, 'parameterBinding');
   if (descriptor === undefined) return false;
   if (!('value' in descriptor) || !descriptor.enumerable) {
@@ -179,6 +187,7 @@ export class CompilerWorkerRuntime {
         readonly revision: number;
         readonly file: { readonly path: string; readonly text: string };
         readonly compilation: LocalSourceCompilation;
+        readonly linkedProject: boolean;
         readonly blueprintProjection?: ReturnType<typeof sourceCompilationBlueprintProjection>;
       }
     | undefined;
@@ -285,6 +294,156 @@ export class CompilerWorkerRuntime {
         ? {}
         : { prototypeEnvironment: resolved.prototypeEnvironment }),
     });
+  }
+
+  async handleProject(
+    request: CompilerWorkerProjectRequest,
+    observe?: (stage: CompilerWorkerProgressStage) => void,
+  ): Promise<CompilerWorkerParsedResponse> {
+    const epoch = ++this.#parseEpoch;
+    this.#parameterSession = undefined;
+    this.#sourceExport = undefined;
+    observe?.('receive');
+
+    const preflight: Diagnostic[] = [];
+    let parameterBinding = false;
+    try {
+      parameterBinding = readParameterBindingFlag(request);
+    } catch (error) {
+      preflight.push(profileFailure(error));
+    }
+    let diagnosticPolicy: DiagnosticPolicy | undefined;
+    try {
+      diagnosticPolicy =
+        request.diagnosticPolicy === undefined
+          ? undefined
+          : parseDiagnosticPolicy(request.diagnosticPolicy);
+    } catch (error) {
+      preflight.push(
+        profileFailure(
+          new BrowserDiagnosticPolicyError(
+            error instanceof Error ? error.message : 'Invalid diagnostic policy.',
+          ),
+        ),
+      );
+    }
+
+    const normalized = normalizeSourceProjectSnapshot(request.project);
+    preflight.push(...normalized.diagnostics);
+    const project = normalized.snapshot;
+    const entry = project?.files.find(({ path }) => path === project.circuitEntry) ??
+      project?.files[0] ?? { path: 'project.ts', text: '' };
+    let resolved: WorkerResolvedEnvironment | undefined;
+    try {
+      resolved = await this.#resolveEnvironment(
+        request.prototypeProfile,
+        request.entityReplayContext,
+        diagnosticPolicy,
+        observe,
+      );
+    } catch (error) {
+      preflight.push(profileFailure(error));
+    }
+
+    let compilation: LocalSourceCompilation;
+    let blueprintProjection: ReturnType<typeof sourceCompilationBlueprintProjection> | undefined;
+    if (project !== undefined && resolved !== undefined && preflight.length === 0) {
+      const linked = linkSourceProject(project);
+      if (linked === undefined) {
+        preflight.push({
+          code: 'CL2000',
+          severity: 'error',
+          message: 'Unable to link the normalized project snapshot.',
+        });
+        compilation = compileOwnedSource(
+          entry,
+          resolved.environment,
+          preflight,
+          observe,
+        ).compilation;
+      } else {
+        const result = compileLinkedSourceProjectProgram(
+          linked,
+          resolved.environment,
+          { validateTestGraph: true },
+          observe,
+        );
+        if (result.compilation === undefined) {
+          preflight.push(...result.diagnostics);
+          compilation = compileOwnedSource(
+            entry,
+            resolved.environment,
+            preflight,
+            observe,
+          ).compilation;
+        } else {
+          compilation = result.compilation;
+          if (
+            compilation.resolvedCircuit !== undefined &&
+            !compilation.pipelineDiagnostics.some(({ severity }) => severity === 'error')
+          ) {
+            try {
+              blueprintProjection = sourceCompilationBlueprintProjection(
+                compilation,
+                compilation.resolvedCircuit.ir,
+              );
+            } catch {
+              // Advisory projection failure does not invalidate the linked compilation.
+            }
+          }
+        }
+      }
+    } else {
+      compilation = compileOwnedSource(
+        entry,
+        resolved?.environment,
+        preflight,
+        observe,
+      ).compilation;
+    }
+
+    if (epoch === this.#parseEpoch) {
+      this.#sourceExport = {
+        revision: request.revision,
+        file: entry,
+        compilation,
+        linkedProject: true,
+        ...(blueprintProjection === undefined ? {} : { blueprintProjection }),
+      };
+    }
+    const response: CompilerWorkerParsedResponse = {
+      kind: 'parsed',
+      revision: request.revision,
+      result: sourceCompilationArtifact(compilation),
+      ...(blueprintProjection === undefined ? {} : { blueprintProjection }),
+      ...(resolved?.prototypeEnvironment === undefined
+        ? {}
+        : { prototypeEnvironment: resolved.prototypeEnvironment }),
+    };
+    if (!parameterBinding || epoch !== this.#parseEpoch) return response;
+    const errors = compilation.pipelineDiagnostics.filter(({ severity }) => severity === 'error');
+    if (errors.length > 0) {
+      return { ...response, parameterBinding: { ok: false, diagnostics: errors } };
+    }
+    try {
+      if (listSourceCompilationParameters(compilation).length === 0) {
+        return { ...response, parameterBinding: { ok: true, parameters: [] } };
+      }
+      const session = createSourceParameterBindingSession(compilation);
+      const token = this.#issueToken();
+      this.#parameterSession = { token, revision: request.revision, session };
+      return {
+        ...response,
+        parameterBinding: { ok: true, parameters: session.parameters, token },
+      };
+    } catch (error) {
+      const diagnostic: Diagnostic = {
+        code: 'WP1007',
+        severity: 'error',
+        message: error instanceof Error ? error.message : 'Unable to retain parameter bindings.',
+      };
+      return { ...response, parameterBinding: { ok: false, diagnostics: [diagnostic] } };
+    }
   }
 
   async handleImport(
@@ -648,6 +807,23 @@ export class CompilerWorkerRuntime {
         },
       };
     }
+    if (retained.linkedProject) {
+      return {
+        kind: 'blueprint-exported',
+        revision: request.revision,
+        sourceRevision: request.sourceRevision,
+        result: {
+          ok: false,
+          diagnostics: [
+            {
+              code: 'WP1009',
+              severity: 'error',
+              message: 'Blueprint export is unavailable for linked source projects.',
+            },
+          ],
+        },
+      };
+    }
     try {
       const options = readBlueprintExportOptions(request) ?? {};
       return {
@@ -701,6 +877,7 @@ export class CompilerWorkerRuntime {
         revision: options.revision,
         file: options.file,
         compilation: owned.compilation,
+        linkedProject: false,
         ...(owned.blueprintProjection === undefined
           ? {}
           : { blueprintProjection: owned.blueprintProjection }),

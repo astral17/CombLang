@@ -5,10 +5,15 @@ import type {
   TestWorkerInboundMessage,
   TestWorkerRequest,
   TestWorkerResponse,
+  TestWorkerProjectSourceRequest,
   TestWorkerSourceRequest,
 } from './test-worker-protocol.js';
 import { TestWorkerBindingInbox } from './test-worker-binding-inbox.js';
-import { runWebTests, runWebTestsWithExecutionResolver } from './web-test-runner.js';
+import {
+  runWebProjectTestsWithExecutionResolver,
+  runWebTests,
+  runWebTestsWithExecutionResolver,
+} from './web-test-runner.js';
 
 const worker = self as DedicatedWorkerGlobalScope;
 let activeRevision: number | undefined;
@@ -24,7 +29,11 @@ worker.addEventListener('message', (event: MessageEvent<TestWorkerInboundMessage
     runConcreteTests(event.data);
     return;
   }
-  if (event.data.kind === 'test-source') runSourceTests(event.data);
+  if (event.data.kind === 'test-source') {
+    runSourceTests(event.data);
+    return;
+  }
+  if (event.data.kind === 'test-project-source') runProjectSourceTests(event.data);
 });
 
 function runConcreteTests(request: TestWorkerRequest): void {
@@ -51,6 +60,28 @@ function runSourceTests(request: TestWorkerSourceRequest): void {
     worker.postMessage(pending.request);
     return pending.pair;
   }, request.source).then((run) => {
+    if (activeRevision !== request.revision) return;
+    bindingInbox.cancel();
+    const response: TestWorkerResponse = {
+      kind: 'tested',
+      revision: request.revision,
+      run,
+    };
+    worker.postMessage(response);
+  });
+}
+
+function runProjectSourceTests(request: TestWorkerProjectSourceRequest): void {
+  activeRevision = request.revision;
+  activeSourceRevision = request.sourceRevision;
+  bindingInbox.begin(request.revision, request.sourceRevision);
+  worker.postMessage(phase(request.revision, 'executing'));
+  void runWebProjectTestsWithExecutionResolver((parameters) => {
+    const pending = bindingInbox.request(parameters);
+    worker.postMessage(phase(request.revision, 'waiting-for-binding'));
+    worker.postMessage(pending.request);
+    return pending.pair;
+  }, request.project).then((run) => {
     if (activeRevision !== request.revision) return;
     bindingInbox.cancel();
     const response: TestWorkerResponse = {

@@ -1,12 +1,15 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { DirectElaborationPlan } from '@comblang/compiler/direct-plan-schema';
 import type { ResolvedCircuit } from '@comblang/compiler/resolved-circuit';
+import builtinPrototypeDatabaseSource from '../../../packages/prototypes/generated/space-age-2.1.24.json?raw';
 
 import { compileSource } from './compile-source.js';
+import { CompilerWorkerRuntime } from './compiler-worker-request.js';
 import type {
   TestWorkerBindRequest,
   TestWorkerBindResponse,
   TestWorkerInboundMessage,
+  TestWorkerProjectSourceRequest,
   TestWorkerResponse,
   TestWorkerSourceRequest,
 } from './test-worker-protocol.js';
@@ -96,6 +99,104 @@ describe('test Worker entry routing', () => {
           passed: 1,
           failed: 0,
           results: [{ name: 'ordinary concrete test', status: 'passed' }],
+        },
+      },
+    ]);
+  });
+
+  it('runs linked test modules against a fresh T0 binding for each case', async () => {
+    const worker = await installWorker();
+    const project: TestWorkerProjectSourceRequest['project'] = {
+      circuitEntry: 'src/main.ts',
+      testEntry: 'tests/main.test.ts',
+      files: [
+        {
+          path: 'src/main.ts',
+          text: `import { count } from '../lib/count.ts';
+const output = new Network();
+output += Constant({ sections: [{ filters: [{
+  signal: Signal('virtual', 'signal-A'), value: count(5),
+}] }] });`,
+        },
+        {
+          path: 'lib/count.ts',
+          text: 'export function count(value: number): number { return value; }',
+        },
+        {
+          path: 'tests/main.test.ts',
+          text: `import { count } from '../lib/count.ts';
+test('first linked case', ({ network, tick, expectSignal }) => {
+  tick();
+  expectSignal(network('output'), Signal('virtual', 'signal-A')).toBe(count(5));
+});
+test('second linked case starts at T0', ({ network, tick, expectSignal }) => {
+  expectSignal(network('output'), Signal('virtual', 'signal-A')).toBe(0);
+  tick();
+  expectSignal(network('output'), Signal('virtual', 'signal-A')).toBe(count(5));
+});`,
+        },
+      ],
+    };
+    const compiled = await new CompilerWorkerRuntime().handleProject({
+      kind: 'project',
+      revision: 72,
+      project,
+      prototypeProfile: { source: builtinPrototypeDatabaseSource },
+    });
+    if (compiled.result.plan === undefined || compiled.result.resolvedCircuit === undefined) {
+      throw new Error('Expected the linked project Worker compilation to return a concrete pair.');
+    }
+    expect(compiled.result.pipelineDiagnostics).toEqual([]);
+    expect(compiled.result.resolvedCircuit.ir.entities).toHaveLength(1);
+
+    const request: TestWorkerProjectSourceRequest = {
+      kind: 'test-project-source',
+      revision: 8,
+      sourceRevision: 72,
+      project,
+    };
+    worker.messageListener({ data: request } as MessageEvent<TestWorkerInboundMessage>);
+    const first = bindingRequests(worker.postMessage)[0]!;
+    expect(first).toMatchObject({ revision: 8, sourceRevision: 72, requestId: 1 });
+
+    respond(
+      worker.messageListener,
+      { ...first, sourceRevision: 71 },
+      {
+        ok: true,
+        plan: compiled.result.plan,
+        resolvedCircuit: compiled.result.resolvedCircuit,
+      },
+    );
+    expect(bindingRequests(worker.postMessage)).toHaveLength(1);
+    respond(worker.messageListener, first, {
+      ok: true,
+      plan: compiled.result.plan,
+      resolvedCircuit: compiled.result.resolvedCircuit,
+    });
+    await vi.waitFor(() => expect(bindingRequests(worker.postMessage)).toHaveLength(2));
+    const second = bindingRequests(worker.postMessage)[1]!;
+    expect(second).toMatchObject({ revision: 8, sourceRevision: 72, requestId: 2 });
+    respond(worker.messageListener, second, {
+      ok: true,
+      plan: compiled.result.plan,
+      resolvedCircuit: compiled.result.resolvedCircuit,
+    });
+
+    await vi.waitFor(() =>
+      expect(messages(worker.postMessage).some(({ kind }) => kind === 'tested')).toBe(true),
+    );
+    expect(messages(worker.postMessage).filter(({ kind }) => kind === 'tested')).toMatchObject([
+      {
+        kind: 'tested',
+        revision: 8,
+        run: {
+          passed: 2,
+          failed: 0,
+          results: [
+            { name: 'first linked case', status: 'passed' },
+            { name: 'second linked case starts at T0', status: 'passed' },
+          ],
         },
       },
     ]);

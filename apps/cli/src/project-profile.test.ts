@@ -1,4 +1,4 @@
-import { mkdtemp, mkdir, readFile, rm, writeFile } from 'node:fs/promises';
+import { mkdtemp, mkdir, readFile, rm, symlink, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { dirname, join, relative } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -8,7 +8,11 @@ import * as sourceApi from '@comblang/runtime/source-compilation';
 import { afterEach, describe, expect, test, vi } from 'vitest';
 
 import { run } from './main.js';
-import { parseProjectProfile, resolveProjectOptions } from './project-profile.js';
+import {
+  loadLinkedProjectSources,
+  parseProjectProfile,
+  resolveProjectOptions,
+} from './project-profile.js';
 import { parseCompilationOptions } from './prototype-options.js';
 
 const directories: string[] = [];
@@ -59,6 +63,43 @@ describe('CLI project profile', () => {
     expect(() => parseProjectProfile('export default {}', 'project.js')).toThrowError(
       expect.objectContaining({ code: 'CLI1005' }),
     );
+  });
+
+  test('reads linked source only up to the cumulative byte limit', async () => {
+    const manifest = await projectFile();
+    const root = dirname(manifest);
+    const exactPath = join(root, 'exact.ts');
+    const oversizedPath = join(root, 'oversized.ts');
+    const firstPath = join(root, 'first.ts');
+    const secondPath = join(root, 'second.ts');
+    await Promise.all([
+      writeFile(exactPath, 'éé'),
+      writeFile(oversizedPath, 'abcde'),
+      writeFile(firstPath, 'abc'),
+      writeFile(secondPath, 'def'),
+    ]);
+
+    await expect(
+      loadLinkedProjectSources([{ path: 'exact.ts', absolutePath: exactPath }], 4),
+    ).resolves.toEqual([{ path: 'exact.ts', text: 'éé' }]);
+    await expect(
+      loadLinkedProjectSources([{ path: 'oversized.ts', absolutePath: oversizedPath }], 4),
+    ).rejects.toMatchObject({
+      code: 'CLI1005',
+      message: expect.stringContaining('oversized.ts'),
+    });
+    await expect(
+      loadLinkedProjectSources(
+        [
+          { path: 'first.ts', absolutePath: firstPath },
+          { path: 'second.ts', absolutePath: secondPath },
+        ],
+        5,
+      ),
+    ).rejects.toMatchObject({
+      code: 'CLI1005',
+      message: expect.stringContaining('second.ts'),
+    });
   });
 
   test('retains optional native Decider descriptions including empty and Unicode values', () => {
@@ -226,6 +267,87 @@ describe('CLI project profile', () => {
       'test',
     );
     expect(override.files).toEqual(['elsewhere.ts', 'tests.js']);
+  });
+
+  test('resolves additional linked sources while retaining explicit manifest entrypoints', async () => {
+    const path = await projectFile({
+      ...profile,
+      source: 'src/main.ts',
+      tests: 'tests/main.test.ts',
+      files: ['lib/count.ts'],
+    });
+    const root = dirname(path);
+    await mkdir(join(root, 'src'));
+    await mkdir(join(root, 'tests'));
+    await mkdir(join(root, 'lib'));
+    await writeFile(join(root, 'src/main.ts'), 'const output = new Network();');
+    await writeFile(join(root, 'tests/main.test.ts'), "test('linked', () => {});");
+    await writeFile(join(root, 'lib/count.ts'), 'export const count: number = 1;');
+    const resolved = await resolveProjectOptions(
+      parseCompilationOptions(['--project', path]),
+      'test',
+    );
+    expect(resolved.linkedProjectCircuitEntry).toBe('src/main.ts');
+    expect(resolved.linkedProjectTestEntry).toBe('tests/main.test.ts');
+    expect(resolved.linkedProjectFiles?.map(({ path: sourcePath }) => sourcePath)).toEqual([
+      'src/main.ts',
+      'tests/main.test.ts',
+      'lib/count.ts',
+    ]);
+    await expect(
+      resolveProjectOptions(
+        parseCompilationOptions(['--project', path, 'alternate.ts', 'alternate.test.ts']),
+        'test',
+      ),
+    ).rejects.toMatchObject({
+      code: 'CLI1001',
+      message: expect.stringContaining('selected by source/tests'),
+    });
+    await expect(
+      resolveProjectOptions(parseCompilationOptions(['--project', path]), 'export'),
+    ).rejects.toMatchObject({
+      code: 'CLI1001',
+      message: expect.stringContaining('only by check and test'),
+    });
+  });
+
+  test('rejects linked project sources that resolve through a junction outside the manifest root', async () => {
+    const parent = await mkdtemp(join(tmpdir(), 'comblang-linked-root-'));
+    directories.push(parent);
+    const projectDirectory = join(parent, 'project');
+    const outsideDirectory = join(parent, 'outside');
+    await mkdir(projectDirectory);
+    await mkdir(outsideDirectory);
+    await writeFile(join(outsideDirectory, 'main.ts'), 'const output = new Network();');
+    try {
+      await symlink(outsideDirectory, join(projectDirectory, 'linked'), 'junction');
+    } catch (error) {
+      if (
+        error instanceof Error &&
+        'code' in error &&
+        ((error as NodeJS.ErrnoException).code === 'EPERM' ||
+          (error as NodeJS.ErrnoException).code === 'EACCES')
+      ) {
+        return;
+      }
+      throw error;
+    }
+    const manifestPath = join(projectDirectory, 'project.json');
+    await writeFile(
+      manifestPath,
+      JSON.stringify({
+        ...profile,
+        source: 'linked/main.ts',
+        tests: undefined,
+        files: [],
+      }),
+    );
+    await expect(
+      resolveProjectOptions(parseCompilationOptions(['--project', manifestPath]), 'check'),
+    ).rejects.toMatchObject({
+      code: 'CLI1005',
+      message: expect.stringContaining('resolves outside the manifest directory'),
+    });
   });
 
   test('resolves source export without adding or reading configured tests', async () => {
@@ -876,6 +998,97 @@ const output = Constant({ sections: [{ multiplier: scale, filters: [{ signal: A,
       diagnostics: [{ code: 'CL2001', severity: 'warning' }],
       tests: { passed: 1, failed: 0 },
     });
+  });
+
+  test('checks and tests the linked manifest graph through the same CLI pipeline', async () => {
+    const databasePath = fileURLToPath(
+      new URL('../../../packages/prototypes/generated/space-age-2.1.24.json', import.meta.url),
+    );
+    const databaseText = await readFile(databasePath, 'utf8');
+    const { prototypes } = await loadPrototypeDatabase(JSON.parse(databaseText));
+    const path = await projectFile({
+      schemaVersion: 1,
+      source: 'src/main.ts',
+      tests: 'tests/main.test.ts',
+      files: ['lib/count.ts'],
+      prototypes: { path: 'data/profile.json', identity: prototypes.identity },
+    });
+    const root = dirname(path);
+    await Promise.all(
+      ['src', 'lib', 'tests', 'data'].map((directory) =>
+        mkdir(join(root, directory), { recursive: true }),
+      ),
+    );
+    await writeFile(
+      join(root, 'src/main.ts'),
+      `import { count } from '../lib/count.ts';
+const output = new Network();
+output += Constant({ sections: [{ filters: [{
+  signal: Signal('virtual', 'signal-A'), value: count(5),
+}] }] });`,
+    );
+    await writeFile(
+      join(root, 'lib/count.ts'),
+      'export function count(value: number): number { return value; }',
+    );
+    await writeFile(
+      join(root, 'tests/main.test.ts'),
+      `import { count } from '../lib/count.ts';
+test('linked CLI constant at tick one', ({ network, tick, expectSignal }) => {
+  tick();
+  expectSignal(network('output'), Signal('virtual', 'signal-A')).toBe(count(5));
+});
+test('linked CLI constant starts from tick zero', ({ network, tick, expectSignal }) => {
+  expectSignal(network('output'), Signal('virtual', 'signal-A')).toBe(0);
+  tick();
+  expectSignal(network('output'), Signal('virtual', 'signal-A')).toBe(count(5));
+});`,
+    );
+    await writeFile(join(root, 'data/profile.json'), databaseText);
+    const log = vi.spyOn(console, 'log').mockImplementation(() => undefined);
+
+    expect(await run(['check', '--json', '--project', path])).toBe(0);
+    expect(JSON.parse(String(log.mock.calls[0]?.[0]))).toMatchObject({
+      diagnostics: [],
+      producerCount: 1,
+    });
+    log.mockClear();
+    expect(await run(['test', '--json', '--project', path])).toBe(0);
+    expect(JSON.parse(String(log.mock.calls[0]?.[0]))).toMatchObject({
+      diagnostics: [],
+      tests: { passed: 2, failed: 0, results: [{ status: 'passed' }, { status: 'passed' }] },
+    });
+  });
+
+  test('prints a linked module runtime error with its path and without a fabricated line', async () => {
+    const path = await projectFile({
+      schemaVersion: 1,
+      source: 'src/main.ts',
+      files: ['lib/fail.ts'],
+      prototypes: { path: 'data/profile.json' },
+    });
+    const root = dirname(path);
+    await Promise.all(
+      ['src', 'lib', 'data'].map((directory) => mkdir(join(root, directory), { recursive: true })),
+    );
+    await writeFile(join(root, 'data/profile.json'), JSON.stringify(syntheticPrototypeDatabase()));
+    await writeFile(
+      join(root, 'src/main.ts'),
+      `import { value } from '../lib/fail.ts';
+const output = new Network();
+output += value;`,
+    );
+    await writeFile(
+      join(root, 'lib/fail.ts'),
+      `export const value = 1;
+throw new Error('module init failed');`,
+    );
+    const error = vi.spyOn(console, 'error').mockImplementation(() => undefined);
+
+    expect(await run(['check', '--project', path])).toBe(1);
+    const output = error.mock.calls.flat().join('\n');
+    expect(output).toContain('lib/fail.ts - error EX1001');
+    expect(output).not.toMatch(/lib\/fail\.ts:\d+:\d+/);
   });
 
   test('applies project diagnostic policy end to end for check', async () => {

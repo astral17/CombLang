@@ -26,6 +26,10 @@ export interface CompilationOptions {
   /** Validated imported native header metadata from the selected project manifest. */
   readonly projectBlueprintHeader?: ProjectBlueprintHeader;
   readonly diagnosticPolicy?: DiagnosticPolicy;
+  /** Present only for an opt-in linked project manifest; paths retain manifest identities. */
+  readonly linkedProjectFiles?: readonly { readonly path: string; readonly absolutePath: string }[];
+  readonly linkedProjectCircuitEntry?: string;
+  readonly linkedProjectTestEntry?: string;
 }
 
 /** Options may precede or follow files; `--` ends option parsing. */

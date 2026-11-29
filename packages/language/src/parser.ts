@@ -13,6 +13,13 @@ export interface SourceFileSnapshot {
   readonly text: string;
 }
 
+/** Cloneable source roster for a locally linked TypeScript project. */
+export interface SourceProjectSnapshot {
+  readonly files: readonly SourceFileSnapshot[];
+  readonly circuitEntry: string;
+  readonly testEntry?: string;
+}
+
 export interface ParsedSourceFile {
   readonly id: SourceFileId;
   readonly path: string;

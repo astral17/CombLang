@@ -17,7 +17,12 @@ import {
   type EntityReplayContextTransport,
   type TrustedEntityReplayContext,
 } from '@comblang/compiler/entity-replay-context';
-import { parseProject } from '@comblang/language';
+import {
+  linkSourceProject,
+  normalizeSourceProjectSnapshot,
+  parseProject,
+  type SourceProjectSnapshot,
+} from '@comblang/language';
 import {
   applyEntityCircuitSupplement,
   CircuitSupplementError,
@@ -36,17 +41,18 @@ import {
   type FactorioDumpMetadata,
   type PrototypeProvider,
 } from '@comblang/prototypes';
-import { runSourceCompilationTests } from '@comblang/runtime';
+import { runSourceCompilationProjectTests, runSourceCompilationTests } from '@comblang/runtime';
 import {
   conservativeEntityProvisioningPolicy,
   EntityProvisioningService,
 } from '@comblang/runtime/entity-provisioning';
 import {
   compileParsedSourceProgram,
+  compileLinkedSourceProjectProgram,
   type LocalSourceCompilation,
 } from '@comblang/runtime/source-compilation';
 import { offsetToPosition, type Diagnostic, type DiagnosticPolicy } from '@comblang/shared';
-import { resolveProjectOptions } from './project-profile.js';
+import { loadLinkedProjectSources, resolveProjectOptions } from './project-profile.js';
 import { loadReferencedProjectDeciderAssets } from './project-decider-assets.js';
 import { BlueprintCliError, runBlueprintCommand } from './blueprint-command.js';
 import { parseSourceTestOptions } from './source-test-options.js';
@@ -75,6 +81,7 @@ import {
   CliInputError,
   parseCompilationOptions,
   selectPrototypeProvider,
+  type CompilationOptions,
 } from './prototype-options.js';
 import type { ProjectDataAssetEntry } from './project-profile.js';
 
@@ -207,6 +214,8 @@ function formatDiagnostic(
       : ` [instances: ${paths.map((path) => JSON.stringify(path)).join(', ')}]`;
   const label = `${diagnostic.severity} ${diagnostic.code}${rule}${occurrences}${provenance}: ${diagnostic.message}`;
   if (diagnostic.span === undefined) {
+    const source = diagnostic.fileId === undefined ? undefined : files.get(diagnostic.fileId);
+    if (source !== undefined) return `${source.path} - ${label}`;
     return label;
   }
 
@@ -224,6 +233,138 @@ function projectOnlyDiagnostics(project: ReturnType<typeof parseProject>): reado
     [...project.files.values()].flatMap((file) => [...file.diagnostics]),
   );
   return project.diagnostics.filter((diagnostic) => !fileDiagnostics.has(diagnostic));
+}
+
+async function executeLinkedProject(
+  options: CompilationOptions,
+  command: 'check' | 'test',
+  environment: CliCompilationEnvironment,
+  overrides?: { readonly values: unknown },
+): Promise<number> {
+  const projectFiles = options.linkedProjectFiles ?? [];
+  const snapshot: SourceProjectSnapshot = {
+    files: await loadLinkedProjectSources(projectFiles),
+    circuitEntry: options.linkedProjectCircuitEntry!,
+    ...(options.linkedProjectTestEntry === undefined
+      ? {}
+      : { testEntry: options.linkedProjectTestEntry }),
+  };
+  const normalized = normalizeSourceProjectSnapshot(snapshot);
+  if (normalized.snapshot === undefined) {
+    for (const diagnostic of normalized.diagnostics) console.error(diagnostic.message);
+    return 1;
+  }
+  const linked = linkSourceProject(normalized.snapshot);
+  if (linked === undefined) {
+    console.error('Unable to link the linked project snapshot.');
+    return 1;
+  }
+  const sourceById = new Map(
+    normalized.snapshot.files.map(
+      (file) => [`file:${file.path}`, { path: file.path, text: file.text }] as const,
+    ),
+  );
+  const graphDiagnostics = command === 'test' ? linked.diagnostics : linked.circuit.diagnostics;
+  const hasGraphErrors = graphDiagnostics.some(({ severity }) => severity === 'error');
+  const assetEnvironment = hasGraphErrors
+    ? {}
+    : await loadReferencedProjectDeciderAssets(
+        options.projectPath,
+        linked.circuit.modules.map(({ file }) => ({ path: file.path, text: file.text })),
+        {
+          ...(options.projectDataAssets === undefined
+            ? {}
+            : { dataAssets: options.projectDataAssets }),
+        },
+      );
+  const selectedEnvironment = { ...environment, ...assetEnvironment };
+  const result = compileLinkedSourceProjectProgram(linked, selectedEnvironment, {
+    validateTestGraph: command === 'test',
+  });
+  const diagnostics = result.diagnostics;
+
+  if (command === 'check') {
+    const compilation = result.compilation;
+    const producerCount = compilation?.plan?.producers.length ?? 0;
+    const capabilityUses = compilation?.plan?.capabilityUses ?? [];
+    const networkTransfers = compilation?.plan?.networkTransfers ?? [];
+    const networkPairs = compilation?.plan?.networkPairs ?? [];
+    if (options.json) {
+      console.log(
+        JSON.stringify(
+          {
+            diagnostics,
+            producerCount,
+            capabilityUses,
+            networkTransfers,
+            networkPairs,
+            ...environmentReport(selectedEnvironment),
+          },
+          null,
+          2,
+        ),
+      );
+    } else if (diagnostics.length === 0) {
+      console.log(
+        `Checked linked project: circuit semantics are valid (${producerCount} producer(s)).`,
+      );
+    } else {
+      for (const diagnostic of diagnostics) {
+        const formatted = formatDiagnostic(diagnostic, sourceById);
+        if (diagnostic.severity === 'error') console.error(formatted);
+        else console.warn(formatted);
+      }
+    }
+    return diagnostics.some(({ severity }) => severity === 'error') ? 1 : 0;
+  }
+
+  const compilation = result.compilation;
+  const testGraph = linked.test;
+  let tests: ReturnType<typeof runSourceCompilationProjectTests> | undefined;
+  if (
+    compilation !== undefined &&
+    testGraph !== undefined &&
+    !diagnostics.some(({ severity }) => severity === 'error')
+  ) {
+    tests = runSourceCompilationProjectTests(compilation, testGraph, {
+      sourceName: normalized.snapshot.testEntry ?? 'tests/circuit.test.ts',
+      stackLineOffset: 0,
+      ...(overrides === undefined ? {} : { parameters: overrides.values }),
+    });
+  }
+  if (options.json) {
+    console.log(
+      JSON.stringify(
+        {
+          diagnostics,
+          ...(tests === undefined ? {} : { tests }),
+          ...environmentReport(selectedEnvironment),
+        },
+        null,
+        2,
+      ),
+    );
+  } else {
+    for (const diagnostic of diagnostics) {
+      const formatted = formatDiagnostic(diagnostic, sourceById);
+      if (diagnostic.severity === 'error') console.error(formatted);
+      else console.warn(formatted);
+    }
+    if (tests !== undefined) {
+      for (const result of tests.results) {
+        const label = result.status === 'passed' ? 'PASS' : 'FAIL';
+        const location = result.line === undefined ? '' : `:${result.line}:${result.column ?? 1}`;
+        const code = result.code === undefined ? '' : ` ${result.code}`;
+        const message = result.message === undefined ? '' : ` - ${result.message}`;
+        console[result.status === 'passed' ? 'log' : 'error'](
+          `${label} ${result.name}${location}${code}${message}`,
+        );
+      }
+      console.log(`${tests.passed} passed, ${tests.failed} failed.`);
+    }
+  }
+  if (diagnostics.some(({ severity }) => severity === 'error')) return 1;
+  return tests !== undefined && tests.failed > 0 ? 1 : 0;
 }
 
 async function check(
@@ -775,6 +916,9 @@ export async function run(
       console.log(
         `Prototype environment: ${prototypes.identity} (Factorio ${prototypes.environment.factorioVersion}).`,
       );
+    }
+    if (options.linkedProjectFiles !== undefined) {
+      return await executeLinkedProject(options, command, selected, overrides);
     }
     return command === 'check'
       ? await check(options.files, json, selected, options.projectPath, options.projectDataAssets)

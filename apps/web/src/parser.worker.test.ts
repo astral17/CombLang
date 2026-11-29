@@ -1,4 +1,5 @@
 import { afterEach, describe, expect, test, vi } from 'vitest';
+import builtinPrototypeDatabaseSource from '../../../packages/prototypes/generated/space-age-2.1.24.json?raw';
 
 import type {
   CompilerWorkerBindRequest,
@@ -8,6 +9,7 @@ import type {
   CompilerWorkerMessageRequest,
   CompilerWorkerResponse,
   CompilerWorkerParsedResponse,
+  CompilerWorkerProjectRequest,
   CompilerWorkerRequest,
 } from './worker-protocol.js';
 
@@ -72,6 +74,67 @@ describe('compiler parser Worker operation routing', () => {
       response,
     ]);
     expect(handleBinding).not.toHaveBeenCalled();
+  });
+
+  test('links and compiles a project request through the Worker handler once', async () => {
+    const worker = await installWorker();
+    worker.postMessage.mockClear();
+    const request: CompilerWorkerProjectRequest = {
+      kind: 'project',
+      revision: 14,
+      project: {
+        circuitEntry: 'src/main.ts',
+        testEntry: 'tests/main.test.ts',
+        files: [
+          {
+            path: 'src/main.ts',
+            text: `import { count } from '../lib/count.ts';
+const output = new Network();
+output += Constant({ sections: [{ filters: [{
+  signal: Signal('virtual', 'signal-A'), value: count(5),
+}] }] });`,
+          },
+          {
+            path: 'lib/count.ts',
+            text: 'export function count(value: number): number { return value; }',
+          },
+          {
+            path: 'tests/main.test.ts',
+            text: `import { count } from '../lib/count.ts';
+test('project helper is linked', ({ network, tick, expectSignal }) => {
+  tick();
+  expectSignal(network('output'), Signal('virtual', 'signal-A')).toBe(count(5));
+});`,
+          },
+        ],
+      },
+      prototypeProfile: { source: builtinPrototypeDatabaseSource },
+    };
+
+    worker.messageListener({ data: request } as MessageEvent<CompilerWorkerMessageRequest>);
+    await vi.waitFor(() =>
+      expect(
+        worker.postMessage.mock.calls.some(
+          ([message]) => (message as CompilerWorkerResponse).kind === 'parsed',
+        ),
+      ).toBe(true),
+    );
+
+    const responses = worker.postMessage.mock.calls.map(([message]) => message);
+    const parsed = responses.find(
+      (message): message is CompilerWorkerParsedResponse =>
+        (message as CompilerWorkerResponse).kind === 'parsed',
+    )!;
+    expect(parsed.revision).toBe(14);
+    expect(parsed.result.pipelineDiagnostics).toEqual([]);
+    expect(parsed.result.resolvedCircuit?.ir.entities).toHaveLength(1);
+    expect(
+      responses.filter(
+        (message) =>
+          (message as { readonly kind?: string }).kind === 'progress' &&
+          (message as { readonly stage?: string }).stage === 'execute',
+      ),
+    ).toHaveLength(1);
   });
 
   test('posts one bound response without parse progress or parser execution', async () => {

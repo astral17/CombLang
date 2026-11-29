@@ -1,13 +1,21 @@
 import type { DirectElaborationPlan } from '@comblang/compiler/direct-plan-schema';
 import type { ResolvedCircuit } from '@comblang/compiler/resolved-circuit';
 import {
+  createSourceProjectTestSuiteExecutor,
   executeResolvedDirectPlan,
   runDirectPlanTests,
   runResolvedDirectPlanTests,
+  runTestsWithSuiteExecutionResolver,
   runTestsWithExecutionResolver,
+  type DirectPlanTestSuiteExecutor,
   type DirectPlanTestCaseResult,
   type DirectPlanTestRun,
 } from '@comblang/runtime';
+import {
+  linkSourceProject,
+  normalizeSourceProjectSnapshot,
+  type SourceProjectSnapshot,
+} from '@comblang/language';
 import type { TestWorkerBindingFailure } from './test-worker-protocol.js';
 
 export type WebTestResult = DirectPlanTestCaseResult;
@@ -70,6 +78,55 @@ export function runWebTestsWithExecutionResolver(
       stackLineOffset: 3,
     },
   );
+}
+
+/** Runs a linked TypeScript test graph while resolving a fresh bound circuit per case. */
+export function runWebProjectTestsWithExecutionResolver(
+  resolveCircuit: (parameters?: unknown) => Promise<WebTestCircuitPair>,
+  project: SourceProjectSnapshot,
+): Promise<WebTestRun> {
+  const normalized = normalizeSourceProjectSnapshot(project);
+  if (normalized.snapshot === undefined) {
+    return Promise.resolve(projectFailure(normalized.diagnostics.map(({ message }) => message)));
+  }
+  const linked = linkSourceProject(normalized.snapshot);
+  if (linked === undefined) {
+    return Promise.resolve(projectFailure(['Unable to link the test project snapshot.']));
+  }
+  if (linked.test === undefined) {
+    return Promise.resolve(projectFailure(['The project has no test entrypoint.']));
+  }
+  const errors = linked.test.diagnostics.filter(({ severity }) => severity === 'error');
+  if (errors.length > 0) {
+    return Promise.resolve(projectFailure(errors.map(({ message }) => message)));
+  }
+  const executeSuite: DirectPlanTestSuiteExecutor = createSourceProjectTestSuiteExecutor(
+    linked.test,
+  );
+  return runTestsWithSuiteExecutionResolver(
+    async (parameters) => {
+      let pair: WebTestCircuitPair;
+      try {
+        pair = await resolveCircuit(parameters);
+      } catch (error) {
+        if (isTestWorkerBindingFailure(error)) throw reconstructBindingError(error);
+        throw error;
+      }
+      return executeResolvedDirectPlan(pair.plan, pair.resolvedCircuit);
+    },
+    executeSuite,
+    { sourceName: linked.test.entryPath, stackLineOffset: 0 },
+  );
+}
+
+function projectFailure(messages: readonly string[]): DirectPlanTestRun {
+  const result: DirectPlanTestCaseResult = {
+    name: 'Test project',
+    status: 'failed',
+    failureKind: 'runtime',
+    message: messages.join('\n'),
+  };
+  return { results: [result], passed: 0, failed: 1 };
 }
 
 function isTestWorkerBindingFailure(error: unknown): error is TestWorkerBindingFailure {

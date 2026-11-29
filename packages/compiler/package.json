@@ -22,6 +22,7 @@
     "./entity-raw": "./src/entity-raw.ts",
     "./immutable": "./src/immutable.ts",
     "./elaboration-transform": "./src/elaboration-transform.ts",
+    "./project-module-transform": "./src/project-module-transform.ts",
     "./ir": "./src/ir.ts",
     "./producer-network-references": "./src/producer-network-references.ts",
     "./resolved-circuit": "./src/resolved-circuit-public.ts"

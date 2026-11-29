@@ -14,6 +14,7 @@ export * from './constant-configuration-source.js';
 export {
   ElaborationExecutionError,
   ElaborationOperationLimitError,
+  ProjectModuleExecutionError,
   executeElaborationProgram,
 } from './elaboration-program.js';
 export type { ElaborationExecutionOptions } from './elaboration-program.js';
@@ -26,6 +27,8 @@ export {
   runExecutedDirectPlanTests,
   runResolvedDirectPlanTests,
   runTestsWithExecutionResolver,
+  runTestsWithSuiteExecutionResolver,
+  runTestsWithExecutionRegistrar,
 } from './test-runner.js';
 export type {
   DirectPlanTestFailureKind,
@@ -33,6 +36,12 @@ export type {
   DirectPlanTestRun,
   DirectPlanTestApi,
   DirectPlanTestRunnerOptions,
+  DirectPlanTestRegistrar,
+  DirectPlanTestSuiteExecutor,
 } from './test-runner.js';
-export { runSourceCompilationTests } from './source-compilation-test-runner.js';
+export {
+  runSourceCompilationTests,
+  runSourceCompilationProjectTests,
+  createSourceProjectTestSuiteExecutor,
+} from './source-compilation-test-runner.js';
 export type { SourceCompilationTestRunnerOptions } from './source-compilation-test-runner.js';

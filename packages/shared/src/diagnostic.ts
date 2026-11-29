@@ -1,4 +1,5 @@
 import { err, ok, type Result } from './result.js';
+import type { SourceFileId } from './ids.js';
 import type { SourceSpan } from './span.js';
 
 export const diagnosticSeverities = ['error', 'warning', 'note', 'hint'] as const;
@@ -26,6 +27,8 @@ export interface Diagnostic {
   readonly severity: DiagnosticSeverity;
   readonly message: string;
   readonly span?: SourceSpan;
+  /** Module location when execution failed but no exact source span is known. */
+  readonly fileId?: SourceFileId;
   readonly related?: readonly DiagnosticRelatedInformation[];
   readonly ruleId?: string;
   readonly category?: DiagnosticCategory;

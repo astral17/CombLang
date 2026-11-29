@@ -40,16 +40,20 @@ worker.addEventListener('message', (event: MessageEvent<CompilerWorkerMessageReq
     );
     return;
   }
-  if (event.data.kind !== 'parse') {
+  if (event.data.kind !== 'parse' && event.data.kind !== 'project') {
     return;
   }
 
   const report = (stage: CompilerWorkerProgressStage): void => {
     worker.postMessage({ kind: 'progress', revision: event.data.revision, stage });
   };
-  void compiler.handle(event.data, report).then((response) => {
+  const response =
+    event.data.kind === 'project'
+      ? compiler.handleProject(event.data, report)
+      : compiler.handle(event.data, report);
+  void response.then((parsed) => {
     report('transport');
-    worker.postMessage(response);
+    worker.postMessage(parsed);
   });
 });
 

@@ -7,6 +7,7 @@ import type {
   PrototypeEnvironment,
 } from '@comblang/prototypes';
 import type { Diagnostic, DiagnosticPolicy } from '@comblang/shared';
+import type { SourceProjectSnapshot } from '@comblang/language';
 import type {
   BlueprintExportAdvisory,
   BlueprintJsonProjection,
@@ -52,6 +53,16 @@ export interface CompilerWorkerRequest {
   readonly parameterBinding?: boolean;
 }
 
+export interface CompilerWorkerProjectRequest {
+  readonly kind: 'project';
+  readonly revision: number;
+  readonly project: SourceProjectSnapshot;
+  readonly diagnosticPolicy?: DiagnosticPolicy;
+  readonly prototypeProfile?: BrowserPrototypeProfile;
+  readonly entityReplayContext?: EntityReplayContextTransport;
+  readonly parameterBinding?: boolean;
+}
+
 export interface CompilerWorkerBindRequest {
   readonly kind: 'bind-parameters';
   /** Request correlation ID; independent of the source compilation revision. */
@@ -71,7 +82,10 @@ export interface CompilerWorkerBlueprintExportRequest {
 }
 
 export type CompilerWorkerOperationRequest =
-  CompilerWorkerRequest | CompilerWorkerBindRequest | CompilerWorkerBlueprintExportRequest;
+  | CompilerWorkerRequest
+  | CompilerWorkerProjectRequest
+  | CompilerWorkerBindRequest
+  | CompilerWorkerBlueprintExportRequest;
 
 /** Import-only request; it is deliberately not part of the page operation protocol. */
 export interface CompilerWorkerImportRequest {

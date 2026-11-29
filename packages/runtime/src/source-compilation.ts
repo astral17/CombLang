@@ -1,4 +1,8 @@
-import { transformElaborationModule } from '@comblang/compiler/elaboration-transform';
+import {
+  transformElaborationModule,
+  transformLinkedElaborationModule,
+  type ProjectElaborationJavaScript,
+} from '@comblang/compiler/elaboration-transform';
 import type { DirectElaborationPlan } from '@comblang/compiler/direct-plan-schema';
 import type {
   CircuitProducerNode,
@@ -29,6 +33,11 @@ import {
   type ParsedSourceFile,
   type ParseWorkerResult,
   type SourceFileSnapshot,
+  type LinkedSourceModuleGraph,
+  type LinkedSourceProject,
+  type SourceProjectSnapshot,
+  linkSourceProject,
+  normalizeSourceProjectSnapshot,
 } from '@comblang/language';
 import type { PrototypeProvider } from '@comblang/prototypes';
 import { createCanonicalCombinatorProfile } from '@comblang/compiler/entity-provisioning';
@@ -41,7 +50,10 @@ import {
 
 import type { ExecutedDirectPlan } from './direct-plan.js';
 import { tryElaborateDirectPlan as tryCanonicalDirectPlan } from './direct-plan.js';
-import { executeElaborationProgram } from './elaboration-program.js';
+import {
+  executeElaborationProgram,
+  executeElaborationProjectModules,
+} from './elaboration-program.js';
 import type { EntityPrototypeResolver } from './entity-registry.js';
 import { executionFailureDiagnostic } from './execution-diagnostic.js';
 import type { ResolvedCircuit } from '@comblang/compiler/resolved-circuit';
@@ -63,6 +75,7 @@ import {
 } from '../../compiler/src/blueprint-parameter-validation.js';
 import {
   executeElaborationProgramWithParameters,
+  executeElaborationProjectModulesWithParameters,
   type ExecutedElaborationWithBlueprintParameters,
 } from './elaboration-program.js';
 import {
@@ -164,6 +177,12 @@ export interface SourceCompilationArtifact extends ParseWorkerResult {
 /** Host-local compilation state. Runtime handles never enter the transport artifact. */
 export interface LocalSourceCompilation extends SourceCompilationArtifact {
   readonly execution?: ExecutedDirectPlan;
+}
+
+export interface SourceProjectCompilationResult {
+  readonly linked?: LinkedSourceProject;
+  readonly compilation?: LocalSourceCompilation;
+  readonly diagnostics: readonly Diagnostic[];
 }
 
 /** A source declaration exposed only to the host that owns this compilation result. */
@@ -280,6 +299,7 @@ function compileParsedSource(
   environment: SourceCompilationEnvironment,
   preflightDiagnostics: readonly Diagnostic[],
   observe?: SourceCompilationObserver,
+  linkedGraph?: LinkedSourceModuleGraph,
 ): LocalSourceCompilation {
   // Public JavaScript callers are not made trustworthy by the TypeScript type.
   // Validate before semantic analysis or source execution, just like CLI/Worker ingress.
@@ -294,31 +314,62 @@ function compileParsedSource(
   let privateResolvedCircuit: ResolvedCircuit | undefined;
   let privateExecution: ExecutedDirectPlan | undefined;
   observe?.('semantic');
-  const semanticDiagnostics = validateDslSemantics(parsed);
+  const sourceModules = linkedGraph?.modules ?? [];
+  const sourceFiles = sourceModules.length === 0 ? [parsed] : sourceModules.map(({ file }) => file);
+  const parseDiagnostics = sourceFiles.flatMap(({ diagnostics }) => diagnostics);
+  const semanticDiagnostics =
+    sourceModules.length === 0
+      ? validateDslSemantics(parsed)
+      : sourceModules.flatMap((module) =>
+          validateDslSemantics(module.file, {
+            importedFunctions: module.importedFunctions,
+            projectModule: true,
+          }),
+        );
   const compilerDiagnostics: Diagnostic[] = [...preflightDiagnostics, ...semanticDiagnostics];
   const pipelineDiagnostics: Diagnostic[] = [
     ...preflightDiagnostics,
-    ...parsed.diagnostics,
+    ...parseDiagnostics,
     ...semanticDiagnostics,
   ];
+  let elaborationPrograms: readonly (
+    ProjectElaborationJavaScript | ReturnType<typeof transformElaborationModule>
+  )[] = [];
   const appendCompilerDiagnostics = (diagnostics: readonly Diagnostic[]): void => {
     compilerDiagnostics.push(...diagnostics);
     pipelineDiagnostics.push(...diagnostics);
   };
 
-  if (parsed.diagnostics.length === 0) {
+  if (parseDiagnostics.length === 0) {
     try {
       observe?.('transform');
-      const program = transformElaborationModule(parsed);
-      elaborationJavaScript = program.code;
-      hasSourceParameterDeclarations = program.containsBlueprintParameterDeclarations === true;
+      elaborationPrograms =
+        sourceModules.length === 0
+          ? [transformElaborationModule(parsed)]
+          : sourceModules.map((module) => transformLinkedElaborationModule(module.file, module));
+      const program = elaborationPrograms.at(-1)!;
+      if (sourceModules.length === 0) elaborationJavaScript = program.code;
+      hasSourceParameterDeclarations = elaborationPrograms.some(
+        (item) => item.containsBlueprintParameterDeclarations === true,
+      );
       if (!compilerDiagnostics.some(({ severity }) => severity === 'error')) {
         observe?.('execute');
         const parameterExecution = hasSourceParameterDeclarations
-          ? executeElaborationProgramWithParameters(program, environment)
+          ? sourceModules.length === 0
+            ? executeElaborationProgramWithParameters(program, environment)
+            : executeElaborationProjectModulesWithParameters(
+                elaborationPrograms as readonly ProjectElaborationJavaScript[],
+                environment,
+              )
           : undefined;
         const executedPlan =
-          parameterExecution?.plan ?? executeElaborationProgram(program, environment);
+          parameterExecution?.plan ??
+          (sourceModules.length === 0
+            ? executeElaborationProgram(program, environment)
+            : executeElaborationProjectModules(
+                elaborationPrograms as readonly ProjectElaborationJavaScript[],
+                environment,
+              ));
         const canonicalPlan = canonicalDirectPlan(executedPlan);
         if (parameterExecution !== undefined) {
           capturedParameters = Object.freeze({ ...parameterExecution, plan: canonicalPlan });
@@ -359,9 +410,17 @@ function compileParsedSource(
 
   const compilation = canonicalizeCompilationArtifacts({
     fileId: parsed.id,
-    diagnostics: parsed.diagnostics,
-    topLevel: summarizeTopLevel(parsed),
-    semantics: classifyDslSemantics(parsed),
+    diagnostics: parseDiagnostics,
+    topLevel: sourceFiles.flatMap(summarizeTopLevel),
+    semantics:
+      sourceModules.length === 0
+        ? classifyDslSemantics(parsed)
+        : sourceModules.flatMap((module) =>
+            classifyDslSemantics(module.file, {
+              importedFunctions: module.importedFunctions,
+              projectModule: true,
+            }),
+          ),
     pipelineDiagnostics: resolveDiagnostics(pipelineDiagnostics, diagnosticPolicy),
     compilerDiagnostics: resolveDiagnostics(compilerDiagnostics, diagnosticPolicy),
     executionMode: 'executed-javascript',
@@ -4972,6 +5031,95 @@ export function compileParsedSourceProgram(
   observe?: SourceCompilationObserver,
 ): LocalSourceCompilation {
   return compileParsedSource(file, environment, preflightDiagnostics, observe);
+}
+
+/** Links the selected local entry graphs before executing the circuit graph once. */
+export function compileSourceProjectProgram(
+  input: unknown,
+  environment: SourceCompilationEnvironment = {},
+  options: { readonly validateTestGraph?: boolean } = {},
+  observe?: SourceCompilationObserver,
+): SourceProjectCompilationResult {
+  observe?.('parse');
+  const normalized = normalizeSourceProjectSnapshot(input);
+  if (normalized.snapshot === undefined) {
+    return { diagnostics: normalized.diagnostics };
+  }
+  const linked = linkSourceProject(normalized.snapshot);
+  if (linked === undefined) {
+    return {
+      diagnostics: [
+        {
+          code: 'CL2000',
+          severity: 'error',
+          message: 'Unable to link the normalized project snapshot.',
+        },
+      ],
+    };
+  }
+  return compileLinkedSourceProjectProgram(linked, environment, options, observe);
+}
+
+/** Compiles a linker result without reparsing, for hosts that also need its reachable-file list. */
+export function compileLinkedSourceProjectProgram(
+  linked: LinkedSourceProject,
+  environment: SourceCompilationEnvironment = {},
+  options: { readonly validateTestGraph?: boolean } = {},
+  observe?: SourceCompilationObserver,
+): SourceProjectCompilationResult {
+  const entry = linked.files.get(linked.snapshot.circuitEntry);
+  if (entry === undefined) {
+    return {
+      linked,
+      diagnostics: [
+        { code: 'CL2000', severity: 'error', message: 'The circuit entrypoint is unavailable.' },
+      ],
+    };
+  }
+  const circuitParserKeys = new Set(
+    linked.circuit.modules.flatMap((module) => module.file.diagnostics.map(diagnosticKey)),
+  );
+  const preflight: Diagnostic[] = linked.circuit.diagnostics.filter(
+    (diagnostic) =>
+      !linked.circuit.modules.some((module) =>
+        module.file.diagnostics.some(
+          (parserDiagnostic) => diagnosticKey(parserDiagnostic) === diagnosticKey(diagnostic),
+        ),
+      ),
+  );
+  if (options.validateTestGraph && linked.test !== undefined) {
+    preflight.push(
+      ...linked.test.diagnostics.filter(
+        (diagnostic) => !circuitParserKeys.has(diagnosticKey(diagnostic)),
+      ),
+    );
+    const circuitPaths = new Set(linked.circuit.modules.map(({ file }) => file.path));
+    preflight.push(
+      ...linked.test.modules.flatMap((module) =>
+        circuitPaths.has(module.file.path) || module.file.diagnostics.length > 0
+          ? []
+          : validateDslSemantics(module.file, {
+              importedFunctions: module.importedFunctions,
+              projectModule: true,
+            }),
+      ),
+    );
+  }
+  const uniquePreflight = [
+    ...new Map(preflight.map((diagnostic) => [diagnosticKey(diagnostic), diagnostic])).values(),
+  ];
+  const compilation = compileParsedSource(
+    entry,
+    environment,
+    uniquePreflight,
+    observe,
+    linked.circuit,
+  );
+  return { linked, compilation, diagnostics: compilation.pipelineDiagnostics };
+}
+
+function diagnosticKey(diagnostic: Diagnostic): string {
+  return `${diagnostic.code}:${diagnostic.message}:${diagnostic.span?.fileId ?? ''}:${diagnostic.span?.start ?? ''}:${diagnostic.span?.end ?? ''}`;
 }
 
 /** Removes every host-local value before a result crosses a process/Worker boundary. */

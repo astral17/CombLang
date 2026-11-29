@@ -1,6 +1,7 @@
 import type { DirectElaborationPlan } from '@comblang/compiler/direct-plan-schema';
 import type { ResolvedCircuit } from '@comblang/compiler/resolved-circuit';
 import type { SourceSpan } from '@comblang/shared';
+import type { SourceProjectSnapshot } from '@comblang/language';
 
 import type { WebTestRun } from './web-test-runner.js';
 
@@ -17,6 +18,13 @@ export interface TestWorkerSourceRequest {
   readonly revision: number;
   readonly sourceRevision: number;
   readonly source: string;
+}
+
+export interface TestWorkerProjectSourceRequest {
+  readonly kind: 'test-project-source';
+  readonly revision: number;
+  readonly sourceRevision: number;
+  readonly project: SourceProjectSnapshot;
 }
 
 export interface TestWorkerBindRequest {
@@ -67,4 +75,7 @@ export type TestWorkerResponse =
   TestWorkerBindRequest | TestWorkerTestedResponse | TestWorkerPhaseResponse;
 
 export type TestWorkerInboundMessage =
-  TestWorkerRequest | TestWorkerSourceRequest | TestWorkerBindResponse;
+  | TestWorkerRequest
+  | TestWorkerSourceRequest
+  | TestWorkerProjectSourceRequest
+  | TestWorkerBindResponse;

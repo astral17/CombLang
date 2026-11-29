@@ -4,6 +4,7 @@ import {
   networkTypeFromAnnotation,
   wildcardDslNames,
   type ParsedSourceFile,
+  type LinkedSourceModule,
 } from '@comblang/language';
 
 import { analyzeElaborationTransform } from './elaboration-transform-analysis.js';
@@ -16,6 +17,7 @@ import { transformControlFlowNode } from './elaboration-transform-control-flow.j
 import { lowerEnumDeclaration } from './elaboration-transform-enum.js';
 import { transformFunctionBoundaryNode } from './elaboration-transform-functions.js';
 import { printErasedTypeScript } from './typescript-erase.js';
+import { createProjectModuleSyntaxTransform } from './project-module-transform.js';
 
 export interface ElaborationJavaScript {
   readonly format: 'comblang-elaboration-js';
@@ -24,6 +26,17 @@ export interface ElaborationJavaScript {
   readonly containsUnsupportedAsync: boolean;
   readonly containsBlueprintParameterDeclarations?: boolean;
   readonly code: string;
+  readonly modulePath?: string;
+  readonly moduleImportsParameter?: string;
+  readonly moduleExportsParameter?: string;
+  readonly moduleDependencies?: readonly string[];
+}
+
+export interface ProjectElaborationJavaScript extends ElaborationJavaScript {
+  readonly modulePath: string;
+  readonly moduleImportsParameter: string;
+  readonly moduleExportsParameter: string;
+  readonly moduleDependencies: readonly string[];
 }
 
 const runtimeCall = (
@@ -52,6 +65,8 @@ function spanLiteral(factory: ts.NodeFactory, node: ts.Node): ts.ObjectLiteralEx
 export interface ElaborationTransformOptions {
   /** Enables the test-only `context.instantiate(fn, ...args)` capture primitive. */
   readonly testContextName?: string;
+  /** Rewrites the already linked local imports and exports after DSL transformation. */
+  readonly projectModule?: LinkedSourceModule;
 }
 
 export function transformElaborationModule(
@@ -453,7 +468,20 @@ export function transformElaborationModule(
     target: ts.ScriptTarget.ES2022,
     module: ts.ModuleKind.None,
   };
-  const transformed = ts.transform(file.ast, [transformer], compilerOptions);
+  const moduleTransform =
+    options.projectModule === undefined
+      ? undefined
+      : createProjectModuleSyntaxTransform(file, options.projectModule, {
+          wrapExportedValue: (factory, localName) =>
+            runtimeCall(factory, runtimeParameter, 'wrapProjectExport', [
+              factory.createIdentifier(localName),
+            ]),
+        });
+  const transformed = ts.transform(
+    file.ast,
+    [transformer, ...(moduleTransform === undefined ? [] : [moduleTransform.transformer])],
+    compilerOptions,
+  );
   const javaScript = printErasedTypeScript(transformed.transformed[0]!, compilerOptions);
   transformed.dispose();
   return {
@@ -463,5 +491,30 @@ export function transformElaborationModule(
     containsUnsupportedAsync,
     containsBlueprintParameterDeclarations,
     code: javaScript,
+    ...(moduleTransform === undefined
+      ? {}
+      : {
+          modulePath: file.path,
+          moduleImportsParameter: moduleTransform.importsParameter,
+          moduleExportsParameter: moduleTransform.exportsParameter,
+          moduleDependencies: options.projectModule!.imports.map(({ targetPath }) => targetPath),
+        }),
   };
+}
+
+/** Transforms one linker-approved circuit module while preserving its local file identity. */
+export function transformLinkedElaborationModule(
+  file: ParsedSourceFile,
+  module: LinkedSourceModule,
+): ProjectElaborationJavaScript {
+  const transformed = transformElaborationModule(file, { projectModule: module });
+  if (
+    transformed.modulePath === undefined ||
+    transformed.moduleImportsParameter === undefined ||
+    transformed.moduleExportsParameter === undefined ||
+    transformed.moduleDependencies === undefined
+  ) {
+    throw new Error('Linked project module transform did not produce module metadata.');
+  }
+  return transformed as ProjectElaborationJavaScript;
 }

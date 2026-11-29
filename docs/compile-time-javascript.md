@@ -11,12 +11,45 @@ CombLang executes a synchronous TypeScript-shaped JavaScript subset during elabo
 - ordinary numeric/string arithmetic and comparisons;
 - ordinary methods named `.as`, `.to`, `.at`, `.take`, `.then`, or `.else` when the executed receiver is not a DSL handle;
 - TypeScript annotations, capability types, and numeric enums erased before execution.
+- Local project modules with relative, explicit `.ts` imports, named value imports,
+  and named exported `const`/function declarations. Paths are project-relative,
+  case-sensitive, and must stay inside the project. Reached cycles and imports
+  between the circuit and test entry graphs are rejected.
 
 Control-flow tests remain JavaScript tests; they do not describe circuit branches. A nominal circuit `Condition` such as `input > 0` is therefore rejected with `RT2024` when used directly by `if`, a conditional expression, `while`, `do…while`, or a `for` condition. Use `IF(input > 0, ...)` or `when(input > 0).then(...)` to create a decider. Ordinary values retain exact JavaScript truthiness, including unary `!` for numbers, strings, `null`, arrays, and objects.
 
 Optional element and property-call chains remain native JavaScript and preserve nullish short-circuiting. They are not DSL invocation syntax: use a direct DSL selection or method call when the receiver is a Network or Combinator. DSL-sensitive expressions nested in an optional key or argument are still transformed, but native short-circuiting prevents them from executing when the receiver is nullish.
 
 The generated JavaScript calls the elaboration runtime through a compiler-selected parameter name that does not occur anywhere in the source file. User bindings or references named `__dsl`, `__dsl_1`, and similar identifiers remain ordinary JavaScript and force a different bridge name; they neither shadow nor expose the runtime API.
+
+### Local project modules
+
+The project snapshot names its circuit and test entry files explicitly; other files
+are reachable dependencies. For example:
+
+```text
+src/main.ts          circuit entry
+tests/main.test.ts   test entry
+lib/count.ts         shared helper
+```
+
+```ts
+// src/main.ts
+import { count } from '../lib/count.ts';
+const output = new Network();
+output += CC(count(5) * Signal('virtual', 'signal-A'));
+```
+
+```ts
+// lib/count.ts
+export function count(value: number): number {
+  return value;
+}
+```
+
+Imports must be relative and include the `.ts` extension. Only named value
+imports and named `const`/function exports are supported; paths use forward
+slashes, exact case, and cannot escape the project root.
 
 The language reserves all free DSL identifiers, including `Param`. User variables, parameters, destructuring bindings, functions, classes, and enums cannot be named `Signal`, `Param`, `Section`, `Network`, `CC`, `Constant`, `Selector`, `IF`, `to`, `when`, `pair`, `Each`/`EACH`, `Anything`/`Any`/`ANYTHING`/`ANY`, or `Everything`/`All`/`EVERYTHING`/`ALL`; such a binding reports `CL1045`. Property names and methods are not free identifiers, so ordinary names such as `object.Each`, `{ All() {} }`, `object.to(...)`, and `object.then(...)` remain valid. In shorthand `{ Each }`, the property name stays ordinary while the value is the free DSL wildcard reference.
 
@@ -77,9 +110,9 @@ effects are outside the supported compilation model and must not be relied on.
 
 ## Unsupported
 
-- static or dynamic imports, exports, `import.meta`, and top-level `await`;
+- dynamic imports, re-exports, default/namespace/type-only imports or exports,
+  mutable exported bindings, `import.meta`, and top-level `await`;
 - `async` functions, arrows, and methods, `await`, and `for await…of`;
-- multi-file module linking;
 - asynchronous circuit generation;
 - treating optional chaining as a circuit DSL operator;
 - relying on full TypeScript type checking or arbitrary TypeScript emit features outside the tested syntax-erasure boundary.

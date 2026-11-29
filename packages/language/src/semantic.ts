@@ -65,10 +65,19 @@ function operatorText(kind: ts.SyntaxKind): string | undefined {
   }
 }
 
-export function classifyDslSemantics(file: ParsedSourceFile): readonly SemanticSummary[] {
+export interface DslSemanticOptions {
+  readonly importedFunctions?: ReadonlyMap<string, ts.FunctionDeclaration>;
+  /** The module syntax has already been approved by the local project linker. */
+  readonly projectModule?: boolean;
+}
+
+export function classifyDslSemantics(
+  file: ParsedSourceFile,
+  options: DslSemanticOptions = {},
+): readonly SemanticSummary[] {
   const summaries: SemanticSummary[] = [];
   const scopes: Map<string, DslValueType>[] = [new Map()];
-  const resolveFunction = createFunctionResolver(file);
+  const resolveFunction = createFunctionResolver(file, options.importedFunctions);
 
   const lookup = (name: string): DslValueType => {
     for (let index = scopes.length - 1; index >= 0; index -= 1) {
@@ -185,7 +194,10 @@ export function classifyDslSemantics(file: ParsedSourceFile): readonly SemanticS
 }
 
 /** Reports DSL-invalid forms that are provable without executing compile-time control flow. */
-export function validateDslSemantics(file: ParsedSourceFile): readonly Diagnostic[] {
+export function validateDslSemantics(
+  file: ParsedSourceFile,
+  options: DslSemanticOptions = {},
+): readonly Diagnostic[] {
   const diagnostics: Diagnostic[] = [];
   const reportReservedBinding = (name: ts.BindingName): void => {
     if (ts.isIdentifier(name)) {
@@ -259,11 +271,17 @@ export function validateDslSemantics(file: ParsedSourceFile): readonly Diagnosti
       semanticScopes.pop();
     }
   };
-  const resolveFunction = createFunctionResolver(file);
+  const resolveFunction = createFunctionResolver(file, options.importedFunctions);
   const networkFunctionReturn = (name: ts.Identifier): NetworkTypeSyntax | undefined =>
-    networkTypeFromAnnotation(resolveFunction(name)?.type, file.ast);
+    networkTypeFromAnnotation(
+      resolveFunction(name)?.type,
+      resolveFunction(name)?.getSourceFile() ?? file.ast,
+    );
   const producerFunctionReturn = (name: ts.Identifier): string | undefined =>
-    producerHandleTypeFromAnnotation(resolveFunction(name)?.type, file.ast);
+    producerHandleTypeFromAnnotation(
+      resolveFunction(name)?.type,
+      resolveFunction(name)?.getSourceFile() ?? file.ast,
+    );
   interface NetworkParameterType {
     readonly name: string;
     readonly type: NetworkTypeSyntax;
@@ -1241,10 +1259,11 @@ export function validateDslSemantics(file: ParsedSourceFile): readonly Diagnosti
       );
     }
     if (
-      ts.isImportDeclaration(node) ||
-      ts.isImportEqualsDeclaration(node) ||
-      ts.isExportDeclaration(node) ||
-      ts.isExportAssignment(node)
+      !options.projectModule &&
+      (ts.isImportDeclaration(node) ||
+        ts.isImportEqualsDeclaration(node) ||
+        ts.isExportDeclaration(node) ||
+        ts.isExportAssignment(node))
     ) {
       report(
         'CL1036',
@@ -1253,6 +1272,7 @@ export function validateDslSemantics(file: ParsedSourceFile): readonly Diagnosti
       );
     }
     if (
+      !options.projectModule &&
       ts.canHaveModifiers(node) &&
       ts
         .getModifiers(node)

@@ -1,5 +1,5 @@
-import { readFile } from 'node:fs/promises';
-import { dirname, resolve } from 'node:path';
+import { open, readFile, realpath, stat } from 'node:fs/promises';
+import { dirname, isAbsolute, relative, resolve, sep } from 'node:path';
 
 import {
   LosslessJsonArray,
@@ -8,6 +8,7 @@ import {
   parseLosslessJson,
 } from '@comblang/blueprint/document';
 import { CliInputError, type CompilationOptions } from './prototype-options.js';
+import { sourceProjectLimits, type SourceFileSnapshot } from '@comblang/language';
 import { parseDiagnosticPolicy, type DiagnosticPolicy } from '@comblang/shared';
 import {
   validateNativeBlueprintHeaderMetadata,
@@ -16,6 +17,50 @@ import {
 
 export const MAX_PROJECT_DATA_ASSET_BYTES = 64 * 1024 * 1024;
 export const MAX_PROJECT_NATIVE_DECIDER_DESCRIPTION_BYTES = 64 * 1024;
+
+/** Reads linked source files with a cumulative byte cap before decoding them as text. */
+export async function loadLinkedProjectSources(
+  files: readonly { readonly path: string; readonly absolutePath: string }[],
+  maxBytes = sourceProjectLimits.sourceBytes,
+): Promise<readonly SourceFileSnapshot[]> {
+  if (!Number.isSafeInteger(maxBytes) || maxBytes < 0) {
+    throw new RangeError('The linked source byte limit must be a non-negative safe integer.');
+  }
+  let totalBytes = 0;
+  const sources: SourceFileSnapshot[] = [];
+  for (const { path, absolutePath } of files) {
+    const chunks: Buffer[] = [];
+    let handle: Awaited<ReturnType<typeof open>> | undefined;
+    try {
+      handle = await open(absolutePath, 'r');
+      while (true) {
+        const available = maxBytes - totalBytes;
+        const buffer = Buffer.allocUnsafe(Math.min(64 * 1024, available + 1));
+        const { bytesRead } = await handle.read(buffer, 0, buffer.length, null);
+        if (bytesRead === 0) break;
+        const retained = Math.min(bytesRead, available);
+        if (retained > 0) chunks.push(Buffer.from(buffer.subarray(0, retained)));
+        totalBytes += bytesRead;
+        if (totalBytes > maxBytes) {
+          throw new CliInputError(
+            'CLI1005',
+            `Linked project source ${path} exceeds the ${maxBytes}-byte total source limit.`,
+          );
+        }
+      }
+      sources.push({ path, text: Buffer.concat(chunks).toString('utf8') });
+    } catch (error) {
+      if (error instanceof CliInputError) throw error;
+      throw new CliInputError(
+        'CLI1005',
+        `Cannot read linked project source ${path}: ${error instanceof Error ? error.message : String(error)}`,
+      );
+    } finally {
+      await handle?.close();
+    }
+  }
+  return sources;
+}
 
 export interface ProjectDataAssetEntry {
   readonly id: string;
@@ -31,10 +76,12 @@ export interface ProjectDataAssetEntry {
 
 export type ProjectBlueprintHeader = NativeBlueprintHeaderMetadata;
 
-interface ProjectProfile {
+export interface ProjectProfile {
   readonly schemaVersion: 1;
   readonly source: string;
   readonly tests?: string;
+  /** Additional source paths opt the check/test commands into linked project mode. */
+  readonly files?: readonly string[];
   readonly prototypes: { readonly path: string; readonly identity?: string };
   readonly diagnostics?: DiagnosticPolicy;
   readonly dataAssets?: readonly ProjectDataAssetEntry[];
@@ -90,6 +137,7 @@ export function parseProjectProfile(text: string, path: string): ProjectProfile 
     'schemaVersion',
     'source',
     'tests',
+    'files',
     'prototypes',
     'diagnostics',
     'dataAssets',
@@ -214,10 +262,70 @@ export function parseProjectProfile(text: string, path: string): ProjectProfile 
       );
     }
   }
+  let files: readonly string[] | undefined;
+  if (root.files !== undefined) {
+    if (!Array.isArray(root.files) || root.files.length > 256) {
+      return invalid('files must be an array with at most 256 additional source paths.');
+    }
+    const sourcePath = string(root.source, 'source');
+    const testPath = root.tests === undefined ? undefined : string(root.tests, 'tests');
+    const entries = new Set<string>();
+    const folded = new Set<string>();
+    files = root.files.map((entry, index) => {
+      const filePath = string(entry, `files[${index}]`);
+      if (
+        filePath.includes('\\') ||
+        /[\r\n\u2028\u2029]/.test(filePath) ||
+        filePath.startsWith('/') ||
+        /^[A-Za-z]:/.test(filePath) ||
+        isAbsolute(filePath) ||
+        filePath
+          .split('/')
+          .some((segment) => segment.length === 0 || segment === '.' || segment === '..') ||
+        !filePath.endsWith('.ts')
+      ) {
+        return invalid(`files[${index}] must be a normalized project-relative .ts path.`);
+      }
+      const key = filePath.toLocaleLowerCase('en-US');
+      if (entries.has(filePath) || folded.has(key)) {
+        return invalid(`Duplicate or case-colliding linked project path: ${filePath}.`);
+      }
+      if (filePath === sourcePath || filePath === testPath) {
+        return invalid(`files[${index}] duplicates a selected entrypoint.`);
+      }
+      entries.add(filePath);
+      folded.add(key);
+      return filePath;
+    });
+    for (const [label, filePath] of [
+      ['source', sourcePath],
+      ...(testPath === undefined ? [] : [['tests', testPath] as const]),
+    ] as const) {
+      if (
+        filePath.includes('\\') ||
+        /[\r\n\u2028\u2029]/.test(filePath) ||
+        filePath.startsWith('/') ||
+        /^[A-Za-z]:/.test(filePath) ||
+        filePath
+          .split('/')
+          .some((segment) => segment.length === 0 || segment === '.' || segment === '..') ||
+        !filePath.endsWith('.ts')
+      ) {
+        return invalid(
+          `${label} must be a normalized project-relative .ts path in linked project mode.`,
+        );
+      }
+      const key = filePath.toLocaleLowerCase('en-US');
+      if (folded.has(key))
+        return invalid(`Duplicate or case-colliding linked project path: ${filePath}.`);
+      folded.add(key);
+    }
+  }
   return {
     schemaVersion: 1,
     source: string(root.source, 'source'),
     ...(root.tests === undefined ? {} : { tests: string(root.tests, 'tests') }),
+    ...(files === undefined ? {} : { files }),
     prototypes: {
       path: string(prototypes.path, 'prototypes.path'),
       ...(prototypes.identity === undefined
@@ -249,6 +357,19 @@ export async function resolveProjectOptions(
     );
   }
   const profile = parseProjectProfile(text, projectPath);
+  const linkedProject = profile.files !== undefined;
+  if (linkedProject && command !== 'check' && command !== 'test') {
+    throw new CliInputError(
+      'CLI1001',
+      'Linked project manifests are supported only by check and test; this command does not yet execute the project module graph.',
+    );
+  }
+  if (linkedProject && options.files.length > 0) {
+    throw new CliInputError(
+      'CLI1001',
+      'Linked project entrypoints are selected by source/tests in the manifest; positional file overrides are not supported.',
+    );
+  }
   if (
     profile.prototypes.identity !== undefined &&
     options.prototypeIdentity !== undefined &&
@@ -261,6 +382,57 @@ export async function resolveProjectOptions(
   }
   const base = dirname(projectPath);
   let files = options.files;
+  let linkedProjectFiles:
+    readonly { readonly path: string; readonly absolutePath: string }[] | undefined;
+  if (linkedProject) {
+    let realBase: string;
+    try {
+      realBase = await realpath(base);
+    } catch (error) {
+      throw new CliInputError(
+        'CLI1005',
+        `Cannot resolve linked project root ${base}: ${error instanceof Error ? error.message : String(error)}`,
+      );
+    }
+    const declared = [
+      profile.source,
+      ...(profile.tests === undefined ? [] : [profile.tests]),
+      ...profile.files!,
+    ];
+    const realFiles = new Set<string>();
+    linkedProjectFiles = await Promise.all(
+      declared.map(async (path) => {
+        const candidate = resolve(base, ...path.split('/'));
+        let actual: string;
+        try {
+          actual = await realpath(candidate);
+          const info = await stat(actual);
+          if (!info.isFile()) throw new Error('path is not a regular file.');
+        } catch (error) {
+          throw new CliInputError(
+            'CLI1005',
+            `Cannot resolve linked project source ${path}: ${error instanceof Error ? error.message : String(error)}`,
+          );
+        }
+        const fromRoot = relative(realBase, actual);
+        if (isAbsolute(fromRoot) || fromRoot === '..' || fromRoot.startsWith(`..${sep}`)) {
+          throw new CliInputError(
+            'CLI1005',
+            `Linked project source ${path} resolves outside the manifest directory.`,
+          );
+        }
+        const identity = actual.toLocaleLowerCase('en-US');
+        if (realFiles.has(identity)) {
+          throw new CliInputError(
+            'CLI1005',
+            `Multiple linked project paths resolve to the same file: ${path}.`,
+          );
+        }
+        realFiles.add(identity);
+        return { path, absolutePath: actual };
+      }),
+    );
+  }
   if (files.length === 0) {
     if (command === 'test' && profile.tests === undefined) {
       throw new CliInputError(
@@ -277,6 +449,11 @@ export async function resolveProjectOptions(
   return {
     ...options,
     files,
+    ...(linkedProjectFiles === undefined ? {} : { linkedProjectFiles }),
+    ...(linkedProject ? { linkedProjectCircuitEntry: profile.source } : {}),
+    ...(linkedProject && profile.tests !== undefined
+      ? { linkedProjectTestEntry: profile.tests }
+      : {}),
     prototypePath: resolve(base, profile.prototypes.path),
     ...(prototypeIdentity === undefined ? {} : { prototypeIdentity }),
     projectDataAssets: profile.dataAssets ?? [],

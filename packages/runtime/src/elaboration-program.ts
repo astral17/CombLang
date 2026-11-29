@@ -17,6 +17,7 @@ import {
 } from '@comblang/factorio';
 import type {
   ElaborationJavaScript,
+  ProjectElaborationJavaScript,
   EntityBehaviorKey,
   EntityArithmeticConfiguration,
   EntityConstantConfiguration,
@@ -74,6 +75,7 @@ import {
 import {
   ElaborationExecutionError,
   ElaborationOperationLimitError,
+  ProjectModuleExecutionError,
   RecoverableElaborationExecutionError,
 } from './elaboration-errors.js';
 import { ElaborationColorConstraints } from './elaboration-color-constraints.js';
@@ -744,7 +746,7 @@ export interface ElaborationExecutionOptions {
   readonly operationBudget?: number;
 }
 
-export { ElaborationExecutionError, ElaborationOperationLimitError };
+export { ElaborationExecutionError, ElaborationOperationLimitError, ProjectModuleExecutionError };
 
 function isSignalId(value: unknown): value is SignalId {
   if (findBlueprintParameterHandle(value) !== undefined) return false;
@@ -885,7 +887,8 @@ function isPlainDataRecord(value: unknown): value is Record<string, unknown> {
 }
 
 class ElaborationRecorder {
-  readonly #fileId: SourceFileId;
+  #activeFileId: SourceFileId;
+  readonly #projectErrorOrigins = new WeakMap<Error, SourceFileId>();
   readonly #networks: DirectElaborationPlan['networks'][number][] = [];
   readonly #networkStates = new Map<string, NetworkRuntimeState>();
   readonly #networkValues = new Map<string, NetworkValue>();
@@ -1012,7 +1015,7 @@ class ElaborationRecorder {
     nativeDeciderAssets: ReadonlyMap<string, NativeDeciderAssetReference> | undefined,
     nativeDeciderAssetErrors: ReadonlyMap<string, string> | undefined,
   ) {
-    this.#fileId = fileId;
+    this.#activeFileId = fileId;
     this.#dslCallBudget = dslCallBudget;
     this.#prototypes = prototypes;
     this.#entityContext = entityContext;
@@ -4653,8 +4656,34 @@ class ElaborationRecorder {
     return new Map(this.#signalParameterUseSources);
   }
 
-  executionApi(): typeof this.api {
+  executionApi(fileId: SourceFileId = this.#activeFileId): typeof this.api {
     const executionOperations: Record<string, unknown> = { ...this.api };
+    executionOperations.wrapProjectExport = (value: unknown): unknown => {
+      if (typeof value !== 'function') return value;
+      const rememberOrigin = (error: unknown): void => {
+        if (error instanceof Error && !this.#projectErrorOrigins.has(error)) {
+          this.#projectErrorOrigins.set(error, fileId);
+        }
+      };
+      return new Proxy(value, {
+        apply: (target, thisArgument, arguments_) => {
+          try {
+            return Reflect.apply(target, thisArgument, arguments_);
+          } catch (error) {
+            rememberOrigin(error);
+            throw error;
+          }
+        },
+        construct: (target, arguments_, newTarget) => {
+          try {
+            return Reflect.construct(target, arguments_, newTarget);
+          } catch (error) {
+            rememberOrigin(error);
+            throw error;
+          }
+        },
+      });
+    };
     if (this.#parameterCapture !== undefined) {
       executionOperations.declareBlueprintNumberParameter = (...args: unknown[]) => {
         if (args.length !== 4 || !isRawSpan(args[3])) {
@@ -4694,6 +4723,8 @@ class ElaborationRecorder {
       name,
       (...args: unknown[]) => {
         const frame: ExecutionApiFrame = { operation: name, dslDomain: false };
+        const previousFileId = this.#activeFileId;
+        this.#activeFileId = fileId;
         this.#executionApiFrames.push(frame);
         const rawSpan =
           (name === 'network' || name === 'bind') && typeof args.at(-1) === 'function'
@@ -4741,10 +4772,21 @@ class ElaborationRecorder {
               );
             }
           }
+          const projectErrorOrigin = this.projectErrorOrigin(error);
           if (
+            projectErrorOrigin !== undefined &&
+            !(error instanceof BlueprintParameterError) &&
+            !(error instanceof ElaborationExecutionError) &&
+            !(error instanceof ElaborationOperationLimitError)
+          ) {
+            normalized = new ProjectModuleExecutionError(error, projectErrorOrigin);
+          }
+          if (
+            projectErrorOrigin === undefined &&
             !(error instanceof BlueprintParameterError) &&
             !(error instanceof ElaborationExecutionError) &&
             !(error instanceof ElaborationOperationLimitError) &&
+            !(error instanceof ProjectModuleExecutionError) &&
             error instanceof Error &&
             isRawSpan(rawSpan)
           ) {
@@ -4760,6 +4802,7 @@ class ElaborationRecorder {
           throw normalized;
         } finally {
           const popped = this.#executionApiFrames.pop();
+          this.#activeFileId = previousFileId;
           if (popped !== frame) {
             throw new Error('Elaboration execution API frame stack is unbalanced.');
           }
@@ -4767,6 +4810,10 @@ class ElaborationRecorder {
       },
     ]);
     return Object.freeze(Object.fromEntries(wrapped)) as typeof this.api;
+  }
+
+  projectErrorOrigin(error: unknown): SourceFileId | undefined {
+    return error instanceof Error ? this.#projectErrorOrigins.get(error) : undefined;
   }
 
   closeAfterExecution(): void {
@@ -4781,7 +4828,7 @@ class ElaborationRecorder {
   }
 
   #span(raw: RawSpan): SourceSpan {
-    return { fileId: this.#fileId, start: raw.start, end: raw.end };
+    return { fileId: this.#activeFileId, start: raw.start, end: raw.end };
   }
 
   #placementOrigin(
@@ -11351,6 +11398,7 @@ function executeElaborationProgramInternal(
   program: ElaborationJavaScript,
   options: ElaborationExecutionOptions = {},
   parameterCapture?: BlueprintParameterCapture,
+  projectModules?: readonly ProjectElaborationJavaScript[],
 ): {
   readonly plan: DirectElaborationPlan;
   readonly resolvedNumberDefaults?: SourceResolvedNumberDefaultContext;
@@ -11389,7 +11437,63 @@ function executeElaborationProgramInternal(
     options.nativeDeciderAssetErrors,
   );
   try {
-    Function(program.runtimeParameter, `"use strict";\n${program.code}`)(recorder.executionApi());
+    if (projectModules === undefined) {
+      Function(program.runtimeParameter, `"use strict";\n${program.code}`)(recorder.executionApi());
+    } else {
+      const exportsByPath = new Map<string, object>();
+      for (const module of projectModules) {
+        if (
+          module.format !== 'comblang-elaboration-js' ||
+          !/^[$A-Z_a-z][$0-9A-Z_a-z]*$/.test(module.runtimeParameter) ||
+          !/^[$A-Z_a-z][$0-9A-Z_a-z]*$/.test(module.moduleImportsParameter) ||
+          !/^[$A-Z_a-z][$0-9A-Z_a-z]*$/.test(module.moduleExportsParameter) ||
+          module.containsUnsupportedAsync
+        ) {
+          throw new Error(
+            `Invalid or unsupported project module ${JSON.stringify(module.modulePath)}.`,
+          );
+        }
+        if (exportsByPath.has(module.modulePath)) {
+          throw new Error(`Duplicate project module ${JSON.stringify(module.modulePath)}.`);
+        }
+        const imports = Object.create(null) as Record<string, object>;
+        for (const dependency of module.moduleDependencies) {
+          const dependencyExports = exportsByPath.get(dependency);
+          if (dependencyExports === undefined) {
+            throw new Error(
+              `Project module ${module.modulePath} ran before dependency ${dependency}.`,
+            );
+          }
+          imports[dependency] = dependencyExports;
+        }
+        const moduleExports = Object.create(null) as object;
+        try {
+          Function(
+            module.runtimeParameter,
+            module.moduleImportsParameter,
+            module.moduleExportsParameter,
+            `"use strict";\n${module.code}`,
+          )(recorder.executionApi(module.fileId), imports, moduleExports);
+        } catch (error) {
+          if (
+            error instanceof ElaborationExecutionError ||
+            error instanceof ElaborationOperationLimitError ||
+            error instanceof BlueprintParameterError ||
+            error instanceof ProjectModuleExecutionError
+          ) {
+            throw error;
+          }
+          throw new ProjectModuleExecutionError(
+            error,
+            recorder.projectErrorOrigin(error) ?? module.fileId,
+          );
+        }
+        exportsByPath.set(module.modulePath, moduleExports);
+      }
+      if (!exportsByPath.has(projectModules.at(-1)?.modulePath ?? '')) {
+        throw new Error('The project module graph did not execute an entry module.');
+      }
+    }
   } catch (error) {
     recorder.closeAfterExecution();
     throw error;
@@ -11418,6 +11522,16 @@ export function executeElaborationProgram(
   return executeElaborationProgramInternal(program, options).plan;
 }
 
+/** Executes an already linked dependency-first circuit graph with one recorder and module cache. */
+export function executeElaborationProjectModules(
+  modules: readonly ProjectElaborationJavaScript[],
+  options: ElaborationExecutionOptions = {},
+): DirectElaborationPlan {
+  const entry = modules.at(-1);
+  if (entry === undefined) throw new Error('A project circuit graph must contain an entry module.');
+  return executeElaborationProgramInternal(entry, options, undefined, modules).plan;
+}
+
 /** Host-local test/preparation seam; deliberately omitted from the runtime package barrel. */
 export interface ExecutedElaborationWithBlueprintParameters {
   readonly plan: DirectElaborationPlan;
@@ -11441,6 +11555,27 @@ export function executeElaborationProgramWithParameters(
   const capture = new BlueprintParameterCapture();
   try {
     const execution = executeElaborationProgramInternal(program, options, capture);
+    return Object.freeze({
+      ...execution,
+      session: capture.session,
+      parameters: capture.declarations(),
+    });
+  } catch (error) {
+    capture.seal();
+    throw error;
+  }
+}
+
+/** Parameter-capturing project execution uses the same single recorder as ordinary builds. */
+export function executeElaborationProjectModulesWithParameters(
+  modules: readonly ProjectElaborationJavaScript[],
+  options: ElaborationExecutionOptions = {},
+): ExecutedElaborationWithBlueprintParameters {
+  const entry = modules.at(-1);
+  if (entry === undefined) throw new Error('A project circuit graph must contain an entry module.');
+  const capture = new BlueprintParameterCapture();
+  try {
+    const execution = executeElaborationProgramInternal(entry, options, capture, modules);
     return Object.freeze({
       ...execution,
       session: capture.session,
