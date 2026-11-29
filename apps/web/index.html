@@ -509,7 +509,7 @@
               <output id="schematic-source-reason" aria-live="polite"></output>
               <output id="schematic-placement-reason" aria-live="polite"></output>
               <section id="placement-edit-controls" class="placement-edit-controls" hidden>
-                <h4>Edit physical placement</h4>
+                <h4>Move object</h4>
                 <div class="placement-edit-inputs">
                   <label for="placement-edit-x"
                     >x <input id="placement-edit-x" type="number" step="any"
@@ -519,11 +519,15 @@
                   /></label>
                 </div>
                 <div class="placement-edit-actions">
-                  <button id="placement-edit-preview" type="button">Preview</button>
+                  <button id="placement-edit-preview" type="button">Preview move</button>
                   <button id="placement-edit-cancel" type="button" disabled>Cancel</button>
                   <button id="placement-edit-apply" type="button" disabled>Apply</button>
                 </div>
                 <output id="placement-edit-status" aria-live="polite"></output>
+                <label id="placement-edit-warning-acceptance" hidden>
+                  <input id="placement-edit-accept-warnings" type="checkbox" />
+                  Accept modeled placement warnings
+                </label>
                 <section id="placement-edit-preview-details" class="placement-edit-preview" hidden>
                   <p id="placement-edit-values"></p>
                   <div>

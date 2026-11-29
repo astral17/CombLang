@@ -11,6 +11,7 @@ import type { EntityPrototype } from '@comblang/prototypes';
 import { compileSourceProgram } from '@comblang/runtime/source-compilation';
 
 import { buildCircuitSchematicScene } from './circuit-schematic-data.js';
+import { buildPhysicalBlueprintScene } from './blueprint-physical-scene.js';
 import { createSourceCircuitArtifact } from './source-circuit-artifact.js';
 import {
   bindPlacementEditControls,
@@ -22,6 +23,7 @@ import {
   type PlacementEditOrigin,
   type PlacementEditRange,
 } from './placement-edit.js';
+import { verifyPlacementCandidate, type PlacementCandidate } from './placement-candidate.js';
 
 const fileId = sourceFileId('main.factorio.ts');
 
@@ -100,10 +102,120 @@ function contextFromArtifact(
   };
 }
 
+function automaticPlacementContext(
+  sourceText: string,
+  environment = {},
+): {
+  readonly context: PlacementEditContext;
+  readonly nodeId: string;
+  readonly artifact: ReturnType<typeof createSourceCircuitArtifact>;
+} {
+  const compilation = compileSourceProgram(
+    { path: 'main.factorio.ts', text: sourceText },
+    environment,
+  );
+  if (compilation.plan === undefined || compilation.resolvedCircuit === undefined)
+    throw new Error('Expected an automatic placement fixture to compile.');
+  const artifact = createSourceCircuitArtifact(compilation.plan, compilation.resolvedCircuit);
+  const schematicNode = buildCircuitSchematicScene(artifact).nodes.find(
+    (candidate) => candidate.kind === 'producer' && candidate.source !== undefined,
+  );
+  if (schematicNode?.source === undefined)
+    throw new Error('Expected the automatic producer to retain source provenance.');
+  const physicalNode = buildPhysicalBlueprintScene(artifact).nodes.find(
+    (candidate) => candidate.id === schematicNode.id,
+  );
+  if (physicalNode === undefined) throw new Error('Expected the physical producer projection.');
+  const identity = {
+    sourceRevision: 7,
+    sourceText,
+    profileSelectionRevision: 3,
+    buildIdentity: 11,
+  };
+  return {
+    nodeId: schematicNode.id,
+    artifact,
+    context: {
+      workspace: true,
+      sourceFileId: fileId,
+      currentIdentity: identity,
+      artifactIdentity: identity,
+      sourceEditIdentity: 19,
+      selectedNodeId: schematicNode.id,
+      placement: {
+        x: physicalNode.position.x,
+        y: physicalNode.position.y,
+        direction: physicalNode.direction,
+      },
+      sourceOrigin: schematicNode.source,
+      sourceInstancePath: schematicNode.instancePath,
+      sourceInstanceCount: 1,
+    },
+  };
+}
+
 function span(text: string, value: string, from = 0) {
   const start = text.indexOf(value, from);
   if (start < 0) throw new Error(`Missing fixture span: ${value}`);
   return { fileId, start, end: start + value.length };
+}
+
+function withoutLaterProducerPlacementOrigin(
+  artifact: ReturnType<typeof compileArtifact>,
+  sourceText: string,
+  marker: string,
+): ReturnType<typeof compileArtifact> {
+  const markerStart = sourceText.indexOf(marker);
+  if (markerStart < 0) throw new Error(`Missing producer marker: ${marker}`);
+  const ir = artifact.execution.circuit.ir;
+  const producers = ir.producers.map((producer) => {
+    if (
+      producer.provenance.source === undefined ||
+      producer.provenance.source.start < markerStart ||
+      producer.placement === undefined
+    )
+      return producer;
+    const { placementOrigin: _placementOrigin, ...withoutOrigin } = producer;
+    return withoutOrigin;
+  });
+  const execution = {
+    ...artifact.execution,
+    circuit: { ...artifact.execution.circuit, ir: { ...ir, producers } },
+  };
+  return { ...artifact, execution } as ReturnType<typeof compileArtifact>;
+}
+
+function withRawEntityConfiguration(
+  artifact: ReturnType<typeof compileArtifact>,
+  provenanceValue: string,
+): ReturnType<typeof compileArtifact> {
+  const ir = artifact.execution.circuit.ir;
+  const firstEntity = ir.entities[0];
+  if (firstEntity === undefined) throw new Error('Expected a linked Entity in the fixture.');
+  const entities = ir.entities.map((entity) =>
+    entity.id !== firstEntity.id
+      ? entity
+      : {
+          ...entity,
+          configuration: {
+            mode: 'raw' as const,
+            payload: {
+              native: {
+                tags: {
+                  placement: 'fixed',
+                  placementOrigin: 'explicit',
+                  provenance: provenanceValue,
+                },
+              },
+            },
+          },
+        },
+  );
+  const execution = {
+    ...artifact.execution,
+    circuit: { ...artifact.execution.circuit, ir: { ...ir, entities } },
+  };
+  return { ...artifact, execution } as ReturnType<typeof compileArtifact>;
 }
 
 function contextFor(
@@ -409,7 +521,385 @@ describe('source-backed literal placement editing', () => {
   });
 });
 
+describe('automatic source-backed placement insertion', () => {
+  test.each([
+    ['Constant producer', "const A = Signal('virtual', 'signal-A');\nconst output = CC(5 * A);"],
+    [
+      'operator Arithmetic producer',
+      "const A = Signal('virtual', 'signal-A');\nconst input = new Network();\nconst output = new Network();\noutput += (input[A] + 1);",
+    ],
+    [
+      'IF producer',
+      "const A = Signal('virtual', 'signal-A');\nconst input = new Network();\nconst output = IF(input[A] > 0, input[A]);",
+    ],
+    [
+      'when/then producer',
+      "const A = Signal('virtual', 'signal-A');\nconst input = new Network();\nconst output = when(input[A] > 0).then(input[A] /* keep comment */);",
+    ],
+  ])(
+    'inserts .at for a unique automatic %s and recompiles at requested coordinates',
+    async (_name, sourceText) => {
+      const { context } = automaticPlacementContext(sourceText);
+      const result = createPlacementEditProposal(context, { x: 12.5, y: -6 });
+
+      expect(result.kind).toBe('ready');
+      if (result.kind !== 'ready')
+        throw new Error('Expected a safe automatic placement insertion.');
+      const updatedSource = applyRanges(sourceText, result.proposal.edits);
+      expect(updatedSource).toContain('.at(12.5, -6)');
+      if (sourceText.includes('/* keep comment */'))
+        expect(updatedSource).toContain('/* keep comment */');
+
+      const updatedCompilation = compileSourceProgram({
+        path: 'main.factorio.ts',
+        text: updatedSource,
+      });
+      if (updatedCompilation.plan === undefined || updatedCompilation.resolvedCircuit === undefined)
+        throw new Error('Expected the inserted placement to compile.');
+      const updatedArtifact = createSourceCircuitArtifact(
+        updatedCompilation.plan,
+        updatedCompilation.resolvedCircuit,
+      );
+      const updatedNode = buildCircuitSchematicScene(updatedArtifact).nodes.find(
+        (candidate) => candidate.kind === 'producer' && candidate.placement?.x === 12.5,
+      );
+      expect(updatedNode?.placement).toMatchObject({ x: 12.5, y: -6 });
+    },
+  );
+
+  test('rejects a candidate that moves an unrelated explicit placement with unavailable origin', () => {
+    const sourceText = [
+      "const A = Signal('virtual', 'signal-A');",
+      'const target = CC(5 * A);',
+      'const fixed = CC(7 * A);',
+      'const place = fixed.at;',
+      'place(Math.random() < 0.5 ? 20 : 25, 20);',
+    ].join('\n');
+    const random = vi.spyOn(Math, 'random').mockReturnValue(0);
+    try {
+      const { artifact, context } = automaticPlacementContext(sourceText);
+      const fixedStart = sourceText.indexOf('const fixed');
+      const fixedNode = buildCircuitSchematicScene(artifact).nodes.find(
+        (node) => node.kind === 'producer' && (node.source?.start ?? -1) >= fixedStart,
+      );
+      expect(fixedNode?.placement).toMatchObject({ x: 20, y: 20 });
+      expect(fixedNode?.placementOrigin?.kind).toBe('unavailable');
+
+      const proposalResult = createPlacementEditProposal(context, { x: 12.5, y: -6 });
+      if (proposalResult.kind !== 'ready')
+        throw new Error('Expected the automatic target to accept an explicit placement.');
+      const candidateSource = applyRanges(sourceText, proposalResult.proposal.edits);
+      const candidateIdentity = {
+        ...context.currentIdentity,
+        sourceText: candidateSource,
+        buildIdentity: context.currentIdentity.buildIdentity + 1,
+      };
+
+      random.mockReturnValue(1);
+      const movedCandidate = compileArtifact(candidateSource);
+      const movedFixedNode = buildCircuitSchematicScene(movedCandidate).nodes.find(
+        (node) => node.kind === 'producer' && (node.source?.start ?? -1) >= fixedStart,
+      );
+      expect(movedFixedNode?.placement).toMatchObject({ x: 25, y: 20 });
+      expect(
+        verifyPlacementCandidate(
+          artifact,
+          movedCandidate,
+          proposalResult.proposal,
+          candidateIdentity,
+        ),
+      ).toMatchObject({ ok: false, reason: expect.stringContaining('another authored placement') });
+
+      random.mockReturnValue(0);
+      const stableCandidate = compileArtifact(candidateSource);
+      const verified = verifyPlacementCandidate(
+        artifact,
+        stableCandidate,
+        proposalResult.proposal,
+        candidateIdentity,
+      );
+      expect(verified.ok).toBe(true);
+
+      const originlessCurrent = withoutLaterProducerPlacementOrigin(
+        artifact,
+        sourceText,
+        'const fixed',
+      );
+      const originlessMovedCandidate = withoutLaterProducerPlacementOrigin(
+        movedCandidate,
+        candidateSource,
+        'const fixed',
+      );
+      expect(
+        verifyPlacementCandidate(
+          originlessCurrent,
+          originlessMovedCandidate,
+          proposalResult.proposal,
+          candidateIdentity,
+        ),
+      ).toMatchObject({
+        ok: false,
+        reason: expect.stringContaining('another authored placement'),
+      });
+    } finally {
+      random.mockRestore();
+    }
+  });
+
+  test('ignores source offsets on connector bindings and preserves nested raw configuration', () => {
+    const sourceText = [
+      "const A = Signal('virtual', 'signal-A');",
+      'const target = CC(5 * A);',
+      'const input = CC(1 * A);',
+      'const output = new Network();',
+      "const device = Entity('arithmetic-combinator').at(1, 2);",
+      'device(input);',
+      'output += device;',
+    ].join('\n');
+    const environment = syntheticArithmeticEnvironment();
+    const { artifact, context } = automaticPlacementContext(sourceText, environment);
+    const proposalResult = createPlacementEditProposal(context, { x: 12.5, y: -6 });
+    if (proposalResult.kind !== 'ready')
+      throw new Error('Expected the automatic target to accept an explicit placement.');
+    const candidateSource = applyRanges(sourceText, proposalResult.proposal.edits);
+    const candidate = compileArtifact(candidateSource, environment);
+    const candidateIdentity = {
+      ...context.currentIdentity,
+      sourceText: candidateSource,
+      buildIdentity: context.currentIdentity.buildIdentity + 1,
+    };
+
+    const baselineWithConfig = withRawEntityConfiguration(artifact, 'unchanged');
+    expect(
+      verifyPlacementCandidate(
+        baselineWithConfig,
+        withRawEntityConfiguration(candidate, 'unchanged'),
+        proposalResult.proposal,
+        candidateIdentity,
+      ),
+    ).toMatchObject({ ok: true });
+    expect(
+      verifyPlacementCandidate(
+        baselineWithConfig,
+        withRawEntityConfiguration(candidate, 'changed'),
+        proposalResult.proposal,
+        candidateIdentity,
+      ),
+    ).toMatchObject({ ok: false, reason: expect.stringContaining('topology') });
+  });
+
+  test('accepts a candidate only when provenance, requested position, direction and topology match', () => {
+    const sourceText =
+      "const A = Signal('virtual', 'signal-A');\nconst input = new Network();\nconst output = input[A] + 1;";
+    const { artifact, context } = automaticPlacementContext(sourceText);
+    const result = createPlacementEditProposal(context, { x: 12.5, y: -6 });
+    if (result.kind !== 'ready') throw new Error('Expected a placement proposal.');
+    const candidateSource = applyRanges(sourceText, result.proposal.edits);
+    const compilation = compileSourceProgram({ path: 'main.factorio.ts', text: candidateSource });
+    if (compilation.plan === undefined || compilation.resolvedCircuit === undefined)
+      throw new Error('Expected the candidate to compile.');
+    const candidate = createSourceCircuitArtifact(compilation.plan, compilation.resolvedCircuit);
+
+    const candidateIdentity = {
+      ...context.currentIdentity,
+      sourceText: candidateSource,
+      buildIdentity: context.currentIdentity.buildIdentity + 1,
+    };
+    const verified = verifyPlacementCandidate(
+      artifact,
+      candidate,
+      result.proposal,
+      candidateIdentity,
+    );
+    if (!verified.ok) throw new Error(verified.reason);
+    expect(verified.candidate).toMatchObject({
+      selectedNodeId: expect.any(String),
+      requiresWarningAcceptance: false,
+    });
+
+    const wrongDirectionSource = candidateSource.replace('.at(12.5, -6)', '.at(12.5, -6, 4)');
+    const wrongDirectionCompilation = compileSourceProgram({
+      path: 'main.factorio.ts',
+      text: wrongDirectionSource,
+    });
+    if (
+      wrongDirectionCompilation.plan === undefined ||
+      wrongDirectionCompilation.resolvedCircuit === undefined
+    )
+      throw new Error('Expected the wrong-direction candidate to compile.');
+    expect(
+      verifyPlacementCandidate(
+        artifact,
+        createSourceCircuitArtifact(
+          wrongDirectionCompilation.plan,
+          wrongDirectionCompilation.resolvedCircuit,
+        ),
+        result.proposal,
+        { ...candidateIdentity, sourceText: wrongDirectionSource },
+      ),
+    ).toMatchObject({ ok: false, reason: expect.stringContaining('direction') });
+
+    const changedTopologyCompilation = compileSourceProgram({
+      path: 'main.factorio.ts',
+      text: `${candidateSource}\nconst extra = input[A] + 2;`,
+    });
+    if (
+      changedTopologyCompilation.plan === undefined ||
+      changedTopologyCompilation.resolvedCircuit === undefined
+    )
+      throw new Error('Expected the changed-topology candidate to compile.');
+    expect(
+      verifyPlacementCandidate(
+        artifact,
+        createSourceCircuitArtifact(
+          changedTopologyCompilation.plan,
+          changedTopologyCompilation.resolvedCircuit,
+        ),
+        result.proposal,
+        { ...candidateIdentity, sourceText: `${candidateSource}\nconst extra = input[A] + 2;` },
+      ),
+    ).toMatchObject({ ok: false, reason: expect.stringContaining('topology') });
+  });
+
+  test('keeps helper-created producers navigable but blocks a shared source-site edit', () => {
+    const sourceText =
+      "const A = Signal('virtual', 'signal-A');\nfunction place() { return CC(1 * A).at(5, 6); }\nconst first = place();\nconst second = place();";
+    const compilation = compileSourceProgram({ path: 'main.factorio.ts', text: sourceText });
+    if (compilation.plan === undefined || compilation.resolvedCircuit === undefined)
+      throw new Error('Expected the shared helper fixture to compile.');
+    const artifact = createSourceCircuitArtifact(compilation.plan, compilation.resolvedCircuit);
+    const node = buildCircuitSchematicScene(artifact).nodes.find(
+      (candidate) => candidate.kind === 'producer' && candidate.placement?.x === 5,
+    );
+    if (
+      node?.id === undefined ||
+      node.placement === undefined ||
+      node.placementOrigin === undefined ||
+      node.source === undefined
+    )
+      throw new Error('Expected a placed helper producer.');
+    const identity = {
+      sourceRevision: 7,
+      sourceText,
+      profileSelectionRevision: 3,
+      buildIdentity: 11,
+    };
+    const context: PlacementEditContext = {
+      workspace: true,
+      sourceFileId: fileId,
+      currentIdentity: identity,
+      artifactIdentity: identity,
+      sourceEditIdentity: 19,
+      selectedNodeId: node.id,
+      placement: node.placement,
+      placementOrigin: node.placementOrigin,
+      ...(node.placementOriginInstanceCount === undefined
+        ? {}
+        : { instanceCount: node.placementOriginInstanceCount }),
+      sourceOrigin: node.source,
+      sourceInstancePath: node.instancePath,
+      sourceInstanceCount: 2,
+    };
+
+    expect(createPlacementEditProposal(context, { x: 9, y: 6 })).toMatchObject({
+      kind: 'blocked',
+      reason: expect.stringContaining('2 physical instances'),
+    });
+  });
+});
+
 describe('placement edit controls and undo', () => {
+  test('cancels stale candidate replies and requires explicit warning acceptance', async () => {
+    const callText = 'input.at(1, 2)';
+    const originalText = `const output = ${callText};`;
+    let context = contextFor(originalText, callText, 'input', ['1', '2'], {
+      placement: { x: 1, y: 2 },
+    });
+    let text = originalText;
+    const completions: ((candidate: PlacementCandidate) => void)[] = [];
+    const signals: AbortSignal[] = [];
+    const candidate: PlacementCandidate = {
+      artifact: {} as PlacementCandidate['artifact'],
+      identity: context.currentIdentity,
+      selectedNodeId: context.selectedNodeId!,
+      warnings: [],
+      requiresWarningAcceptance: true,
+      warningSummary: 'BPPLACE001: pinned overlap',
+    };
+    const editor: PlacementEditEditor = {
+      getValue: () => text,
+      replaceRanges: vi.fn((ranges) => {
+        text = applyRanges(text, ranges);
+        context = {
+          ...context,
+          currentIdentity: {
+            ...context.currentIdentity,
+            sourceRevision: context.currentIdentity.sourceRevision + 1,
+            sourceText: text,
+          },
+          sourceEditIdentity: context.sourceEditIdentity + 1,
+        };
+      }),
+    };
+    const controls = fakeControls();
+    const controller = createPlacementEditController(
+      () => context,
+      editor,
+      () => undefined,
+      (_proposal, signal) =>
+        new Promise((resolve) => {
+          signals.push(signal);
+          completions.push(resolve);
+        }),
+    );
+    bindPlacementEditControls(controls, controller);
+    controls.x.value = '8';
+    controls.y.value = '9';
+
+    await controls.preview.fire('click');
+    expect(controller.state().compilingCandidate).toBe(true);
+    await controls.cancel.fire('click');
+    expect(signals[0]?.aborted).toBe(true);
+    completions[0]?.(candidate);
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(controller.state().candidate).toBeUndefined();
+
+    await controls.preview.fire('click');
+    context = {
+      ...context,
+      currentIdentity: {
+        ...context.currentIdentity,
+        sourceText: originalText.replace('output', 'result'),
+      },
+    };
+    controller.refresh();
+    expect(signals[1]?.aborted).toBe(true);
+    completions[1]?.(candidate);
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(controller.state().candidate).toBeUndefined();
+
+    context = contextFor(originalText, callText, 'input', ['1', '2'], {
+      placement: { x: 1, y: 2 },
+    });
+    await controls.preview.fire('click');
+    completions[2]?.(candidate);
+    await Promise.resolve();
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(controller.state()).toMatchObject({
+      candidate: { requiresWarningAcceptance: true },
+      warningAccepted: false,
+    });
+    await controls.apply.fire('click');
+    expect(editor.replaceRanges).not.toHaveBeenCalled();
+    controller.acceptWarnings(true);
+    await controls.apply.fire('click');
+    expect(text).toContain('input.at(8, 9)');
+    expect(editor.replaceRanges).toHaveBeenCalledTimes(1);
+  });
+
   test('Preview, Apply, Cancel and Undo callbacks edit once and retain a guarded inverse', async () => {
     const callText = 'input.at(-16, 20, Direction.North)';
     const originalText = `const output = ${callText};`;

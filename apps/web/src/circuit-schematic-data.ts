@@ -62,6 +62,7 @@ export interface SchematicNode {
   readonly subtitle: string;
   readonly networkColor?: 'red' | 'green';
   readonly source?: SourceSpan;
+  readonly sourceOriginInstanceCount?: number;
   readonly instancePath: readonly string[];
   readonly configuration?: string;
   readonly placement?: { readonly x: number; readonly y: number; readonly direction?: number };
@@ -136,6 +137,7 @@ interface MutableNode {
   subtitle: string;
   networkColor?: 'red' | 'green';
   source?: SourceSpan;
+  sourceOriginInstanceCount?: number;
   instancePath: readonly string[];
   configuration?: string;
   placement?: { readonly x: number; readonly y: number; readonly direction?: number };
@@ -522,6 +524,7 @@ function entityNode(
   budget: PortBudget,
   focusPorts?: FocusPortCollector,
   placementOriginInstanceCount?: number,
+  sourceOriginInstanceCount?: number,
 ): MutableNode {
   const node: MutableNode = {
     id: `entity:${entity.id}`,
@@ -529,6 +532,7 @@ function entityNode(
     label: shortText(entity.prototypeName),
     subtitle: 'Entity',
     source: entity.provenance.source,
+    ...(sourceOriginInstanceCount === undefined ? {} : { sourceOriginInstanceCount }),
     instancePath: shortPath(entity.provenance.instancePath),
     ...(entity.configuration === undefined
       ? {}
@@ -599,6 +603,7 @@ function producerNode(
   producer: CircuitProducerNode,
   ordinal?: number,
   placementOriginInstanceCount?: number,
+  sourceOriginInstanceCount?: number,
 ): MutableNode {
   return {
     id: `producer:${producer.id}`,
@@ -606,6 +611,7 @@ function producerNode(
     label: producerLabel(producer.kind),
     subtitle: ordinal === undefined ? 'Standalone producer' : `Standalone producer ${ordinal + 1}`,
     ...(producer.provenance.source === undefined ? {} : { source: producer.provenance.source }),
+    ...(sourceOriginInstanceCount === undefined ? {} : { sourceOriginInstanceCount }),
     instancePath: shortPath(producer.provenance.instancePath),
     configuration: producerConfigurationSummary(producer),
     ...(producer.placement === undefined ? {} : { placement: producer.placement }),
@@ -957,6 +963,22 @@ export function buildCircuitSchematicScene(
 ): CircuitSchematicScene {
   const ir = artifact.execution.circuit.ir;
   const placementOriginCounts = new Map<string, number>();
+  const sourceOriginCounts = new Map<string, number>();
+  const countSourceOrigin = (source: SourceSpan | undefined): number | undefined => {
+    if (source === undefined) return undefined;
+    const key = JSON.stringify([source.fileId, source.start, source.end]);
+    const count = (sourceOriginCounts.get(key) ?? 0) + 1;
+    sourceOriginCounts.set(key, count);
+    return count;
+  };
+  for (const entity of ir.entities) countSourceOrigin(entity.provenance.source);
+  for (const producer of ir.producers) {
+    if (producer.entityId === undefined) countSourceOrigin(producer.provenance.source);
+  }
+  const sourceOriginInstanceCount = (source: SourceSpan | undefined): number | undefined =>
+    source === undefined
+      ? undefined
+      : sourceOriginCounts.get(JSON.stringify([source.fileId, source.start, source.end]));
   const countPlacementOrigin = (origin: PlacementOrigin | undefined): number | undefined => {
     if (origin?.source === undefined) return undefined;
     const key = JSON.stringify([origin.source.fileId, origin.source.start, origin.source.end]);
@@ -1001,6 +1023,7 @@ export function buildCircuitSchematicScene(
         budget,
         focusPorts,
         placementOriginInstanceCount(entity.placementOrigin),
+        sourceOriginInstanceCount(entity.provenance.source),
       );
       nodes.push(node);
       deviceByEntity.set(String(entity.id), node);
@@ -1014,6 +1037,7 @@ export function buildCircuitSchematicScene(
         producer,
         undefined,
         placementOriginInstanceCount(producer.placementOrigin),
+        sourceOriginInstanceCount(producer.provenance.source),
       );
       nodes.push(node);
       deviceByProducer.set(String(producer.id), node);
@@ -1027,6 +1051,7 @@ export function buildCircuitSchematicScene(
           budget,
           focusPorts,
           placementOriginInstanceCount(entity.placementOrigin),
+          sourceOriginInstanceCount(entity.provenance.source),
         );
         nodes.push(node);
         deviceByEntity.set(String(entity.id), node);
@@ -1045,6 +1070,7 @@ export function buildCircuitSchematicScene(
           budget,
           undefined,
           placementOriginInstanceCount(entity.placementOrigin),
+          sourceOriginInstanceCount(entity.provenance.source),
         );
         nodes.push(node);
         deviceByEntity.set(String(entity.id), node);
@@ -1062,6 +1088,7 @@ export function buildCircuitSchematicScene(
             producer,
             ordinal,
             placementOriginInstanceCount(producer.placementOrigin),
+            sourceOriginInstanceCount(producer.provenance.source),
           );
           nodes.push(node);
           deviceByProducer.set(String(producer.id), node);

@@ -9,6 +9,7 @@ import {
 } from './circuit-schematic-freshness.js';
 import type { SourceEditorRangeEdit } from './code-editor.js';
 import { sourceNavigationRange } from './source-navigation.js';
+import type { PlacementCandidate } from './placement-candidate.js';
 
 export type PlacementEditOrigin = PlacementOrigin;
 
@@ -22,6 +23,10 @@ export interface PlacementEditContext {
   readonly placement?: EntityPlacement;
   readonly placementOrigin?: PlacementEditOrigin;
   readonly instanceCount?: number;
+  /** Producer/entity provenance used to insert `.at` when placement is automatic. */
+  readonly sourceOrigin?: SourceSpan;
+  readonly sourceInstancePath?: readonly string[];
+  readonly sourceInstanceCount?: number;
 }
 
 export interface PlacementEditRange extends SourceEditorRangeEdit {
@@ -30,6 +35,7 @@ export interface PlacementEditRange extends SourceEditorRangeEdit {
 
 export interface PlacementEditProposal {
   readonly context: PlacementEditContext;
+  readonly operation: 'replace-literals' | 'insert-at';
   readonly callRange: { readonly start: number; readonly end: number };
   readonly values: {
     readonly current: { readonly x: number; readonly y: number };
@@ -46,9 +52,16 @@ export type PlacementEditProposalResult =
   | { readonly kind: 'no-op'; readonly reason: string }
   | { readonly kind: 'blocked'; readonly reason: string };
 
+export type PlacementEditCapability =
+  | { readonly kind: 'replace-literals' | 'insert-at'; readonly reason: string }
+  | { readonly kind: 'blocked'; readonly reason: string };
+
 export interface PlacementEditControllerState {
   readonly status: string;
   readonly proposal?: PlacementEditProposal;
+  readonly candidate?: PlacementCandidate;
+  readonly compilingCandidate: boolean;
+  readonly warningAccepted: boolean;
   readonly undoAvailable: boolean;
 }
 
@@ -63,6 +76,7 @@ export interface PlacementEditController {
   cancel(): void;
   apply(): void;
   undo(): void;
+  acceptWarnings(accepted: boolean): void;
   sourceChanged(): void;
   invalidateProposal(reason?: string): void;
   refresh(): void;
@@ -167,6 +181,13 @@ function snapshotContext(context: PlacementEditContext): PlacementEditContext {
           },
         }),
     ...(context.instanceCount === undefined ? {} : { instanceCount: context.instanceCount }),
+    ...(context.sourceOrigin === undefined ? {} : { sourceOrigin: { ...context.sourceOrigin } }),
+    ...(context.sourceInstancePath === undefined
+      ? {}
+      : { sourceInstancePath: [...context.sourceInstancePath] }),
+    ...(context.sourceInstanceCount === undefined
+      ? {}
+      : { sourceInstanceCount: context.sourceInstanceCount }),
   };
 }
 
@@ -206,6 +227,59 @@ function findPlacementCall(
   return !ambiguous && spanMatchesNode(source, fileId, match ?? sourceFile, sourceFile)
     ? match
     : undefined;
+}
+
+function findExactExpression(
+  sourceFile: ts.SourceFile,
+  source: SourceSpan,
+  fileId: SourceFileId,
+): ts.Expression | undefined {
+  let match: ts.Expression | undefined;
+  let ambiguous = false;
+  const visit = (node: ts.Node): void => {
+    if (
+      ts.isExpression(node) &&
+      node.getStart(sourceFile) === source.start &&
+      node.end === source.end
+    ) {
+      if (match !== undefined) ambiguous = true;
+      else match = node;
+    }
+    ts.forEachChild(node, visit);
+  };
+  visit(sourceFile);
+  return !ambiguous && match !== undefined && spanMatchesNode(source, fileId, match, sourceFile)
+    ? match
+    : undefined;
+}
+
+function unwrapExpression(expression: ts.Expression): ts.Expression {
+  let current = expression;
+  while (
+    ts.isParenthesizedExpression(current) ||
+    ts.isAsExpression(current) ||
+    ts.isTypeAssertionExpression(current) ||
+    ts.isSatisfiesExpression(current) ||
+    ts.isNonNullExpression(current)
+  ) {
+    current = current.expression;
+  }
+  return current;
+}
+
+function containsAtCall(expression: ts.Expression): boolean {
+  let found = false;
+  const visit = (node: ts.Node): void => {
+    if (
+      ts.isCallExpression(node) &&
+      ts.isPropertyAccessExpression(node.expression) &&
+      node.expression.name.text === 'at'
+    )
+      found = true;
+    if (!found) ts.forEachChild(node, visit);
+  };
+  visit(expression);
+  return found;
 }
 
 function readNumericLiteral(
@@ -275,17 +349,87 @@ export function createPlacementEditProposal(
     return blocked('This object has no recorded physical placement to edit.');
   if (!Number.isFinite(requested.x) || !Number.isFinite(requested.y))
     return blocked('Enter finite numeric x and y coordinates.');
+  const origin = context.placementOrigin;
+  if (origin === undefined) {
+    const sourceOrigin = context.sourceOrigin;
+    if (sourceOrigin === undefined)
+      return blocked('No source-backed creation expression was recorded for automatic placement.');
+    if (sourceOrigin.fileId !== context.sourceFileId)
+      return blocked('The creation expression belongs to a different source file.');
+    if (
+      !spanMatchesNodeShape(sourceOrigin, context.sourceFileId, context.currentIdentity.sourceText)
+    )
+      return blocked(
+        'The recorded creation expression is foreign or stale for this source snapshot.',
+      );
+    if (context.sourceInstanceCount !== 1)
+      return blocked(
+        context.sourceInstanceCount === undefined
+          ? 'The number of physical instances at this creation site is unknown.'
+          : `This source site affects ${context.sourceInstanceCount} physical instances; shared edits are disabled.`,
+      );
+    if ((context.sourceInstancePath?.length ?? 0) > 0)
+      return blocked(
+        'This object was generated through a loop or helper; keep it source-navigable.',
+      );
+
+    const sourceFile = ts.createSourceFile(
+      'main.factorio.ts',
+      context.currentIdentity.sourceText,
+      ts.ScriptTarget.Latest,
+      true,
+      ts.ScriptKind.TS,
+    );
+    const expression = findExactExpression(sourceFile, sourceOrigin, context.sourceFileId);
+    if (expression === undefined)
+      return blocked('The recorded producer source does not identify one exact expression.');
+    const unwrapped = unwrapExpression(expression);
+    if (!ts.isCallExpression(unwrapped) && !ts.isBinaryExpression(unwrapped))
+      return blocked('Only a direct producer call or operator expression can receive `.at`.');
+    if (containsAtCall(expression))
+      return blocked('This producer expression already contains a placement call.');
+    if (context.sourceInstanceCount !== 1)
+      return blocked('The creation site is not a unique physical instance.');
+
+    if (Object.is(requested.x, context.placement.x) && Object.is(requested.y, context.placement.y))
+      return {
+        kind: 'no-op',
+        reason: 'Requested coordinates already match the current placement.',
+      };
+
+    const from = expression.getStart(sourceFile);
+    const to = expression.end;
+    const expected = sourceFile.text.slice(from, to);
+    const insert = `(${expected}).at(${formatNumber(requested.x)}, ${formatNumber(requested.y)})`;
+    const edits: PlacementEditRange[] = [{ from, to, expected, insert }];
+    const resultText = applyEdits(sourceFile.text, edits);
+    return {
+      kind: 'ready',
+      proposal: {
+        context: snapshotContext(context),
+        operation: 'insert-at',
+        callRange: { start: from, end: to },
+        values: {
+          current: { x: context.placement.x, y: context.placement.y },
+          requested: { x: requested.x, y: requested.y },
+        },
+        edits,
+        before: boundedCall(sourceFile.text, from, to),
+        after: boundedCall(resultText, from, from + insert.length),
+        resultText,
+      },
+    };
+  }
   if (context.instanceCount !== 1)
     return blocked(
       context.instanceCount === undefined
-        ? 'The number of physical instances at this source site is unknown.'
+        ? 'The number of physical instances at this placement site is unknown.'
         : `This source site affects ${context.instanceCount} physical instances; shared edits are disabled.`,
     );
-
-  const origin = context.placementOrigin;
-  if (origin === undefined) return blocked('No direct .at placement origin was recorded.');
   if (origin.kind !== 'direct')
     return blocked('Only a unique direct .at placement call can be edited.');
+  if (origin.instancePath.length > 0)
+    return blocked('This object was generated through a loop or helper; keep it source-navigable.');
   if (origin.reason !== undefined)
     return blocked('This .at call has unsupported or incomplete source arguments.');
   if (
@@ -396,6 +540,7 @@ export function createPlacementEditProposal(
     kind: 'ready',
     proposal: {
       context: snapshotContext(context),
+      operation: 'replace-literals',
       callRange: { start: call.getStart(sourceFile), end: call.end },
       values: {
         current: { x: context.placement.x, y: context.placement.y },
@@ -406,6 +551,22 @@ export function createPlacementEditProposal(
       after: boundedCall(resultText, call.getStart(sourceFile), callEndAfter),
       resultText,
     },
+  };
+}
+
+export function inspectPlacementEditCapability(
+  context: PlacementEditContext,
+): PlacementEditCapability {
+  if (context.placement === undefined)
+    return { kind: 'blocked', reason: 'This object has no physical coordinates to move.' };
+  const result = createPlacementEditProposal(context, {
+    x: context.placement.x,
+    y: context.placement.y,
+  });
+  if (result.kind === 'blocked') return result;
+  return {
+    kind: context.placementOrigin === undefined ? 'insert-at' : 'replace-literals',
+    reason: 'Ready to preview a placement change for this physical object.',
   };
 }
 
@@ -426,6 +587,12 @@ function proposalMatchesContext(
     current.sourceEditIdentity === captured.sourceEditIdentity &&
     current.selectedNodeId === captured.selectedNodeId &&
     current.instanceCount === captured.instanceCount &&
+    current.sourceInstanceCount === captured.sourceInstanceCount &&
+    (current.sourceInstancePath?.length ?? -1) === (captured.sourceInstancePath?.length ?? -1) &&
+    (current.sourceInstancePath ?? []).every(
+      (part, index) => part === captured.sourceInstancePath?.[index],
+    ) &&
+    sameSpan(current.sourceOrigin, captured.sourceOrigin) &&
     sameIdentity(current.currentIdentity, captured.currentIdentity) &&
     sameIdentity(current.artifactIdentity, captured.artifactIdentity) &&
     samePlacement(current.placement, captured.placement) &&
@@ -460,8 +627,17 @@ export function createPlacementEditController(
   getContext: () => PlacementEditContext,
   editor: PlacementEditEditor,
   onState: (state: PlacementEditControllerState) => void,
+  compileCandidate?: (
+    proposal: PlacementEditProposal,
+    signal: AbortSignal,
+  ) => Promise<PlacementCandidate>,
 ): PlacementEditController {
   let proposal: PlacementEditProposal | undefined;
+  let pendingProposal: PlacementEditProposal | undefined;
+  let candidate: PlacementCandidate | undefined;
+  let warningAccepted = false;
+  let previewGeneration = 0;
+  let previewAbort: AbortController | undefined;
   let undo:
     | {
         readonly expectedText: string;
@@ -475,27 +651,89 @@ export function createPlacementEditController(
   const state = (): PlacementEditControllerState => ({
     status,
     ...(proposal === undefined ? {} : { proposal }),
+    ...(candidate === undefined ? {} : { candidate }),
+    compilingCandidate: pendingProposal !== undefined,
+    warningAccepted,
     undoAvailable: undo !== undefined,
   });
   const publish = (): void => onState(state());
   const clearProposal = (nextStatus = ''): void => {
+    previewGeneration += 1;
+    previewAbort?.abort();
+    previewAbort = undefined;
     proposal = undefined;
+    pendingProposal = undefined;
+    candidate = undefined;
+    warningAccepted = false;
     status = nextStatus;
   };
 
   const controller: PlacementEditController = {
     state,
     preview(x, y) {
-      proposal = undefined;
+      clearProposal();
       const result = createPlacementEditProposal(getContext(), { x, y });
-      status =
-        result.kind === 'ready'
-          ? 'Preview ready. Apply will replace only the x/y literals.'
-          : result.reason;
       if (result.kind === 'ready') {
-        if (proposalMatchesContext(result.proposal, getContext(), editor.getValue()))
+        if (!proposalMatchesContext(result.proposal, getContext(), editor.getValue())) {
+          status = 'Preview is stale; preview again against the current source and selection.';
+          publish();
+          return;
+        }
+        if (compileCandidate === undefined) {
           proposal = result.proposal;
-        else status = 'Preview is stale; preview again against the current source and selection.';
+          status =
+            result.proposal.operation === 'insert-at'
+              ? 'Source patch is ready; preview and verification are unavailable.'
+              : 'Source patch is ready; preview and verification are unavailable.';
+          publish();
+          return;
+        }
+        const generation = previewGeneration;
+        const abort = new AbortController();
+        previewAbort = abort;
+        pendingProposal = result.proposal;
+        status = 'Compiling and verifying the candidate placement…';
+        publish();
+        void Promise.resolve()
+          .then(() => compileCandidate(result.proposal, abort.signal))
+          .then(
+            (compiledCandidate) => {
+              if (generation !== previewGeneration || abort.signal.aborted) return;
+              previewAbort = undefined;
+              const pending = pendingProposal;
+              pendingProposal = undefined;
+              if (
+                pending === undefined ||
+                !proposalMatchesContext(pending, getContext(), editor.getValue())
+              ) {
+                proposal = undefined;
+                candidate = undefined;
+                warningAccepted = false;
+                status = 'Candidate preview is stale; preview again against the current source.';
+              } else {
+                proposal = pending;
+                candidate = compiledCandidate;
+                warningAccepted = !compiledCandidate.requiresWarningAcceptance;
+                status = compiledCandidate.requiresWarningAcceptance
+                  ? `Candidate ready with modeled warnings. Review them in the schematic and accept before Apply.${compiledCandidate.warningSummary === '' ? '' : ` ${compiledCandidate.warningSummary}`}`
+                  : 'Candidate verified. Review the schematic, then Apply or Cancel.';
+              }
+              publish();
+            },
+            (error: unknown) => {
+              if (generation !== previewGeneration || abort.signal.aborted) return;
+              previewAbort = undefined;
+              pendingProposal = undefined;
+              proposal = undefined;
+              candidate = undefined;
+              warningAccepted = false;
+              status = `Candidate preview failed: ${error instanceof Error ? error.message : String(error)}`;
+              publish();
+            },
+          );
+        return;
+      } else {
+        status = result.reason;
       }
       publish();
     },
@@ -506,6 +744,8 @@ export function createPlacementEditController(
     apply() {
       const currentProposal = proposal;
       if (currentProposal === undefined) return;
+      if (compileCandidate !== undefined && candidate === undefined) return;
+      if (candidate?.requiresWarningAcceptance === true && !warningAccepted) return;
       if (!proposalMatchesContext(currentProposal, getContext(), editor.getValue())) {
         clearProposal('Preview is stale; preview again against the current source and selection.');
         publish();
@@ -513,6 +753,7 @@ export function createPlacementEditController(
       }
 
       clearProposal();
+      publish();
       undo = undefined;
       mutationDepth += 1;
       try {
@@ -575,22 +816,30 @@ export function createPlacementEditController(
       status = 'Placement edit undone.';
       publish();
     },
+    acceptWarnings(accepted) {
+      if (candidate?.requiresWarningAcceptance !== true) return;
+      warningAccepted = accepted;
+      status = accepted
+        ? 'Modeled warnings accepted for this candidate. Apply is available.'
+        : 'Accept the modeled warnings before Apply.';
+      publish();
+    },
     sourceChanged() {
       if (mutationDepth > 0) return;
-      proposal = undefined;
+      clearProposal('Placement preview and Undo were cleared because the source changed.');
       undo = undefined;
-      status = 'Placement preview and Undo were cleared because the source changed.';
       publish();
     },
     invalidateProposal(reason = '') {
-      if (proposal === undefined) return;
+      if (proposal === undefined && pendingProposal === undefined && candidate === undefined)
+        return;
       clearProposal(reason);
       publish();
     },
     refresh() {
       if (
-        proposal !== undefined &&
-        !proposalMatchesContext(proposal, getContext(), editor.getValue())
+        (proposal !== undefined || pendingProposal !== undefined) &&
+        !proposalMatchesContext(proposal ?? pendingProposal!, getContext(), editor.getValue())
       ) {
         clearProposal('Placement preview is stale; preview again against the current source.');
       }

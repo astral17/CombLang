@@ -1,10 +1,19 @@
 import { afterEach, describe, expect, test, vi } from 'vitest';
 import * as blueprintJson from '@comblang/compiler/blueprint-json';
+import { sourceFileId } from '@comblang/shared';
 import { compileSourceProgram } from '@comblang/runtime/source-compilation';
+import { buildCircuitSchematicScene } from './circuit-schematic-data.js';
 import {
   createSourceCircuitArtifact,
   type SourceCircuitArtifact,
 } from './source-circuit-artifact.js';
+import {
+  bindPlacementEditControls,
+  createPlacementEditController,
+  type PlacementEditContext,
+  type PlacementEditEditor,
+} from './placement-edit.js';
+import { verifyPlacementCandidate } from './placement-candidate.js';
 import {
   createPhysicalBlueprintSchematicView,
   type PhysicalBlueprintRouteJobFactory,
@@ -30,6 +39,7 @@ class FakeElement {
   name = '';
   autocomplete = '';
   disabled = false;
+  hidden = false;
   value = '';
   clientWidth = 800;
   clientHeight = 500;
@@ -596,6 +606,138 @@ output += CC(3 * A).at(-2.5, 4.25);`,
       ),
     ).toBe(true);
     expect(view.renderCounters().unresolvedRoutes).toBe(1);
+  });
+
+  test('the Preview action shows the pinned overlap and requires warning acceptance before Apply', async () => {
+    vi.stubGlobal('document', new FakeDocument());
+    vi.useFakeTimers();
+    const sourceText = pinnedArithmeticSource(4);
+    const artifact = compilePhysicalArtifact('pinned-preview-action.factorio.ts', sourceText);
+    const selected = buildCircuitSchematicScene(artifact).nodes.find(
+      (node) => node.placement?.x === 4 && node.placementOrigin?.kind === 'direct',
+    );
+    if (
+      selected?.placement === undefined ||
+      selected.placementOrigin === undefined ||
+      selected.source === undefined
+    )
+      throw new Error('Expected a directly placed source-backed object at x=4.');
+    const identity = {
+      sourceRevision: 1,
+      sourceText,
+      profileSelectionRevision: 1,
+      buildIdentity: 320,
+    };
+    let currentText = sourceText;
+    let currentIdentity = identity;
+    let sourceEditIdentity = 1;
+    let context: PlacementEditContext = {
+      workspace: true,
+      sourceFileId: sourceFileId('pinned-preview-action.factorio.ts'),
+      currentIdentity,
+      artifactIdentity: identity,
+      sourceEditIdentity,
+      selectedNodeId: selected.id,
+      placement: selected.placement,
+      placementOrigin: selected.placementOrigin,
+      ...(selected.placementOriginInstanceCount === undefined
+        ? {}
+        : { instanceCount: selected.placementOriginInstanceCount }),
+      sourceOrigin: selected.source,
+      sourceInstancePath: selected.instancePath,
+      ...(selected.sourceOriginInstanceCount === undefined
+        ? {}
+        : { sourceInstanceCount: selected.sourceOriginInstanceCount }),
+    };
+    const host = new FakeElement('div');
+    const selections: (string | undefined)[] = [];
+    const view = createView(host, (node) => selections.push(node?.id));
+    view.setArtifact(artifact, identity);
+    expect(view.revealNode(selected.id)).toBe(true);
+    const acceptedSelectionCount = selections.length;
+
+    const x = new FakeElement('input');
+    const y = new FakeElement('input');
+    const preview = new FakeElement('button');
+    const cancel = new FakeElement('button');
+    const apply = new FakeElement('button');
+    const undo = new FakeElement('button');
+    x.value = '3.5';
+    y.value = '0.5';
+    let controller: ReturnType<typeof createPlacementEditController>;
+    const editor: PlacementEditEditor = {
+      getValue: () => currentText,
+      replaceRanges: (ranges) => {
+        currentText = ranges.reduce(
+          (text, range) => `${text.slice(0, range.from)}${range.insert}${text.slice(range.to)}`,
+          currentText,
+        );
+        currentIdentity = {
+          ...currentIdentity,
+          sourceRevision: currentIdentity.sourceRevision + 1,
+          sourceText: currentText,
+        };
+        sourceEditIdentity += 1;
+        context = { ...context, currentIdentity, sourceEditIdentity };
+        controller.sourceChanged();
+      },
+    };
+    controller = createPlacementEditController(
+      () => context,
+      editor,
+      (state) => {
+        if (state.candidate === undefined) view.clearPreview();
+        else
+          view.previewArtifact(
+            state.candidate.artifact,
+            state.candidate.identity,
+            state.candidate.selectedNodeId,
+          );
+      },
+      async (proposal) => {
+        const candidateArtifact = compilePhysicalArtifact(
+          'pinned-preview-action.factorio.ts',
+          proposal.resultText,
+        );
+        const result = verifyPlacementCandidate(artifact, candidateArtifact, proposal, {
+          ...proposal.context.currentIdentity,
+          sourceText: proposal.resultText,
+          buildIdentity: proposal.context.currentIdentity.buildIdentity + 1,
+        });
+        if (!result.ok) throw new Error(result.reason);
+        return result.candidate;
+      },
+    );
+    bindPlacementEditControls({ x, y, preview, cancel, apply, undo }, controller);
+
+    preview.click();
+    await vi.runAllTimersAsync();
+    await Promise.resolve();
+    await Promise.resolve();
+
+    expect(controller.state().candidate?.requiresWarningAcceptance).toBe(true);
+    expect(currentText).toBe(sourceText);
+    expect(selections).toHaveLength(acceptedSelectionCount);
+    expect(view.selectedNode()?.placement?.x).toBe(4);
+    const banner = find(
+      host,
+      (element) => element.className === 'physical-placement-preview-banner',
+    );
+    expect(banner?.hidden).toBe(false);
+    const warnings = host
+      .descendants()
+      .filter((element) => element.dataset.placementAdvisoryCode === 'BPPLACE001');
+    expect(warnings.length).toBeGreaterThan(0);
+    expect(warnings.some((node) => node.getAttribute('aria-label')?.includes('entity 3'))).toBe(
+      true,
+    );
+
+    controller.apply();
+    expect(currentText).toBe(sourceText);
+    controller.acceptWarnings(true);
+    controller.apply();
+    expect(currentText).toContain('.at(3.5, 0.5, 12)');
+    expect(banner?.hidden).toBe(true);
   });
 
   test('fits complete physical bounds before zooming to a crossing wire without its endpoints', async () => {

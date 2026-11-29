@@ -66,13 +66,20 @@ import { inspectPlacementOrigin } from './circuit-schematic-placement.js';
 import {
   bindPlacementEditControls,
   createPlacementEditController,
+  inspectPlacementEditCapability,
   type PlacementEditController,
   type PlacementEditControllerState,
+  type PlacementEditContext,
+  type PlacementEditProposal,
 } from './placement-edit.js';
+import type { PlacementCandidate } from './placement-candidate.js';
+import { compilePlacementCandidateInWorker } from './placement-candidate-worker.js';
 import { sourceCircuitSummary, type SourceCircuitSummary } from './source-demo.js';
-import { createSourceCircuitArtifact } from './source-circuit-artifact.js';
+import {
+  createSourceCircuitArtifact,
+  type SourceCircuitArtifact,
+} from './source-circuit-artifact.js';
 import { sampleSource } from './sample-source.js';
-import type { CircuitSchematicView } from './circuit-schematic-view-contract.js';
 import { createPhysicalBlueprintSchematicView } from './physical-blueprint-schematic-view.js';
 import { createCircuitSchematicLiveView } from './circuit-schematic-live-view.js';
 import { createSourceSchematicChooserView } from './source-schematic-chooser-view.js';
@@ -398,6 +405,12 @@ const placementEditY = requiredElement<HTMLInputElement>('#placement-edit-y');
 const placementEditPreviewButton = requiredElement<HTMLButtonElement>('#placement-edit-preview');
 const placementEditCancelButton = requiredElement<HTMLButtonElement>('#placement-edit-cancel');
 const placementEditApplyButton = requiredElement<HTMLButtonElement>('#placement-edit-apply');
+const placementEditWarningAcceptance = requiredElement<HTMLLabelElement>(
+  '#placement-edit-warning-acceptance',
+);
+const placementEditAcceptWarnings = requiredElement<HTMLInputElement>(
+  '#placement-edit-accept-warnings',
+);
 const placementEditUndoButton = requiredElement<HTMLButtonElement>('#placement-edit-undo');
 const placementEditStatus = requiredElement<HTMLOutputElement>('#placement-edit-status');
 const placementEditGlobalStatus = requiredElement<HTMLOutputElement>(
@@ -480,12 +493,13 @@ let workbenchViewState = initialWorkbenchViewState;
 let selectedSchematicNode: SchematicNode | undefined;
 let sourceCommentPreviews: ReadonlyMap<string, string> = new Map();
 let placementEditController: PlacementEditController | undefined;
+let displayedPlacementCandidate: PlacementCandidate | undefined;
 let placementEditInputIdentity = '';
 let selectedNetworkParticipantNodeId: string | undefined;
 let selectedNetworkParticipantPage = 0;
 const sourceOriginQueryState = new SourceOriginQueryState();
 let schematicBuildIdentity = 0;
-const circuitSchematic: CircuitSchematicView = createPhysicalBlueprintSchematicView(
+const circuitSchematic = createPhysicalBlueprintSchematicView(
   requiredElement<HTMLElement>('#circuit-schematic'),
   (node, reason) => {
     if (selectedSchematicNode?.id !== node?.id)
@@ -552,6 +566,10 @@ let operationCounter = 0;
 let currentRevision = 0;
 let sourceEditIdentity = 0;
 let parameterSourceRevision: number | undefined;
+let appliedParameterOverrides: readonly SourceParameterOverride[] = [];
+let pendingParameterOverrides: readonly SourceParameterOverride[] | undefined;
+let acceptedSourceArtifact: SourceCircuitArtifact | undefined;
+let placementCandidateWorkerRevision = 0;
 let sourcePipelineDiagnostics: readonly Diagnostic[] = [];
 let currentFoldedOperations = 0;
 let renderTimer: ReturnType<typeof setTimeout> | undefined;
@@ -860,13 +878,61 @@ function placementNumberText(value: number): string {
   return Object.is(value, -0) ? '-0' : String(value);
 }
 
+function currentPlacementEditContext(): PlacementEditContext {
+  const node = selectedSchematicNode;
+  const artifactIdentity = circuitSchematic.currentIdentity();
+  return {
+    workspace: workbenchViewState.inspectionContext.kind === 'workspace',
+    sourceFileId: sourceFileId('main.factorio.ts'),
+    currentIdentity: currentSchematicIdentity(),
+    ...(artifactIdentity === undefined ? {} : { artifactIdentity }),
+    sourceEditIdentity,
+    ...(node === undefined ? {} : { selectedNodeId: node.id }),
+    ...(node?.placement === undefined ? {} : { placement: node.placement }),
+    ...(node?.placementOrigin === undefined ? {} : { placementOrigin: node.placementOrigin }),
+    ...((node?.placementOriginInstanceCount ?? node?.sourceOriginInstanceCount) === undefined
+      ? {}
+      : { instanceCount: node!.placementOriginInstanceCount ?? node!.sourceOriginInstanceCount }),
+    ...(node?.source === undefined ? {} : { sourceOrigin: node.source }),
+    ...(node?.instancePath === undefined ? {} : { sourceInstancePath: node.instancePath }),
+    ...(node?.sourceOriginInstanceCount === undefined
+      ? {}
+      : { sourceInstanceCount: node.sourceOriginInstanceCount }),
+  };
+}
+
 function renderPlacementEditState(state: PlacementEditControllerState): void {
   placementEditStatus.textContent = state.status;
   placementEditGlobalStatus.textContent = state.undoAvailable ? state.status : '';
   placementEditUndoButton.hidden = !state.undoAvailable;
   placementEditUndoButton.disabled = !state.undoAvailable;
-  placementEditApplyButton.disabled = state.proposal === undefined;
-  placementEditCancelButton.disabled = state.proposal === undefined;
+  if (state.candidate !== displayedPlacementCandidate) {
+    if (state.candidate === undefined) {
+      circuitSchematic.clearPreview();
+      displayedPlacementCandidate = undefined;
+    } else if (
+      circuitSchematic.previewArtifact(
+        state.candidate.artifact,
+        state.candidate.identity,
+        state.candidate.selectedNodeId,
+      )
+    ) {
+      displayedPlacementCandidate = state.candidate;
+    } else {
+      displayedPlacementCandidate = undefined;
+      placementEditStatus.textContent =
+        'Candidate schematic could not be displayed; cancel and preview again.';
+    }
+  }
+  placementEditWarningAcceptance.hidden = state.candidate?.requiresWarningAcceptance !== true;
+  placementEditAcceptWarnings.checked = state.warningAccepted;
+  placementEditApplyButton.disabled =
+    state.proposal === undefined ||
+    state.candidate === undefined ||
+    displayedPlacementCandidate !== state.candidate ||
+    (state.candidate.requiresWarningAcceptance && !state.warningAccepted);
+  placementEditCancelButton.disabled =
+    state.proposal === undefined && !state.compilingCandidate && state.candidate === undefined;
   placementEditPreviewDetails.hidden = state.proposal === undefined;
   if (state.proposal === undefined) {
     placementEditValues.textContent = '';
@@ -1069,6 +1135,8 @@ function renderSchematicSelection(): void {
     placementEditY.disabled = true;
     placementEditPreviewButton.disabled = true;
     placementEditInputIdentity = '';
+    if (placementEditController?.state().proposal === undefined)
+      placementEditStatus.textContent = 'Select a physical object to inspect its move options.';
     return;
   }
 
@@ -1113,7 +1181,9 @@ function renderSchematicSelection(): void {
   if (sourceComment !== undefined) appendSchematicDescription(sourceComment);
   const placement = node.placement;
   const liveWorkspace = workbenchViewState.inspectionContext.kind === 'workspace';
-  placementEditControlsSection.hidden = placement === undefined;
+  placementEditControlsSection.hidden = node.kind === 'network';
+  const placementCapability = inspectPlacementEditCapability(currentPlacementEditContext());
+  const parameterBindingPending = pendingParameterOverrides !== undefined;
   const editInputIdentity =
     placement === undefined || identity === undefined
       ? ''
@@ -1134,10 +1204,23 @@ function renderSchematicSelection(): void {
     placementEditInputIdentity = editInputIdentity;
   } else if (editInputIdentity === '') {
     placementEditInputIdentity = '';
+    if (placement === undefined) {
+      placementEditX.value = '';
+      placementEditY.value = '';
+    }
   }
-  placementEditX.disabled = !fresh || !liveWorkspace || placement === undefined;
+  placementEditX.disabled =
+    !fresh ||
+    !liveWorkspace ||
+    placement === undefined ||
+    parameterBindingPending ||
+    placementCapability.kind === 'blocked';
   placementEditY.disabled = placementEditX.disabled;
   placementEditPreviewButton.disabled = placementEditX.disabled;
+  if (placementEditController?.state().proposal === undefined)
+    placementEditStatus.textContent = parameterBindingPending
+      ? 'Wait for the parameter values to finish binding before moving this object.'
+      : placementCapability.reason;
   if (placement !== undefined) {
     appendSchematicDetail(
       'Effective physical placement',
@@ -1178,7 +1261,12 @@ function renderSchematicSelection(): void {
       'Not recorded; constructor placement is not inferred.',
     );
     schematicPlacementReason.textContent =
-      'No effective .at source call was captured, so placement-source navigation is unavailable.';
+      'This position is automatic. A unique source-backed creation expression can receive explicit coordinates.';
+  } else if (node.kind === 'network') {
+    schematicPlacementReason.textContent = 'Networks have no physical body to move.';
+  } else {
+    schematicPlacementReason.textContent =
+      'No native physical coordinates are available for this object.';
   }
 
   const hasPortDetails =
@@ -1225,6 +1313,8 @@ function renderSchematicSelection(): void {
 }
 
 function clearCircuitSchematic(message: string): void {
+  acceptedSourceArtifact = undefined;
+  circuitSchematic.clearPreview();
   sourceCommentPreviews = new Map();
   if (sourceOriginQueryState.captured !== undefined)
     clearSourceOriginQuery(SOURCE_ORIGIN_STALE_MESSAGE);
@@ -1492,28 +1582,13 @@ let testEditor = createSourceEditor(
 );
 
 placementEditController = createPlacementEditController(
-  () => {
-    const node = selectedSchematicNode;
-    const artifactIdentity = circuitSchematic.currentIdentity();
-    return {
-      workspace: workbenchViewState.inspectionContext.kind === 'workspace',
-      sourceFileId: sourceFileId('main.factorio.ts'),
-      currentIdentity: currentSchematicIdentity(),
-      ...(artifactIdentity === undefined ? {} : { artifactIdentity }),
-      sourceEditIdentity,
-      ...(node === undefined ? {} : { selectedNodeId: node.id }),
-      ...(node?.placement === undefined ? {} : { placement: node.placement }),
-      ...(node?.placementOrigin === undefined ? {} : { placementOrigin: node.placementOrigin }),
-      ...(node?.placementOriginInstanceCount === undefined
-        ? {}
-        : { instanceCount: node.placementOriginInstanceCount }),
-    };
-  },
+  currentPlacementEditContext,
   {
     getValue: () => sourceEditor.getValue(),
     replaceRanges: (ranges) => sourceEditor.replaceRanges(ranges),
   },
   renderPlacementEditState,
+  compilePlacementCandidate,
 );
 bindPlacementEditControls(
   {
@@ -1525,6 +1600,9 @@ bindPlacementEditControls(
     undo: placementEditUndoButton,
   },
   placementEditController,
+);
+placementEditAcceptWarnings.addEventListener('change', () =>
+  placementEditController?.acceptWarnings(placementEditAcceptWarnings.checked),
 );
 renderPlacementEditState(placementEditController.state());
 
@@ -2940,6 +3018,7 @@ function renderSourceProof(
     artifact.execution.circuit.ir.producers,
   );
   schematicBuildIdentity += 1;
+  acceptedSourceArtifact = artifact;
   circuitSchematic.setArtifact(artifact, {
     sourceRevision: currentRevision,
     sourceText,
@@ -3349,6 +3428,8 @@ function scheduleRender(saveDraft = true): void {
   placementEditController?.invalidateProposal(
     'Preview cleared because the source or profile changed.',
   );
+  appliedParameterOverrides = [];
+  pendingParameterOverrides = undefined;
   if (saveDraft) saveSourceDraft(draftStorage, sourceEditor.getValue());
   invalidateBlueprintImportPreview('Source or profile changed; convert again.');
   currentRevision = ++operationCounter;
@@ -3404,6 +3485,63 @@ function selectedPrototypeProfileRequest(): BrowserPrototypeProfile | undefined 
     ...(profile.assetManifest === undefined ? {} : { assetManifest: profile.assetManifest }),
     ...(profile.identity === undefined ? {} : { expectedIdentity: profile.identity }),
   };
+}
+
+function placementCandidatePrototypeProfile(): BrowserPrototypeProfile | undefined {
+  const profile = activePrototypeProfile;
+  if (profile === undefined) return undefined;
+  const identity = profile.identity ?? workerPrototypeIdentity;
+  return {
+    source: profile.source,
+    kind: activePrototypeProfileIsBuiltin ? 'builtin' : 'custom',
+    ...(profile.factorioDumpMetadata === undefined
+      ? {}
+      : { factorioDumpMetadata: profile.factorioDumpMetadata }),
+    ...(profile.assetManifest === undefined ? {} : { assetManifest: profile.assetManifest }),
+    ...(identity === undefined ? {} : { expectedIdentity: identity }),
+  };
+}
+
+function compilePlacementCandidate(
+  proposal: PlacementEditProposal,
+  signal: AbortSignal,
+): Promise<PlacementCandidate> {
+  const baseline = acceptedSourceArtifact;
+  if (baseline === undefined)
+    return Promise.reject(new Error('The accepted source has no current physical artifact.'));
+  if (!profileReady || profileRestoreError !== undefined || pendingProfileSelection)
+    return Promise.reject(new Error('Wait for the current prototype profile to finish loading.'));
+  if (
+    !isCircuitSchematicCurrent(proposal.context.currentIdentity, currentSchematicIdentity()) ||
+    proposal.context.selectedNodeId !== selectedSchematicNode?.id
+  )
+    return Promise.reject(
+      new Error('The source or selected object changed before candidate compilation.'),
+    );
+
+  const prototypeProfile = placementCandidatePrototypeProfile();
+  return compilePlacementCandidateInWorker(
+    {
+      createWorker: () =>
+        new Worker(new URL('./parser.worker.ts', import.meta.url), { type: 'module' }),
+      baseline,
+      proposal,
+      identity: {
+        ...proposal.context.currentIdentity,
+        sourceText: proposal.resultText,
+        buildIdentity: proposal.context.currentIdentity.buildIdentity + 1,
+      },
+      revision: ++placementCandidateWorkerRevision,
+      sourceParameterCount: currentSourceParameterCount,
+      parameterOverrides: [...appliedParameterOverrides],
+      parseRequest: {
+        parameterBinding: true,
+        ...blueprintExportRequest(includeNumericParameters.checked, false, true),
+        ...(prototypeProfile === undefined ? {} : { prototypeProfile }),
+      },
+    },
+    signal,
+  );
 }
 
 function blueprintImportAvailability(): { readonly available: boolean; readonly message: string } {
@@ -3617,6 +3755,11 @@ function submitParameterBinding(overrides: readonly SourceParameterOverride[]): 
     );
     return;
   }
+  placementEditController?.invalidateProposal(
+    'Placement preview cleared because parameter values are changing.',
+  );
+  pendingParameterOverrides = [...overrides];
+  renderSchematicSelection();
   if (testRenderTimer !== undefined) clearTimeout(testRenderTimer);
   testRenderTimer = undefined;
   clearTestExplorer('Test results are stale after parameter binding changed.');
@@ -3766,6 +3909,7 @@ function handleWorkerMessage(
       return;
     }
     if (!event.data.result.ok) {
+      pendingParameterOverrides = undefined;
       const diagnostic = event.data.result.diagnostics[0];
       const message =
         diagnostic === undefined
@@ -3788,6 +3932,8 @@ function handleWorkerMessage(
       }
     } else {
       const bound = event.data.result;
+      appliedParameterOverrides = pendingParameterOverrides ?? [];
+      pendingParameterOverrides = undefined;
       try {
         const concrete = renderSourceProof(
           bound.plan,
@@ -4090,6 +4236,10 @@ function handleWorkerError(event: ErrorEvent, worker: Worker, workerId: number):
   const failedTestBinding =
     failedRequest?.kind === 'bind-parameters' &&
     testBindingController.ownsCompilerRevision(failedRequest.revision);
+  if (failedRequest?.kind === 'bind-parameters' && !failedTestBinding) {
+    pendingParameterOverrides = undefined;
+    renderSchematicSelection();
+  }
   if (testBindingController.snapshot !== undefined || testWorker !== undefined) {
     cancelTestsForOperation('Compiler Worker was lost while test cases were waiting for bindings.');
   }

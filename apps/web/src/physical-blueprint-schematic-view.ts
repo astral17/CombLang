@@ -92,6 +92,12 @@ export interface PhysicalBlueprintRenderCounters {
 }
 
 export interface PhysicalBlueprintSchematicView extends CircuitSchematicView {
+  previewArtifact(
+    artifact: SourceCircuitArtifact,
+    identity: CircuitSchematicIdentity,
+    selectedNodeId: string,
+  ): boolean;
+  clearPreview(): void;
   dispose(): void;
   renderCounters(): PhysicalBlueprintRenderCounters;
 }
@@ -658,8 +664,10 @@ export function createPhysicalBlueprintSchematicView(
   const diagnosticsBody = html('div', 'physical-schematic-diagnostics-body');
   diagnosticsBody.append(status, edgeDetails);
   diagnostics.append(diagnosticsSummary, diagnosticsBody);
+  const previewBanner = html('output', 'physical-placement-preview-banner');
+  previewBanner.hidden = true;
   header.append(diagnostics);
-  viewport.append(header, toolbar, counter);
+  viewport.append(header, toolbar, counter, previewBanner);
   root.append(viewport);
   host.replaceChildren(root);
 
@@ -674,6 +682,20 @@ export function createPhysicalBlueprintSchematicView(
   let selected: SchematicNode | undefined;
   let selectedId: string | undefined;
   let selectedPhysicalIds = new Set<string>();
+  let previewSnapshot:
+    | {
+        readonly artifact: SourceCircuitArtifact;
+        readonly identity: CircuitSchematicIdentity;
+        readonly selectedId?: string;
+        readonly selectedNode?: SchematicNode;
+        readonly camera: Camera;
+        readonly category: CircuitCatalogCategory;
+        readonly catalogPage: number;
+        readonly searchText: string;
+      }
+    | undefined;
+  let installingPreview = false;
+  let selectingPreviewTarget = false;
   let camera: Camera = { x: 0, y: 0, pixelsPerDisplayUnit: TILE_PIXELS };
   let routingGeneration = 0;
   let activeRouteJob: PhysicalBlueprintRouteJob | undefined;
@@ -733,12 +755,24 @@ export function createPhysicalBlueprintSchematicView(
     entry: CircuitCatalogEntry,
     reason: CircuitSchematicSelectionReason,
   ): void => {
+    if (previewSnapshot !== undefined && !selectingPreviewTarget) return;
     if (artifact === undefined) return;
     selectedUnresolvedEdgeId = undefined;
     const semantic = resolveSemanticNode(artifact, entry);
     if (semantic === undefined) return;
-    selected = semantic;
-    selectedId = semantic.id;
+    const physical = physicalScene?.nodes.find((node) => node.id === semantic.id);
+    selected =
+      physical === undefined
+        ? semantic
+        : {
+            ...semantic,
+            placement: {
+              x: physical.position.x,
+              y: physical.position.y,
+              direction: physical.direction,
+            },
+          };
+    selectedId = selected.id;
     if (entry.category === 'network') {
       const network = catalog.find((candidate) => candidate.nodeId === entry.nodeId);
       selectedPhysicalIds = new Set(
@@ -763,7 +797,7 @@ export function createPhysicalBlueprintSchematicView(
       const size = viewportSize();
       if (size === undefined) {
         paint();
-        onSelection(semantic, reason);
+        if (previewSnapshot === undefined) onSelection(selected, reason);
         return;
       }
       const { width, height } = size;
@@ -777,7 +811,7 @@ export function createPhysicalBlueprintSchematicView(
       );
     }
     paint();
-    onSelection(semantic, reason);
+    if (previewSnapshot === undefined) onSelection(selected, reason);
   };
 
   const renderCatalog = (): void => {
@@ -1451,6 +1485,12 @@ export function createPhysicalBlueprintSchematicView(
   return {
     setArtifact(nextArtifact, nextIdentity) {
       if (disposed) return;
+      if (previewSnapshot !== undefined && !installingPreview) {
+        previewSnapshot = undefined;
+        previewBanner.hidden = true;
+        previewBanner.textContent = '';
+        delete viewport.dataset.placementPreview;
+      }
       cancelRouteJob();
       artifact = nextArtifact;
       identity = { ...nextIdentity };
@@ -1487,7 +1527,7 @@ export function createPhysicalBlueprintSchematicView(
         selected = undefined;
         selectedId = undefined;
         selectedPhysicalIds = new Set();
-        onSelection(undefined, 'clear');
+        if (previewSnapshot === undefined) onSelection(undefined, 'clear');
         renderCatalog();
         fitScene();
         paint();
@@ -1582,6 +1622,10 @@ export function createPhysicalBlueprintSchematicView(
       }
     },
     clear(message) {
+      previewSnapshot = undefined;
+      previewBanner.hidden = true;
+      previewBanner.textContent = '';
+      delete viewport.dataset.placementPreview;
       cancelRouteJob();
       artifact = undefined;
       identity = undefined;
@@ -1619,9 +1663,62 @@ export function createPhysicalBlueprintSchematicView(
       queryCircuitNetworkParticipants(catalog, networkNodeId, page),
     sourceOrigins: (text, fileId, selection): SourceSchematicOriginLookup =>
       querySourceSchematicOrigins(catalog, text, fileId, selection),
-    currentIdentity: () => identity,
+    previewArtifact(nextArtifact, nextIdentity, targetNodeId) {
+      if (disposed || artifact === undefined || identity === undefined) return false;
+      if (previewSnapshot === undefined) {
+        previewSnapshot = {
+          artifact,
+          identity: { ...identity },
+          ...(selectedId === undefined ? {} : { selectedId }),
+          ...(selected === undefined ? {} : { selectedNode: selected }),
+          camera: { ...camera },
+          category,
+          catalogPage,
+          searchText: search.value,
+        };
+      }
+      installingPreview = true;
+      try {
+        this.setArtifact(nextArtifact, nextIdentity);
+      } finally {
+        installingPreview = false;
+      }
+      previewBanner.textContent = 'Candidate placement · source unchanged until Apply';
+      previewBanner.hidden = false;
+      viewport.dataset.placementPreview = 'active';
+      const target = catalog.find((entry) => entry.nodeId === targetNodeId);
+      if (target === undefined) {
+        this.clearPreview();
+        return false;
+      }
+      selectingPreviewTarget = true;
+      try {
+        selectionFor(target, 'refresh');
+      } finally {
+        selectingPreviewTarget = false;
+      }
+      return selectedId === targetNodeId;
+    },
+    clearPreview() {
+      const snapshot = previewSnapshot;
+      if (snapshot === undefined) return;
+      previewSnapshot = undefined;
+      previewBanner.hidden = true;
+      previewBanner.textContent = '';
+      delete viewport.dataset.placementPreview;
+      this.setArtifact(snapshot.artifact, snapshot.identity);
+      search.value = snapshot.searchText;
+      category = snapshot.category;
+      catalogPage = snapshot.catalogPage;
+      renderCatalog();
+      if (snapshot.selectedId !== undefined) revealNode(snapshot.selectedId);
+      camera = { ...snapshot.camera };
+      paint();
+    },
+    currentIdentity: () =>
+      previewSnapshot === undefined ? identity : { ...previewSnapshot.identity },
     currentPage: () => ({ ...INITIAL_PAGE }),
-    selectedNode: () => selected,
+    selectedNode: () => (previewSnapshot === undefined ? selected : previewSnapshot.selectedNode),
     renderCounters: () => ({ ...counters }),
   };
 }

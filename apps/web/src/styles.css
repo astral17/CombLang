@@ -1339,6 +1339,17 @@ pre {
   color: #c7ad76;
   overflow-wrap: anywhere;
 }
+#placement-edit-warning-acceptance:not([hidden]) {
+  display: flex;
+  align-items: flex-start;
+  gap: 6px;
+  margin-top: 6px;
+  color: #e5bd69;
+}
+#placement-edit-warning-acceptance input {
+  flex: 0 0 auto;
+  margin-top: 2px;
+}
 .placement-edit-preview {
   display: grid;
   gap: 5px;
@@ -3812,6 +3823,20 @@ body:has(.workbench-shell[data-explorer-visible='false']) {
   top: 8px;
   right: 8px;
   z-index: 2;
+}
+
+.physical-placement-preview-banner:not([hidden]) {
+  position: absolute;
+  top: 8px;
+  left: 8px;
+  z-index: 3;
+  max-width: min(420px, calc(100% - 16px));
+  padding: 6px 9px;
+  border: 1px solid #b98f41;
+  border-radius: 4px;
+  background: #302718ed;
+  color: #f0cd78;
+  overflow-wrap: anywhere;
 }
 
 .physical-schematic-header h2 {

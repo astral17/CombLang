@@ -197,31 +197,23 @@ redirect to a nearby creation span. Source navigation never changes semantic
 schematic coordinates or source text.
 
 When one executed source site places several physical instances, the inspector
-shows that count and the instance path. For a current Live workspace selection
-with a physical placement, the inspector also offers compact x/y fields and
-**Preview**, **Cancel**, and **Apply**. Preview is available only when the exact
-recorded source site is one direct, non-optional `.at(...)` call in the current
-file, its receiver and all argument spans match the parsed TypeScript AST, and
-the site creates exactly one physical instance. The two coordinate arguments
-must be numeric literals or unary signed numeric literals whose values match the
-selected physical placement. A value obtained at runtime is not evidence that
-its source expression is a literal.
+shows that count and the instance path. For an eligible object in Live, **Move
+object** offers native x/y fields, **Preview move**, **Cancel**, and **Apply**.
+It can replace numeric literals in a uniquely attributed direct `.at(...)`
+call. For automatically placed Constant, operator Arithmetic and Decider
+expressions with a supported unique creation site, it can insert `.at(x, y)`.
 
-Preview shows the current physical coordinates, requested coordinates, and a
-bounded before/after call. Apply rechecks source text and revision, profile,
-build, selection, instance count, origin, and literal slices immediately before
-replacing only the x/y literal ranges. It preserves the direction expression or
-an omitted direction, as well as all source outside those literal nodes. It does
-not infer Factorio reach, round coordinates, or alter semantic schematic layout.
-An omitted direction remains omitted; the editor does not insert a default `4`.
-If a comment lies inside a signed literal expression and replacing it would
-remove that comment, the form is declined.
+Preview compiles the candidate in a separate Worker and shows the proposed
+position on the schematic. It checks that topology, configuration, direction
+and other authored placements are preserved. Other automatically placed devices
+may reflow. Review any new modeled overlap for the selected object and confirm
+the warning before applying. **Cancel** restores the accepted view. **Apply**
+rechecks the current source, profile, build, and selection before editing.
 
 Variables and parameters, arithmetic or wrapped expressions, spread arguments,
-optional/computed/extracted calls, missing `.at` calls, stale or foreign origins,
-unknown site counts, and sites shared by loops or helper invocations are
-unavailable. They leave the source unchanged. Editing a missing call, shared
-generator, or expression is outside this slice.
+optional/computed/extracted calls, stale or foreign origins, unknown site counts,
+and sites shared by loops or helper invocations can block editing. The
+inspector explains the reason and retains source navigation where available.
 
 Apply goes through the normal source-change and compile pipeline once. The
 schematic remains stale until that compilation completes; a compile error does
@@ -259,10 +251,8 @@ sites.
 
 ## Out of scope
 
-Drag-to-source editing, physical drop editing, `.at` insertion, variable or
-expression editing, shared-generator edits, per-instance overrides, and
-wire-reach checks are not implemented here. Camera movement and display routing
-must never change source or blueprint positions.
+Use the inspector's native coordinate fields to move an object. Camera movement
+and display routing leave the source and blueprint positions intact.
 
 ## Acceptance cases
 
