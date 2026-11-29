@@ -23,12 +23,15 @@ import type { NativeDeciderAssetReference } from '@comblang/runtime/source-compi
 
 const MAX_PROJECT_MANIFEST_BYTES = 1024 * 1024;
 const MAX_ASSET_JSON_NODES = 5_000_000;
+const MAX_ASSET_JSON_STRING_BYTES = 256 * 1024 * 1024;
 
 export interface ProjectDeciderAssetImportBudget {
   /** Sum of declared UTF-8 asset sizes selected by this source compilation. */
   readonly maxReferencedBytes: number;
   /** Sum of JSON value nodes retained across all selected asset documents. */
   readonly maxRetainedJsonNodes: number;
+  /** Aggregate decoded string budget; project-only large Deciders may opt into a larger cap. */
+  readonly maxStringBytes: number;
 }
 
 export type ProjectDeciderAssetImportBudgetOverrides = Partial<ProjectDeciderAssetImportBudget>;
@@ -41,6 +44,7 @@ export interface ProjectDeciderAssetLoadOptions {
 const defaultImportBudget: Readonly<ProjectDeciderAssetImportBudget> = Object.freeze({
   maxReferencedBytes: MAX_PROJECT_DATA_ASSET_BYTES,
   maxRetainedJsonNodes: MAX_ASSET_JSON_NODES,
+  maxStringBytes: MAX_PROJECT_DATA_ASSET_BYTES,
 });
 
 export interface LoadedProjectDeciderAsset {
@@ -87,6 +91,7 @@ function resolveImportBudget(
   return {
     ...budget,
     maxRetainedJsonNodes: Math.min(budget.maxRetainedJsonNodes, MAX_ASSET_JSON_NODES),
+    maxStringBytes: Math.min(budget.maxStringBytes, MAX_ASSET_JSON_STRING_BYTES),
   };
 }
 
@@ -130,6 +135,7 @@ async function loadProjectDeciderAssetEntry(
   entry: ProjectDataAssetEntry,
   maxJsonNodes: number,
   aggregateNodeBudget: boolean,
+  maxStringBytes = MAX_PROJECT_DATA_ASSET_BYTES,
 ): Promise<LoadedProjectDeciderAsset> {
   let assetPath: string;
   try {
@@ -176,7 +182,7 @@ async function loadProjectDeciderAssetEntry(
         maxDecompressedBytes: MAX_PROJECT_DATA_ASSET_BYTES,
         maxJsonDepth: 128,
         maxJsonNodes,
-        maxStringBytes: MAX_PROJECT_DATA_ASSET_BYTES,
+        maxStringBytes,
       },
     });
   } catch (error) {
@@ -233,7 +239,13 @@ export async function loadProjectDeciderAsset(
       `${project.absoluteProjectPath}: no declared data asset has ID ${JSON.stringify(assetId)}.`,
     );
   }
-  return loadProjectDeciderAssetEntry(project.projectRoot, entry, MAX_ASSET_JSON_NODES, false);
+  return loadProjectDeciderAssetEntry(
+    project.projectRoot,
+    entry,
+    MAX_ASSET_JSON_NODES,
+    false,
+    MAX_PROJECT_DATA_ASSET_BYTES,
+  );
 }
 
 /** Load only literal Decider.fromAsset references found in the supplied project sources. */
@@ -316,6 +328,7 @@ export async function loadReferencedProjectDeciderAssets(
         entry,
         remainingJsonNodes,
         true,
+        budget.maxStringBytes,
       );
       assets.set(
         entry.id,

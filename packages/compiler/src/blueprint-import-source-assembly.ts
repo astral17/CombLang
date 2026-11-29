@@ -46,6 +46,11 @@ export interface GenerateCanonicalBlueprintSourceOptions {
   readonly maxEndpoints?: number;
   readonly maxSourceBytes?: number;
   readonly configurationRepresentations?: readonly BlueprintSourceConfigurationSelection[];
+  /** Opt-in project import route for ordered native Decider assets. */
+  readonly deciderAssetIds?: readonly {
+    readonly entityNumber: number;
+    readonly assetId: string;
+  }[];
 }
 
 export type BlueprintSourceConfigurationRepresentation = 'checked' | 'raw';
@@ -80,7 +85,8 @@ export interface BlueprintSourceEntityCorrespondence {
   readonly entityNumber: number;
   readonly path: string;
   readonly name: string;
-  readonly family: 'constant' | 'arithmetic' | 'decider' | 'selector' | 'ordinary';
+  readonly family:
+    'constant' | 'arithmetic' | 'decider' | 'decider-asset' | 'selector' | 'ordinary';
   readonly configurationRepresentation?: BlueprintSourceConfigurationRepresentation;
   readonly configurationSpan?: SourceSpan;
   readonly constructionSpan: SourceSpan;
@@ -141,6 +147,7 @@ interface ResolvedOptions {
   readonly maxSourceBytes: number;
   readonly configurationRepresentations:
     ReadonlyMap<number, BlueprintSourceConfigurationRepresentation> | undefined;
+  readonly deciderAssetIds: ReadonlyMap<number, string> | undefined;
 }
 
 interface Placement {
@@ -177,6 +184,7 @@ const allowedOptionNames = new Set([
   'maxEndpoints',
   'maxSourceBytes',
   'configurationRepresentations',
+  'deciderAssetIds',
 ]);
 const allowedRootNames = new Set([
   'entities',
@@ -233,6 +241,7 @@ function resolveOptions(options: GenerateCanonicalBlueprintSourceOptions): Resol
   let maxSourceBytes = DEFAULT_BLUEPRINT_CODEC_LIMITS.maxEmittedBytes;
   let configurationRepresentations:
     ReadonlyMap<number, BlueprintSourceConfigurationRepresentation> | undefined;
+  let deciderAssetIds: ReadonlyMap<number, string> | undefined;
   for (const key of Reflect.ownKeys(options)) {
     if (typeof key !== 'string' || !allowedOptionNames.has(key)) {
       throw new TypeError(`Unknown blueprint source assembly option: ${String(key)}.`);
@@ -312,6 +321,48 @@ function resolveOptions(options: GenerateCanonicalBlueprintSourceOptions): Resol
         rows.set(entityNumber, representation);
       }
       configurationRepresentations = rows;
+    } else if (key === 'deciderAssetIds') {
+      if (!Array.isArray(descriptor.value)) {
+        throw new TypeError('deciderAssetIds must be an array.');
+      }
+      const rows = new Map<number, string>();
+      for (let index = 0; index < descriptor.value.length; index += 1) {
+        const candidate: unknown = descriptor.value[index];
+        if (
+          typeof candidate !== 'object' ||
+          candidate === null ||
+          Array.isArray(candidate) ||
+          (Object.getPrototypeOf(candidate) !== Object.prototype &&
+            Object.getPrototypeOf(candidate) !== null)
+        ) {
+          throw new TypeError(`deciderAssetIds[${index}] must be a plain object.`);
+        }
+        const entityProperty = Object.getOwnPropertyDescriptor(candidate, 'entityNumber');
+        const assetProperty = Object.getOwnPropertyDescriptor(candidate, 'assetId');
+        if (
+          Reflect.ownKeys(candidate).length !== 2 ||
+          entityProperty === undefined ||
+          !('value' in entityProperty) ||
+          assetProperty === undefined ||
+          !('value' in assetProperty)
+        ) {
+          throw new TypeError(`deciderAssetIds[${index}] must contain entityNumber and assetId.`);
+        }
+        if (!positiveSafeInteger(entityProperty.value)) {
+          throw new RangeError(`deciderAssetIds[${index}].entityNumber must be positive.`);
+        }
+        if (
+          typeof assetProperty.value !== 'string' ||
+          !/^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/.test(assetProperty.value)
+        ) {
+          throw new TypeError(`deciderAssetIds[${index}].assetId is invalid.`);
+        }
+        if (rows.has(entityProperty.value)) {
+          throw new TypeError(`Duplicate Decider asset entity ${entityProperty.value}.`);
+        }
+        rows.set(entityProperty.value, assetProperty.value);
+      }
+      deciderAssetIds = rows;
     } else if (descriptor.value !== undefined) {
       const candidate: unknown = descriptor.value;
       if (
@@ -325,7 +376,14 @@ function resolveOptions(options: GenerateCanonicalBlueprintSourceOptions): Resol
     }
   }
   if (path === undefined) throw new TypeError('path is required.');
-  return { path, signal, maxEndpoints, maxSourceBytes, configurationRepresentations };
+  return {
+    path,
+    signal,
+    maxEndpoints,
+    maxSourceBytes,
+    configurationRepresentations,
+    deciderAssetIds,
+  };
 }
 
 function resolveConfigurationRepresentations(
@@ -425,6 +483,7 @@ function exactFiniteNumber(value: LosslessJsonValue | undefined): number | undef
 function validateOuterCoverage(
   analysis: BlueprintImportAnalysis,
   signal: AbortSignal | undefined,
+  assetDeciderEntityNumbers: ReadonlySet<number>,
 ): {
   readonly diagnostics: readonly BlueprintSourceAssemblyDiagnostic[];
   readonly placements: readonly Placement[];
@@ -479,7 +538,15 @@ function validateOuterCoverage(
         inventoryEntity !== undefined &&
         !combinatorEntityNames.has(inventoryEntity.name) &&
         !unsupportedPhysicalEntityNames.has(key);
-      if (!allowedEntityNames.has(key) && !ordinaryConfigurationField) {
+      const retainedAssetDescription =
+        key === 'player_description' &&
+        entityNumber !== undefined &&
+        assetDeciderEntityNumbers.has(entityNumber);
+      if (
+        !allowedEntityNames.has(key) &&
+        !ordinaryConfigurationField &&
+        !retainedAssetDescription
+      ) {
         diagnostics.push(
           sourceDiagnostic(
             'unsupported-source-field',
@@ -873,6 +940,7 @@ function constructorExpression(
   deciderPrinter: ((configuration: DeciderProducerConfig) => string) | undefined,
   selectorPrinter: ((configuration: SelectorProducerConfig) => string) | undefined,
   printOptions: BlueprintImportSourcePrintOptions,
+  networkNames: ReadonlyMap<NetworkId, string>,
 ): string {
   if (entity.family === 'ordinary') {
     throw new Error('Ordinary Entity construction must use its lossless native configuration.');
@@ -891,6 +959,14 @@ function constructorExpression(
       throw new Error('Decider source printer was not prepared for a Decider entity.');
     }
     return deciderPrinter(entity.configuration);
+  }
+  if (entity.family === 'decider-asset') {
+    const red = networkNames.get(entity.inputNetworks.red);
+    const green = networkNames.get(entity.inputNetworks.green);
+    if (red === undefined || green === undefined) {
+      throw new Error('Asset-backed Decider input Networks are absent from source assembly.');
+    }
+    return `Decider.fromAsset(${JSON.stringify(entity.assetId)},${red},${green})`;
   }
   if (selectorPrinter === undefined) {
     throw new Error('Selector source printer was not prepared for a Selector entity.');
@@ -1260,10 +1336,22 @@ export function generateCanonicalBlueprintSource(
   const bridgeOptions = {
     ...(resolved.maxEndpoints === undefined ? {} : { maxEndpoints: resolved.maxEndpoints }),
     ...(resolved.signal === undefined ? {} : { signal: resolved.signal }),
+    ...(resolved.deciderAssetIds === undefined
+      ? {}
+      : {
+          deciderAssetIds: [...resolved.deciderAssetIds].map(([entityNumber, assetId]) => ({
+            entityNumber,
+            assetId,
+          })),
+        }),
   };
   const bridge = analyzeCanonicalBlueprintImport(analysis, selections, context, bridgeOptions);
   const retained = retainedMetadata(analysis, resolved.signal);
-  const coverage = validateOuterCoverage(analysis, resolved.signal);
+  const coverage = validateOuterCoverage(
+    analysis,
+    resolved.signal,
+    new Set(resolved.deciderAssetIds?.keys() ?? []),
+  );
   if (bridge.state === 'blocked' || coverage.diagnostics.length > 0) {
     const diagnostics: readonly CanonicalBlueprintSourceDiagnostic[] = Object.freeze([
       ...bridge.diagnostics,
@@ -1450,6 +1538,7 @@ export function generateCanonicalBlueprintSource(
           deciderPrinter,
           selectorPrinter,
           printOptions,
+          networkNames,
         );
       } catch (error) {
         if (

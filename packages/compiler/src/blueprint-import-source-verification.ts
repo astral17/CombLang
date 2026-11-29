@@ -1718,6 +1718,24 @@ export function verifyCanonicalBlueprintSourceRoundTrip(
           correspondence.entityNumber,
         );
       }
+    } else if (imported.family === 'decider-asset') {
+      if (semanticProducer.kind !== 'decider') {
+        appendMismatch(
+          diagnostics,
+          correspondence.path,
+          'An asset-backed Decider source site does not resolve to a Decider producer.',
+          source,
+          correspondence.entityNumber,
+        );
+      } else {
+        appendMismatch(
+          diagnostics,
+          correspondence.path,
+          'Asset-backed Deciders require staged project-asset verification.',
+          source,
+          correspondence.entityNumber,
+        );
+      }
     } else {
       if (
         semanticProducer.kind !== 'selector' ||

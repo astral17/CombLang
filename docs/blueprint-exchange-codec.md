@@ -74,7 +74,7 @@ source-importable blueprint.
 ```text
 factorio-dsl blueprint decode [--json] [--input-file <exchange.txt> | <exchange-string>] [--output <document.json>]
 factorio-dsl blueprint encode [--json] [--output <exchange.txt>] <document.json>
-factorio-dsl blueprint import [--json] [--output <source.factorio.ts>] [--prototypes <database.json>] [--prototype-identity <id>] <blueprint-file>
+factorio-dsl blueprint import [--json] [--output <source.factorio.ts> | --output-project <new-directory>] [--prototypes <database.json>] [--prototype-identity <id>] <blueprint-file>
 ```
 
 ### Import JSON or exchange files as CombLang source

@@ -1143,10 +1143,7 @@ function physicalDeciderConfiguration(
     return {
       mode: 'decider',
       condition: condition(producer.condition),
-      orderedConditions: ordered.conditions.map(({ startsGroup, comparison }) => ({
-        startsGroup,
-        comparison,
-      })),
+      orderedConditions: ordered.conditions,
       outputs: ordered.outputs,
       ...(ordered.elseOutputsPresent ? { elseOutputs: ordered.elseOutputs } : {}),
     };

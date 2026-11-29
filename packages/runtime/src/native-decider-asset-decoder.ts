@@ -2,19 +2,14 @@ import type { LosslessJsonValue } from '@comblang/blueprint/document';
 import type { NetworkId } from '@comblang/shared';
 
 import {
+  blueprintDeciderAssetOrderedBudgets,
   decodeBlueprintDeciderOrderedControlBehavior,
   materializeBlueprintDeciderOrderedImport,
-  type BlueprintDeciderOrderedBudgets,
   type BlueprintDeciderOrderedConfiguration,
 } from '../../compiler/src/blueprint-import-decider.js';
 import type { DeciderProducerConfig } from '../../compiler/src/ir.js';
 
-export const nativeDeciderAssetOrderedBudgets: BlueprintDeciderOrderedBudgets = Object.freeze({
-  maxConditionRows: 200_000,
-  maxOutputRows: 2_000,
-  maxWorkUnits: 100_000_000,
-  maxRetainedBytes: 256 * 1024 * 1024,
-});
+export const nativeDeciderAssetOrderedBudgets = blueprintDeciderAssetOrderedBudgets;
 
 export interface NativeDeciderAssetReference {
   readonly id: string;
@@ -31,7 +26,7 @@ export interface NativeDeciderAssetInputNetworks {
 export function decodeNativeDeciderAssetOrderedConfiguration(
   asset: NativeDeciderAssetReference,
   networks: NativeDeciderAssetInputNetworks,
-  budgets: BlueprintDeciderOrderedBudgets = nativeDeciderAssetOrderedBudgets,
+  budgets = nativeDeciderAssetOrderedBudgets,
 ): BlueprintDeciderOrderedConfiguration {
   if (
     typeof asset.id !== 'string' ||

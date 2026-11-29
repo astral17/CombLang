@@ -484,7 +484,7 @@ export function projectBlueprintDeciderOrderedControlBehavior(
   for (let index = 0; index < ordered.conditions.length; index += 1) {
     checkProjectionAborted(resolved.signal);
     const row = ordered.conditions[index]!;
-    const path = `${conditionsPath}[${row.sourceIndex}]`;
+    const path = `${conditionsPath}[${index}]`;
     const condition = row.comparison;
     charge(
       path,

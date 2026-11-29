@@ -60,6 +60,14 @@ export interface BlueprintDeciderOrderedBudgets {
   readonly maxRetainedBytes: number;
 }
 
+/** Explicit bounded budget shared by large blueprint imports and project assets. */
+export const blueprintDeciderAssetOrderedBudgets: BlueprintDeciderOrderedBudgets = Object.freeze({
+  maxConditionRows: 200_000,
+  maxOutputRows: 2_000,
+  maxWorkUnits: 100_000_000,
+  maxRetainedBytes: 256 * 1024 * 1024,
+});
+
 /** @internal Options for validating a native Decider without building its logical tree. */
 export interface DecodeBlueprintDeciderOrderedOptions {
   readonly path?: string;
@@ -69,7 +77,6 @@ export interface DecodeBlueprintDeciderOrderedOptions {
 
 /** @internal One normalized comparison row with its native OR-group boundary. */
 export interface BlueprintDeciderOrderedCondition {
-  readonly sourceIndex: number;
   readonly startsGroup: boolean;
   readonly comparison: Extract<LogicalDeciderCondition, { kind: 'compare' }>;
 }
@@ -91,6 +98,25 @@ export interface BlueprintDeciderOrderedConfiguration {
   /** Deterministic accounting estimate for newly retained normalized data. */
   readonly retainedBytes: number;
   readonly workUnits: number;
+}
+
+/** Checks one physical input Network against the flat, validated native rows. */
+export function blueprintDeciderOrderedUsesNetwork(
+  ordered: BlueprintDeciderOrderedConfiguration,
+  network: NetworkId,
+): boolean {
+  const uses = (reference: LogicalNetworkRef): boolean =>
+    reference.refKind === 'single'
+      ? reference.network === network
+      : reference.networks[0] === network || reference.networks[1] === network;
+  for (const { comparison } of ordered.conditions) {
+    if (uses(comparison.left)) return true;
+    if (comparison.right.kind !== 'constant' && uses(comparison.right)) return true;
+  }
+  for (const output of [...ordered.outputs, ...ordered.elseOutputs]) {
+    if (output.input !== undefined && uses(output.input)) return true;
+  }
+  return false;
 }
 
 /** @internal Result for bounded host validation of native condition rows. */
@@ -1147,7 +1173,6 @@ export function decodeBlueprintDeciderOrderedControlBehavior(
       chargeStructure(budget, 8, rowPath);
       conditions.push(
         Object.freeze({
-          sourceIndex: index,
           startsGroup: row.startsGroup,
           comparison: row.comparison,
         }),
@@ -1231,7 +1256,6 @@ export function materializeBlueprintDeciderOrderedImport(
     const row = ordered.conditions[index];
     if (
       row === undefined ||
-      row.sourceIndex !== index ||
       typeof row.startsGroup !== 'boolean' ||
       row.comparison?.kind !== 'compare' ||
       (index === 0 && !row.startsGroup)

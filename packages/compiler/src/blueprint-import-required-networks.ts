@@ -33,12 +33,14 @@ export function requiredBlueprintSourceNetworks(
               { kind: 'decider', config: entity.configuration },
               visit,
             )
-          : entity.family === 'selector'
-            ? producerInputNetworkIdsFromConfiguration(
-                { kind: 'selector', config: entity.configuration },
-                visit,
-              )
-            : [];
+          : entity.family === 'decider-asset'
+            ? [entity.inputNetworks.red, entity.inputNetworks.green]
+            : entity.family === 'selector'
+              ? producerInputNetworkIdsFromConfiguration(
+                  { kind: 'selector', config: entity.configuration },
+                  visit,
+                )
+              : [];
     for (const network of inputNetworks) {
       required.add(network);
     }

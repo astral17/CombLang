@@ -33,6 +33,9 @@ import {
 } from './blueprint-import-constant.js';
 import {
   decodeBlueprintDeciderControlBehavior,
+  decodeBlueprintDeciderOrderedControlBehavior,
+  blueprintDeciderOrderedUsesNetwork,
+  blueprintDeciderAssetOrderedBudgets,
   type BlueprintDeciderImportDiagnostic,
 } from './blueprint-import-decider.js';
 import {
@@ -60,6 +63,11 @@ export interface BlueprintImportProfileMappingEntry {
 export interface BlueprintImportProfileMappingOptions {
   readonly maxEndpoints?: number;
   readonly signal?: AbortSignal;
+  /** Explicit project-only route for validated large Decider control behaviors. */
+  readonly deciderAssetIds?: readonly {
+    readonly entityNumber: number;
+    readonly assetId: string;
+  }[];
 }
 
 export interface CanonicalBlueprintImportCoverageDiagnostic {
@@ -126,6 +134,15 @@ export interface CanonicalDeciderBlueprintImportEntity {
   readonly outputNetworks: Readonly<{ readonly red?: NetworkId; readonly green?: NetworkId }>;
 }
 
+export interface CanonicalDeciderAssetBlueprintImportEntity {
+  readonly entityNumber: number;
+  readonly path: string;
+  readonly family: 'decider-asset';
+  readonly assetId: string;
+  readonly inputNetworks: Readonly<{ readonly red: NetworkId; readonly green: NetworkId }>;
+  readonly outputNetworks: Readonly<{ readonly red?: NetworkId; readonly green?: NetworkId }>;
+}
+
 export interface CanonicalSelectorBlueprintImportEntity {
   readonly entityNumber: number;
   readonly path: string;
@@ -158,6 +175,7 @@ export type CanonicalBlueprintImportEntity =
   | CanonicalConstantBlueprintImportEntity
   | CanonicalArithmeticBlueprintImportEntity
   | CanonicalDeciderBlueprintImportEntity
+  | CanonicalDeciderAssetBlueprintImportEntity
   | CanonicalSelectorBlueprintImportEntity
   | CanonicalOrdinaryBlueprintImportEntity;
 
@@ -175,6 +193,7 @@ export interface CanonicalBlueprintImportResult {
 interface ResolvedOptions {
   readonly maxEndpoints: number;
   readonly signal: AbortSignal | undefined;
+  readonly deciderAssetIds: ReadonlyMap<number, string> | undefined;
 }
 
 interface SelectedFamily {
@@ -187,7 +206,7 @@ interface SelectedFamily {
 }
 
 const defaultMaxEndpoints = 100_000;
-const allowedOptionNames = new Set(['maxEndpoints', 'signal']);
+const allowedOptionNames = new Set(['maxEndpoints', 'signal', 'deciderAssetIds']);
 const allowedSelectionNames = new Set(['entityNumber', 'profile']);
 const emptyComponents: readonly BlueprintConnectivityComponent[] = Object.freeze([]);
 const emptyCopperEdges: readonly BlueprintCopperConnectivityEdge[] = Object.freeze([]);
@@ -211,7 +230,8 @@ function positiveSafeInteger(value: unknown): value is number {
 function resolveOptions(
   options: BlueprintImportProfileMappingOptions | undefined,
 ): ResolvedOptions {
-  if (options === undefined) return { maxEndpoints: defaultMaxEndpoints, signal: undefined };
+  if (options === undefined)
+    return { maxEndpoints: defaultMaxEndpoints, signal: undefined, deciderAssetIds: undefined };
   if (
     typeof options !== 'object' ||
     options === null ||
@@ -223,6 +243,7 @@ function resolveOptions(
 
   let maxEndpoints = defaultMaxEndpoints;
   let signal: AbortSignal | undefined;
+  let deciderAssetIds: Map<number, string> | undefined;
   for (const key of Reflect.ownKeys(options)) {
     if (typeof key !== 'string' || !allowedOptionNames.has(key)) {
       throw new TypeError(`Unknown blueprint canonical family option: ${String(key)}.`);
@@ -236,6 +257,47 @@ function resolveOptions(
         throw new RangeError('maxEndpoints must be a positive safe integer.');
       }
       maxEndpoints = descriptor.value;
+    } else if (key === 'deciderAssetIds') {
+      if (!Array.isArray(descriptor.value)) {
+        throw new TypeError('deciderAssetIds must be an array.');
+      }
+      const rows = new Map<number, string>();
+      for (let index = 0; index < descriptor.value.length; index += 1) {
+        const row: unknown = descriptor.value[index];
+        if (
+          typeof row !== 'object' ||
+          row === null ||
+          Array.isArray(row) ||
+          (Object.getPrototypeOf(row) !== Object.prototype && Object.getPrototypeOf(row) !== null)
+        ) {
+          throw new TypeError(`deciderAssetIds[${index}] must be a plain object.`);
+        }
+        const entity = Object.getOwnPropertyDescriptor(row, 'entityNumber');
+        const asset = Object.getOwnPropertyDescriptor(row, 'assetId');
+        if (
+          Reflect.ownKeys(row).length !== 2 ||
+          entity === undefined ||
+          !('value' in entity) ||
+          asset === undefined ||
+          !('value' in asset)
+        ) {
+          throw new TypeError(`deciderAssetIds[${index}] must contain entityNumber and assetId.`);
+        }
+        if (!positiveSafeInteger(entity.value)) {
+          throw new RangeError(`deciderAssetIds[${index}].entityNumber must be positive.`);
+        }
+        if (
+          typeof asset.value !== 'string' ||
+          !/^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/.test(asset.value)
+        ) {
+          throw new TypeError(`deciderAssetIds[${index}].assetId is invalid.`);
+        }
+        if (rows.has(entity.value)) {
+          throw new TypeError(`Duplicate Decider asset entity ${entity.value}.`);
+        }
+        rows.set(entity.value, asset.value);
+      }
+      deciderAssetIds = rows;
     } else if (descriptor.value !== undefined) {
       const candidate: unknown = descriptor.value;
       if (
@@ -248,7 +310,7 @@ function resolveOptions(
       signal = candidate as AbortSignal;
     }
   }
-  return { maxEndpoints, signal };
+  return { maxEndpoints, signal, deciderAssetIds };
 }
 
 function checkAborted(signal: AbortSignal | undefined): void {
@@ -603,9 +665,13 @@ export function analyzeCanonicalBlueprintImport(
 ): CanonicalBlueprintImportResult {
   const resolvedOptions = resolveOptions(options);
   checkAborted(resolvedOptions.signal);
+  const connectivityOptions = {
+    maxEndpoints: resolvedOptions.maxEndpoints,
+    ...(resolvedOptions.signal === undefined ? {} : { signal: resolvedOptions.signal }),
+  };
 
   if (!completeInventory(analysis)) {
-    const connectivity = analyzeBlueprintConnectivity(analysis, [], options);
+    const connectivity = analyzeBlueprintConnectivity(analysis, [], connectivityOptions);
     return blocked(analysis, connectivity.diagnostics);
   }
 
@@ -628,6 +694,14 @@ export function analyzeCanonicalBlueprintImport(
       ]);
     }
     entitiesByNumber.set(entity.entityNumber, entity);
+  }
+  for (const entityNumber of resolvedOptions.deciderAssetIds?.keys() ?? []) {
+    const entity = entitiesByNumber.get(entityNumber);
+    if (entity === undefined || entity.name !== 'decider-combinator') {
+      throw new TypeError(
+        `Decider asset selection references non-Decider entity_number ${entityNumber}.`,
+      );
+    }
   }
 
   const selectedByNumber = new Map<number, { readonly profile: unknown; readonly index: number }>();
@@ -881,7 +955,12 @@ export function analyzeCanonicalBlueprintImport(
 
   if (diagnostics.length > 0) return blocked(analysis, diagnostics);
 
-  const connectivity = analyzeBlueprintConnectivity(analysis, mappings, options, copperMappings);
+  const connectivity = analyzeBlueprintConnectivity(
+    analysis,
+    mappings,
+    connectivityOptions,
+    copperMappings,
+  );
   if (connectivity.state === 'blocked') return blocked(analysis, connectivity.diagnostics);
 
   const componentNetworks: CanonicalBlueprintImportNetwork[] = [];
@@ -985,6 +1064,53 @@ export function analyzeCanonicalBlueprintImport(
       green: networkRef(entity.entityNumber, 2, endpointNetworks),
     });
     if (family === 'decider') {
+      const assetId = resolvedOptions.deciderAssetIds?.get(entity.entityNumber);
+      if (assetId !== undefined) {
+        const decoded = decodeBlueprintDeciderOrderedControlBehavior(
+          controlBehavior,
+          inputNetworks,
+          {
+            path,
+            budgets: blueprintDeciderAssetOrderedBudgets,
+            ...(resolvedOptions.signal === undefined ? {} : { signal: resolvedOptions.signal }),
+          },
+        );
+        if (decoded.state === 'blocked') {
+          diagnostics.push(...decoded.diagnostics);
+          continue;
+        }
+        for (const [connectorId, network] of [
+          [1, inputNetworks.red],
+          [2, inputNetworks.green],
+        ] as const) {
+          checkAborted(resolvedOptions.signal);
+          if (
+            hasWiredEndpoint(entity.entityNumber, connectorId, wiredEndpoints) &&
+            !blueprintDeciderOrderedUsesNetwork(decoded.ordered, network)
+          ) {
+            diagnostics.push(
+              coverage(
+                'unsupported-unread-decider-input',
+                `Physically wired Decider input connector ${connectorId} is not selected by any condition operand or output input mask.`,
+                wireEndpointPaths.get(endpointKey(entity.entityNumber, connectorId)) ??
+                  `${entity.path}.control_behavior`,
+                entity.entityNumber,
+              ),
+            );
+          }
+        }
+        projectedEntities.push(
+          Object.freeze({
+            entityNumber: entity.entityNumber,
+            path: entity.path,
+            family: 'decider-asset',
+            assetId,
+            inputNetworks,
+            outputNetworks: Object.freeze(outputNetworks),
+          }),
+        );
+        continue;
+      }
       const decoded = decodeBlueprintDeciderControlBehavior(controlBehavior, inputNetworks, {
         path,
         ...(resolvedOptions.signal === undefined ? {} : { signal: resolvedOptions.signal }),

@@ -18,12 +18,13 @@ import { BlueprintCliError, readBoundedUtf8File, writeExclusiveText } from './bl
 import type { CliCompilationEnvironment } from './main.js';
 
 export const sourceBlueprintImportUsage = `Usage:
-  factorio-dsl blueprint import [--json] [--output <source.factorio.ts>] [--prototypes <database.json>] [--prototype-identity <id>] <blueprint-file>`;
+  factorio-dsl blueprint import [--json] [--output <source.factorio.ts> | --output-project <new-directory>] [--prototypes <database.json>] [--prototype-identity <id>] <blueprint-file>`;
 
 export interface SourceBlueprintImportOptions {
   readonly inputPath: string;
   readonly json: boolean;
   readonly output?: string;
+  readonly outputProject?: string;
   readonly prototypePath?: string;
   readonly prototypeIdentity?: string;
 }
@@ -85,6 +86,7 @@ export function parseSourceBlueprintImportOptions(
     }
     if (
       argument === '--output' ||
+      argument === '--output-project' ||
       argument === '--prototypes' ||
       argument === '--prototype-identity'
     ) {
@@ -114,12 +116,25 @@ export function parseSourceBlueprintImportOptions(
   }
   const inputPath = positional[0]!;
   const output = values.get('--output');
+  const outputProject = values.get('--output-project');
   const prototypePath = values.get('--prototypes');
+  if (outputProject !== undefined && prototypePath === undefined) {
+    throw new BlueprintCliError(
+      'CLIBP1001',
+      '--output-project requires --prototypes so the generated project can pin its provider.',
+    );
+  }
   if (inputPath.includes('\0')) {
     throw new BlueprintCliError('CLIBP1001', 'Input path must not contain NUL.');
   }
   if (output?.includes('\0')) {
     throw new BlueprintCliError('CLIBP1001', '--output must not contain NUL.');
+  }
+  if (outputProject?.includes('\0')) {
+    throw new BlueprintCliError('CLIBP1001', '--output-project must not contain NUL.');
+  }
+  if (output !== undefined && outputProject !== undefined) {
+    throw new BlueprintCliError('CLIBP1001', '--output and --output-project cannot be combined.');
   }
   if (prototypePath?.includes('\0')) {
     throw new BlueprintCliError('CLIBP1001', '--prototypes must not contain NUL.');
@@ -128,6 +143,7 @@ export function parseSourceBlueprintImportOptions(
     inputPath,
     json,
     ...(output === undefined ? {} : { output }),
+    ...(outputProject === undefined ? {} : { outputProject }),
     ...(prototypePath === undefined ? {} : { prototypePath }),
     ...(values.get('--prototype-identity') === undefined
       ? {}

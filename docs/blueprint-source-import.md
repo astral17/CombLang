@@ -55,7 +55,7 @@ The CLI accepts exactly one UTF-8 file containing a blueprint JSON document or
 a Factorio exchange string:
 
 ```sh
-node apps/cli/dist/main.js blueprint import [--json] [--output <source.factorio.ts>] [--prototypes <database.json>] [--prototype-identity <id>] <blueprint-file>
+node apps/cli/dist/main.js blueprint import [--json] [--output <source.factorio.ts> | --output-project <new-directory>] [--prototypes <database.json>] [--prototype-identity <id>] <blueprint-file>
 ```
 
 For example, import an existing JSON file or a file containing the exchange
@@ -68,6 +68,37 @@ node apps/cli/dist/main.js check --prototypes database.json imported.factorio.ts
 node apps/cli/dist/main.js blueprint import --prototypes database.json --output imported-exchange.factorio.ts blueprint.exchange
 node apps/cli/dist/main.js check --prototypes database.json imported-exchange.factorio.ts
 ```
+
+For a complete source project, use `--output-project` with a directory that does
+not already exist. This mode requires an explicit `--prototypes` provider and
+accepts the same raw JSON and exchange inputs. It writes `main.factorio.ts`, a
+`comblang.json` manifest pinned to that provider, and digest-backed native
+Decider assets when an entity has more than 1,024 ordered condition rows. The
+source calls `Decider.fromAsset(...)` with the imported red and green input
+Networks; native row order, lane masks, output rows, physical placements,
+connections, and supported header metadata are retained. The command stages and
+reopens the project through the CLI check pipeline, claims the destination
+directory exclusively, copies the verified source and assets, then publishes
+`comblang.json` last. The destination filesystem must support hard links for
+manifest publication. A process stopped during publication can leave an
+incomplete directory without a manifest. Existing destinations are refused
+without being changed.
+
+```sh
+node apps/cli/dist/main.js blueprint import --json --prototypes database.json --output-project imported-project blueprint.exchange
+node apps/cli/dist/main.js check --json --project imported-project/comblang.json
+node apps/cli/dist/main.js blueprint export --json --project imported-project/comblang.json --output imported.json
+node apps/cli/dist/main.js blueprint export --json --exchange --project imported-project/comblang.json --output imported.exchange
+```
+
+This opt-in route uses larger, explicit codec and ordered-Decider budgets than
+ordinary source import. It remains bounded by a 64 MiB decoded document and
+emitted project asset, 5,000,000 JSON nodes, 256 MiB of decoded strings and
+ordered retained data, 200,000 condition rows, 2,000 output rows, and 100,000,000
+validation work units. Ordinary `blueprint import` keeps its existing limits and
+source-file output behavior. With `--json`, project mode emits one compact
+success or failure report rather than embedding the generated source or asset
+contents.
 
 Add the same `--prototype-identity <id>` to both commands when pinning an
 identity. The selected trusted Entity replay context must contain exactly one

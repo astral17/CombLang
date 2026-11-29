@@ -1,0 +1,163 @@
+{
+  "blueprint": {
+    "item": "blueprint",
+    "label": "LUNA-300 project fixture",
+    "version": 562954249895936,
+    "icons": [
+      {
+        "signal": {
+          "type": "item",
+          "name": "decider-combinator"
+        },
+        "index": 1
+      }
+    ],
+    "entities": [
+      {
+        "entity_number": 1,
+        "name": "constant-combinator",
+        "position": {
+          "x": 0,
+          "y": 0
+        },
+        "direction": 0,
+        "control_behavior": {
+          "is_on": true,
+          "sections": {
+            "sections": [
+              {
+                "index": 1,
+                "filters": [
+                  {
+                    "index": 1,
+                    "name": "signal-A",
+                    "type": "virtual",
+                    "quality": "normal",
+                    "comparator": "=",
+                    "count": 5
+                  }
+                ]
+              }
+            ]
+          }
+        }
+      },
+      {
+        "entity_number": 2,
+        "name": "constant-combinator",
+        "position": {
+          "x": 0,
+          "y": 3
+        },
+        "direction": 0,
+        "control_behavior": {
+          "is_on": true,
+          "sections": {
+            "sections": [
+              {
+                "index": 1,
+                "filters": [
+                  {
+                    "index": 1,
+                    "name": "signal-B",
+                    "type": "virtual",
+                    "quality": "normal",
+                    "comparator": "=",
+                    "count": 7
+                  }
+                ]
+              }
+            ]
+          }
+        }
+      },
+      {
+        "entity_number": 10,
+        "name": "decider-combinator",
+        "position": {
+          "x": 3,
+          "y": 1
+        },
+        "direction": 0,
+        "player_description": "fixture-decider",
+        "control_behavior": {
+          "decider_conditions": {
+            "conditions": [
+              {
+                "first_signal": {
+                  "type": "virtual",
+                  "name": "signal-A"
+                },
+                "first_signal_networks": {
+                  "red": true,
+                  "green": false
+                },
+                "comparator": ">",
+                "constant": 0,
+                "compare_type": "and"
+              },
+              {
+                "first_signal": {
+                  "type": "virtual",
+                  "name": "signal-B"
+                },
+                "first_signal_networks": {
+                  "red": false,
+                  "green": true
+                },
+                "comparator": "≠",
+                "constant": 2,
+                "compare_type": "or"
+              }
+            ],
+            "outputs": [
+              {
+                "signal": {
+                  "type": "virtual",
+                  "name": "signal-C"
+                },
+                "copy_count_from_input": true,
+                "networks": {
+                  "red": true,
+                  "green": false
+                }
+              },
+              {
+                "signal": {
+                  "type": "virtual",
+                  "name": "signal-D"
+                },
+                "copy_count_from_input": false,
+                "constant": 1,
+                "networks": {
+                  "red": false,
+                  "green": true
+                }
+              }
+            ],
+            "else_outputs": [
+              {
+                "signal": {
+                  "type": "virtual",
+                  "name": "signal-E"
+                },
+                "copy_count_from_input": false,
+                "constant": -1,
+                "networks": {
+                  "red": true,
+                  "green": true
+                }
+              }
+            ]
+          }
+        }
+      }
+    ],
+    "wires": [
+      [1, 1, 10, 1],
+      [2, 2, 10, 2],
+      [10, 3, 1, 1],
+      [10, 4, 2, 2]
+    ]
+  }
+}

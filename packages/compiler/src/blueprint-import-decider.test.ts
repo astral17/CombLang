@@ -675,7 +675,7 @@ describe('inverse Decider control_behavior conversion', () => {
       true,
       true,
     ]);
-    expect(ordered.ordered.conditions.map(({ sourceIndex }) => sourceIndex)).toEqual([0, 1, 2, 3]);
+    expect(ordered.ordered.conditions).toHaveLength(4);
     expect(ordered.ordered.conditions.map(({ comparison }) => comparison)).toEqual(
       nativeDeciderConditionGroups(canonical.configuration.condition, 32).flat(),
     );

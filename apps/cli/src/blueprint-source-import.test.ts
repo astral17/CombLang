@@ -1,13 +1,16 @@
-import { mkdtemp, readFile, rm, stat, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, readFile, readdir, rm, stat, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
-import { dirname, join, resolve } from 'node:path';
+import { dirname, join, relative, resolve } from 'node:path';
 
 import {
+  decodeBlueprintExchange,
   DEFAULT_BLUEPRINT_CODEC_LIMITS,
   encodeBlueprintExchange,
   parseLosslessJson,
   stringifyLosslessJson,
 } from '@comblang/blueprint';
+import { classifyBlueprintDocument } from '@comblang/blueprint/classification';
+import { analyzeBlueprintImport } from '@comblang/blueprint/import-analysis';
 import { signal } from '@comblang/factorio';
 import { generateBlueprintJsonProjection } from '@comblang/compiler/blueprint-json';
 import {
@@ -27,6 +30,10 @@ import { afterEach, describe, expect, test, vi } from 'vitest';
 import type { CliCompilationEnvironment } from './main.js';
 import { run } from './main.js';
 import { parseSourceBlueprintImportOptions } from './blueprint-source-import.js';
+import {
+  publishStagedBlueprintProject,
+  type BlueprintProjectPublicationOperations,
+} from './blueprint-source-project-import.js';
 
 const directories: string[] = [];
 
@@ -738,6 +745,344 @@ describe('blueprint source import CLI', () => {
     }
     expect(() => parseSourceBlueprintImportOptions([])).toThrowError(
       'import requires exactly one blueprint file path.',
+    );
+  });
+
+  test('claims a new project directory without replacing a late empty competitor', async () => {
+    const directory = await mkdtemp(join(tmpdir(), 'comblang-project-publication-'));
+    directories.push(directory);
+    const stagingDirectory = join(directory, 'staging');
+    const targetDirectory = join(directory, 'target');
+    await mkdir(stagingDirectory);
+
+    const operations: Partial<BlueprintProjectPublicationOperations> = {
+      claimDirectory: async (path) => {
+        await mkdir(path);
+        await mkdir(path);
+      },
+    };
+
+    await expect(
+      publishStagedBlueprintProject(stagingDirectory, targetDirectory, [], operations),
+    ).rejects.toMatchObject({ code: 'CLIBP1003', path: targetDirectory });
+    expect((await stat(targetDirectory)).isDirectory()).toBe(true);
+    expect(await readdir(targetDirectory)).toEqual([]);
+  });
+
+  test('refuses a pre-existing nonempty project without changing its files', async () => {
+    const directory = await mkdtemp(join(tmpdir(), 'comblang-project-publication-'));
+    directories.push(directory);
+    const stagingDirectory = join(directory, 'staging');
+    const targetDirectory = join(directory, 'target');
+    await mkdir(stagingDirectory);
+    await mkdir(targetDirectory);
+    await writeFile(join(targetDirectory, 'keep.txt'), 'preserve');
+
+    await expect(
+      publishStagedBlueprintProject(stagingDirectory, targetDirectory, []),
+    ).rejects.toMatchObject({ code: 'CLIBP1003', path: targetDirectory });
+    expect(await readFile(join(targetDirectory, 'keep.txt'), 'utf8')).toBe('preserve');
+  });
+
+  test('rolls back generated paths after a pre-manifest failure and preserves a competitor file', async () => {
+    const directory = await mkdtemp(join(tmpdir(), 'comblang-project-publication-'));
+    directories.push(directory);
+    const stagingDirectory = join(directory, 'staging');
+    const targetDirectory = join(directory, 'target');
+    await mkdir(stagingDirectory);
+    await mkdir(join(stagingDirectory, 'data'));
+    await writeFile(join(stagingDirectory, 'main.factorio.ts'), 'source');
+    await writeFile(join(stagingDirectory, 'data', 'asset.json'), '{}');
+    await writeFile(join(stagingDirectory, 'comblang.json'), '{}');
+    const failure = Object.assign(new Error('manifest publication failed'), { code: 'EIO' });
+    const operations: Partial<BlueprintProjectPublicationOperations> = {
+      publishManifest: async () => {
+        await writeFile(join(targetDirectory, 'competitor.txt'), 'preserve');
+        throw failure;
+      },
+    };
+
+    await expect(
+      publishStagedBlueprintProject(
+        stagingDirectory,
+        targetDirectory,
+        ['data/asset.json'],
+        operations,
+      ),
+    ).rejects.toBe(failure);
+    expect(await readFile(join(targetDirectory, 'competitor.txt'), 'utf8')).toBe('preserve');
+    await expect(readFile(join(targetDirectory, 'main.factorio.ts'))).rejects.toMatchObject({
+      code: 'ENOENT',
+    });
+    await expect(readFile(join(targetDirectory, 'data', 'asset.json'))).rejects.toMatchObject({
+      code: 'ENOENT',
+    });
+    await expect(readFile(join(targetDirectory, 'comblang.json'))).rejects.toMatchObject({
+      code: 'ENOENT',
+    });
+  });
+
+  test('imports a large ordered Decider into a staged portable project and round-trips it', async () => {
+    const pinned = await pinnedCanonicalHost();
+    const providerPath = await temporaryFile('pinned-prototypes.json', pinned.providerSource);
+    const fixture = await readFile(
+      new URL('./fixtures/blueprint-project-import.json', import.meta.url),
+      'utf8',
+    );
+    const inputDocument = JSON.parse(fixture) as Record<string, any>;
+    const inputBlueprint = inputDocument.blueprint as Record<string, any>;
+    const inputDecider = inputBlueprint.entities.find(
+      (entity: Record<string, any>) => entity.name === 'decider-combinator',
+    ) as Record<string, any>;
+    const baseConditions = inputDecider.control_behavior.decider_conditions.conditions as unknown[];
+    inputDecider.control_behavior.decider_conditions.conditions = Array.from(
+      { length: 1_025 },
+      (_, index) => structuredClone(baseConditions[index % baseConditions.length]),
+    );
+    const inputText = `${JSON.stringify(inputDocument, null, 2)}\n`;
+    const inputPath = await temporaryFile('large-project-input.json', inputText);
+    const target = join(dirname(inputPath), 'generated-project');
+    const environment = {
+      trustedEntityReplayContext: pinned.trustedEntityReplayContext,
+    } satisfies CliCompilationEnvironment;
+    const { log, error } = capture();
+
+    const importStatus = await run(
+      [
+        'blueprint',
+        'import',
+        '--json',
+        '--output-project',
+        target,
+        '--prototypes',
+        providerPath,
+        '--prototype-identity',
+        pinned.prototypes.identity,
+        inputPath,
+      ],
+      environment,
+    );
+    expect(importStatus, String(log.mock.calls[0]?.[0])).toBe(0);
+    expect(log).toHaveBeenCalledTimes(1);
+    expect(error).not.toHaveBeenCalled();
+    const importReport = reportAt(log);
+    expect(importReport).toMatchObject({
+      ok: true,
+      project: resolve(target),
+      source: resolve(join(target, 'main.factorio.ts')),
+      entityCount: 3,
+      wireCount: 4,
+      verification: { state: 'checked', producerCount: 3 },
+      assets: [{ id: 'blueprint-decider-10', path: 'data/blueprint-decider-10.json' }],
+    });
+    expect(await readFile(inputPath, 'utf8')).toBe(inputText);
+
+    const manifestPath = join(target, 'comblang.json');
+    const manifest = JSON.parse(await readFile(manifestPath, 'utf8')) as Record<string, any>;
+    expect(manifest.prototypes).toEqual({
+      path: relative(dirname(manifestPath), providerPath).replaceAll('\\', '/'),
+      identity: pinned.prototypes.identity,
+    });
+    expect(manifest.blueprintHeader).toEqual({
+      label: 'LUNA-300 project fixture',
+      version: 562954249895936,
+      icons: inputBlueprint.icons,
+    });
+    expect(manifest.dataAssets[0]).toMatchObject({
+      id: 'blueprint-decider-10',
+      playerDescription: 'fixture-decider',
+      byteLength: expect.any(Number),
+      sha256: expect.stringMatching(/^[a-f0-9]{64}$/),
+    });
+    const sourcePath = join(target, 'main.factorio.ts');
+    const generatedSource = await readFile(sourcePath, 'utf8');
+    expect(generatedSource).toContain('Decider.fromAsset("blueprint-decider-10",import_network_');
+    const savedAsset = JSON.parse(
+      await readFile(join(target, manifest.dataAssets[0].path), 'utf8'),
+    ) as Record<string, any>;
+    expect(savedAsset.decider_conditions.conditions).toEqual(
+      inputDecider.control_behavior.decider_conditions.conditions,
+    );
+    expect(savedAsset.decider_conditions.outputs).toEqual(
+      inputDecider.control_behavior.decider_conditions.outputs,
+    );
+    expect(savedAsset.decider_conditions.else_outputs).toEqual(
+      inputDecider.control_behavior.decider_conditions.else_outputs,
+    );
+
+    log.mockClear();
+    expect(await run(['check', '--json', '--project', manifestPath], environment)).toBe(0);
+    expect(reportAt(log).diagnostics).toEqual([]);
+
+    const jsonOutputPath = join(dirname(inputPath), 'project-export.json');
+    log.mockClear();
+    expect(
+      await run(
+        ['blueprint', 'export', '--json', '--output', jsonOutputPath, '--project', manifestPath],
+        environment,
+      ),
+    ).toBe(0);
+    expect(reportAt(log)).toMatchObject({ ok: true, output: resolve(jsonOutputPath) });
+    const exportedText = await readFile(jsonOutputPath, 'utf8');
+    const exportedDocument = JSON.parse(exportedText) as Record<string, any>;
+    const exportedBlueprint = exportedDocument.blueprint as Record<string, any>;
+    expect(exportedBlueprint.label).toBe(inputBlueprint.label);
+    expect(exportedBlueprint.version).toBe(inputBlueprint.version);
+    expect(exportedBlueprint.icons).toEqual(inputBlueprint.icons);
+    expect(exportedBlueprint.entities).toHaveLength(inputBlueprint.entities.length);
+    expect(exportedBlueprint.entities.map(({ name }: Record<string, any>) => name)).toEqual(
+      inputBlueprint.entities.map(({ name }: Record<string, any>) => name),
+    );
+    const exportedDecider = exportedBlueprint.entities.find(
+      (entity: Record<string, any>) => entity.name === 'decider-combinator',
+    ) as Record<string, any>;
+    expect(exportedDecider.position).toEqual(inputDecider.position);
+    expect(exportedDecider.direction).toBe(inputDecider.direction);
+    expect(exportedDecider.player_description).toBe(inputDecider.player_description);
+    expect(exportedDecider.control_behavior.decider_conditions).toEqual(
+      inputDecider.control_behavior.decider_conditions,
+    );
+
+    const analyzeWires = (text: string) => {
+      const analysis = analyzeBlueprintImport(classifyBlueprintDocument(parseLosslessJson(text)));
+      return analysis
+        .wires!.map((wire) => {
+          const endpoints = [
+            `${wire.endpointA.entityNumber}:${wire.endpointA.connectorId}`,
+            `${wire.endpointB.entityNumber}:${wire.endpointB.connectorId}`,
+          ].sort();
+          return endpoints.join('|');
+        })
+        .sort();
+    };
+    const sourceWireKeys = analyzeWires(inputText);
+    const exportedWireKeys = analyzeWires(exportedText);
+    const remappedEntityNumbers = new Map<number, number>();
+    for (const original of inputBlueprint.entities as Record<string, any>[]) {
+      const matching = (exportedBlueprint.entities as Record<string, any>[]).find(
+        (candidate) =>
+          candidate.name === original.name &&
+          JSON.stringify(candidate.position) === JSON.stringify(original.position) &&
+          candidate.direction === original.direction,
+      );
+      expect(matching).toBeDefined();
+      if (matching === undefined) throw new Error('Export omitted a fixture entity.');
+      remappedEntityNumbers.set(original.entity_number, matching.entity_number);
+    }
+    const expectedRemappedWireKeys = analyzeBlueprintImport(
+      classifyBlueprintDocument(parseLosslessJson(inputText)),
+    )
+      .wires!.map((wire) => {
+        const endpoints = [
+          `${remappedEntityNumbers.get(wire.endpointA.entityNumber)}:${wire.endpointA.connectorId}`,
+          `${remappedEntityNumbers.get(wire.endpointB.entityNumber)}:${wire.endpointB.connectorId}`,
+        ].sort();
+        return endpoints.join('|');
+      })
+      .sort();
+    expect(sourceWireKeys).toHaveLength(4);
+    expect(exportedWireKeys).toHaveLength(4);
+    expect(exportedWireKeys).toEqual(expectedRemappedWireKeys);
+
+    const exchangeOutputPath = join(dirname(inputPath), 'project-export.exchange.txt');
+    log.mockClear();
+    expect(
+      await run(
+        [
+          'blueprint',
+          'export',
+          '--json',
+          '--exchange',
+          '--output',
+          exchangeOutputPath,
+          '--project',
+          manifestPath,
+        ],
+        environment,
+      ),
+    ).toBe(0);
+    expect(reportAt(log)).toMatchObject({ ok: true, format: 'exchange' });
+    const exportedExchange = await readFile(exchangeOutputPath, 'utf8');
+    const decodedExchange = await decodeBlueprintExchange(exportedExchange);
+    expect(stringifyLosslessJson(decodedExchange)).toBe(
+      stringifyLosslessJson(parseLosslessJson(exportedText)),
+    );
+
+    const existingTarget = join(dirname(inputPath), 'existing-project');
+    await mkdir(existingTarget);
+    await writeFile(join(existingTarget, 'keep.txt'), 'preserve');
+    log.mockClear();
+    expect(
+      await run(
+        [
+          'blueprint',
+          'import',
+          '--json',
+          '--output-project',
+          existingTarget,
+          '--prototypes',
+          providerPath,
+          inputPath,
+        ],
+        environment,
+      ),
+    ).toBe(2);
+    expect(reportAt(log)).toMatchObject({ error: { code: 'CLIBP1003' } });
+    expect(await readFile(join(existingTarget, 'keep.txt'), 'utf8')).toBe('preserve');
+
+    const unsupported = structuredClone(inputDocument);
+    unsupported.blueprint.entities[2].unsupported_shape = true;
+    const unsupportedPath = await temporaryFile(
+      'unsupported-project-input.json',
+      JSON.stringify(unsupported),
+    );
+    const unpublished = join(dirname(inputPath), 'unpublished-project');
+    log.mockClear();
+    expect(
+      await run(
+        [
+          'blueprint',
+          'import',
+          '--json',
+          '--output-project',
+          unpublished,
+          '--prototypes',
+          providerPath,
+          unsupportedPath,
+        ],
+        environment,
+      ),
+    ).toBe(2);
+    expect(reportAt(log)).toMatchObject({
+      ok: false,
+      error: { nativePath: '$.blueprint.entities[2].unsupported_shape' },
+    });
+    await expect(stat(unpublished)).rejects.toMatchObject({ code: 'ENOENT' });
+
+    const exchangeInputPath = join(dirname(inputPath), 'large-project-input.exchange.txt');
+    const exchangeInput = await encodeBlueprintExchange(parseLosslessJson(inputText));
+    await writeFile(exchangeInputPath, exchangeInput, 'utf8');
+    const exchangeProject = join(dirname(inputPath), 'generated-exchange-project');
+    log.mockClear();
+    expect(
+      await run(
+        [
+          'blueprint',
+          'import',
+          '--json',
+          '--output-project',
+          exchangeProject,
+          '--prototypes',
+          providerPath,
+          exchangeInputPath,
+        ],
+        environment,
+      ),
+    ).toBe(0);
+    expect(reportAt(log)).toMatchObject({ ok: true, entityCount: 3, wireCount: 4 });
+    expect(await readFile(exchangeInputPath, 'utf8')).toBe(exchangeInput);
+    expect(await readFile(join(exchangeProject, 'main.factorio.ts'), 'utf8')).toContain(
+      'Decider.fromAsset("blueprint-decider-10"',
     );
   });
 
