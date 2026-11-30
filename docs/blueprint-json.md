@@ -70,18 +70,20 @@ replacement targets; export never falls back to concrete output after rejection.
 produce an ordinary document without empty parameter rows. Concrete
 `--overrides` mode accepts only an empty array when there are no declarations.
 
-`--project` reuses a CLI project profile's one configured source and prototype
-database for listing and export. Omitting the positional source selects the
-configured source; one explicit source replaces it. The `--project` filename
-resolves from the current working directory; paths configured inside that file
-resolve from its directory. An explicit source, override file and `--output`
-resolve from the current working directory. Listing and export ignore the
-configured test path entirely and do not read, compile or execute that file.
-Project diagnostics and prototype
-identity selection follow the same rules as `check` and `test`; an explicit
-`--prototype-identity` may repeat a project pin or pin an unpinned project.
-Malformed export arguments are rejected before project or provider loading.
-This remains one source compilation, not multi-file project linking.
+`--project` uses the configured source and prototype database. A legacy
+manifest without `files` compiles its single source; an optional positional
+source selects a replacement. A manifest with `files` opts into linked-module
+mode and compiles the configured circuit entry and its imports; positional
+entry overrides are rejected. Both `parameters list` and export use that same
+linked compilation. They do not run tests or gate on test-graph diagnostics, so
+test-only errors do not prevent inspecting or exporting a valid circuit. The
+`--project`
+filename resolves from the current working directory; paths configured inside
+that file resolve from its directory. Override and output paths resolve from
+the current working directory. Prototype identity selection follows the same
+rules as `check` and `test`; an explicit `--prototype-identity` may repeat a
+project pin or pin an unpinned project. Malformed export arguments are rejected
+before project or provider loading.
 
 Project manifests may include verified native Decider data assets. An asset
 Decider with more than 1,024 ordered condition rows can be exported through the
@@ -91,18 +93,18 @@ host-only bounded path:
 node apps/cli/dist/main.js blueprint export --project comblang.json --output circuit.json
 ```
 
-Use `--exchange` to write the same bounded project export in Factorio's exchange
-format instead:
+Use `--exchange` to write a project export in Factorio's exchange format:
 
 ```sh
 node apps/cli/dist/main.js blueprint export --exchange --project comblang.json --output circuit.exchange.txt
 ```
 
 The format is selected only by `--exchange`; the output filename suffix does not
-change it. This option requires `--project`, `--output`, and an authenticated
-Decider asset above 1,024 condition rows. Without it, the command continues to
-write plain native JSON. Both forms require a concrete circuit and do not support
-`--parameters`, `--overrides` or `--modeled-circuit-relays`.
+change it. This option requires `--project` and `--output`. Ordinary project
+exports use the standard exchange codec limits. A Decider asset above 1,024
+condition rows uses the host-only bounded path and requires a concrete circuit;
+that large-asset path does not support `--parameters`, `--overrides` or
+`--modeled-circuit-relays`.
 
 The project path verifies the manifest asset digest and source-call identity,
 then emits bounded native blueprint JSON. By default that JSON is written
@@ -265,10 +267,12 @@ source locations on stderr; `--json` uses
 with optional error fields and a nonempty diagnostic list for compile errors.
 Compiler/export codes such as `CP1002` are retained. Arguments are validated
 before source execution. Exactly one source is accepted without `--project`; a
-project accepts zero or one explicit source. `--` ends option parsing for literal
-filenames beginning with `-`. Project linking and `--format` are unsupported
-here. `--exchange` is limited to the bounded large-asset project export described
-above; ordinary source exports remain native JSON. The web panel also offers
+legacy project accepts zero or one explicit source, while a linked manifest
+does not accept a positional entry override. `--` ends option parsing for
+literal filenames beginning with `-`. Direct source invocations still compile
+one file; linked modules require a project manifest with `files`. `--format` is
+unsupported. `--exchange` requires `--project` and `--output`; ordinary source
+exports remain native JSON unless that flag is selected. The web panel also offers
 both [concrete parameter controls](#optional-worker-local-parameter-binding)
 and the separate [numeric native-metadata export mode](#web-blueprint-panel).
 

@@ -3,6 +3,7 @@ import { resolve } from 'node:path';
 import { DEFAULT_BLUEPRINT_CODEC_LIMITS } from '@comblang/blueprint';
 import {
   compileSourceProgram,
+  type LocalSourceCompilation,
   listSourceCompilationParameters,
 } from '@comblang/runtime/source-compilation';
 import { createSourceParameterBindingSession } from '@comblang/runtime/source-parameter-binding';
@@ -74,19 +75,29 @@ export async function runSourceParameterListing(
     diagnostic: Diagnostic,
     source: { readonly path: string; readonly text: string; readonly fileId: string },
   ) => string,
+  prepared?: {
+    readonly compilation: LocalSourceCompilation;
+    readonly formatDiagnostic: (diagnostic: Diagnostic) => string;
+  },
 ): Promise<number> {
   let diagnostics: readonly Diagnostic[] = [];
   let format: ((diagnostic: Diagnostic) => string) | undefined;
   try {
     const path = resolve(options.files[0]!);
-    const text = await readBoundedUtf8File(
-      path,
-      DEFAULT_BLUEPRINT_CODEC_LIMITS.maxDecompressedBytes,
-    );
-    const compilation = compileSourceProgram({ path, text }, environment);
+    let compilation: LocalSourceCompilation;
+    if (prepared !== undefined) {
+      compilation = prepared.compilation;
+      format = prepared.formatDiagnostic;
+    } else {
+      const text = await readBoundedUtf8File(
+        path,
+        DEFAULT_BLUEPRINT_CODEC_LIMITS.maxDecompressedBytes,
+      );
+      compilation = compileSourceProgram({ path, text }, environment);
+      format = (diagnostic) =>
+        formatSourceDiagnostic(diagnostic, { path, text, fileId: compilation.fileId });
+    }
     diagnostics = compilation.pipelineDiagnostics;
-    format = (diagnostic) =>
-      formatSourceDiagnostic(diagnostic, { path, text, fileId: compilation.fileId });
     const firstError = diagnostics.find(({ severity }) => severity === 'error');
     if (firstError !== undefined) {
       const error = Object.assign(new Error(firstError.message), firstError);

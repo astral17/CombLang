@@ -139,8 +139,10 @@ npm run cli -- test main.factorio.ts circuit.test.js
 ```
 
 Add `--json` for machine-readable results. The browser is not required for
-compiler or simulator validation. The current circuit source is one synchronous
-file; imports and multi-file libraries are not supported yet.
+compiler or simulator validation. Direct source arguments compile one
+synchronous file. For local imports and shared helpers, opt into linked-module
+mode by declaring the additional source paths in the project manifest's `files`
+array; see [project-backed export and parameter listing](blueprint-json.md#source-export-cli).
 
 ## List and bind CLI parameters
 

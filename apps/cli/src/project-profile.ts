@@ -80,7 +80,7 @@ export interface ProjectProfile {
   readonly schemaVersion: 1;
   readonly source: string;
   readonly tests?: string;
-  /** Additional source paths opt the check/test commands into linked project mode. */
+  /** Additional source paths opt supported CLI source commands into linked project mode. */
   readonly files?: readonly string[];
   readonly prototypes: { readonly path: string; readonly identity?: string };
   readonly diagnostics?: DiagnosticPolicy;
@@ -358,12 +358,6 @@ export async function resolveProjectOptions(
   }
   const profile = parseProjectProfile(text, projectPath);
   const linkedProject = profile.files !== undefined;
-  if (linkedProject && command !== 'check' && command !== 'test') {
-    throw new CliInputError(
-      'CLI1001',
-      'Linked project manifests are supported only by check and test; this command does not yet execute the project module graph.',
-    );
-  }
   if (linkedProject && options.files.length > 0) {
     throw new CliInputError(
       'CLI1001',

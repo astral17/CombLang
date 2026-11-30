@@ -8,6 +8,7 @@ import {
 } from '@comblang/compiler/blueprint-json';
 import {
   compileSourceProgram,
+  type LocalSourceCompilation,
   exportSourceCompilationNativeBlueprintProjection,
   listSourceCompilationParameters,
   sourceCompilationModeledCircuitRelayUnavailableReason,
@@ -363,31 +364,38 @@ export async function runSourceBlueprintExport(
       readonly fileId: string;
     },
   ) => string,
+  prepared?: {
+    readonly compilation: LocalSourceCompilation;
+    readonly formatDiagnostic: (diagnostic: Diagnostic) => string;
+  },
 ): Promise<number> {
   let diagnostics: readonly Diagnostic[] = [];
   let format: FormatDiagnostic | undefined;
   try {
     const path = resolve(options.files[0]!);
-    const text = await readBoundedUtf8File(
-      path,
-      DEFAULT_BLUEPRINT_CODEC_LIMITS.maxDecompressedBytes,
-    );
-    const assetEnvironment = await loadReferencedProjectDeciderAssets(
-      options.projectPath,
-      [{ path, text }],
-      {
-        ...(options.projectDataAssets === undefined
-          ? {}
-          : { dataAssets: options.projectDataAssets }),
-      },
-    );
-    const compilation = compileSourceProgram(
-      { path, text },
-      { ...environment, ...assetEnvironment },
-    );
+    let compilation: LocalSourceCompilation;
+    if (prepared !== undefined) {
+      compilation = prepared.compilation;
+      format = prepared.formatDiagnostic;
+    } else {
+      const text = await readBoundedUtf8File(
+        path,
+        DEFAULT_BLUEPRINT_CODEC_LIMITS.maxDecompressedBytes,
+      );
+      const assetEnvironment = await loadReferencedProjectDeciderAssets(
+        options.projectPath,
+        [{ path, text }],
+        {
+          ...(options.projectDataAssets === undefined
+            ? {}
+            : { dataAssets: options.projectDataAssets }),
+        },
+      );
+      compilation = compileSourceProgram({ path, text }, { ...environment, ...assetEnvironment });
+      format = (diagnostic) =>
+        formatSourceDiagnostic(diagnostic, { path, text, fileId: compilation.fileId });
+    }
     diagnostics = compilation.pipelineDiagnostics;
-    format = (diagnostic) =>
-      formatSourceDiagnostic(diagnostic, { path, text, fileId: compilation.fileId });
     const firstError = diagnostics.find(({ severity }) => severity === 'error');
     if (firstError !== undefined) {
       return publishFailure(
@@ -505,12 +513,6 @@ export async function runSourceBlueprintExport(
       } else console.log(`Wrote ${destination}`);
       return 0;
     }
-    if (options.exchange) {
-      throw new BlueprintCliError(
-        'CLIBP1001',
-        '--exchange is currently supported only for project exports with a Decider asset above 1,024 condition rows.',
-      );
-    }
     let document: ReturnType<typeof generateBlueprintJsonProjection>['blueprint'];
     if (options.overridesFile !== undefined) {
       if (declarationCount === 0) {
@@ -590,8 +592,9 @@ export async function runSourceBlueprintExport(
         options.output,
       );
     }
+    const artifact = options.exchange ? await encodeValidatedBlueprintExchangeText(output) : output;
     const destination =
-      options.output === undefined ? undefined : await writeExclusiveText(options.output, output);
+      options.output === undefined ? undefined : await writeExclusiveText(options.output, artifact);
     if (!options.json) for (const diagnostic of diagnostics) console.error(format(diagnostic));
     for (const advisory of blueprintAdvisories) console.error(format(advisory));
     if (options.modeledCircuitRelays) {
@@ -611,6 +614,13 @@ export async function runSourceBlueprintExport(
           {
             ok: true,
             ...(destination === undefined ? { document } : { output: destination }),
+            ...(options.exchange
+              ? {
+                  format: 'exchange',
+                  emittedBytes: Buffer.byteLength(artifact, 'utf8'),
+                  documentBytes: Buffer.byteLength(output, 'utf8'),
+                }
+              : {}),
             ...(diagnostics.length === 0 ? {} : { diagnostics }),
           },
           null,

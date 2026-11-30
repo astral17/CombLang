@@ -303,12 +303,27 @@ describe('CLI project profile', () => {
       code: 'CLI1001',
       message: expect.stringContaining('selected by source/tests'),
     });
-    await expect(
-      resolveProjectOptions(parseCompilationOptions(['--project', path]), 'export'),
-    ).rejects.toMatchObject({
-      code: 'CLI1001',
-      message: expect.stringContaining('only by check and test'),
-    });
+    const exportOptions = await resolveProjectOptions(
+      parseCompilationOptions(['--project', path]),
+      'export',
+    );
+    expect(exportOptions.linkedProjectFiles).toHaveLength(3);
+    const parameterOptions = await resolveProjectOptions(
+      parseCompilationOptions(['--project', path]),
+      'parameters',
+    );
+    expect(parameterOptions.linkedProjectFiles).toHaveLength(3);
+    for (const command of ['export', 'parameters'] as const) {
+      await expect(
+        resolveProjectOptions(
+          parseCompilationOptions(['--project', path, 'alternate.ts']),
+          command,
+        ),
+      ).rejects.toMatchObject({
+        code: 'CLI1001',
+        message: expect.stringContaining('selected by source/tests'),
+      });
+    }
   });
 
   test('rejects linked project sources that resolve through a junction outside the manifest root', async () => {
@@ -1046,6 +1061,7 @@ test('linked CLI constant starts from tick zero', ({ network, tick, expectSignal
     );
     await writeFile(join(root, 'data/profile.json'), databaseText);
     const log = vi.spyOn(console, 'log').mockImplementation(() => undefined);
+    const error = vi.spyOn(console, 'error').mockImplementation(() => undefined);
 
     expect(await run(['check', '--json', '--project', path])).toBe(0);
     expect(JSON.parse(String(log.mock.calls[0]?.[0]))).toMatchObject({
@@ -1053,7 +1069,8 @@ test('linked CLI constant starts from tick zero', ({ network, tick, expectSignal
       producerCount: 1,
     });
     log.mockClear();
-    expect(await run(['test', '--json', '--project', path])).toBe(0);
+    const testStatus = await run(['test', '--json', '--project', path]);
+    expect(testStatus, String(log.mock.calls.at(-1)?.[0] ?? error.mock.calls.at(-1)?.[0])).toBe(0);
     expect(JSON.parse(String(log.mock.calls[0]?.[0]))).toMatchObject({
       diagnostics: [],
       tests: { passed: 2, failed: 0, results: [{ status: 'passed' }, { status: 'passed' }] },

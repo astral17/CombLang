@@ -22,6 +22,7 @@ import {
 import type { BlueprintSourceCorrespondence } from '@comblang/compiler/blueprint-import-source-assembly';
 import type { EntityProfile, EntityProfileId } from '@comblang/compiler/entity';
 import type { NativeCircuitIr } from '@comblang/compiler/ir';
+import { sha256Utf8Hex } from '@comblang/shared';
 import * as blueprintImportApi from '@comblang/runtime/blueprint-source-import';
 import * as sourceApi from '@comblang/runtime/source-compilation';
 import { loadPrototypeDatabase, syntheticPrototypeDatabase } from '@comblang/prototypes';
@@ -1084,6 +1085,207 @@ describe('blueprint source import CLI', () => {
     expect(await readFile(join(exchangeProject, 'main.factorio.ts'), 'utf8')).toContain(
       'Decider.fromAsset("blueprint-decider-10"',
     );
+  });
+
+  test('exports one linked compilation with parameters, reachable assets, and test-only graph errors', async () => {
+    const pinned = await pinnedCanonicalHost();
+    const root = await mkdtemp(join(tmpdir(), 'comblang-linked-export-'));
+    directories.push(root);
+    await mkdir(join(root, 'assets'), { recursive: true });
+    await mkdir(join(root, 'lib'), { recursive: true });
+    await mkdir(join(root, 'tests'), { recursive: true });
+
+    const exampleManifest = JSON.parse(
+      await readFile(
+        new URL('../../../examples/native-decider-asset/comblang.json', import.meta.url),
+        'utf8',
+      ),
+    ) as { readonly dataAssets: readonly Record<string, unknown>[] };
+    const assetText = await readFile(
+      new URL(
+        '../../../examples/native-decider-asset/assets/starter-decider.json',
+        import.meta.url,
+      ),
+      'utf8',
+    );
+    const reachableAssetText = assetText
+      .replaceAll('signal-result', 'signal-A')
+      .replaceAll('signal-fallback', 'signal-B');
+    const asset = {
+      ...exampleManifest.dataAssets[0],
+      byteLength: Buffer.byteLength(reachableAssetText, 'utf8'),
+      sha256: sha256Utf8Hex(reachableAssetText),
+      playerDescription: 'linked-helper-decider',
+    };
+    const source = `import { buildCircuit } from './lib/circuit.ts';
+buildCircuit();`;
+    const helper = `export function buildCircuit() {
+  const amount = Param.number('Amount', 5);
+  const A = Signal('virtual', 'signal-A');
+  const parameterOutput = new Network();
+  parameterOutput += CC(amount * A);
+  const redInput: Network<R> = new Network<R>();
+  const greenInput: Network<G> = new Network<G>();
+  const assetOutput = new Network();
+  assetOutput += Decider.fromAsset('starter-decider', redInput, greenInput);
+}`;
+    const testSource = `const invalidTestGraph = new Network();
+invalidTestGraph += 5;`;
+    const providerPath = join(root, 'prototypes.json');
+    const sourcePath = join(root, 'main.factorio.ts');
+    const helperPath = join(root, 'lib', 'circuit.ts');
+    const testPath = join(root, 'tests', 'circuit.test.ts');
+    const assetPath = join(root, 'assets', 'starter-decider.json');
+    const manifestPath = join(root, 'comblang.json');
+    await Promise.all([
+      writeFile(providerPath, pinned.providerSource, 'utf8'),
+      writeFile(sourcePath, source, 'utf8'),
+      writeFile(helperPath, helper, 'utf8'),
+      writeFile(testPath, testSource, 'utf8'),
+      writeFile(assetPath, reachableAssetText, 'utf8'),
+      writeFile(
+        manifestPath,
+        JSON.stringify({
+          schemaVersion: 1,
+          source: 'main.factorio.ts',
+          tests: 'tests/circuit.test.ts',
+          files: ['lib/circuit.ts'],
+          prototypes: { path: 'prototypes.json', identity: pinned.prototypes.identity },
+          dataAssets: [asset],
+          blueprintHeader: { label: 'Linked module export' },
+        }),
+        'utf8',
+      ),
+    ]);
+    const environment = {
+      trustedEntityReplayContext: pinned.trustedEntityReplayContext,
+    } satisfies CliCompilationEnvironment;
+    const { log, error } = capture();
+
+    expect(await run(['check', '--json', '--project', manifestPath], environment)).toBe(0);
+    expect(reportAt(log)).toMatchObject({ diagnostics: [], producerCount: 2 });
+
+    log.mockClear();
+    expect(await run(['test', '--json', '--project', manifestPath], environment)).toBe(1);
+    expect(reportAt(log).diagnostics).toContainEqual(
+      expect.objectContaining({ code: 'CL1034', severity: 'error' }),
+    );
+
+    log.mockClear();
+    expect(
+      await run(['parameters', 'list', '--json', '--project', manifestPath], environment),
+    ).toBe(0);
+    expect(reportAt(log).parameters).toEqual([
+      expect.objectContaining({ label: 'Amount', defaultValue: 5 }),
+    ]);
+
+    log.mockClear();
+    const templateStatus = await run(
+      ['blueprint', 'export', '--json', '--parameters', '--project', manifestPath],
+      environment,
+    );
+    expect(templateStatus, String(log.mock.calls.at(-1)?.[0])).toBe(0);
+    const template = reportAt(log).document.blueprint;
+    expect(template.label).toBe('Linked module export');
+    expect(template.parameters).toHaveLength(1);
+    expect(template.entities).toHaveLength(2);
+    const templateDecider = template.entities.find(
+      (entity: Record<string, any>) => entity.name === 'decider-combinator',
+    );
+    expect(templateDecider.player_description).toBe('linked-helper-decider');
+
+    const overridesPath = join(root, 'values.json');
+    const jsonPath = join(root, 'bound.json');
+    const exchangePath = join(root, 'bound.exchange.txt');
+    await writeFile(overridesPath, JSON.stringify([{ id: 0, value: 11 }]), 'utf8');
+    log.mockClear();
+    expect(
+      await run(
+        [
+          'blueprint',
+          'export',
+          '--json',
+          '--project',
+          manifestPath,
+          '--overrides',
+          overridesPath,
+          '--output',
+          jsonPath,
+        ],
+        environment,
+      ),
+    ).toBe(0);
+    const boundDocument = JSON.parse(await readFile(jsonPath, 'utf8')) as Record<string, any>;
+    const boundBlueprint = boundDocument.blueprint as Record<string, any>;
+    const boundConstant = boundBlueprint.entities.find(
+      (entity: Record<string, any>) => entity.name === 'constant-combinator',
+    );
+    expect(boundConstant.control_behavior.sections.sections[0].filters[0].count).toBe(11);
+    const boundDecider = boundBlueprint.entities.find(
+      (entity: Record<string, any>) => entity.name === 'decider-combinator',
+    );
+    expect(boundDecider.player_description).toBe('linked-helper-decider');
+    expect(boundDecider.control_behavior.decider_conditions.outputs).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({ signal: { type: 'virtual', name: 'signal-A' }, constant: 2 }),
+      ]),
+    );
+
+    log.mockClear();
+    expect(
+      await run(
+        [
+          'blueprint',
+          'export',
+          '--json',
+          '--exchange',
+          '--project',
+          manifestPath,
+          '--overrides',
+          overridesPath,
+          '--output',
+          exchangePath,
+        ],
+        environment,
+      ),
+    ).toBe(0);
+    expect(reportAt(log)).toMatchObject({ ok: true, format: 'exchange' });
+    log.mockClear();
+    expect(
+      await run(['blueprint', 'decode', '--input-file', exchangePath, '--json'], environment),
+    ).toBe(0);
+    expect(reportAt(log).document).toEqual(boundDocument);
+
+    const directPath = join(root, 'direct.factorio.ts');
+    await writeFile(
+      directPath,
+      `const A = Signal('virtual', 'signal-A');\nconst output = new Network();\noutput += CC(3 * A);`,
+      'utf8',
+    );
+    log.mockClear();
+    expect(await run(['blueprint', 'export', '--json', directPath], environment)).toBe(0);
+    expect(reportAt(log).ok).toBe(true);
+
+    const sentinelPath = join(root, 'preserved.json');
+    await writeFile(sentinelPath, 'keep-existing-output', 'utf8');
+    await writeFile(
+      helperPath,
+      `export function buildCircuit() {\n  const input = new Network();\n  input += 5;\n}`,
+      'utf8',
+    );
+    log.mockClear();
+    error.mockClear();
+    expect(
+      await run(
+        ['blueprint', 'export', '--project', manifestPath, '--output', sentinelPath],
+        environment,
+      ),
+    ).toBe(2);
+    expect(
+      error.mock.calls.some(([message]) => String(message).includes('lib/circuit.ts:3:3')),
+    ).toBe(true);
+    expect(await readFile(sentinelPath, 'utf8')).toBe('keep-existing-output');
+    expect(error).toHaveBeenCalled();
   });
 
   test('validates invalid arguments and sole help before provider access or compilation', async () => {

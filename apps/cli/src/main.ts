@@ -17,12 +17,7 @@ import {
   type EntityReplayContextTransport,
   type TrustedEntityReplayContext,
 } from '@comblang/compiler/entity-replay-context';
-import {
-  linkSourceProject,
-  normalizeSourceProjectSnapshot,
-  parseProject,
-  type SourceProjectSnapshot,
-} from '@comblang/language';
+import { parseProject } from '@comblang/language';
 import {
   applyEntityCircuitSupplement,
   CircuitSupplementError,
@@ -48,12 +43,15 @@ import {
 } from '@comblang/runtime/entity-provisioning';
 import {
   compileParsedSourceProgram,
-  compileLinkedSourceProjectProgram,
   type LocalSourceCompilation,
 } from '@comblang/runtime/source-compilation';
 import { offsetToPosition, type Diagnostic, type DiagnosticPolicy } from '@comblang/shared';
-import { loadLinkedProjectSources, resolveProjectOptions } from './project-profile.js';
+import { resolveProjectOptions } from './project-profile.js';
 import { loadReferencedProjectDeciderAssets } from './project-decider-assets.js';
+import {
+  prepareLinkedProject,
+  type LinkedProjectPreparation,
+} from './linked-project-compilation.js';
 import { BlueprintCliError, runBlueprintCommand } from './blueprint-command.js';
 import { parseSourceTestOptions } from './source-test-options.js';
 import {
@@ -241,50 +239,20 @@ async function executeLinkedProject(
   environment: CliCompilationEnvironment,
   overrides?: { readonly values: unknown },
 ): Promise<number> {
-  const projectFiles = options.linkedProjectFiles ?? [];
-  const snapshot: SourceProjectSnapshot = {
-    files: await loadLinkedProjectSources(projectFiles),
-    circuitEntry: options.linkedProjectCircuitEntry!,
-    ...(options.linkedProjectTestEntry === undefined
-      ? {}
-      : { testEntry: options.linkedProjectTestEntry }),
-  };
-  const normalized = normalizeSourceProjectSnapshot(snapshot);
-  if (normalized.snapshot === undefined) {
-    for (const diagnostic of normalized.diagnostics) console.error(diagnostic.message);
+  const preparation = await prepareLinkedProject(options, command, environment);
+  if (!preparation.ok) {
+    for (const diagnostic of preparation.diagnostics) console.error(diagnostic.message);
     return 1;
   }
-  const linked = linkSourceProject(normalized.snapshot);
-  if (linked === undefined) {
-    console.error('Unable to link the linked project snapshot.');
-    return 1;
-  }
-  const sourceById = new Map(
-    normalized.snapshot.files.map(
-      (file) => [`file:${file.path}`, { path: file.path, text: file.text }] as const,
-    ),
-  );
-  const graphDiagnostics = command === 'test' ? linked.diagnostics : linked.circuit.diagnostics;
-  const hasGraphErrors = graphDiagnostics.some(({ severity }) => severity === 'error');
-  const assetEnvironment = hasGraphErrors
-    ? {}
-    : await loadReferencedProjectDeciderAssets(
-        options.projectPath,
-        linked.circuit.modules.map(({ file }) => ({ path: file.path, text: file.text })),
-        {
-          ...(options.projectDataAssets === undefined
-            ? {}
-            : { dataAssets: options.projectDataAssets }),
-        },
-      );
-  const selectedEnvironment = { ...environment, ...assetEnvironment };
-  const result = compileLinkedSourceProjectProgram(linked, selectedEnvironment, {
-    validateTestGraph: command === 'test',
-  });
-  const diagnostics = result.diagnostics;
+  const {
+    linked,
+    compilation,
+    diagnostics,
+    sourceById,
+    environment: selectedEnvironment,
+  } = preparation.project;
 
   if (command === 'check') {
-    const compilation = result.compilation;
     const producerCount = compilation?.plan?.producers.length ?? 0;
     const capabilityUses = compilation?.plan?.capabilityUses ?? [];
     const networkTransfers = compilation?.plan?.networkTransfers ?? [];
@@ -318,7 +286,6 @@ async function executeLinkedProject(
     return diagnostics.some(({ severity }) => severity === 'error') ? 1 : 0;
   }
 
-  const compilation = result.compilation;
   const testGraph = linked.test;
   let tests: ReturnType<typeof runSourceCompilationProjectTests> | undefined;
   if (
@@ -327,7 +294,7 @@ async function executeLinkedProject(
     !diagnostics.some(({ severity }) => severity === 'error')
   ) {
     tests = runSourceCompilationProjectTests(compilation, testGraph, {
-      sourceName: normalized.snapshot.testEntry ?? 'tests/circuit.test.ts',
+      sourceName: linked.snapshot.testEntry ?? 'tests/circuit.test.ts',
       stackLineOffset: 0,
       ...(overrides === undefined ? {} : { parameters: overrides.values }),
     });
@@ -365,6 +332,23 @@ async function executeLinkedProject(
   }
   if (diagnostics.some(({ severity }) => severity === 'error')) return 1;
   return tests !== undefined && tests.failed > 0 ? 1 : 0;
+}
+
+function reportLinkedProjectExportPreparationFailure(
+  preparation: Extract<LinkedProjectPreparation, { readonly ok: false }>,
+  json: boolean,
+): number {
+  const firstError = preparation.diagnostics.find(({ severity }) => severity === 'error');
+  const error = Object.assign(
+    new Error(firstError?.message ?? 'Unable to prepare linked project.'),
+    {
+      code: firstError?.code ?? 'CL2000',
+      ...(firstError?.span === undefined ? {} : { span: firstError.span }),
+    },
+  );
+  return reportSourceExportFailure(error, json, preparation.diagnostics, (diagnostic) =>
+    formatDiagnostic(diagnostic, preparation.sourceById),
+  );
 }
 
 async function check(
@@ -826,6 +810,28 @@ export async function run(
           : { ...environment, diagnosticPolicy: options.diagnosticPolicy },
         prototypes,
       );
+      if (options.linkedProjectFiles !== undefined) {
+        const preparation = await prepareLinkedProject(options, 'export', selected);
+        if (!preparation.ok)
+          return reportLinkedProjectExportPreparationFailure(preparation, options.json);
+        const { compilation, sourceById, environment: linkedEnvironment } = preparation.project;
+        if (compilation === undefined) {
+          return reportSourceExportFailure(
+            new Error('Linked project compilation did not produce a circuit.'),
+            options.json,
+            preparation.project.diagnostics,
+            (diagnostic) => formatDiagnostic(diagnostic, sourceById),
+          );
+        }
+        const formatLinkedDiagnostic = (diagnostic: Diagnostic) =>
+          formatDiagnostic(diagnostic, sourceById);
+        return await runSourceBlueprintExport(
+          options,
+          linkedEnvironment,
+          (diagnostic) => formatLinkedDiagnostic(diagnostic),
+          { compilation, formatDiagnostic: formatLinkedDiagnostic },
+        );
+      }
       return await runSourceBlueprintExport(options, selected, (diagnostic, source) =>
         formatDiagnostic(diagnostic, new Map([[source.fileId, source]])),
       );
@@ -848,6 +854,28 @@ export async function run(
           : { ...environment, diagnosticPolicy: options.diagnosticPolicy },
         prototypes,
       );
+      if (options.linkedProjectFiles !== undefined) {
+        const preparation = await prepareLinkedProject(options, 'parameters', selected);
+        if (!preparation.ok)
+          return reportLinkedProjectExportPreparationFailure(preparation, options.json);
+        const { compilation, sourceById, environment: linkedEnvironment } = preparation.project;
+        if (compilation === undefined) {
+          return reportSourceExportFailure(
+            new Error('Linked project compilation did not produce a circuit.'),
+            options.json,
+            preparation.project.diagnostics,
+            (diagnostic) => formatDiagnostic(diagnostic, sourceById),
+          );
+        }
+        const formatLinkedDiagnostic = (diagnostic: Diagnostic) =>
+          formatDiagnostic(diagnostic, sourceById);
+        return await runSourceParameterListing(
+          options,
+          linkedEnvironment,
+          (diagnostic, source) => formatDiagnostic(diagnostic, new Map([[source.fileId, source]])),
+          { compilation, formatDiagnostic: formatLinkedDiagnostic },
+        );
+      }
       return await runSourceParameterListing(options, selected, (diagnostic, source) =>
         formatDiagnostic(diagnostic, new Map([[source.fileId, source]])),
       );
