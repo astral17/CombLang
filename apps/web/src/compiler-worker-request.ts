@@ -807,23 +807,6 @@ export class CompilerWorkerRuntime {
         },
       };
     }
-    if (retained.linkedProject) {
-      return {
-        kind: 'blueprint-exported',
-        revision: request.revision,
-        sourceRevision: request.sourceRevision,
-        result: {
-          ok: false,
-          diagnostics: [
-            {
-              code: 'WP1009',
-              severity: 'error',
-              message: 'Blueprint export is unavailable for linked source projects.',
-            },
-          ],
-        },
-      };
-    }
     try {
       const options = readBlueprintExportOptions(request) ?? {};
       return {

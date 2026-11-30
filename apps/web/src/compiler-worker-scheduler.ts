@@ -6,6 +6,7 @@ import type {
   CompilerWorkerImportedResponse,
   CompilerWorkerMessageRequest,
   CompilerWorkerParsedResponse,
+  CompilerWorkerProjectRequest,
   CompilerWorkerRequest,
 } from './worker-protocol.js';
 
@@ -85,7 +86,7 @@ export class CompilerWorkerScheduler {
     return this.isCurrent(workerId) && this.#phase === 'booting';
   }
 
-  enqueue(request: CompilerWorkerRequest): void {
+  enqueue(request: CompilerWorkerRequest | CompilerWorkerProjectRequest): void {
     this.#queuedRequest = request;
     this.#bindingCapture = undefined;
   }
@@ -100,6 +101,7 @@ export class CompilerWorkerScheduler {
       !canQueue ||
       this.#currentWorkerId === undefined ||
       this.#queuedRequest?.kind === 'parse' ||
+      this.#queuedRequest?.kind === 'project' ||
       this.#queuedRequest?.kind === 'bind-parameters' ||
       this.#queuedRequest?.kind === 'export-blueprint'
     ) {
@@ -124,6 +126,7 @@ export class CompilerWorkerScheduler {
       capture.sourceRevision !== request.sourceRevision ||
       capture.token !== request.token ||
       this.#queuedRequest?.kind === 'parse' ||
+      this.#queuedRequest?.kind === 'project' ||
       this.#queuedRequest?.kind === 'import-blueprint'
     ) {
       return false;
@@ -164,7 +167,7 @@ export class CompilerWorkerScheduler {
     this.#phase = 'busy';
     return {
       request,
-      isCold: request.kind === 'parse' && !this.#completedParse,
+      isCold: (request.kind === 'parse' || request.kind === 'project') && !this.#completedParse,
     };
   }
 
@@ -182,7 +185,7 @@ export class CompilerWorkerScheduler {
       this.#phase !== 'busy' ||
       active === undefined ||
       active.revision !== response.revision ||
-      (active.kind === 'parse' && response.kind !== 'parsed') ||
+      ((active.kind === 'parse' || active.kind === 'project') && response.kind !== 'parsed') ||
       (active.kind === 'import-blueprint' && response.kind !== 'blueprint-imported') ||
       (active.kind === 'export-blueprint' &&
         (response.kind !== 'blueprint-exported' ||

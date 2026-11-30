@@ -5,6 +5,7 @@ import ts from 'typescript';
 const html = readFileSync(new URL('../index.html', import.meta.url), 'utf8');
 const main = readFileSync(new URL('./main.ts', import.meta.url), 'utf8');
 const css = readFileSync(new URL('./styles.css', import.meta.url), 'utf8');
+const placementEdit = readFileSync(new URL('./placement-edit.ts', import.meta.url), 'utf8');
 const schematicView = readFileSync(
   new URL('./physical-blueprint-schematic-view.ts', import.meta.url),
   'utf8',
@@ -432,5 +433,36 @@ describe('wide debugging workspace structure', () => {
       ".workbench-shell[data-mobile-panel='values'][data-schematic-selection='none'] > .debug-workspace",
     );
     expect(css).toContain(".workbench-shell[data-mobile-panel='output'] .editor-input-diagnostics");
+  });
+});
+
+describe('multi-file workbench write ownership', () => {
+  test('keeps legacy drafts read-only after project storage takes ownership', () => {
+    expect(main).not.toContain('saveSourceDraft(');
+    expect(main).not.toContain('saveTestDraft(');
+  });
+
+  test('requires the mounted circuit entry for placement edits and invalidates on switches', () => {
+    const context = main.slice(
+      main.indexOf('function currentPlacementEditContext()'),
+      main.indexOf('function renderPlacementEditState('),
+    );
+    const mount = main.slice(
+      main.indexOf('function mountWorkbenchProjectFile('),
+      main.indexOf('function openWorkbenchProjectFile('),
+    );
+    const activate = main.slice(
+      main.indexOf('function activateDocument('),
+      main.indexOf('function activateOutput('),
+    );
+
+    expect(context).toContain('sourceFileId: sourceFileId(sourceEditorPath)');
+    expect(main).toContain(
+      'sourceEditorOwnsCircuitEntry = sourceEditorPath === workbenchProject.snapshot.circuitEntry',
+    );
+    expect(mount).toContain('placementEditController?.sourceChanged();');
+    expect(activate).toContain('placementEditController?.sourceChanged();');
+    expect(placementEdit).toContain('current.sourceFileId === captured.sourceFileId');
+    expect(placementEdit).toContain('current.sourceFileId !== undo.sourceFileId');
   });
 });

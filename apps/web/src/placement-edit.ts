@@ -642,6 +642,8 @@ export function createPlacementEditController(
   let undo:
     | {
         readonly expectedText: string;
+        readonly sourceFileId: PlacementEditContext['sourceFileId'];
+        readonly workspace: boolean;
         readonly sourceEditIdentity: number;
         readonly ranges: readonly SourceEditorRangeEdit[];
       }
@@ -780,10 +782,14 @@ export function createPlacementEditController(
       if (
         editor.getValue() === expectedText &&
         after.currentIdentity.sourceText === expectedText &&
+        after.sourceFileId === currentProposal.context.sourceFileId &&
+        after.workspace === currentProposal.context.workspace &&
         after.sourceEditIdentity !== currentProposal.context.sourceEditIdentity
       ) {
         undo = {
           expectedText,
+          sourceFileId: after.sourceFileId,
+          workspace: after.workspace,
           sourceEditIdentity: after.sourceEditIdentity,
           ranges: inverseEdits(currentProposal),
         };
@@ -799,6 +805,8 @@ export function createPlacementEditController(
       if (
         editor.getValue() !== undo.expectedText ||
         current.currentIdentity.sourceText !== undo.expectedText ||
+        current.sourceFileId !== undo.sourceFileId ||
+        current.workspace !== undo.workspace ||
         current.sourceEditIdentity !== undo.sourceEditIdentity
       ) {
         undo = undefined;
@@ -859,6 +867,8 @@ export function createPlacementEditController(
         undo !== undefined &&
         (editor.getValue() !== undo.expectedText ||
           getContext().currentIdentity.sourceText !== undo.expectedText ||
+          getContext().sourceFileId !== undo.sourceFileId ||
+          getContext().workspace !== undo.workspace ||
           getContext().sourceEditIdentity !== undo.sourceEditIdentity)
       ) {
         undo = undefined;

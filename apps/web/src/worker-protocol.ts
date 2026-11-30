@@ -63,6 +63,8 @@ export interface CompilerWorkerProjectRequest {
   readonly parameterBinding?: boolean;
 }
 
+export type CompilerWorkerSourceRequest = CompilerWorkerRequest | CompilerWorkerProjectRequest;
+
 export interface CompilerWorkerBindRequest {
   readonly kind: 'bind-parameters';
   /** Request correlation ID; independent of the source compilation revision. */
@@ -82,10 +84,7 @@ export interface CompilerWorkerBlueprintExportRequest {
 }
 
 export type CompilerWorkerOperationRequest =
-  | CompilerWorkerRequest
-  | CompilerWorkerProjectRequest
-  | CompilerWorkerBindRequest
-  | CompilerWorkerBlueprintExportRequest;
+  CompilerWorkerSourceRequest | CompilerWorkerBindRequest | CompilerWorkerBlueprintExportRequest;
 
 /** Import-only request; it is deliberately not part of the page operation protocol. */
 export interface CompilerWorkerImportRequest {

@@ -21,7 +21,7 @@
             aria-selected="true"
             aria-controls="source-document"
           >
-            <span class="tab-dot source-dot" aria-hidden="true"></span>main.factorio.ts
+            <span class="tab-dot source-dot" aria-hidden="true"></span>Circuit
           </button>
           <button
             type="button"
@@ -31,7 +31,7 @@
             aria-controls="tests-document"
             tabindex="-1"
           >
-            <span class="tab-dot test-dot" aria-hidden="true"></span>circuit.test.js
+            <span class="tab-dot test-dot" aria-hidden="true"></span>Tests
           </button>
           <button
             type="button"
@@ -137,21 +137,23 @@
           <button id="compiler-stop" type="button">Stop</button>
         </div>
         <section class="explorer-section" aria-labelledby="documents-heading">
-          <h3 id="documents-heading">Documents</h3>
-          <div class="explorer-items">
-            <button
-              class="explorer-item"
-              type="button"
-              data-workbench-document="source"
-              aria-current="page"
-            >
-              <span class="file-glyph" aria-hidden="true">TS</span>
-              <span><strong>main.factorio.ts</strong><small>Source</small></span>
-            </button>
-            <button class="explorer-item" type="button" data-workbench-document="tests">
-              <span class="file-glyph test-glyph" aria-hidden="true">JS</span>
-              <span><strong>circuit.test.js</strong><small>Tests</small></span>
-            </button>
+          <div class="explorer-section-heading project-files-heading">
+            <h3 id="documents-heading">Project files</h3>
+            <button id="project-file-create" type="button">New file</button>
+          </div>
+          <output
+            id="project-storage-status"
+            class="project-storage-status"
+            aria-live="polite"
+          ></output>
+          <div id="project-file-list" class="explorer-items project-file-list" role="list"></div>
+          <div class="project-file-roles">
+            <output id="project-active-file" aria-live="polite"></output>
+            <div>
+              <button id="project-set-circuit" type="button">Set as circuit</button>
+              <button id="project-set-test" type="button">Set as tests</button>
+              <button id="project-clear-test" type="button">Clear tests</button>
+            </div>
           </div>
         </section>
         <section class="explorer-section" aria-labelledby="outputs-heading">
@@ -232,6 +234,12 @@
                   <button id="editor-mode" type="button">Native editor</button>
                 </div>
               </div>
+              <nav
+                id="project-editor-tabs-source"
+                class="project-editor-tabs"
+                role="tablist"
+                aria-label="Project files"
+              ></nav>
               <output id="find-in-schematic-status" aria-live="polite"></output>
               <output id="placement-edit-global-status" aria-live="polite"></output>
               <div id="source-editor" class="source-editor"></div>
@@ -263,6 +271,12 @@
                     <button id="test-editor-mode" type="button">Native editor</button>
                   </div>
                 </div>
+                <nav
+                  id="project-editor-tabs-tests"
+                  class="project-editor-tabs"
+                  role="tablist"
+                  aria-label="Project files"
+                ></nav>
                 <div id="test-editor" class="source-editor test-editor"></div>
               </div>
             </section>

@@ -8,6 +8,7 @@ import type {
   TestWorkerProjectSourceRequest,
   TestWorkerSourceRequest,
 } from './test-worker-protocol.js';
+import { assertEmptyTestParameterOverrides } from '@comblang/runtime';
 import { TestWorkerBindingInbox } from './test-worker-binding-inbox.js';
 import {
   runWebProjectTestsWithExecutionResolver,
@@ -74,8 +75,38 @@ function runSourceTests(request: TestWorkerSourceRequest): void {
 function runProjectSourceTests(request: TestWorkerProjectSourceRequest): void {
   activeRevision = request.revision;
   activeSourceRevision = request.sourceRevision;
-  bindingInbox.begin(request.revision, request.sourceRevision);
   worker.postMessage(phase(request.revision, 'executing'));
+  if (request.plan !== undefined) {
+    if (request.resolvedCircuit === undefined) {
+      worker.postMessage({
+        kind: 'tested',
+        revision: request.revision,
+        run: {
+          results: [
+            {
+              name: 'Test project',
+              status: 'failed',
+              failureKind: 'runtime',
+              message: 'The current compiled project has no resolved circuit pair.',
+            },
+          ],
+          passed: 0,
+          failed: 1,
+        },
+      } satisfies TestWorkerResponse);
+      return;
+    }
+    void runWebProjectTestsWithExecutionResolver(async (parameters) => {
+      assertEmptyTestParameterOverrides(parameters);
+      return { plan: request.plan!, resolvedCircuit: request.resolvedCircuit! };
+    }, request.project).then((run) => {
+      if (activeRevision !== request.revision) return;
+      const response: TestWorkerResponse = { kind: 'tested', revision: request.revision, run };
+      worker.postMessage(response);
+    });
+    return;
+  }
+  bindingInbox.begin(request.revision, request.sourceRevision);
   void runWebProjectTestsWithExecutionResolver((parameters) => {
     const pending = bindingInbox.request(parameters);
     worker.postMessage(phase(request.revision, 'waiting-for-binding'));

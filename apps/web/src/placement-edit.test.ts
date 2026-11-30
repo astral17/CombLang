@@ -810,6 +810,93 @@ describe('automatic source-backed placement insertion', () => {
 });
 
 describe('placement edit controls and undo', () => {
+  test('file switches invalidate pending previews even when helper text is identical', async () => {
+    const callText = 'input.at(1, 2)';
+    const originalText = `const output = ${callText};`;
+    let context = contextFor(originalText, callText, 'input', ['1', '2'], {
+      placement: { x: 1, y: 2 },
+    });
+    let resolveCandidate: ((candidate: PlacementCandidate) => void) | undefined;
+    let previewSignal: AbortSignal | undefined;
+    const editor: PlacementEditEditor = {
+      getValue: () => originalText,
+      replaceRanges: vi.fn(),
+    };
+    const controller = createPlacementEditController(
+      () => context,
+      editor,
+      () => undefined,
+      (_proposal, signal) => {
+        previewSignal = signal;
+        return new Promise((resolve) => {
+          resolveCandidate = resolve;
+        });
+      },
+    );
+
+    controller.preview(8, 9);
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(previewSignal?.aborted).toBe(false);
+
+    context = { ...context, sourceFileId: sourceFileId('lib/helper.ts') };
+    controller.refresh();
+
+    expect(previewSignal?.aborted).toBe(true);
+    expect(controller.state().proposal).toBeUndefined();
+    resolveCandidate?.({} as PlacementCandidate);
+    await Promise.resolve();
+    expect(editor.replaceRanges).not.toHaveBeenCalled();
+  });
+
+  test('Apply and Undo require the circuit entry file even when another file has identical text', () => {
+    const callText = 'input.at(1, 2)';
+    const originalText = `const output = ${callText};`;
+    let context = contextFor(originalText, callText, 'input', ['1', '2'], {
+      placement: { x: 1, y: 2 },
+    });
+    let text = originalText;
+    const editor: PlacementEditEditor = {
+      getValue: () => text,
+      replaceRanges: vi.fn((ranges) => {
+        text = applyRanges(text, ranges);
+        context = {
+          ...context,
+          currentIdentity: {
+            ...context.currentIdentity,
+            sourceRevision: context.currentIdentity.sourceRevision + 1,
+            sourceText: text,
+          },
+          sourceEditIdentity: context.sourceEditIdentity + 1,
+        };
+      }),
+    };
+    const controller = createPlacementEditController(
+      () => context,
+      editor,
+      () => undefined,
+    );
+
+    controller.preview(8, 9);
+    context = { ...context, sourceFileId: sourceFileId('lib/helper.ts') };
+    controller.apply();
+    expect(editor.replaceRanges).not.toHaveBeenCalled();
+
+    context = { ...context, sourceFileId: fileId };
+    controller.preview(8, 9);
+    controller.apply();
+    expect(controller.state().undoAvailable).toBe(true);
+    const appliedText = text;
+
+    // The helper now has exactly the edited text; ownership still forbids Undo there.
+    context = { ...context, sourceFileId: sourceFileId('lib/helper.ts') };
+    controller.undo();
+
+    expect(text).toBe(appliedText);
+    expect(editor.replaceRanges).toHaveBeenCalledTimes(1);
+    expect(controller.state().undoAvailable).toBe(false);
+  });
+
   test('keeps the last verified candidate through replacement failure and applies only the latest drop', async () => {
     const callText = 'input.at(1, 2)';
     const originalText = `const output = ${callText};`;

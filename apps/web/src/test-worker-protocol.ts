@@ -25,6 +25,9 @@ export interface TestWorkerProjectSourceRequest {
   readonly revision: number;
   readonly sourceRevision: number;
   readonly project: SourceProjectSnapshot;
+  /** Concrete no-parameter pair; parameterized projects use Worker binding requests instead. */
+  readonly plan?: DirectElaborationPlan;
+  readonly resolvedCircuit?: ResolvedCircuit;
 }
 
 export interface TestWorkerBindRequest {

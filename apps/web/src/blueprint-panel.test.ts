@@ -762,7 +762,12 @@ describe('blueprint panel browser wiring contract', () => {
 
   test('export errors stay outside editor/compile state and clipboard callbacks guard the captured payload', () => {
     expect(main).toContain('currentParsedBlueprintExport = parsed.blueprintExport');
-    expect(main).toContain('sourceEditor.setDiagnostics(parsed.pipelineDiagnostics)');
+    expect(main).toContain(
+      'setCurrentProjectDiagnostics([...parsed.diagnostics, ...parsed.pipelineDiagnostics], true)',
+    );
+    expect(main).toContain('function applyCurrentProjectDiagnostics()');
+    expect(main).toContain('diagnostic.span.fileId === sourceFileId(sourceEditorPath)');
+    expect(main).toContain('diagnostic.span.fileId === sourceFileId(testEditorPath!)');
     expect(main).not.toContain('setDiagnostics(parsed.blueprintExport');
     const copy = main.slice(
       main.indexOf("copyBlueprint.addEventListener('click'"),

@@ -24,6 +24,19 @@ and uses a fixed port, so another device on your local network can use your
 computer's LAN address with port 5173. Do not start another server when that
 port is already in use.
 
+## Work with project files
+
+Use **Files** → **New file** to create a TypeScript file, then open it from the
+file list or an editor tab. **Set as circuit** selects the file to compile.
+**Set as tests** selects the test entry. Both can import shared helpers using
+relative paths with the `.ts` extension. Selecting a file tab keeps the
+entrypoints in place.
+
+The workbench saves file contents and entrypoint choices in the browser. The
+first load migrates existing source and test drafts into the project while
+retaining the original drafts for recovery. See
+[supported local module syntax](compile-time-javascript.md).
+
 ## Compile your first circuit
 
 Replace the Source editor contents with this complete program:

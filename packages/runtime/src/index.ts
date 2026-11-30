@@ -23,6 +23,7 @@ export * from './native-decider-asset.js';
 export * from './resolved-circuit.js';
 export * from './execution-diagnostic.js';
 export {
+  assertEmptyTestParameterOverrides,
   runDirectPlanTests,
   runExecutedDirectPlanTests,
   runResolvedDirectPlanTests,

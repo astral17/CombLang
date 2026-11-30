@@ -2048,6 +2048,110 @@ body[data-workbench-resizing] * {
   white-space: nowrap;
 }
 
+.project-files-heading {
+  align-items: center;
+  margin-bottom: 7px;
+}
+
+.project-files-heading h3 {
+  min-width: 0;
+  margin-bottom: 0;
+}
+
+.project-files-heading button {
+  min-height: 28px;
+  padding: 4px 7px;
+  font-size: var(--ui-meta-font-size);
+}
+
+.project-storage-status {
+  display: block;
+  min-height: 0;
+  margin: 0 5px 5px;
+  color: #85948a;
+  font-size: var(--ui-meta-font-size);
+  overflow-wrap: anywhere;
+}
+
+.project-storage-status:empty {
+  display: none;
+}
+
+.project-storage-status[data-state='warning'] {
+  color: #e3b66c;
+}
+
+.project-file-list {
+  max-height: min(38vh, 300px);
+  overflow: auto;
+}
+
+.project-file-list .explorer-item {
+  min-height: 39px;
+}
+
+.project-file-roles {
+  display: grid;
+  gap: 6px;
+  margin-top: 8px;
+  padding: 8px 5px 0;
+  border-top: 1px solid #2b3931;
+}
+
+.project-file-roles output {
+  overflow: hidden;
+  color: #9aaa9e;
+  font:
+    var(--ui-meta-font-size) ui-monospace,
+    SFMono-Regular,
+    Consolas,
+    monospace;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.project-file-roles > div {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 5px;
+}
+
+.project-file-roles button {
+  min-width: 0;
+  padding: 5px 6px;
+  font-size: var(--ui-meta-font-size);
+}
+
+.project-file-roles #project-clear-test {
+  grid-column: 1 / -1;
+}
+
+.project-editor-tabs {
+  display: flex;
+  min-width: 0;
+  gap: 3px;
+  overflow-x: auto;
+  padding: 3px 5px;
+  border-bottom: 1px solid #2c3a31;
+  scrollbar-width: thin;
+}
+
+.project-editor-tabs button {
+  min-width: max-content;
+  min-height: 28px;
+  padding: 4px 8px;
+  border-color: transparent;
+  background: transparent;
+  color: #aab8ad;
+  font-size: var(--ui-meta-font-size);
+}
+
+.project-editor-tabs button[aria-selected='true'] {
+  border-color: #4a4939;
+  background: #252b22;
+  color: #f0e4c4;
+}
+
 .explorer-items {
   display: grid;
   gap: 3px;

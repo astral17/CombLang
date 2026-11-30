@@ -16,6 +16,7 @@ import {
   type NetworkId,
 } from '@comblang/shared';
 import type { SourceParameterOverride } from '@comblang/runtime/source-parameter-binding';
+import type { SourceProjectSnapshot } from '@comblang/language';
 
 import {
   blueprintExportFailure,
@@ -59,7 +60,7 @@ import {
   PROFILE_SELECTION_KEY,
   resolvePrototypeProfileSelection,
 } from './prototype-profile-selection.js';
-import { loadSourceDraft, saveSourceDraft, type SourceDraftStorage } from './source-draft.js';
+import type { SourceDraftStorage } from './source-draft.js';
 import { formatSourceDiagnostic, sourcePreviewDiagnostic } from './source-diagnostics.js';
 import { sourceNavigationRange, testFailureRange } from './source-navigation.js';
 import { inspectPlacementOrigin } from './circuit-schematic-placement.js';
@@ -104,7 +105,20 @@ import {
   selectBlueprintImportPanel,
 } from './blueprint-import-panel.js';
 import { ParameterPanel } from './parameter-panel.js';
-import { loadTestDraft, saveTestDraft } from './test-draft.js';
+import {
+  addWorkbenchProjectFile,
+  createWorkbenchProject,
+  DEFAULT_CIRCUIT_PATH,
+  DEFAULT_TEST_PATH,
+  editWorkbenchProjectFile,
+  loadWorkbenchProject,
+  saveWorkbenchProject,
+  setWorkbenchActiveFile,
+  setWorkbenchCircuitEntry,
+  setWorkbenchTestEntry,
+  type WorkbenchProjectState,
+  type WorkbenchProjectStorage,
+} from './workbench-project.js';
 import { TestTracePanel } from './test-trace-panel.js';
 import { nextEnabledTabIndex } from './tab-list-navigation.js';
 import {
@@ -134,9 +148,8 @@ import {
 } from './workbench-view-state.js';
 import type {
   TestWorkerBindRequest,
-  TestWorkerRequest,
   TestWorkerResponse,
-  TestWorkerSourceRequest,
+  TestWorkerProjectSourceRequest,
   TestWorkerTestedResponse,
 } from './test-worker-protocol.js';
 import {
@@ -179,6 +192,7 @@ import type {
   CompilerWorkerImportRequest,
   CompilerWorkerMessageRequest,
   CompilerWorkerMessageResponse,
+  CompilerWorkerProjectRequest,
   CompilerWorkerRequest,
 } from './worker-protocol.js';
 import './styles.css';
@@ -209,8 +223,34 @@ function tabDraftStorage(): SourceDraftStorage | undefined {
 }
 
 const draftStorage = tabDraftStorage();
-const initialSource = loadSourceDraft(draftStorage) ?? sampleSource;
-const initialTests = loadTestDraft(draftStorage) ?? sampleTests;
+function localWorkbenchStorage(): WorkbenchProjectStorage | undefined {
+  try {
+    return window.localStorage;
+  } catch {
+    return undefined;
+  }
+}
+
+const workbenchStorage = localWorkbenchStorage();
+const loadedWorkbenchProject = loadWorkbenchProject(
+  workbenchStorage,
+  draftStorage,
+  sampleSource,
+  sampleTests,
+);
+let workbenchProject: WorkbenchProjectState = loadedWorkbenchProject.project;
+let workbenchProjectWritable = loadedWorkbenchProject.writable;
+let workbenchProjectStorageMessage = loadedWorkbenchProject.saveMessage ?? '';
+function projectFileText(path: string | undefined): string {
+  return workbenchProject.snapshot.files.find((file) => file.path === path)?.text ?? '';
+}
+const initialActiveFile = workbenchProject.activeFile;
+const initialSource = projectFileText(
+  initialActiveFile === workbenchProject.snapshot.testEntry
+    ? workbenchProject.snapshot.circuitEntry
+    : initialActiveFile,
+);
+const initialTests = projectFileText(workbenchProject.snapshot.testEntry);
 
 function requiredElement<ElementType extends Element>(selector: string): ElementType {
   const element = document.querySelector<ElementType>(selector);
@@ -248,6 +288,17 @@ function simulationNetworkSelectPort(select: HTMLSelectElement): SimulationNetwo
 }
 
 const sourceHost = requiredElement<HTMLElement>('#source-editor');
+const projectFileList = requiredElement<HTMLElement>('#project-file-list');
+const projectFileCreate = requiredElement<HTMLButtonElement>('#project-file-create');
+const projectStorageStatus = requiredElement<HTMLOutputElement>('#project-storage-status');
+const projectActiveFileLabel = requiredElement<HTMLOutputElement>('#project-active-file');
+const projectSetCircuit = requiredElement<HTMLButtonElement>('#project-set-circuit');
+const projectSetTest = requiredElement<HTMLButtonElement>('#project-set-test');
+const projectClearTest = requiredElement<HTMLButtonElement>('#project-clear-test');
+const projectEditorTabLists = [
+  requiredElement<HTMLElement>('#project-editor-tabs-source'),
+  requiredElement<HTMLElement>('#project-editor-tabs-tests'),
+];
 const workbenchShell = requiredElement<HTMLElement>('#workbench-shell');
 const documentPanels: Readonly<Record<WorkbenchDocumentId, HTMLElement>> = {
   source: requiredElement<HTMLElement>('#source-document'),
@@ -710,8 +761,16 @@ function setPrototypeProfileStatus(
 
 function snapshot(document: EditableDocumentSnapshot['document']): EditableDocumentSnapshot {
   return document === 'source'
-    ? { document, revision: currentRevision, text: sourceEditor.getValue() }
-    : { document, revision: testRevision, text: testEditor.getValue() };
+    ? {
+        document,
+        revision: currentRevision,
+        text: projectFileText(workbenchProject.snapshot.circuitEntry),
+      }
+    : {
+        document,
+        revision: testRevision,
+        text: projectFileText(workbenchProject.snapshot.testEntry),
+      };
 }
 
 function currentTestSnapshot(runRevision: number): WorkbenchTestRunSnapshot {
@@ -856,7 +915,7 @@ function renderWorkbenchView(): void {
 function currentSchematicIdentity(): CircuitSchematicIdentity {
   return {
     sourceRevision: currentRevision,
-    sourceText: sourceEditor.getValue(),
+    sourceText: projectFileText(workbenchProject.snapshot.circuitEntry),
     profileSelectionRevision,
     buildIdentity: schematicBuildIdentity,
   };
@@ -892,7 +951,7 @@ function currentPlacementEditContext(): PlacementEditContext {
   const artifactIdentity = circuitSchematic.currentIdentity();
   return {
     workspace: workbenchViewState.inspectionContext.kind === 'workspace',
-    sourceFileId: sourceFileId('main.factorio.ts'),
+    sourceFileId: sourceFileId(sourceEditorPath),
     currentIdentity: currentSchematicIdentity(),
     ...(artifactIdentity === undefined ? {} : { artifactIdentity }),
     sourceEditIdentity,
@@ -1225,7 +1284,22 @@ function renderSchematicSelection(): void {
   const liveWorkspace = workbenchViewState.inspectionContext.kind === 'workspace';
   placementEditControlsSection.hidden = node.kind === 'network';
   const placementContext = currentPlacementEditContext();
-  const placementCapability = inspectPlacementEditCapability(placementContext);
+  const sourceEditorOwnsCircuitEntry = sourceEditorPath === workbenchProject.snapshot.circuitEntry;
+  const projectLinkedForPlacement =
+    workbenchProject.snapshot.files.length > 2 ||
+    workbenchProject.snapshot.circuitEntry !== DEFAULT_CIRCUIT_PATH;
+  const placementCapability = projectLinkedForPlacement
+    ? {
+        kind: 'blocked' as const,
+        reason:
+          'Placement editing is disabled for linked projects until candidate builds use the full project snapshot.',
+      }
+    : !sourceEditorOwnsCircuitEntry
+      ? {
+          kind: 'blocked' as const,
+          reason: 'Open the circuit entry file before editing this placement.',
+        }
+      : inspectPlacementEditCapability(placementContext);
   const parameterBindingPending = pendingParameterOverrides !== undefined;
   const dragEnabled =
     fresh &&
@@ -1313,8 +1387,10 @@ function renderSchematicSelection(): void {
         'Instances at this placement site',
         String(node.placementOriginInstanceCount),
       );
-    const text = sourceEditor.getValue();
-    const expectedFileId = sourceFileId('main.factorio.ts');
+    const originPath =
+      projectPathForFileId(origin.source?.fileId) ?? workbenchProject.snapshot.circuitEntry;
+    const text = projectFileText(originPath);
+    const expectedFileId = sourceFileId(originPath);
     const inspection = inspectPlacementOrigin(
       origin,
       node.placementOriginInstanceCount,
@@ -1370,11 +1446,11 @@ function renderSchematicSelection(): void {
     schematicSourceReason.textContent = 'No source span was recorded for this object.';
     return;
   }
-  const range = sourceNavigationRange(
-    sourceEditor.getValue(),
-    sourceFileId('main.factorio.ts'),
-    node.source,
-  );
+  const sourcePath = projectPathForFileId(node.source.fileId);
+  const range =
+    sourcePath === undefined
+      ? undefined
+      : sourceNavigationRange(projectFileText(sourcePath), sourceFileId(sourcePath), node.source);
   if (range === undefined) {
     schematicSourceReason.textContent =
       'The recorded source span does not belong to the current source snapshot.';
@@ -1401,6 +1477,7 @@ function requestActiveEditorMeasure(): void {
 }
 
 function activateDocument(documentId: WorkbenchDocumentId): void {
+  if (workbenchViewState.activeDocument !== documentId) placementEditController?.sourceChanged();
   workbenchViewState = activateWorkbenchDocument(workbenchViewState, documentId);
   renderWorkbenchView();
   requestAnimationFrame(() => {
@@ -1482,14 +1559,17 @@ function revealCurrentSourceSpan(span: Parameters<typeof sourceNavigationRange>[
   ) {
     return;
   }
-  const range = sourceNavigationRange(
-    sourceEditor.getValue(),
-    sourceFileId('main.factorio.ts'),
-    span,
-  );
+  revealWorkbenchSourceSpan(span);
+}
+
+function revealWorkbenchSourceSpan(span: Parameters<typeof sourceNavigationRange>[2]): void {
+  const path = projectPathForFileId(span.fileId);
+  if (path === undefined) return;
+  const range = sourceNavigationRange(projectFileText(path), sourceFileId(path), span);
   if (range === undefined) return;
-  activateDocument('source');
-  sourceEditor.revealRange(range.start, range.end);
+  openWorkbenchProjectFile(path);
+  const editor = path === workbenchProject.snapshot.testEntry ? testEditor : sourceEditor;
+  editor.revealRange(range.start, range.end);
 }
 
 function clearTestExplorer(message: string, state: 'pending' | 'invalid' = 'pending'): void {
@@ -1565,12 +1645,32 @@ function bindTabList(
 }
 
 function onSourceChanged(): void {
+  const update = editWorkbenchProjectFile(
+    workbenchProject,
+    sourceEditorPath,
+    sourceEditor.getValue(),
+  );
+  if (update.ok) {
+    workbenchProject = update.project;
+    persistWorkbenchProject();
+  }
   sourceEditIdentity += 1;
   sourceCommentPreviews = new Map();
   placementEditController?.sourceChanged();
   clearSourceOriginQuery();
   renderSchematicSelection();
-  scheduleRender();
+  scheduleRender(false);
+}
+
+function onTestChanged(): void {
+  const testEntry = workbenchProject.snapshot.testEntry;
+  if (testEntry === undefined || testEditorPath !== testEntry) return;
+  const update = editWorkbenchProjectFile(workbenchProject, testEditorPath, testEditor.getValue());
+  if (update.ok) {
+    workbenchProject = update.project;
+    persistWorkbenchProject();
+  }
+  scheduleRender(false);
 }
 
 function findCurrentSourceSelectionInSchematic(): void {
@@ -1589,7 +1689,7 @@ function findCurrentSourceSelectionInSchematic(): void {
 
   const lookup = circuitSchematic.sourceOrigins(
     sourceText,
-    sourceFileId('main.factorio.ts'),
+    sourceFileId(sourceEditorPath),
     selection,
   );
   if (lookup.matches.length === 0) {
@@ -1631,7 +1731,7 @@ function selectSourceOriginNode(nodeId: string): void {
 
 function closeSourceOriginChooser(): void {
   clearSourceOriginQuery();
-  activateDocument('source');
+  openWorkbenchProjectFile(sourceEditorPath);
   findInSchematic.focus();
 }
 
@@ -1646,11 +1746,291 @@ let sourceEditor = createSourceEditor(
 let testEditor = createSourceEditor(
   testHost,
   initialTests,
-  scheduleTestRender,
+  onTestChanged,
   'auto',
-  'CombLang test editor, circuit.test.js',
+  `CombLang test editor, ${workbenchProject.snapshot.testEntry ?? 'no test entry'}`,
   testEditorDiagnostics,
 );
+let sourceEditorPath =
+  initialActiveFile === workbenchProject.snapshot.testEntry
+    ? workbenchProject.snapshot.circuitEntry
+    : initialActiveFile;
+let testEditorPath = workbenchProject.snapshot.testEntry;
+let currentProjectDiagnostics: readonly Diagnostic[] = [];
+
+function persistWorkbenchProject(): void {
+  if (workbenchProjectWritable && !saveWorkbenchProject(workbenchStorage, workbenchProject)) {
+    workbenchProjectStorageMessage =
+      'Project save failed; editor contents remain available in this page.';
+  } else if (workbenchProjectWritable) {
+    workbenchProjectStorageMessage = '';
+  }
+  if (!workbenchProjectWritable && workbenchProjectStorageMessage.length === 0) {
+    workbenchProjectStorageMessage = 'Saved project was left untouched; edits remain in this page.';
+  }
+  projectStorageStatus.textContent = workbenchProjectStorageMessage;
+  projectStorageStatus.dataset.state =
+    workbenchProjectStorageMessage.length === 0 ? 'saved' : 'warning';
+}
+
+function projectFileRole(path: string): string {
+  const roles: string[] = [];
+  if (path === workbenchProject.snapshot.circuitEntry) roles.push('Circuit');
+  if (path === workbenchProject.snapshot.testEntry) roles.push('Tests');
+  return roles.length === 0 ? 'Helper file' : roles.join(' · ');
+}
+
+function projectPathForFileId(fileId: string | undefined): string | undefined {
+  return workbenchProject.snapshot.files.find((file) => sourceFileId(file.path) === fileId)?.path;
+}
+
+function projectTextForFileId(fileId: string | undefined): string {
+  return projectFileText(projectPathForFileId(fileId) ?? workbenchProject.snapshot.circuitEntry);
+}
+
+function formatProjectDiagnostic(diagnostic: Diagnostic): string {
+  return formatSourceDiagnostic(diagnostic, projectTextForFileId(diagnostic.span?.fileId));
+}
+
+function applyCurrentProjectDiagnostics(): void {
+  sourceEditor.setDiagnostics(
+    currentProjectDiagnostics.filter(
+      (diagnostic) =>
+        diagnostic.span === undefined || diagnostic.span.fileId === sourceFileId(sourceEditorPath),
+    ),
+  );
+  if (testEditorPath !== undefined) {
+    testEditor.setDiagnostics(
+      currentProjectDiagnostics.filter(
+        (diagnostic) =>
+          diagnostic.span !== undefined && diagnostic.span.fileId === sourceFileId(testEditorPath!),
+      ),
+    );
+  } else {
+    testEditor.setDiagnostics([]);
+  }
+}
+
+function setCurrentProjectDiagnostics(
+  diagnostics: readonly Diagnostic[],
+  navigateToFirstError = false,
+): void {
+  currentProjectDiagnostics = diagnostics;
+  if (navigateToFirstError) {
+    const firstError = diagnostics.find(
+      ({ severity, span }) =>
+        severity === 'error' && projectPathForFileId(span?.fileId) !== undefined,
+    );
+    const path = projectPathForFileId(firstError?.span?.fileId);
+    if (path !== undefined && path !== workbenchProject.activeFile) openWorkbenchProjectFile(path);
+  }
+  applyCurrentProjectDiagnostics();
+}
+
+function renderProjectFileTabs(): void {
+  for (const tabList of projectEditorTabLists) {
+    const buttons = workbenchProject.snapshot.files.map((file, index) => {
+      const button = document.createElement('button');
+      button.type = 'button';
+      button.setAttribute('role', 'tab');
+      button.textContent = file.path;
+      button.dataset.projectFile = file.path;
+      button.setAttribute('aria-selected', String(file.path === workbenchProject.activeFile));
+      button.tabIndex = file.path === workbenchProject.activeFile ? 0 : -1;
+      button.title = `${file.path} · ${projectFileRole(file.path)}`;
+      button.addEventListener('click', () => openWorkbenchProjectFile(file.path));
+      button.addEventListener('keydown', (event) => {
+        const targetIndex = nextEnabledTabIndex(
+          buttons.map((candidate) => candidate.disabled),
+          index,
+          event.key,
+        );
+        if (targetIndex === undefined) return;
+        event.preventDefault();
+        buttons[targetIndex]?.focus();
+        buttons[targetIndex]?.click();
+      });
+      return button;
+    });
+    tabList.replaceChildren(...buttons);
+  }
+}
+
+function renderProjectFiles(): void {
+  const buttons = workbenchProject.snapshot.files.map((file) => {
+    const button = document.createElement('button');
+    button.className = 'explorer-item';
+    button.type = 'button';
+    button.setAttribute('role', 'listitem');
+    if (file.path === workbenchProject.activeFile) button.setAttribute('aria-current', 'page');
+    button.setAttribute('aria-label', `${file.path}, ${projectFileRole(file.path)}`);
+    const glyph = document.createElement('span');
+    glyph.className = 'file-glyph';
+    glyph.setAttribute('aria-hidden', 'true');
+    glyph.textContent = 'TS';
+    const label = document.createElement('span');
+    const name = document.createElement('strong');
+    name.textContent = file.path;
+    const role = document.createElement('small');
+    role.textContent = projectFileRole(file.path);
+    label.append(name, role);
+    button.append(glyph, label);
+    button.addEventListener('click', () => openWorkbenchProjectFile(file.path));
+    return button;
+  });
+  projectFileList.replaceChildren(...buttons);
+  const active = workbenchProject.activeFile;
+  const testEntry = workbenchProject.snapshot.testEntry;
+  projectActiveFileLabel.textContent = `${active} · ${projectFileRole(active)}`;
+  projectSetCircuit.disabled =
+    active === workbenchProject.snapshot.circuitEntry || active === testEntry;
+  projectSetTest.disabled =
+    active === testEntry || active === workbenchProject.snapshot.circuitEntry;
+  projectClearTest.disabled = testEntry === undefined;
+  const testDocumentTab = document.querySelector<HTMLButtonElement>(
+    '.document-tabs [data-workbench-document="tests"]',
+  );
+  if (testDocumentTab !== null) testDocumentTab.disabled = testEntry === undefined;
+  projectSetTest.title =
+    active === workbenchProject.snapshot.circuitEntry
+      ? 'Circuit and test entries must be separate files.'
+      : 'Use this file as the test entry.';
+  renderProjectFileTabs();
+  projectStorageStatus.textContent = workbenchProjectStorageMessage;
+  projectStorageStatus.dataset.state =
+    workbenchProjectStorageMessage.length === 0 ? 'saved' : 'warning';
+}
+
+function mountWorkbenchProjectFile(path: string): void {
+  placementEditController?.sourceChanged();
+  const text = projectFileText(path);
+  if (path === workbenchProject.snapshot.testEntry) {
+    testEditorPath = path;
+    const kind = testEditor.kind;
+    testEditor.destroy();
+    testEditor = createSourceEditor(
+      testHost,
+      text,
+      onTestChanged,
+      kind,
+      `CombLang test editor, ${path}`,
+      testEditorDiagnostics,
+    );
+    updateTestEditorModeUi();
+    applyCurrentProjectDiagnostics();
+    activateDocument('tests');
+  } else {
+    sourceEditorPath = path;
+    const kind = sourceEditor.kind;
+    sourceEditor.destroy();
+    sourceEditor = createSourceEditor(
+      sourceHost,
+      text,
+      onSourceChanged,
+      kind,
+      `CombLang source editor, ${path}`,
+      sourceEditorDiagnostics,
+    );
+    updateEditorModeUi();
+    applyCurrentProjectDiagnostics();
+    activateDocument('source');
+  }
+  renderProjectFiles();
+  requestAnimationFrame(requestActiveEditorMeasure);
+}
+
+function openWorkbenchProjectFile(path: string): void {
+  const update = setWorkbenchActiveFile(workbenchProject, path);
+  if (!update.ok) {
+    workbenchProjectStorageMessage = update.message;
+    renderProjectFiles();
+    return;
+  }
+  workbenchProject = update.project;
+  persistWorkbenchProject();
+  mountWorkbenchProjectFile(path);
+}
+
+function applyWorkbenchProjectUpdate(
+  update: ReturnType<typeof setWorkbenchCircuitEntry>,
+  compile: boolean,
+): void {
+  if (!update.ok) {
+    workbenchProjectStorageMessage = update.message;
+    renderProjectFiles();
+    return;
+  }
+  workbenchProject = update.project;
+  persistWorkbenchProject();
+  mountWorkbenchProjectFile(workbenchProject.activeFile);
+  if (compile) scheduleRender(false);
+}
+
+function createWorkbenchHelperFile(): void {
+  let index = 1;
+  let path = 'helper.ts';
+  while (workbenchProject.snapshot.files.some((file) => file.path === path)) {
+    index += 1;
+    path = `helper-${index}.ts`;
+  }
+  const requestedPath = window.prompt('Project-relative TypeScript file path', path);
+  if (requestedPath === null) return;
+  const update = addWorkbenchProjectFile(workbenchProject, requestedPath);
+  if (!update.ok) {
+    workbenchProjectStorageMessage = update.message;
+    renderProjectFiles();
+    return;
+  }
+  workbenchProject = update.project;
+  persistWorkbenchProject();
+  mountWorkbenchProjectFile(workbenchProject.activeFile);
+  scheduleRender(false);
+}
+
+function ensureWorkbenchTestEntry(): string | undefined {
+  if (workbenchProject.snapshot.testEntry !== undefined) return workbenchProject.snapshot.testEntry;
+  let index = 1;
+  let path = DEFAULT_TEST_PATH;
+  while (workbenchProject.snapshot.files.some((file) => file.path === path)) {
+    index += 1;
+    path = `circuit.test-${index}.ts`;
+  }
+  const added = addWorkbenchProjectFile(workbenchProject, path);
+  if (!added.ok) {
+    workbenchProjectStorageMessage = added.message;
+    renderProjectFiles();
+    return undefined;
+  }
+  const assigned = setWorkbenchTestEntry(added.project, path);
+  if (!assigned.ok) {
+    workbenchProjectStorageMessage = assigned.message;
+    renderProjectFiles();
+    return undefined;
+  }
+  workbenchProject = assigned.project;
+  persistWorkbenchProject();
+  renderProjectFiles();
+  scheduleRender(false);
+  return path;
+}
+
+projectFileCreate.addEventListener('click', createWorkbenchHelperFile);
+projectSetCircuit.addEventListener('click', () =>
+  applyWorkbenchProjectUpdate(
+    setWorkbenchCircuitEntry(workbenchProject, workbenchProject.activeFile),
+    true,
+  ),
+);
+projectSetTest.addEventListener('click', () =>
+  applyWorkbenchProjectUpdate(
+    setWorkbenchTestEntry(workbenchProject, workbenchProject.activeFile),
+    true,
+  ),
+);
+projectClearTest.addEventListener('click', () =>
+  applyWorkbenchProjectUpdate(setWorkbenchTestEntry(workbenchProject, undefined), true),
+);
+renderProjectFiles();
 
 placementEditController = createPlacementEditController(
   currentPlacementEditContext,
@@ -1735,7 +2115,7 @@ editorInputDiagnosticsCopy.addEventListener('click', async () => {
 
 function updateEditorModeUi(): void {
   const native = sourceEditor.kind === 'native';
-  editorLabel.textContent = `main.factorio.ts · ${native ? 'native mobile editor' : 'CodeMirror 6'}`;
+  editorLabel.textContent = `${sourceEditorPath} · ${native ? 'native mobile editor' : 'CodeMirror 6'}`;
   editorMode.textContent = native ? 'CodeMirror' : 'Native editor';
   refreshEditorInputDiagnosticsStatus();
 }
@@ -1753,7 +2133,6 @@ function replaceSourceEditor(kind: SourceEditorKind): void {
     sourceEditorDiagnostics,
   );
   updateEditorModeUi();
-  scheduleRender();
 }
 
 editorMode.addEventListener('click', () => {
@@ -1772,17 +2151,11 @@ schematicSourceJump.addEventListener('click', () => {
     );
     return;
   }
-  const range = sourceNavigationRange(
-    sourceEditor.getValue(),
-    sourceFileId('main.factorio.ts'),
-    node.source,
-  );
-  if (range === undefined) {
+  if (projectPathForFileId(node.source.fileId) === undefined) {
     renderSchematicSelection();
     return;
   }
-  activateDocument('source');
-  sourceEditor.revealRange(range.start, range.end);
+  revealWorkbenchSourceSpan(node.source);
 });
 
 schematicPlacementJump.addEventListener('click', () => {
@@ -1795,22 +2168,16 @@ schematicPlacementJump.addEventListener('click', () => {
     );
     return;
   }
-  const range = sourceNavigationRange(
-    sourceEditor.getValue(),
-    sourceFileId('main.factorio.ts'),
-    origin.source,
-  );
-  if (range === undefined) {
+  if (projectPathForFileId(origin.source.fileId) === undefined) {
     renderSchematicSelection();
     return;
   }
-  activateDocument('source');
-  sourceEditor.revealRange(range.start, range.end);
+  revealWorkbenchSourceSpan(origin.source);
 });
 
 function updateTestEditorModeUi(): void {
   const native = testEditor.kind === 'native';
-  testEditorLabel.textContent = `circuit.test.js · ${native ? 'native mobile editor' : 'CodeMirror 6'}`;
+  testEditorLabel.textContent = `${testEditorPath ?? 'No test entry'} · ${native ? 'native mobile editor' : 'CodeMirror 6'}`;
   testEditorMode.textContent = native ? 'CodeMirror' : 'Native editor';
 }
 
@@ -1820,13 +2187,12 @@ function replaceTestEditor(kind: SourceEditorKind): void {
   testEditor = createSourceEditor(
     testHost,
     value,
-    scheduleTestRender,
+    onTestChanged,
     kind,
-    'CombLang test editor, circuit.test.js',
+    `CombLang test editor, ${testEditorPath ?? 'no test entry'}`,
     testEditorDiagnostics,
   );
   updateTestEditorModeUi();
-  scheduleTestRender();
 }
 
 testEditorMode.addEventListener('click', () => {
@@ -1834,9 +2200,15 @@ testEditorMode.addEventListener('click', () => {
 });
 updateTestEditorModeUi();
 
-bindTabList(requiredElement<HTMLElement>('.document-tabs'), '[role="tab"]', (button) =>
-  activateDocument(button.dataset.workbenchDocument as WorkbenchDocumentId),
-);
+bindTabList(requiredElement<HTMLElement>('.document-tabs'), '[role="tab"]', (button) => {
+  const documentId = button.dataset.workbenchDocument as WorkbenchDocumentId | undefined;
+  if (documentId === 'source') openWorkbenchProjectFile(workbenchProject.snapshot.circuitEntry);
+  else if (documentId === 'tests') {
+    if (workbenchProject.snapshot.testEntry !== undefined)
+      openWorkbenchProjectFile(workbenchProject.snapshot.testEntry);
+    else renderTestsBlocked('Assign a project file as the test entry to run tests.');
+  } else if (documentId !== undefined) activateDocument(documentId);
+});
 for (const button of document.querySelectorAll<HTMLButtonElement>(
   '.explorer-panel [data-workbench-document]',
 )) {
@@ -1877,6 +2249,7 @@ for (const button of document.querySelectorAll<HTMLButtonElement>(
   });
 }
 renderWorkbenchView();
+openWorkbenchProjectFile(initialActiveFile);
 
 schematicNetworkParticipantPrevious.addEventListener('click', () => {
   selectedNetworkParticipantPage = Math.max(0, selectedNetworkParticipantPage - 1);
@@ -1887,7 +2260,9 @@ schematicNetworkParticipantNext.addEventListener('click', () => {
   renderSchematicNetworkParticipants(selectedSchematicNode);
 });
 addTest.addEventListener('click', () => {
-  activateDocument('tests');
+  const testPath = ensureWorkbenchTestEntry();
+  if (testPath === undefined) return;
+  openWorkbenchProjectFile(testPath);
   const number = addedTestNumber;
   addedTestNumber += 1;
   testEditor.insertText(`test("new circuit test ${number}", ({ network, tick, expectSignal, session }) => {
@@ -2922,7 +3297,7 @@ function refreshBlueprintExportPanel(): void {
               ? {}
               : { blueprintAdvisories: concrete.blueprintAdvisories }),
           },
-          (diagnostic) => formatSourceDiagnostic(diagnostic, sourceEditor.getValue()),
+          formatProjectDiagnostic,
         ),
       );
       return;
@@ -2939,7 +3314,7 @@ function refreshBlueprintExportPanel(): void {
           parameters: true,
           exported: currentParsedBlueprintExport,
         },
-        (diagnostic) => formatSourceDiagnostic(diagnostic, sourceEditor.getValue()),
+        formatProjectDiagnostic,
       ),
     );
     return;
@@ -3081,12 +3456,20 @@ function renderSourceProof(
       ? createSourceCircuitArtifact(plan, undefined, projectedBlueprint)
       : createSourceCircuitArtifact(plan, resolvedCircuit, projectedBlueprint);
   concretePreviewPending = false;
-  const sourceText = sourceEditor.getValue();
-  const sourceFile = { path: 'main.factorio.ts', text: sourceText };
-  sourceCommentPreviews = sourceCommentPreviewByOwner(
-    sourceText,
-    sourceFileId(sourceFile.path),
-    artifact.execution.circuit.ir.producers,
+  const sourceFile = {
+    path: workbenchProject.snapshot.circuitEntry,
+    text: projectFileText(workbenchProject.snapshot.circuitEntry),
+  };
+  const sourceText = sourceFile.text;
+  sourceCommentPreviews = new Map(
+    workbenchProject.snapshot.files.flatMap((file) => [
+      ...sourceCommentPreviewByOwner(
+        file.text,
+        sourceFileId(file.path),
+        artifact.execution.circuit.ir.producers,
+        file.path,
+      ),
+    ]),
   );
   schematicBuildIdentity += 1;
   acceptedSourceArtifact = artifact;
@@ -3218,7 +3601,8 @@ function renderTestRun(run: TestWorkerTestedResponse['run']): void {
   testStatus.textContent = `${run.passed} passed · ${run.failed} failed`;
   testStatus.dataset.state = run.failed === 0 ? 'valid' : 'invalid';
   const source = runSnapshot.tests.text;
-  const fileId = sourceFileId('circuit.test.js');
+  const testPath = workbenchProject.snapshot.testEntry ?? DEFAULT_TEST_PATH;
+  const fileId = sourceFileId(testPath);
   const diagnostics: Diagnostic[] = [];
   const items = run.results.map((testResult, index) => {
     const item = document.createElement('article');
@@ -3248,12 +3632,12 @@ function renderTestRun(run: TestWorkerTestedResponse['run']): void {
       const location = document.createElement('button');
       location.type = 'button';
       location.textContent = `line ${testResult.line}${testResult.column === undefined ? '' : `:${testResult.column}`}`;
-      location.title = 'Failure location in circuit.test.js';
+      location.title = `Failure location in ${testPath}`;
       const selection = testFailureRange(source, testResult.line, testResult.column);
       location.disabled = selection === undefined;
       location.addEventListener('click', () => {
         if (selection === undefined || !testRunSnapshotIsCurrent(runSnapshot)) return;
-        activateDocument('tests');
+        openWorkbenchProjectFile(testPath);
         testEditor.revealRange(selection.start, selection.end);
       });
       heading.append(location);
@@ -3361,15 +3745,20 @@ function dispatchPendingTestBinding(): void {
 }
 
 function runTests(): void {
-  const plan = currentPlan;
-  const resolvedCircuit = currentResolvedCircuit;
+  if (workbenchProject.snapshot.testEntry === undefined) {
+    renderTestsBlocked('Assign a project file as the test entry to run tests.');
+    return;
+  }
   const capture = compilerWorkerScheduler.bindingCapture;
   const hasCurrentCapture =
     parameterSourceRevision === currentRevision &&
     capture !== undefined &&
     capture.sourceRevision === currentRevision &&
     capture.workerId === parserWorkerId;
-  const needsPerCaseBinding = plan === undefined || currentSourceParameterCount > 0;
+  const needsPerCaseBinding =
+    currentPlan === undefined ||
+    currentSourceParameterCount > 0 ||
+    currentResolvedCircuit === undefined;
   if (needsPerCaseBinding && !hasCurrentCapture) {
     clearTestExplorer('Waiting for the current source parameter capture…');
     setTestsWaiting('Waiting for the current source parameter capture…');
@@ -3379,14 +3768,21 @@ function runTests(): void {
   const revision = testRevision;
   clearTestExplorer('Test cases appear after this run finishes.');
   currentTestRunSnapshot = currentTestSnapshot(revision);
-  const testSource = currentTestRunSnapshot.tests.text;
   terminateTestWorker();
   const worker = new Worker(new URL('./test.worker.ts', import.meta.url), { type: 'module' });
   testWorker = worker;
-  let request: TestWorkerRequest | TestWorkerSourceRequest;
+  const request: TestWorkerProjectSourceRequest = {
+    kind: 'test-project-source',
+    revision,
+    sourceRevision: currentRevision,
+    project: workbenchProject.snapshot,
+    ...(needsPerCaseBinding
+      ? {}
+      : { plan: currentPlan!, resolvedCircuit: currentResolvedCircuit! }),
+  };
   if (needsPerCaseBinding) {
     const profileIdentity = activePrototypeProfile?.identity ?? workerPrototypeIdentity;
-    const snapshot: TestBindingRunSnapshot = {
+    const bindingSnapshot: TestBindingRunSnapshot = {
       revision,
       sourceRevision: currentRevision,
       workerId: capture!.workerId,
@@ -3394,24 +3790,9 @@ function runTests(): void {
       ...(profileIdentity === undefined ? {} : { profileIdentity }),
       token: capture!.token,
     };
-    testBindingController.begin(snapshot);
-    request = {
-      kind: 'test-source',
-      revision,
-      sourceRevision: currentRevision,
-      source: testSource,
-    };
-    setTestsWaiting('Running per-case tests…');
-  } else {
-    request = {
-      kind: 'test',
-      revision,
-      plan: plan!,
-      ...(resolvedCircuit === undefined ? {} : { resolvedCircuit }),
-      source: testSource,
-    };
-    setTestsWaiting('Running tests…');
+    testBindingController.begin(bindingSnapshot);
   }
+  setTestsWaiting('Running project tests…');
   worker.addEventListener('message', (event: MessageEvent<TestWorkerResponse>) => {
     if (testWorker !== worker || event.data.revision !== testRevision) return;
     if (event.data.kind === 'test-phase') {
@@ -3443,7 +3824,6 @@ function runTests(): void {
 }
 
 function scheduleTestRender(): void {
-  saveTestDraft(draftStorage, testEditor.getValue());
   testRevision += 1;
   clearTestExplorer('Test results are stale after this document changed.');
   terminateTestWorker();
@@ -3482,12 +3862,11 @@ function render(): void {
   parameterPanel.setParameters(undefined);
   parameterPanel.setAvailability(false, 'Waiting for source compilation.', 'pending');
   const prototypeProfile = selectedPrototypeProfileRequest();
-  const request: CompilerWorkerRequest = {
-    kind: 'parse',
+  const request: CompilerWorkerProjectRequest = {
+    kind: 'project',
     revision: currentRevision,
-    file: { path: 'main.factorio.ts', text: sourceEditor.getValue() },
+    project: workbenchProject.snapshot,
     parameterBinding: true,
-    ...blueprintExportRequest(includeNumericParameters.checked, false, true),
     ...(prototypeProfile === undefined ? {} : { prototypeProfile }),
   };
   status.textContent = 'Parsing…';
@@ -3503,7 +3882,7 @@ function scheduleRender(saveDraft = true): void {
   );
   appliedParameterOverrides = [];
   pendingParameterOverrides = undefined;
-  if (saveDraft) saveSourceDraft(draftStorage, sourceEditor.getValue());
+  if (saveDraft) persistWorkbenchProject();
   invalidateBlueprintImportPreview('Source or profile changed; convert again.');
   currentRevision = ++operationCounter;
   clearTestExplorer('Test results are stale after the source or environment changed.');
@@ -3522,7 +3901,9 @@ function scheduleRender(saveDraft = true): void {
   if (testRenderTimer !== undefined) clearTimeout(testRenderTimer);
   testRenderTimer = undefined;
   if (renderTimer !== undefined) clearTimeout(renderTimer);
+  currentProjectDiagnostics = [];
   sourceEditor.setDiagnostics([]);
+  testEditor.setDiagnostics([]);
   status.textContent = 'Waiting for input…';
   status.dataset.state = 'pending';
   renderProofPending();
@@ -3722,7 +4103,7 @@ function submitBlueprintImport(): void {
       text: blueprintImportInput.value,
       format: blueprintImportDocumentFormat(blueprintImportInput.value),
     },
-    sourcePath: 'main.factorio.ts',
+    sourcePath: workbenchProject.snapshot.circuitEntry,
     prototypeProfile,
   };
   if (!compilerWorkerScheduler.enqueueImport(request)) {
@@ -3745,7 +4126,7 @@ function applyBlueprintImport(): void {
   }
   if (
     !window.confirm(
-      'Replace the current main.factorio.ts source with this verified generated source? The circuit test draft will remain unchanged.',
+      `Replace ${workbenchProject.snapshot.circuitEntry} with this verified generated source? Other project files and imports remain unchanged.`,
     )
   ) {
     return;
@@ -3755,20 +4136,20 @@ function applyBlueprintImport(): void {
     refreshBlueprintImportPanel();
     return;
   }
-  const editorKind = sourceEditor.kind;
-  sourceEditor.destroy();
-  sourceEditor = createSourceEditor(
-    sourceHost,
-    generated.source.text,
-    onSourceChanged,
-    editorKind,
-    undefined,
-    sourceEditorDiagnostics,
-  );
-  updateEditorModeUi();
+  const circuitPath = workbenchProject.snapshot.circuitEntry;
+  const update = editWorkbenchProjectFile(workbenchProject, circuitPath, generated.source.text);
+  if (!update.ok) {
+    workbenchProjectStorageMessage = update.message;
+    renderProjectFiles();
+    return;
+  }
+  workbenchProject = update.project;
+  persistWorkbenchProject();
+  openWorkbenchProjectFile(circuitPath);
   blueprintImportProfileWarnings = [];
   refreshBlueprintImportPanel();
-  onSourceChanged();
+  sourceEditIdentity += 1;
+  scheduleRender(false);
 }
 
 blueprintImportInput.addEventListener('input', () => {
@@ -3878,7 +4259,9 @@ function handleWorkerMessage(
   if (event.data.kind === 'progress') {
     const activeRequest = compilerWorkerScheduler.activeRequest;
     if (
-      (activeRequest?.kind !== 'parse' && activeRequest?.kind !== 'import-blueprint') ||
+      (activeRequest?.kind !== 'parse' &&
+        activeRequest?.kind !== 'project' &&
+        activeRequest?.kind !== 'import-blueprint') ||
       activeRequest.revision !== event.data.revision
     ) {
       return;
@@ -3968,7 +4351,7 @@ function handleWorkerMessage(
               includeSourceComments: true,
               exported: response.result,
             },
-            (diagnostic) => formatSourceDiagnostic(diagnostic, sourceEditor.getValue()),
+            formatProjectDiagnostic,
           ),
         );
       }
@@ -3987,12 +4370,15 @@ function handleWorkerMessage(
       const message =
         diagnostic === undefined
           ? 'Parameter binding failed.'
-          : formatSourceDiagnostic(diagnostic, sourceEditor.getValue());
+          : formatProjectDiagnostic(diagnostic);
       status.textContent = 'Parameter binding failed';
       status.dataset.state = 'invalid';
       renderProofError(message);
       renderTestsBlocked('Parameter binding failed, so tests were not run.');
-      sourceEditor.setDiagnostics([...sourcePipelineDiagnostics, ...event.data.result.diagnostics]);
+      setCurrentProjectDiagnostics([
+        ...sourcePipelineDiagnostics,
+        ...event.data.result.diagnostics,
+      ]);
       if (compilerWorkerScheduler.bindingCapture === undefined) {
         parameterSourceRevision = undefined;
         parameterPanel.setAvailability(
@@ -4018,7 +4404,7 @@ function handleWorkerMessage(
         );
         currentPlan = bound.plan;
         currentResolvedCircuit = bound.resolvedCircuit;
-        sourceEditor.setDiagnostics(sourcePipelineDiagnostics);
+        setCurrentProjectDiagnostics(sourcePipelineDiagnostics);
         refreshBlueprintExportPanel();
         scheduleTestRender();
         status.textContent = 'Parameters applied';
@@ -4026,8 +4412,8 @@ function handleWorkerMessage(
         parameterPanel.setStatus('Applied concrete values; simulation restarted at T0.', 'valid');
       } catch (error) {
         const diagnostic = sourcePreviewDiagnostic(error);
-        const message = formatSourceDiagnostic(diagnostic, sourceEditor.getValue());
-        sourceEditor.setDiagnostics([...sourcePipelineDiagnostics, diagnostic]);
+        const message = formatProjectDiagnostic(diagnostic);
+        setCurrentProjectDiagnostics([...sourcePipelineDiagnostics, diagnostic]);
         status.textContent = 'Bound circuit preview failed';
         status.dataset.state = 'invalid';
         renderProofError(message);
@@ -4133,7 +4519,7 @@ function handleWorkerMessage(
     const position =
       diagnostic.span === undefined
         ? undefined
-        : offsetToPosition(sourceEditor.getValue(), diagnostic.span.start);
+        : offsetToPosition(projectTextForFileId(diagnostic.span.fileId), diagnostic.span.start);
     return {
       code: diagnostic.code,
       severity: diagnostic.severity,
@@ -4147,7 +4533,7 @@ function handleWorkerMessage(
     const position =
       diagnostic.span === undefined
         ? undefined
-        : offsetToPosition(sourceEditor.getValue(), diagnostic.span.start);
+        : offsetToPosition(projectTextForFileId(diagnostic.span.fileId), diagnostic.span.start);
     return {
       code: diagnostic.code,
       severity: diagnostic.severity,
@@ -4156,8 +4542,8 @@ function handleWorkerMessage(
       column: position === undefined ? undefined : position.column + 1,
     };
   });
-  sourceEditor.setDiagnostics(parsed.pipelineDiagnostics);
   sourcePipelineDiagnostics = parsed.pipelineDiagnostics;
+  setCurrentProjectDiagnostics([...parsed.diagnostics, ...parsed.pipelineDiagnostics], true);
   const foldedOperations = parsed.semantics.filter(
     (summary) => summary.operatorDomain === 'compile-time',
   ).length;
@@ -4205,7 +4591,7 @@ function handleWorkerMessage(
       false,
       diagnostic === undefined
         ? 'Parameters unavailable; fix or recompile source to continue.'
-        : formatSourceDiagnostic(diagnostic, sourceEditor.getValue()),
+        : formatProjectDiagnostic(diagnostic),
       'invalid',
     );
   }
@@ -4232,7 +4618,7 @@ function handleWorkerMessage(
     renderProofError(
       firstError === undefined
         ? 'The source produced no executable direct plan.'
-        : formatSourceDiagnostic(firstError, sourceEditor.getValue()),
+        : formatProjectDiagnostic(firstError),
     );
     renderTestsBlocked('Fix the circuit source before running its tests.');
   } else if (parsed.plan === undefined) {
@@ -4241,7 +4627,7 @@ function handleWorkerMessage(
       const message =
         diagnostic === undefined
           ? 'The source produced no executable direct plan or current parameter capture.'
-          : formatSourceDiagnostic(diagnostic, sourceEditor.getValue());
+          : formatProjectDiagnostic(diagnostic);
       renderProofError(message);
       renderTestsBlocked('A current source parameter capture is required to bind test cases.');
     } else {
@@ -4269,12 +4655,8 @@ function handleWorkerMessage(
       const diagnostic = sourcePreviewDiagnostic(error);
       status.textContent = diagnostic.code === 'WEB1001' ? 'preview error' : 'runtime diagnostic';
       status.dataset.state = 'invalid';
-      sourceEditor.setDiagnostics([...parsed.pipelineDiagnostics, diagnostic]);
-      renderProofError(
-        formatSourceDiagnostic(diagnostic, sourceEditor.getValue()),
-        previewPlan,
-        previewResolvedCircuit,
-      );
+      setCurrentProjectDiagnostics([...parsed.pipelineDiagnostics, diagnostic]);
+      renderProofError(formatProjectDiagnostic(diagnostic), previewPlan, previewResolvedCircuit);
       // Preview failures do not turn a successfully compiled circuit into invalid source.
       scheduleTestRender();
     }
@@ -4340,7 +4722,7 @@ function handleWorkerError(event: ErrorEvent, worker: Worker, workerId: number):
             ),
           ),
         },
-        (diagnostic) => formatSourceDiagnostic(diagnostic, sourceEditor.getValue()),
+        formatProjectDiagnostic,
       ),
     );
   }
@@ -4408,7 +4790,10 @@ function handleWorkerError(event: ErrorEvent, worker: Worker, workerId: number):
       `${failureMessage} Recompile source to continue.`,
       'invalid',
     );
-  } else if (failedRequest?.kind === 'parse' && failedRequest.revision === currentRevision) {
+  } else if (
+    (failedRequest?.kind === 'parse' || failedRequest?.kind === 'project') &&
+    failedRequest.revision === currentRevision
+  ) {
     status.textContent = 'Worker failed';
     status.dataset.state = 'invalid';
     renderProofError(failureMessage);
@@ -4445,7 +4830,7 @@ function rollbackPendingPrototypeProfile(failureMessage: string): boolean {
   return true;
 }
 
-function startCompilerWorker(request: CompilerWorkerRequest): void {
+function startCompilerWorker(request: CompilerWorkerRequest | CompilerWorkerProjectRequest): void {
   compilerWorkerScheduler.enqueue(request);
   pumpCompilerWorker();
 }
@@ -4486,7 +4871,9 @@ function pumpCompilerWorker(): void {
   if (dispatch === undefined) return;
   let request: CompilerWorkerMessageRequest = dispatch.request;
   if (
-    (request.kind === 'parse' || request.kind === 'import-blueprint') &&
+    (request.kind === 'parse' ||
+      request.kind === 'project' ||
+      request.kind === 'import-blueprint') &&
     request.prototypeProfile !== undefined &&
     'identity' in request.prototypeProfile &&
     request.prototypeProfile.identity !== workerPrototypeIdentity &&
@@ -4512,7 +4899,11 @@ function pumpCompilerWorker(): void {
   const workerId = parserWorkerId;
   if (workerId === undefined)
     throw new Error('Compiler Worker scheduler lost its Worker identity.');
-  if (request.kind === 'parse' || request.kind === 'import-blueprint') {
+  if (
+    request.kind === 'parse' ||
+    request.kind === 'project' ||
+    request.kind === 'import-blueprint'
+  ) {
     compilerWorkerProgress.begin(workerId, request.revision);
   }
   worker.postMessage(request);

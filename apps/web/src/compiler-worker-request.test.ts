@@ -21,6 +21,7 @@ import {
 } from '@comblang/runtime/entity-provisioning';
 
 import { CompilerWorkerRuntime, handleCompilerWorkerRequest } from './compiler-worker-request.js';
+import { sourceFileId } from '@comblang/shared';
 import type {
   CompilerWorkerProgressStage,
   CompilerWorkerProjectRequest,
@@ -199,10 +200,11 @@ afterEach(() => {
 });
 
 describe('Worker linked project requests', () => {
-  test('a helper edit invalidates retained bindings and linked blueprint export', async () => {
+  test('a helper edit invalidates retained bindings while project export uses the current revision', async () => {
     const runtime = new CompilerWorkerRuntime();
     const project = (count: number): CompilerWorkerProjectRequest['project'] => ({
       circuitEntry: 'src/main.ts',
+      testEntry: 'cases/circuit.test.ts',
       files: [
         {
           path: 'src/main.ts',
@@ -214,6 +216,10 @@ output += CC(amount * Signal('virtual', 'signal-A'));`,
         {
           path: 'lib/count.ts',
           text: `export function value(): number { return ${count}; }`,
+        },
+        {
+          path: 'cases/circuit.test.ts',
+          text: `test('linked test entry', ({ tick }) => { tick(); });`,
         },
       ],
     });
@@ -251,10 +257,66 @@ output += CC(amount * Signal('virtual', 'signal-A'));`,
         revision: 24,
         sourceRevision: 22,
       }).result,
+    ).toMatchObject({ ok: true, document: { blueprint: { entities: expect.any(Array) } } });
+    expect(
+      runtime.handleBlueprintExport({
+        kind: 'export-blueprint',
+        revision: 25,
+        sourceRevision: 21,
+      }).result,
     ).toMatchObject({
       ok: false,
-      diagnostics: [{ message: expect.stringContaining('linked source projects') }],
+      diagnostics: [{ message: expect.stringContaining('no longer available') }],
     });
+  });
+
+  test('project diagnostics retain the helper file id when a helper has a syntax error', async () => {
+    const response = await new CompilerWorkerRuntime().handleProject({
+      kind: 'project',
+      revision: 26,
+      project: {
+        circuitEntry: 'app/circuit.ts',
+        files: [
+          {
+            path: 'app/circuit.ts',
+            text: `import { amount } from '../shared/value.ts';\nconst output = new Network();\noutput += CC(amount);`,
+          },
+          { path: 'shared/value.ts', text: 'export const amount = ;' },
+        ],
+      },
+    });
+
+    expect(
+      [...response.result.diagnostics, ...response.result.pipelineDiagnostics].some(
+        (diagnostic) => diagnostic.span?.fileId === sourceFileId('shared/value.ts'),
+      ),
+    ).toBe(true);
+  });
+
+  test('compiles a linked circuit and helper when the project has no test entry', async () => {
+    const response = await new CompilerWorkerRuntime().handleProject({
+      kind: 'project',
+      revision: 27,
+      project: {
+        circuitEntry: 'app/circuit.ts',
+        files: [
+          {
+            path: 'app/circuit.ts',
+            text: `import { count } from '../shared/count.ts';
+const output = new Network();
+output += CC(count() * Signal('virtual', 'signal-A'));`,
+          },
+          { path: 'shared/count.ts', text: 'export function count(): number { return 7; }' },
+        ],
+      },
+      prototypeProfile: { source: builtinPrototypeDatabaseSource },
+    });
+
+    expect(response.result.compilerDiagnostics).toEqual([]);
+    expect(response.result.pipelineDiagnostics).toEqual([]);
+    expect(response.result.plan).toBeDefined();
+    expect(response.result.resolvedCircuit?.ir.entities).toHaveLength(1);
+    expect(response.blueprintProjection).toBeDefined();
   });
 });
 

@@ -202,6 +202,105 @@ test('second linked case starts at T0', ({ network, tick, expectSignal }) => {
     ]);
   });
 
+  it('runs a linked project test graph against the current concrete circuit pair', async () => {
+    const worker = await installWorker();
+    const circuitPath = 'src/circuit.ts';
+    const project: TestWorkerProjectSourceRequest['project'] = {
+      circuitEntry: circuitPath,
+      testEntry: 'qa/suite.ts',
+      files: [
+        {
+          path: circuitPath,
+          text: "import { value } from '../shared/value.ts';\nconst output = new Network();\noutput += CC(value() * Signal('virtual', 'signal-A'));",
+        },
+        { path: 'shared/value.ts', text: 'export function value(): number { return 9; }' },
+        {
+          path: 'qa/suite.ts',
+          text: "import { value } from '../shared/value.ts';\ntest('current helper revision', ({ network, tick, expectSignal }) => {\n  tick();\n  expectSignal(network('output'), Signal('virtual', 'signal-A')).toBe(value());\n});",
+        },
+      ],
+    };
+    const compiled = await new CompilerWorkerRuntime().handleProject({
+      kind: 'project',
+      revision: 81,
+      project,
+      prototypeProfile: { source: builtinPrototypeDatabaseSource },
+    });
+    if (compiled.result.plan === undefined || compiled.result.resolvedCircuit === undefined) {
+      throw new Error('Expected the current linked helper revision to produce a concrete pair.');
+    }
+    const request: TestWorkerProjectSourceRequest = {
+      kind: 'test-project-source',
+      revision: 9,
+      sourceRevision: 81,
+      project,
+      plan: compiled.result.plan,
+      resolvedCircuit: compiled.result.resolvedCircuit,
+    };
+
+    worker.messageListener({ data: request } as MessageEvent<TestWorkerInboundMessage>);
+
+    await vi.waitFor(() =>
+      expect(messages(worker.postMessage).some(({ kind }) => kind === 'tested')).toBe(true),
+    );
+    expect(messages(worker.postMessage).filter(({ kind }) => kind === 'tested')).toMatchObject([
+      {
+        kind: 'tested',
+        revision: 9,
+        run: {
+          passed: 1,
+          failed: 0,
+          results: [{ name: 'current helper revision', status: 'passed' }],
+        },
+      },
+    ]);
+  });
+
+  it('rejects project case parameters without skipping later concrete test cases', async () => {
+    const worker = await installWorker();
+    const circuitPath = 'src/circuit.ts';
+    const project: TestWorkerProjectSourceRequest['project'] = {
+      circuitEntry: circuitPath,
+      testEntry: 'qa/suite.ts',
+      files: [
+        { path: circuitPath, text: 'const output = new Network();' },
+        {
+          path: 'qa/suite.ts',
+          text: "test('nonempty override', () => {}, { parameters: [{ id: 0, value: 7 }] });\ntest('malformed override', () => {}, { parameters: {} });\ntest('empty override', () => {}, { parameters: [] });\ntest('ordinary after invalid overrides', () => {});",
+        },
+      ],
+    };
+    const request: TestWorkerProjectSourceRequest = {
+      kind: 'test-project-source',
+      revision: 10,
+      sourceRevision: 82,
+      project,
+      ...compilePair(circuitPath, project.files[0]!.text),
+    };
+
+    worker.messageListener({ data: request } as MessageEvent<TestWorkerInboundMessage>);
+
+    await vi.waitFor(() =>
+      expect(messages(worker.postMessage).some(({ kind }) => kind === 'tested')).toBe(true),
+    );
+    expect(messages(worker.postMessage).filter(({ kind }) => kind === 'tested')).toMatchObject([
+      {
+        kind: 'tested',
+        revision: 10,
+        run: {
+          passed: 2,
+          failed: 2,
+          results: [
+            { name: 'nonempty override', status: 'failed', code: 'CP1000' },
+            { name: 'malformed override', status: 'failed', code: 'CP1000' },
+            { name: 'empty override', status: 'passed' },
+            { name: 'ordinary after invalid overrides', status: 'passed' },
+          ],
+        },
+      },
+    ]);
+  });
+
   it('coordinates cloneable replies, skipping bad metadata and continuing after a binding failure', async () => {
     const worker = await installWorker();
     const pair = compilePair('test-worker-bound.factorio.ts', 'const output = new Network();');
