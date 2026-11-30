@@ -21,6 +21,7 @@ import {
   type PlacementEditControllerState,
   type PlacementEditEditor,
   type PlacementEditOrigin,
+  type PlacementEditProposal,
   type PlacementEditRange,
 } from './placement-edit.js';
 import { verifyPlacementCandidate, type PlacementCandidate } from './placement-candidate.js';
@@ -809,6 +810,205 @@ describe('automatic source-backed placement insertion', () => {
 });
 
 describe('placement edit controls and undo', () => {
+  test('keeps the last verified candidate through replacement failure and applies only the latest drop', async () => {
+    const callText = 'input.at(1, 2)';
+    const originalText = `const output = ${callText};`;
+    let context = contextFor(originalText, callText, 'input', ['1', '2'], {
+      placement: { x: 1, y: 2 },
+    });
+    let text = originalText;
+    const pending: {
+      readonly proposal: PlacementEditProposal;
+      readonly signal: AbortSignal;
+      readonly resolve: (candidate: PlacementCandidate) => void;
+      readonly reject: (error: Error) => void;
+    }[] = [];
+    const editor: PlacementEditEditor = {
+      getValue: () => text,
+      replaceRanges: vi.fn((ranges) => {
+        text = applyRanges(text, ranges);
+        context = {
+          ...context,
+          currentIdentity: {
+            ...context.currentIdentity,
+            sourceRevision: context.currentIdentity.sourceRevision + 1,
+            sourceText: text,
+          },
+          sourceEditIdentity: context.sourceEditIdentity + 1,
+        };
+      }),
+    };
+    const controls = fakeControls();
+    const controller = createPlacementEditController(
+      () => context,
+      editor,
+      () => undefined,
+      (proposal, signal) =>
+        new Promise((resolve, reject) => {
+          pending.push({ proposal, signal, resolve, reject });
+        }),
+    );
+    bindPlacementEditControls(controls, controller);
+    const candidateFor = (
+      request: (typeof pending)[number],
+      options: { readonly requiresWarningAcceptance: boolean; readonly buildIdentity: number },
+    ): PlacementCandidate => ({
+      artifact: {} as PlacementCandidate['artifact'],
+      identity: {
+        ...request.proposal.context.currentIdentity,
+        sourceText: request.proposal.resultText,
+        buildIdentity: options.buildIdentity,
+      },
+      selectedNodeId: request.proposal.context.selectedNodeId!,
+      warnings: [],
+      requiresWarningAcceptance: options.requiresWarningAcceptance,
+      warningSummary: options.requiresWarningAcceptance ? 'modeled overlap' : '',
+    });
+    const settle = async (): Promise<void> => {
+      await Promise.resolve();
+      await Promise.resolve();
+      await Promise.resolve();
+    };
+
+    controls.x.value = '8';
+    controls.y.value = '9';
+    await controls.preview.fire('click');
+    await settle();
+    const first = pending[0];
+    if (first === undefined) throw new Error('Expected the first candidate compile.');
+    const verified = candidateFor(first, { requiresWarningAcceptance: true, buildIdentity: 2 });
+    first.resolve(verified);
+    await settle();
+    expect(controller.state()).toMatchObject({
+      proposal: { values: { requested: { x: 8, y: 9 } } },
+      candidate: verified,
+      warningAccepted: false,
+    });
+    controller.acceptWarnings(true);
+
+    controls.x.value = '10';
+    controls.y.value = '11';
+    await controls.preview.fire('click');
+    await settle();
+    const failedReplacement = pending[1];
+    if (failedReplacement === undefined) throw new Error('Expected the replacement compile.');
+    expect(controller.state()).toMatchObject({
+      compilingCandidate: true,
+      candidate: verified,
+      warningAccepted: false,
+    });
+    expect(controller.state().proposal).toBeUndefined();
+    await controls.apply.fire('click');
+    controller.acceptWarnings(true);
+    expect(editor.replaceRanges).not.toHaveBeenCalled();
+    expect(controller.state().warningAccepted).toBe(false);
+    failedReplacement.reject(new Error('verification rejected'));
+    await settle();
+    expect(controller.state()).toMatchObject({
+      candidate: verified,
+      compilingCandidate: false,
+      warningAccepted: false,
+    });
+    expect(controller.state().proposal).toBeUndefined();
+    expect(controller.state().status).toContain('verification rejected');
+    context = { ...context, workspace: false };
+    controller.refresh();
+    expect(controller.state().candidate).toBeUndefined();
+    expect(text).toBe(originalText);
+    context = { ...context, workspace: true };
+
+    controls.x.value = '12';
+    controls.y.value = '13';
+    await controls.preview.fire('click');
+    await settle();
+    const obsolete = pending[2];
+    controls.x.value = '14';
+    controls.y.value = '15';
+    await controls.preview.fire('click');
+    await settle();
+    const latest = pending[3];
+    if (obsolete === undefined || latest === undefined)
+      throw new Error('Expected both superseded and latest candidate compiles.');
+    expect(obsolete.signal.aborted).toBe(true);
+    obsolete.resolve(candidateFor(obsolete, { requiresWarningAcceptance: true, buildIdentity: 3 }));
+    await settle();
+    expect(controller.state().compilingCandidate).toBe(true);
+    const latestCandidate = candidateFor(latest, {
+      requiresWarningAcceptance: false,
+      buildIdentity: 4,
+    });
+    latest.resolve(latestCandidate);
+    await settle();
+    expect(controller.state()).toMatchObject({
+      proposal: { values: { requested: { x: 14, y: 15 } } },
+      candidate: latestCandidate,
+      warningAccepted: true,
+      compilingCandidate: false,
+    });
+    expect(text).toBe(originalText);
+    await controls.apply.fire('click');
+    expect(text).toContain('input.at(14, 15)');
+    expect(editor.replaceRanges).toHaveBeenCalledTimes(1);
+    controller.undo();
+    expect(text).toBe(originalText);
+    expect(editor.replaceRanges).toHaveBeenCalledTimes(2);
+  });
+
+  test('discards a verified candidate when the selected profile revision changes', async () => {
+    const callText = 'input.at(1, 2)';
+    const sourceText = `const output = ${callText};`;
+    let context = contextFor(sourceText, callText, 'input', ['1', '2'], {
+      placement: { x: 1, y: 2 },
+    });
+    const editor: PlacementEditEditor = {
+      getValue: () => sourceText,
+      replaceRanges: vi.fn(),
+    };
+    let resolveCompile: ((candidate: PlacementCandidate) => void) | undefined;
+    const controller = createPlacementEditController(
+      () => context,
+      editor,
+      () => undefined,
+      () =>
+        new Promise((resolve) => {
+          resolveCompile = resolve;
+        }),
+    );
+    const settle = async (): Promise<void> => {
+      await Promise.resolve();
+      await Promise.resolve();
+      await Promise.resolve();
+    };
+
+    controller.preview(8, 9);
+    await settle();
+    const candidate: PlacementCandidate = {
+      artifact: {} as PlacementCandidate['artifact'],
+      identity: context.currentIdentity,
+      selectedNodeId: context.selectedNodeId!,
+      warnings: [],
+      requiresWarningAcceptance: false,
+      warningSummary: '',
+    };
+    if (resolveCompile === undefined) throw new Error('Expected candidate compilation to start.');
+    resolveCompile(candidate);
+    await settle();
+    expect(controller.state().candidate).toBe(candidate);
+
+    context = {
+      ...context,
+      currentIdentity: {
+        ...context.currentIdentity,
+        profileSelectionRevision: context.currentIdentity.profileSelectionRevision + 1,
+      },
+    };
+    controller.refresh();
+    expect(controller.state().candidate).toBeUndefined();
+    expect(controller.state().proposal).toBeUndefined();
+    expect(controller.state().status).toContain('stale');
+    expect(editor.replaceRanges).not.toHaveBeenCalled();
+  });
+
   test('cancels stale candidate replies and requires explicit warning acceptance', async () => {
     const callText = 'input.at(1, 2)';
     const originalText = `const output = ${callText};`;

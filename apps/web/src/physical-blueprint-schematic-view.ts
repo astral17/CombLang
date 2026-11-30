@@ -93,6 +93,7 @@ export interface PhysicalBlueprintRenderCounters {
 
 export interface PhysicalBlueprintSchematicView extends CircuitSchematicView {
   setPlacementDragTarget(target: PhysicalPlacementDragTarget | undefined): void;
+  preserveCameraOnNextArtifact(): void;
   previewArtifact(
     artifact: SourceCircuitArtifact,
     identity: CircuitSchematicIdentity,
@@ -117,6 +118,11 @@ interface Camera {
   x: number;
   y: number;
   pixelsPerDisplayUnit: number;
+}
+
+interface NativeCameraAnchor {
+  readonly center: PhysicalPoint;
+  readonly pixelsPerDisplayUnit: number;
 }
 
 type PointerGesture =
@@ -722,15 +728,16 @@ export function createPhysicalBlueprintSchematicView(
         readonly identity: CircuitSchematicIdentity;
         readonly selectedId?: string;
         readonly selectedNode?: SchematicNode;
-        readonly camera: Camera;
         readonly category: CircuitCatalogCategory;
         readonly catalogPage: number;
         readonly searchText: string;
       }
     | undefined;
   let installingPreview = false;
+  let restoringPreview = false;
   let selectingPreviewTarget = false;
   let camera: Camera = { x: 0, y: 0, pixelsPerDisplayUnit: TILE_PIXELS };
+  let cameraAnchorForNextArtifact: NativeCameraAnchor | undefined;
   let routingGeneration = 0;
   let activeRouteJob: PhysicalBlueprintRouteJob | undefined;
   let activeRouteTimer: ReturnType<typeof setTimeout> | undefined;
@@ -807,12 +814,37 @@ export function createPhysicalBlueprintSchematicView(
     return width > 0 && height > 0 ? { width, height } : undefined;
   };
 
+  const nativeCameraCenter = (): PhysicalPoint => {
+    if (physicalScene?.displayGeometrySupported !== true) return { x: camera.x, y: camera.y };
+    const firstPosition = physicalScene.nodes[0]?.position ?? { x: 0, y: 0 };
+    return {
+      x: camera.x / PHYSICAL_DISPLAY_GEOMETRY.pitch + Math.floor(firstPosition.x),
+      y: camera.y / PHYSICAL_DISPLAY_GEOMETRY.pitch + Math.floor(firstPosition.y),
+    };
+  };
+
+  const applyNativeCameraAnchor = (
+    anchor: NativeCameraAnchor,
+    scene: PhysicalBlueprintScene,
+  ): void => {
+    const firstPosition = scene.nodes[0]?.position ?? { x: 0, y: 0 };
+    const origin = scene.displayGeometrySupported
+      ? { x: Math.floor(firstPosition.x), y: Math.floor(firstPosition.y) }
+      : { x: 0, y: 0 };
+    const scale = scene.displayGeometrySupported ? PHYSICAL_DISPLAY_GEOMETRY.pitch : 1;
+    camera.x = (anchor.center.x - origin.x) * scale;
+    camera.y = (anchor.center.y - origin.y) * scale;
+    camera.pixelsPerDisplayUnit = anchor.pixelsPerDisplayUnit;
+    fitWhenVisible = false;
+  };
+
   const categoryEntries = (): readonly CircuitCatalogEntry[] =>
     catalog.filter((entry) => entry.category === category);
 
   const selectionFor = (
     entry: CircuitCatalogEntry,
     reason: CircuitSchematicSelectionReason,
+    reveal = false,
   ): void => {
     if (previewSnapshot !== undefined && !selectingPreviewTarget) return;
     if (artifact === undefined) return;
@@ -841,7 +873,7 @@ export function createPhysicalBlueprintSchematicView(
       selectedPhysicalIds = new Set([entry.nodeId]);
     }
     const matches = physicalScene?.nodes.filter((node) => selectedPhysicalIds.has(node.id)) ?? [];
-    if (matches.length > 0) {
+    if (reveal && matches.length > 0) {
       const bounds = matches.reduce<PhysicalRect>(
         (current, node) => ({
           left: Math.min(current.left, node.displayRect.left),
@@ -899,7 +931,7 @@ export function createPhysicalBlueprintSchematicView(
       button.title = `${entry.kind}: ${entry.id}`;
       button.setAttribute('aria-label', `Reveal ${entry.kind}: ${entry.label}`);
       button.dataset.catalogNodeId = entry.nodeId;
-      button.addEventListener('click', () => selectionFor(entry, 'explicit'));
+      button.addEventListener('click', () => selectionFor(entry, 'explicit', true));
       item.append(button);
       catalogRows.append(item);
     }
@@ -1428,7 +1460,7 @@ export function createPhysicalBlueprintSchematicView(
   const revealNode = (nodeId: string): boolean => {
     const entry = catalog.find((candidate) => candidate.nodeId === nodeId);
     if (entry === undefined || physicalScene === undefined) return false;
-    selectionFor(entry, 'explicit');
+    selectionFor(entry, 'explicit', true);
     return selectedId === entry.nodeId;
   };
 
@@ -1725,8 +1757,18 @@ export function createPhysicalBlueprintSchematicView(
       else viewport.dataset.placementDragMode = 'ready';
       if (changed) paint();
     },
+    preserveCameraOnNextArtifact() {
+      if (disposed || physicalScene === undefined) return;
+      cameraAnchorForNextArtifact = {
+        center: nativeCameraCenter(),
+        pixelsPerDisplayUnit: camera.pixelsPerDisplayUnit,
+      };
+    },
     setArtifact(nextArtifact, nextIdentity) {
       if (disposed) return;
+      const cameraAnchor = cameraAnchorForNextArtifact;
+      cameraAnchorForNextArtifact = undefined;
+      const allowRouteFit = cameraAnchor === undefined && !installingPreview && !restoringPreview;
       if (pointerGesture !== undefined) cancelPointerGesture();
       placementDragTarget = undefined;
       delete viewport.dataset.placementDragMode;
@@ -1773,9 +1815,10 @@ export function createPhysicalBlueprintSchematicView(
         selected = undefined;
         selectedId = undefined;
         selectedPhysicalIds = new Set();
-        if (previewSnapshot === undefined) onSelection(undefined, 'clear');
+        if (previewSnapshot === undefined && !restoringPreview) onSelection(undefined, 'clear');
         renderCatalog();
-        fitScene();
+        if (cameraAnchor === undefined) fitScene();
+        else applyNativeCameraAnchor(cameraAnchor, scene);
         paint();
 
         const capturedIdentity = { ...nextIdentity };
@@ -1839,6 +1882,7 @@ export function createPhysicalBlueprintSchematicView(
               activeRouteJob = undefined;
               routePresentationState = 'ready';
               if (
+                allowRouteFit &&
                 pointerGesture === undefined &&
                 camera.x === scheduledCamera.x &&
                 camera.y === scheduledCamera.y &&
@@ -1929,12 +1973,15 @@ export function createPhysicalBlueprintSchematicView(
           identity: { ...identity },
           ...(selectedId === undefined ? {} : { selectedId }),
           ...(selected === undefined ? {} : { selectedNode: selected }),
-          camera: { ...camera },
           category,
           catalogPage,
           searchText: search.value,
         };
       }
+      cameraAnchorForNextArtifact = {
+        center: nativeCameraCenter(),
+        pixelsPerDisplayUnit: camera.pixelsPerDisplayUnit,
+      };
       installingPreview = true;
       try {
         this.setArtifact(nextArtifact, nextIdentity);
@@ -1960,17 +2007,31 @@ export function createPhysicalBlueprintSchematicView(
     clearPreview() {
       const snapshot = previewSnapshot;
       if (snapshot === undefined) return;
+      const cameraAnchor: NativeCameraAnchor = {
+        center: nativeCameraCenter(),
+        pixelsPerDisplayUnit: camera.pixelsPerDisplayUnit,
+      };
       previewSnapshot = undefined;
       previewBanner.hidden = true;
       previewBanner.textContent = '';
       delete viewport.dataset.placementPreview;
-      this.setArtifact(snapshot.artifact, snapshot.identity);
+      cameraAnchorForNextArtifact = cameraAnchor;
+      restoringPreview = true;
+      try {
+        this.setArtifact(snapshot.artifact, snapshot.identity);
+      } finally {
+        restoringPreview = false;
+      }
       search.value = snapshot.searchText;
       category = snapshot.category;
       catalogPage = snapshot.catalogPage;
       renderCatalog();
-      if (snapshot.selectedId !== undefined) revealNode(snapshot.selectedId);
-      camera = { ...snapshot.camera };
+      const entry =
+        snapshot.selectedId === undefined
+          ? undefined
+          : catalog.find((candidate) => candidate.nodeId === snapshot.selectedId);
+      if (entry !== undefined) selectionFor(entry, 'refresh');
+      else onSelection(undefined, 'clear');
       paint();
     },
     currentIdentity: () =>

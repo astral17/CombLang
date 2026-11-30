@@ -495,6 +495,8 @@ let selectedSchematicNode: SchematicNode | undefined;
 let sourceCommentPreviews: ReadonlyMap<string, string> = new Map();
 let placementEditController: PlacementEditController | undefined;
 let displayedPlacementCandidate: PlacementCandidate | undefined;
+let displayedPlacementCandidateDragGeneration = 0;
+let placementCameraPreservedForStatus = '';
 let placementEditInputIdentity = '';
 let selectedNetworkParticipantNodeId: string | undefined;
 let selectedNetworkParticipantPage = 0;
@@ -925,13 +927,26 @@ function renderPlacementEditState(state: PlacementEditControllerState): void {
       )
     ) {
       displayedPlacementCandidate = state.candidate;
+      displayedPlacementCandidateDragGeneration += 1;
     } else {
       displayedPlacementCandidate = undefined;
       placementEditStatus.textContent =
         'Candidate schematic could not be displayed; cancel and preview again.';
     }
   }
-  placementEditWarningAcceptance.hidden = state.candidate?.requiresWarningAcceptance !== true;
+  const preserveCameraAfterEdit =
+    state.status === 'Placement applied. Undo is available while the source remains unchanged.' ||
+    state.status === 'Placement edit undone.';
+  if (preserveCameraAfterEdit && placementCameraPreservedForStatus !== state.status) {
+    circuitSchematic.preserveCameraOnNextArtifact();
+    placementCameraPreservedForStatus = state.status;
+  } else if (!preserveCameraAfterEdit) {
+    placementCameraPreservedForStatus = '';
+  }
+  placementEditWarningAcceptance.hidden =
+    state.proposal === undefined ||
+    state.compilingCandidate ||
+    state.candidate?.requiresWarningAcceptance !== true;
   placementEditAcceptWarnings.checked = state.warningAccepted;
   placementEditApplyButton.disabled =
     state.proposal === undefined ||
@@ -941,6 +956,7 @@ function renderPlacementEditState(state: PlacementEditControllerState): void {
   placementEditCancelButton.disabled =
     state.proposal === undefined && !state.compilingCandidate && state.candidate === undefined;
   placementEditPreviewDetails.hidden = state.proposal === undefined;
+  armDisplayedPlacementCandidateDragTarget();
   if (state.proposal === undefined) {
     placementEditValues.textContent = '';
     placementEditBefore.textContent = '';
@@ -951,6 +967,23 @@ function renderPlacementEditState(state: PlacementEditControllerState): void {
   placementEditValues.textContent = `Physical x/y: ${placementNumberText(current.x)}, ${placementNumberText(current.y)} · requested: ${placementNumberText(requested.x)}, ${placementNumberText(requested.y)}`;
   placementEditBefore.textContent = state.proposal.before;
   placementEditAfter.textContent = state.proposal.after;
+}
+
+function armDisplayedPlacementCandidateDragTarget(): void {
+  const candidate = displayedPlacementCandidate;
+  const current = placementEditController?.state();
+  if (
+    candidate === undefined ||
+    current?.candidate !== candidate ||
+    workbenchViewState.inspectionContext.kind !== 'workspace' ||
+    pendingParameterOverrides !== undefined
+  )
+    return;
+  circuitSchematic.setPlacementDragTarget({
+    nodeId: candidate.selectedNodeId,
+    contextKey: `verified-placement-candidate:${displayedPlacementCandidateDragGeneration}:${candidate.selectedNodeId}`,
+    onDrop: ({ x, y }) => placementEditController?.preview(x, y),
+  });
 }
 
 function displaySchematicValue(value: string, limit = 96): string {
@@ -1138,6 +1171,7 @@ function renderSchematicSelection(): void {
   schematicPlacementReason.textContent = '';
   if (node === undefined) {
     circuitSchematic.setPlacementDragTarget(undefined);
+    armDisplayedPlacementCandidateDragTarget();
     placementEditControlsSection.hidden = true;
     placementEditX.disabled = true;
     placementEditY.disabled = true;
@@ -1218,6 +1252,7 @@ function renderSchematicSelection(): void {
         }
       : undefined,
   );
+  armDisplayedPlacementCandidateDragTarget();
   const editInputIdentity =
     placement === undefined || identity === undefined
       ? ''

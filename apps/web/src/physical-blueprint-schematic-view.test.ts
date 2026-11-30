@@ -12,9 +12,11 @@ import {
   createPlacementEditController,
   inspectPlacementEditCapability,
   type PlacementEditContext,
+  type PlacementEditControllerState,
   type PlacementEditEditor,
+  type PlacementEditProposal,
 } from './placement-edit.js';
-import { verifyPlacementCandidate } from './placement-candidate.js';
+import { verifyPlacementCandidate, type PlacementCandidate } from './placement-candidate.js';
 import {
   createPhysicalBlueprintSchematicView,
   type PhysicalBlueprintRouteJobFactory,
@@ -406,6 +408,49 @@ function crossingWireArtifact(
 }
 
 describe('physical blueprint schematic view', () => {
+  test('canvas activation selects without moving the camera while catalog reveal recenters', async () => {
+    vi.stubGlobal('document', new FakeDocument());
+    vi.useFakeTimers();
+    const sourceText = `const A = Signal('virtual', 'signal-A');
+const near = CC(1 * A).at(0, 0);
+const far = CC(2 * A).at(40, 0);`;
+    const artifact = compilePhysicalArtifact('physical-selection-camera.factorio.ts', sourceText);
+    const selected = buildCircuitSchematicScene(artifact).nodes.find(
+      (node) => node.placement?.x === 40,
+    );
+    if (selected === undefined) throw new Error('Expected an off-center physical body.');
+    const host = new FakeElement('div');
+    const selections: (string | undefined)[] = [];
+    const view = createView(host, (node) => selections.push(node?.id));
+    view.setArtifact(artifact, {
+      sourceRevision: 1,
+      sourceText,
+      profileSelectionRevision: 1,
+      buildIdentity: 1,
+    });
+    await vi.runAllTimersAsync();
+    const canvas = find(host, (element) => element.getAttribute('role') === 'group');
+    let physicalNode = find(host, (element) => element.dataset.nodeId === selected.id);
+    if (canvas === undefined || physicalNode === undefined)
+      throw new Error('Expected the off-center body and canvas.');
+    const initialViewBox = canvas.getAttribute('viewBox');
+
+    physicalNode.click();
+    expect(view.selectedNode()?.id).toBe(selected.id);
+    expect(selections.at(-1)).toBe(selected.id);
+    expect(canvas.getAttribute('viewBox')).toBe(initialViewBox);
+
+    physicalNode = find(host, (element) => element.dataset.nodeId === selected.id)!;
+    physicalNode.dispatch('keydown', { key: 'Enter', preventDefault() {} });
+    expect(view.selectedNode()?.id).toBe(selected.id);
+    expect(canvas.getAttribute('viewBox')).toBe(initialViewBox);
+
+    const reveal = find(host, (element) => element.dataset.catalogNodeId === selected.id);
+    if (reveal === undefined) throw new Error('Expected an explicit catalog reveal action.');
+    reveal.click();
+    expect(canvas.getAttribute('viewBox')).not.toBe(initialViewBox);
+  });
+
   test('selects and reveals the exact physical owner without exporting or replaying again', () => {
     vi.stubGlobal('document', new FakeDocument());
     const projection = vi.spyOn(blueprintJson, 'generateBlueprintJsonProjection');
@@ -703,6 +748,267 @@ output += CC(3 * A).at(-2.5, 4.25);`,
       ),
     ).toBe(true);
     expect(view.renderCounters().unresolvedRoutes).toBe(1);
+  });
+
+  test('refines a candidate drag in place while preserving the native camera center through Apply and Undo', async () => {
+    vi.stubGlobal('document', new FakeDocument());
+    vi.useFakeTimers();
+    const sourceText = `const A = Signal('virtual', 'signal-A');
+const a = CC(5 * A).at(0.5, 0.5);
+const b = new Network();
+b += (a + 1).at(4, 0.5, 4);`;
+    const path = 'repeated-placement-preview.factorio.ts';
+    const artifact = compilePhysicalArtifact(path, sourceText);
+    const selected = buildCircuitSchematicScene(artifact).nodes.find(
+      (node) => node.placement?.x === 0.5 && node.placementOrigin?.kind === 'direct',
+    );
+    if (
+      selected?.placement === undefined ||
+      selected.placementOrigin === undefined ||
+      selected.source === undefined
+    )
+      throw new Error('Expected a directly placed, source-backed first native entity.');
+    expect(buildPhysicalBlueprintScene(artifact).nodes.map((node) => node.id)).toContain(
+      selected.id,
+    );
+    const identity = {
+      sourceRevision: 1,
+      sourceText,
+      profileSelectionRevision: 1,
+      buildIdentity: 50,
+    };
+    let currentText = sourceText;
+    let currentIdentity = identity;
+    let sourceEditIdentity = 1;
+    let context: PlacementEditContext = {
+      workspace: true,
+      sourceFileId: sourceFileId(path),
+      currentIdentity,
+      artifactIdentity: identity,
+      sourceEditIdentity,
+      selectedNodeId: selected.id,
+      placement: selected.placement,
+      placementOrigin: selected.placementOrigin,
+      ...(selected.placementOriginInstanceCount === undefined
+        ? {}
+        : { instanceCount: selected.placementOriginInstanceCount }),
+      sourceOrigin: selected.source,
+      sourceInstancePath: selected.instancePath,
+      ...(selected.sourceOriginInstanceCount === undefined
+        ? {}
+        : { sourceInstanceCount: selected.sourceOriginInstanceCount }),
+    };
+    const host = new FakeElement('div');
+    let controller: ReturnType<typeof createPlacementEditController> | undefined;
+    let displayedCandidate: PlacementCandidate | undefined;
+    let displayedArtifact = artifact;
+    let candidateDragGeneration = 0;
+    const view = createView(host);
+    view.setArtifact(artifact, identity);
+    await vi.runAllTimersAsync();
+    expect(view.revealNode(selected.id)).toBe(true);
+    const viewport = find(host, (element) => element.className === 'physical-schematic-viewport');
+    if (viewport === undefined) throw new Error('Expected the physical schematic viewport.');
+
+    const cameraSnapshot = () => {
+      const canvas = find(host, (element) => element.getAttribute('role') === 'group');
+      const viewBox = canvas?.getAttribute('viewBox')?.split(' ').map(Number);
+      if (viewBox === undefined || viewBox.length !== 4)
+        throw new Error('Expected a physical camera viewBox.');
+      const scene = buildPhysicalBlueprintScene(displayedArtifact);
+      const first = scene.nodes[0]?.position ?? { x: 0, y: 0 };
+      const origin = scene.displayGeometrySupported
+        ? { x: Math.floor(first.x), y: Math.floor(first.y) }
+        : { x: 0, y: 0 };
+      const scale = scene.displayGeometrySupported ? PHYSICAL_DISPLAY_GEOMETRY.pitch : 1;
+      return {
+        center: {
+          x: (viewBox[0]! + viewBox[2]! / 2) / scale + origin.x,
+          y: (viewBox[1]! + viewBox[3]! / 2) / scale + origin.y,
+        },
+        zoom: viewport.clientWidth / viewBox[2]!,
+        origin,
+      };
+    };
+    viewport.dispatch('wheel', {
+      target: viewport,
+      preventDefault() {},
+      clientX: 400,
+      clientY: 250,
+      deltaY: 120,
+    });
+    const anchoredCamera = cameraSnapshot();
+
+    const editor: PlacementEditEditor = {
+      getValue: () => currentText,
+      replaceRanges: vi.fn((ranges: Parameters<PlacementEditEditor['replaceRanges']>[0]) => {
+        currentText = ranges.reduce(
+          (text: string, range) =>
+            `${text.slice(0, range.from)}${range.insert}${text.slice(range.to)}`,
+          currentText,
+        );
+        currentIdentity = {
+          ...currentIdentity,
+          sourceRevision: currentIdentity.sourceRevision + 1,
+          sourceText: currentText,
+          buildIdentity: currentIdentity.buildIdentity + 1,
+        };
+        sourceEditIdentity += 1;
+        context = { ...context, currentIdentity, sourceEditIdentity };
+      }),
+    };
+    const pendingCompiles: {
+      readonly proposal: PlacementEditProposal;
+      readonly resolve: (candidate: PlacementCandidate) => void;
+    }[] = [];
+    const syncView = (state: PlacementEditControllerState): void => {
+      if (state.candidate !== displayedCandidate) {
+        if (state.candidate === undefined) {
+          view.clearPreview();
+          displayedCandidate = undefined;
+          displayedArtifact = artifact;
+        } else if (
+          view.previewArtifact(
+            state.candidate.artifact,
+            state.candidate.identity,
+            state.candidate.selectedNodeId,
+          )
+        ) {
+          displayedCandidate = state.candidate;
+          displayedArtifact = state.candidate.artifact;
+          candidateDragGeneration += 1;
+          view.setPlacementDragTarget({
+            nodeId: state.candidate.selectedNodeId,
+            contextKey: `candidate:${candidateDragGeneration}`,
+            onDrop: ({ x, y }) => controller?.preview(x, y),
+          });
+        }
+      }
+      if (
+        state.status ===
+          'Placement applied. Undo is available while the source remains unchanged.' ||
+        state.status === 'Placement edit undone.'
+      ) {
+        context = { ...context, artifactIdentity: currentIdentity };
+        view.preserveCameraOnNextArtifact();
+        displayedArtifact = compilePhysicalArtifact(path, currentText);
+        view.setArtifact(displayedArtifact, currentIdentity);
+      }
+    };
+    controller = createPlacementEditController(
+      () => context,
+      editor,
+      syncView,
+      (proposal) => new Promise((resolve) => pendingCompiles.push({ proposal, resolve })),
+    );
+    const resolveCandidate = (index: number): PlacementCandidate => {
+      const pending = pendingCompiles[index];
+      if (pending === undefined) throw new Error(`Expected candidate compile ${index + 1}.`);
+      const candidateArtifact = compilePhysicalArtifact(path, pending.proposal.resultText);
+      const verified = verifyPlacementCandidate(artifact, candidateArtifact, pending.proposal, {
+        ...pending.proposal.context.currentIdentity,
+        sourceText: pending.proposal.resultText,
+        buildIdentity: pending.proposal.context.currentIdentity.buildIdentity + index + 1,
+      });
+      if (!verified.ok) throw new Error(verified.reason);
+      pending.resolve(verified.candidate);
+      return verified.candidate;
+    };
+    const candidatePosition = (candidate: PlacementCandidate) =>
+      buildPhysicalBlueprintScene(candidate.artifact).nodes.find(
+        (node) => node.id === candidate.selectedNodeId,
+      )?.position;
+    const settle = async (): Promise<void> => {
+      await Promise.resolve();
+      await Promise.resolve();
+      await Promise.resolve();
+      await vi.runAllTimersAsync();
+      await Promise.resolve();
+    };
+    view.setPlacementDragTarget({
+      nodeId: selected.id,
+      contextKey: 'accepted-source-placement',
+      onDrop: ({ x, y }) => controller?.preview(x, y),
+    });
+
+    const firstDrop = dispatchPlacementDrag(host, selected.id, { x: -1, y: 0 });
+    expect(firstDrop).toMatchObject({ x: -0.5, y: 0.5 });
+    await Promise.resolve();
+    await Promise.resolve();
+    const firstCandidate = resolveCandidate(0);
+    await settle();
+    expect(controller.state().candidate).toBe(firstCandidate);
+    expect(currentText).toBe(sourceText);
+    expect(candidatePosition(firstCandidate)).toEqual({ x: -0.5, y: 0.5 });
+    expect(view.selectedNode()?.placement).toMatchObject({ x: 0.5, y: 0.5 });
+    expect(cameraSnapshot().origin).toEqual({ x: -1, y: 0 });
+    expect(cameraSnapshot().center.x).toBeCloseTo(anchoredCamera.center.x, 8);
+    expect(cameraSnapshot().center.y).toBeCloseTo(anchoredCamera.center.y, 8);
+    expect(cameraSnapshot().zoom).toBeCloseTo(anchoredCamera.zoom, 8);
+
+    const secondDrop = dispatchPlacementDrag(host, firstCandidate.selectedNodeId, {
+      x: -1,
+      y: 0,
+    });
+    expect(secondDrop).toMatchObject({ x: -1.5, y: 0.5 });
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(controller.state()).toMatchObject({
+      candidate: firstCandidate,
+      compilingCandidate: true,
+    });
+    expect(controller.state().proposal).toBeUndefined();
+    expect(candidatePosition(firstCandidate)).toEqual({ x: -0.5, y: 0.5 });
+    expect(view.selectedNode()?.placement).toMatchObject({ x: 0.5, y: 0.5 });
+    expect(currentText).toBe(sourceText);
+    const latestCandidate = resolveCandidate(1);
+    await settle();
+    expect(controller.state().candidate).toBe(latestCandidate);
+    expect(controller.state().proposal?.values.requested).toEqual({ x: -1.5, y: 0.5 });
+    expect(candidatePosition(latestCandidate)).toEqual({ x: -1.5, y: 0.5 });
+    expect(cameraSnapshot().origin).toEqual({ x: -2, y: 0 });
+    expect(cameraSnapshot().center.x).toBeCloseTo(anchoredCamera.center.x, 8);
+    expect(cameraSnapshot().center.y).toBeCloseTo(anchoredCamera.center.y, 8);
+    expect(cameraSnapshot().zoom).toBeCloseTo(anchoredCamera.zoom, 8);
+    expect(currentText).toBe(sourceText);
+
+    if (latestCandidate.requiresWarningAcceptance) controller.acceptWarnings(true);
+    controller.apply();
+    expect(currentText).toContain('CC(5 * A).at(-1.5, 0.5)');
+    expect(currentText).not.toContain('CC(5 * A).at(-0.5, 0.5)');
+    expect(editor.replaceRanges).toHaveBeenCalledTimes(1);
+    await settle();
+    expect(cameraSnapshot().center.x).toBeCloseTo(anchoredCamera.center.x, 8);
+    expect(cameraSnapshot().center.y).toBeCloseTo(anchoredCamera.center.y, 8);
+    expect(cameraSnapshot().zoom).toBeCloseTo(anchoredCamera.zoom, 8);
+
+    controller.undo();
+    expect(currentText).toBe(sourceText);
+    expect(editor.replaceRanges).toHaveBeenCalledTimes(2);
+    await settle();
+    expect(cameraSnapshot().center.x).toBeCloseTo(anchoredCamera.center.x, 8);
+    expect(cameraSnapshot().center.y).toBeCloseTo(anchoredCamera.center.y, 8);
+    expect(cameraSnapshot().zoom).toBeCloseTo(anchoredCamera.zoom, 8);
+
+    view.setPlacementDragTarget({
+      nodeId: selected.id,
+      contextKey: 'accepted-source-after-undo',
+      onDrop: ({ x, y }) => controller?.preview(x, y),
+    });
+    dispatchPlacementDrag(host, selected.id, { x: 1, y: 0 });
+    await Promise.resolve();
+    await Promise.resolve();
+    resolveCandidate(2);
+    await settle();
+    const cancelCamera = cameraSnapshot();
+    expect(cancelCamera.origin.x).toBe(1);
+    controller.cancel();
+    expect(currentText).toBe(sourceText);
+    expect(controller.state().candidate).toBeUndefined();
+    expect(view.currentIdentity()?.sourceText).toBe(sourceText);
+    expect(cameraSnapshot().center.x).toBeCloseTo(cancelCamera.center.x, 8);
+    expect(cameraSnapshot().center.y).toBeCloseTo(cancelCamera.center.y, 8);
+    expect(cameraSnapshot().zoom).toBeCloseTo(cancelCamera.zoom, 8);
   });
 
   test('the Preview action shows the pinned overlap and requires warning acceptance before Apply', async () => {

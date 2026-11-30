@@ -212,9 +212,11 @@ unique creation site, it can insert `.at(x, y)`.
 Preview compiles the candidate in a separate Worker and shows the proposed
 position on the schematic. It checks that topology, configuration, direction
 and other authored placements are preserved. Other automatically placed devices
-may reflow. Review any new modeled overlap for the selected object and confirm
-the warning before applying. **Cancel** restores the accepted view. **Apply**
-rechecks the current source, profile, build, and selection before editing.
+may reflow. You can drag the device again from its preview position. Each drop
+replaces the proposed edit and keeps the camera in place. Review any new modeled
+overlap for the selected object and confirm the warning before applying.
+**Cancel** restores the accepted view. **Apply** rechecks the current source,
+profile, build, and selection before editing.
 
 Variables and parameters, arithmetic or wrapped expressions, spread arguments,
 optional/computed/extracted calls, stale or foreign origins, unknown site counts,

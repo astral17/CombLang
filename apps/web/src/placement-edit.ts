@@ -635,6 +635,7 @@ export function createPlacementEditController(
   let proposal: PlacementEditProposal | undefined;
   let pendingProposal: PlacementEditProposal | undefined;
   let candidate: PlacementCandidate | undefined;
+  let candidateProposal: PlacementEditProposal | undefined;
   let warningAccepted = false;
   let previewGeneration = 0;
   let previewAbort: AbortController | undefined;
@@ -664,6 +665,7 @@ export function createPlacementEditController(
     proposal = undefined;
     pendingProposal = undefined;
     candidate = undefined;
+    candidateProposal = undefined;
     warningAccepted = false;
     status = nextStatus;
   };
@@ -671,7 +673,12 @@ export function createPlacementEditController(
   const controller: PlacementEditController = {
     state,
     preview(x, y) {
-      clearProposal();
+      previewGeneration += 1;
+      previewAbort?.abort();
+      previewAbort = undefined;
+      proposal = undefined;
+      pendingProposal = undefined;
+      warningAccepted = false;
       const result = createPlacementEditProposal(getContext(), { x, y });
       if (result.kind === 'ready') {
         if (!proposalMatchesContext(result.proposal, getContext(), editor.getValue())) {
@@ -706,13 +713,13 @@ export function createPlacementEditController(
                 pending === undefined ||
                 !proposalMatchesContext(pending, getContext(), editor.getValue())
               ) {
-                proposal = undefined;
-                candidate = undefined;
-                warningAccepted = false;
-                status = 'Candidate preview is stale; preview again against the current source.';
+                clearProposal(
+                  'Candidate preview is stale; preview again against the current source.',
+                );
               } else {
                 proposal = pending;
                 candidate = compiledCandidate;
+                candidateProposal = pending;
                 warningAccepted = !compiledCandidate.requiresWarningAcceptance;
                 status = compiledCandidate.requiresWarningAcceptance
                   ? `Candidate ready with modeled warnings. Review them in the schematic and accept before Apply.${compiledCandidate.warningSummary === '' ? '' : ` ${compiledCandidate.warningSummary}`}`
@@ -725,7 +732,6 @@ export function createPlacementEditController(
               previewAbort = undefined;
               pendingProposal = undefined;
               proposal = undefined;
-              candidate = undefined;
               warningAccepted = false;
               status = `Candidate preview failed: ${error instanceof Error ? error.message : String(error)}`;
               publish();
@@ -817,7 +823,12 @@ export function createPlacementEditController(
       publish();
     },
     acceptWarnings(accepted) {
-      if (candidate?.requiresWarningAcceptance !== true) return;
+      if (
+        proposal === undefined ||
+        pendingProposal !== undefined ||
+        candidate?.requiresWarningAcceptance !== true
+      )
+        return;
       warningAccepted = accepted;
       status = accepted
         ? 'Modeled warnings accepted for this candidate. Apply is available.'
@@ -837,9 +848,10 @@ export function createPlacementEditController(
       publish();
     },
     refresh() {
+      const preview = proposal ?? pendingProposal ?? candidateProposal;
       if (
-        (proposal !== undefined || pendingProposal !== undefined) &&
-        !proposalMatchesContext(proposal ?? pendingProposal!, getContext(), editor.getValue())
+        preview !== undefined &&
+        !proposalMatchesContext(preview, getContext(), editor.getValue())
       ) {
         clearProposal('Placement preview is stale; preview again against the current source.');
       }
