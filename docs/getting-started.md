@@ -40,6 +40,11 @@ To follow a named import or its use, put the caret on the name and choose **Go
 to definition** or press **F12**. The workbench opens the declaring project file,
 including when the import uses an alias.
 
+Hover over an arithmetic operator in CodeMirror, or put the caret on it and
+choose **Explain operator**. When the source establishes the operator's role,
+the explanation distinguishes numeric computation, a signal count, and
+circuit arithmetic. Some operators depend on values known only during execution.
+
 The workbench saves file contents and entrypoint choices in the browser. The
 first load migrates existing source and test drafts into the project while
 retaining the original drafts for recovery. **Export project** downloads a

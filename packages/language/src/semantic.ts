@@ -18,7 +18,7 @@ import {
 
 export type DslValueType = 'network' | 'number' | 'boolean' | 'signal' | 'signal-value' | 'unknown';
 export type OperatorDomain =
-  'circuit-arithmetic' | 'compile-time' | 'typed-constant' | 'unsupported';
+  'circuit-arithmetic' | 'compile-time' | 'typed-constant' | 'runtime-dependent' | 'unsupported';
 
 export interface SemanticSummary {
   readonly kind: 'network-declaration' | 'function' | 'operator';
@@ -77,14 +77,121 @@ export function classifyDslSemantics(
 ): readonly SemanticSummary[] {
   const summaries: SemanticSummary[] = [];
   const scopes: Map<string, DslValueType>[] = [new Map()];
+  const mutableBindings: Set<string>[] = [new Set()];
+  const callableScopeIndices: number[] = [];
+  let loopDepth = 0;
   const resolveFunction = createFunctionResolver(file, options.importedFunctions);
 
-  const lookup = (name: string): DslValueType => {
+  const pushScope = (): void => {
+    scopes.push(new Map());
+    mutableBindings.push(new Set());
+  };
+
+  const popScope = (): void => {
+    scopes.pop();
+    mutableBindings.pop();
+  };
+
+  const declare = (
+    name: string,
+    value: DslValueType,
+    mutable: boolean,
+    scopeIndex = scopes.length - 1,
+  ): void => {
+    scopes[scopeIndex]!.set(name, value);
+    if (mutable) mutableBindings[scopeIndex]!.add(name);
+    else mutableBindings[scopeIndex]!.delete(name);
+  };
+
+  const bindingOf = (
+    name: string,
+  ):
+    | { readonly value: DslValueType; readonly scopeIndex: number; readonly mutable: boolean }
+    | undefined => {
     for (let index = scopes.length - 1; index >= 0; index -= 1) {
       const value = scopes[index]!.get(name);
-      if (value !== undefined) return value;
+      if (value !== undefined) {
+        return { value, scopeIndex: index, mutable: mutableBindings[index]!.has(name) };
+      }
     }
-    return 'unknown';
+    return undefined;
+  };
+
+  const lookup = (name: string): DslValueType => {
+    return bindingOf(name)?.value ?? 'unknown';
+  };
+
+  const assignKnownValue = (name: string, value: DslValueType): void => {
+    const binding = bindingOf(name);
+    if (binding === undefined) declare(name, value, true);
+    else scopes[binding.scopeIndex]!.set(name, value);
+  };
+
+  const bindPattern = (
+    name: ts.BindingName,
+    value: DslValueType,
+    mutable: boolean,
+    scopeIndex: number,
+  ): void => {
+    if (ts.isIdentifier(name)) {
+      declare(name.text, value, mutable, scopeIndex);
+      return;
+    }
+    for (const element of name.elements) {
+      if (!ts.isOmittedExpression(element))
+        bindPattern(element.name, 'unknown', mutable, scopeIndex);
+    }
+  };
+
+  const invalidateAssignmentTarget = (target: ts.Expression): void => {
+    if (ts.isIdentifier(target)) {
+      assignKnownValue(target.text, 'unknown');
+      return;
+    }
+    if (ts.isParenthesizedExpression(target) || ts.isSpreadElement(target)) {
+      invalidateAssignmentTarget(target.expression);
+      return;
+    }
+    if (ts.isArrayLiteralExpression(target)) {
+      for (const element of target.elements) {
+        if (!ts.isOmittedExpression(element)) invalidateAssignmentTarget(element);
+      }
+      return;
+    }
+    if (ts.isObjectLiteralExpression(target)) {
+      for (const property of target.properties) {
+        if (ts.isShorthandPropertyAssignment(property)) {
+          assignKnownValue(property.name.text, 'unknown');
+        } else if (ts.isPropertyAssignment(property)) {
+          invalidateAssignmentTarget(property.initializer);
+        } else if (ts.isSpreadAssignment(property)) {
+          invalidateAssignmentTarget(property.expression);
+        }
+      }
+    }
+  };
+
+  const hasMutableCapture = (expression: ts.Expression): boolean => {
+    const callableScopeIndex = callableScopeIndices.at(-1);
+    if (callableScopeIndex === undefined && loopDepth === 0) return false;
+    let captured = false;
+    const visit = (node: ts.Node): void => {
+      if (captured) return;
+      if (ts.isIdentifier(node)) {
+        const binding = bindingOf(node.text);
+        if (
+          binding?.mutable === true &&
+          (loopDepth > 0 ||
+            (callableScopeIndex !== undefined && binding.scopeIndex < callableScopeIndex))
+        ) {
+          captured = true;
+        }
+        return;
+      }
+      node.forEachChild(visit);
+    };
+    visit(expression);
+    return captured;
   };
 
   const expressionType = (expression: ts.Expression): DslValueType => {
@@ -126,6 +233,34 @@ export function classifyDslSemantics(
     return 'unknown';
   };
 
+  const visitCallable = (
+    node:
+      | ts.FunctionExpression
+      | ts.ArrowFunction
+      | ts.MethodDeclaration
+      | ts.ConstructorDeclaration
+      | ts.GetAccessorDeclaration
+      | ts.SetAccessorDeclaration,
+  ): void => {
+    pushScope();
+    const scopeIndex = scopes.length - 1;
+    callableScopeIndices.push(scopeIndex);
+    for (const parameter of node.parameters) {
+      bindPattern(
+        parameter.name,
+        ts.isIdentifier(parameter.name) ? typeFromAnnotation(parameter.type) : 'unknown',
+        true,
+        scopeIndex,
+      );
+    }
+    for (const parameter of node.parameters) {
+      if (parameter.initializer !== undefined) visit(parameter.initializer);
+    }
+    if (node.body !== undefined) visit(node.body);
+    callableScopeIndices.pop();
+    popScope();
+  };
+
   const visit = (node: ts.Node): void => {
     if (ts.isFunctionDeclaration(node)) {
       summaries.push({
@@ -134,25 +269,84 @@ export function classifyDslSemantics(
         text: node.name?.text ?? '<anonymous>',
         valueType: typeFromAnnotation(node.type),
       });
-      const scope = new Map<string, DslValueType>();
+      pushScope();
+      const scopeIndex = scopes.length - 1;
+      callableScopeIndices.push(scopeIndex);
       for (const parameter of node.parameters) {
-        if (ts.isIdentifier(parameter.name)) {
-          scope.set(parameter.name.text, typeFromAnnotation(parameter.type));
-        }
+        bindPattern(
+          parameter.name,
+          ts.isIdentifier(parameter.name) ? typeFromAnnotation(parameter.type) : 'unknown',
+          true,
+          scopeIndex,
+        );
       }
-      scopes.push(scope);
-      node.body?.forEachChild(visit);
-      scopes.pop();
+      if (node.body !== undefined) visit(node.body);
+      callableScopeIndices.pop();
+      popScope();
       return;
     }
 
-    if (ts.isVariableDeclaration(node) && ts.isIdentifier(node.name)) {
-      const annotated = typeFromAnnotation(node.type);
+    if (
+      ts.isFunctionExpression(node) ||
+      ts.isArrowFunction(node) ||
+      ts.isMethodDeclaration(node) ||
+      ts.isConstructorDeclaration(node) ||
+      ts.isGetAccessorDeclaration(node) ||
+      ts.isSetAccessorDeclaration(node)
+    ) {
+      visitCallable(node);
+      return;
+    }
+
+    if (
+      ts.isBlock(node) ||
+      ts.isForStatement(node) ||
+      ts.isForInStatement(node) ||
+      ts.isForOfStatement(node) ||
+      ts.isCatchClause(node) ||
+      ts.isCaseBlock(node) ||
+      ts.isModuleBlock(node)
+    ) {
+      const isLoop =
+        ts.isForStatement(node) || ts.isForInStatement(node) || ts.isForOfStatement(node);
+      if (isLoop) loopDepth += 1;
+      pushScope();
+      node.forEachChild(visit);
+      popScope();
+      if (isLoop) loopDepth -= 1;
+      return;
+    }
+
+    if (ts.isWhileStatement(node) || ts.isDoStatement(node)) {
+      loopDepth += 1;
+      node.forEachChild(visit);
+      loopDepth -= 1;
+      return;
+    }
+
+    if (ts.isVariableDeclaration(node)) {
+      const isVar =
+        ts.isVariableDeclarationList(node.parent) &&
+        (node.parent.flags & ts.NodeFlags.BlockScoped) === 0;
+      let declarationScopeIndex = scopes.length - 1;
+      if (isVar) {
+        declarationScopeIndex = callableScopeIndices.at(-1) ?? 0;
+      }
+      const simpleName = ts.isIdentifier(node.name);
+      const mutable =
+        isVar ||
+        ts.isCatchClause(node.parent) ||
+        (ts.isVariableDeclarationList(node.parent) &&
+          (node.parent.flags & ts.NodeFlags.Const) === 0);
+      bindPattern(node.name, 'unknown', mutable, declarationScopeIndex);
+      const annotated = simpleName ? typeFromAnnotation(node.type) : 'unknown';
       const inferred =
-        node.initializer === undefined ? 'unknown' : expressionType(node.initializer);
+        node.initializer === undefined || hasMutableCapture(node.initializer)
+          ? 'unknown'
+          : expressionType(node.initializer);
       const valueType = annotated === 'unknown' ? inferred : annotated;
-      scopes.at(-1)!.set(node.name.text, valueType);
-      if (valueType === 'network') {
+      if (simpleName) declare(node.name.text, valueType, mutable, declarationScopeIndex);
+      if (simpleName && valueType === 'network') {
         summaries.push({
           kind: 'network-declaration',
           span: spanForNode(file, node),
@@ -168,14 +362,19 @@ export function classifyDslSemantics(
         const left = expressionType(node.left);
         const right = expressionType(node.right);
         const domain: OperatorDomain =
-          operator === '*' &&
-          ((left === 'number' && right === 'signal') || (left === 'signal' && right === 'number'))
-            ? 'typed-constant'
-            : left === 'network' || right === 'network'
-              ? 'circuit-arithmetic'
-              : left === 'number' && right === 'number'
-                ? 'compile-time'
-                : 'unsupported';
+          hasMutableCapture(node.left) || hasMutableCapture(node.right)
+            ? 'runtime-dependent'
+            : operator === '*' &&
+                ((left === 'number' && right === 'signal') ||
+                  (left === 'signal' && right === 'number'))
+              ? 'typed-constant'
+              : left === 'network' || right === 'network'
+                ? 'circuit-arithmetic'
+                : left === 'number' && right === 'number'
+                  ? 'compile-time'
+                  : left === 'unknown' || right === 'unknown'
+                    ? 'runtime-dependent'
+                    : 'unsupported';
         summaries.push({
           kind: 'operator',
           span: spanForNode(file, node),
@@ -185,6 +384,32 @@ export function classifyDslSemantics(
           operatorDomain: domain,
         });
       }
+      if (
+        node.operatorToken.kind >= ts.SyntaxKind.FirstAssignment &&
+        node.operatorToken.kind <= ts.SyntaxKind.LastAssignment
+      ) {
+        if (ts.isIdentifier(node.left)) {
+          const previous = lookup(node.left.text);
+          const next = expressionType(node.right);
+          const value =
+            node.operatorToken.kind === ts.SyntaxKind.EqualsToken && previous === next
+              ? previous
+              : node.operatorToken.kind === ts.SyntaxKind.PlusEqualsToken && previous === 'network'
+                ? 'network'
+                : 'unknown';
+          assignKnownValue(node.left.text, value);
+        } else {
+          invalidateAssignmentTarget(node.left);
+        }
+      }
+    }
+    if (
+      (ts.isPrefixUnaryExpression(node) || ts.isPostfixUnaryExpression(node)) &&
+      (node.operator === ts.SyntaxKind.PlusPlusToken ||
+        node.operator === ts.SyntaxKind.MinusMinusToken) &&
+      ts.isIdentifier(node.operand)
+    ) {
+      assignKnownValue(node.operand.text, 'unknown');
     }
     node.forEachChild(visit);
   };

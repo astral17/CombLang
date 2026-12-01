@@ -5,7 +5,12 @@ import {
   inspectProjectFileReferences,
   type ProjectFileReferenceRequest,
 } from './project-file-reference.js';
-import { inspectProjectDefinition, type ProjectDefinitionRequest } from './project-definition.js';
+import {
+  inspectProjectDefinition,
+  inspectProjectOperatorExplanation,
+  type ProjectDefinitionRequest,
+  type ProjectOperatorExplanationRequest,
+} from './project-definition.js';
 import {
   blueprintImportResponseRevision,
   rejectedBlueprintImportResponse,
@@ -23,7 +28,10 @@ worker.addEventListener(
   'message',
   (
     event: MessageEvent<
-      CompilerWorkerMessageRequest | ProjectFileReferenceRequest | ProjectDefinitionRequest
+      | CompilerWorkerMessageRequest
+      | ProjectFileReferenceRequest
+      | ProjectDefinitionRequest
+      | ProjectOperatorExplanationRequest
     >,
   ) => {
     if (event.data.kind === 'inspect-project-file-references') {
@@ -32,6 +40,10 @@ worker.addEventListener(
     }
     if (event.data.kind === 'resolve-project-definition') {
       worker.postMessage(inspectProjectDefinition(event.data));
+      return;
+    }
+    if (event.data.kind === 'explain-project-operator') {
+      worker.postMessage(inspectProjectOperatorExplanation(event.data));
       return;
     }
     if (event.data.kind === 'bind-parameters') {

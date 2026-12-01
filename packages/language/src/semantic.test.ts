@@ -108,6 +108,44 @@ const [first, second] = Gate();`,
     );
   });
 
+  test('keeps operator domains lexical and invalidates types after incompatible reassignment', () => {
+    const parsed = parseFile({
+      path: 'lexical-operator-domains.ts',
+      text: `function Scale(input: Readonly<Network>) {
+  {
+    const input = 3;
+    const local = input * 2;
+  }
+  return input * 2;
+}
+const calculate = (input: Readonly<Network>) => input * 2;
+let changing: Readonly<Network> = new Network();
+changing = 4;
+const uncertain = changing * 2;
+function SwitchScale(input: Readonly<Network>, code: number) {
+  switch (code) {
+    case 1:
+      const input = 5;
+      const local = input * 2;
+      break;
+  }
+  return input * 2;
+}`,
+    });
+    const multiplications = classifyDslSemantics(parsed).filter(
+      (summary) => summary.kind === 'operator' && summary.operator === '*',
+    );
+
+    expect(multiplications.map(({ operatorDomain }) => operatorDomain)).toEqual([
+      'compile-time',
+      'circuit-arithmetic',
+      'circuit-arithmetic',
+      'runtime-dependent',
+      'compile-time',
+      'circuit-arithmetic',
+    ]);
+  });
+
   test('recognizes owned and readonly Network declarations', () => {
     const parsed = parseFile({
       path: 'networks.ts',

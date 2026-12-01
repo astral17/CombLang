@@ -23,6 +23,7 @@ import {
 import { CompilerWorkerRuntime, handleCompilerWorkerRequest } from './compiler-worker-request.js';
 import { sourceFileId } from '@comblang/shared';
 import { inspectProjectDefinition } from './project-definition.js';
+import { inspectProjectOperatorExplanation } from './project-definition.js';
 import type {
   CompilerWorkerProgressStage,
   CompilerWorkerProjectRequest,
@@ -210,6 +211,7 @@ describe('Worker linked project requests', () => {
         {
           path: 'src/main.ts',
           text: `import { value } from '../lib/count.ts';
+const folded = 7 * 5;
 const amount = Param.number('Amount', value());
 const output = new Network();
 output += CC(amount * Signal('virtual', 'signal-A'));`,
@@ -249,6 +251,22 @@ output += CC(amount * Signal('virtual', 'signal-A'));`,
       declaration: { fileId: sourceFileId('lib/count.ts') },
       label: 'value',
     });
+    const operatorSnapshot = project(5);
+    const operatorOffset = operatorSnapshot.files[0]!.text.indexOf('*');
+    for (const requestId of [2, 3, 4]) {
+      expect(
+        inspectProjectOperatorExplanation({
+          kind: 'explain-project-operator',
+          requestId,
+          sourceRevision: 21,
+          filePath: 'src/main.ts',
+          offset: operatorOffset,
+          role: 'circuit',
+          bias: 'exact',
+          snapshot: operatorSnapshot,
+        }).explanation,
+      ).toMatchObject({ operator: '*', domain: 'compile-time' });
+    }
     expect(
       runtime.handleBinding({
         kind: 'bind-parameters',

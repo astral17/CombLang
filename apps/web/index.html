@@ -252,6 +252,7 @@
                   <small id="editor-label">main.factorio.ts · CodeMirror 6</small>
                   <button id="find-in-schematic" type="button">Find in schematic</button>
                   <button id="source-go-to-definition" type="button">Go to definition</button>
+                  <button id="source-explain-operator" type="button">Explain operator</button>
                   <button id="placement-edit-undo" type="button" hidden>Undo placement edit</button>
                   <button id="editor-mode" type="button">Native editor</button>
                 </div>
@@ -265,6 +266,16 @@
               <output id="find-in-schematic-status" aria-live="polite"></output>
               <output id="placement-edit-global-status" aria-live="polite"></output>
               <div id="source-editor" class="source-editor"></div>
+              <div
+                id="source-operator-explanation"
+                class="operator-explanation"
+                role="status"
+                aria-live="polite"
+                hidden
+              >
+                <span data-operator-explanation-text></span>
+                <button type="button" aria-label="Dismiss operator explanation">×</button>
+              </div>
             </div>
           </section>
 
@@ -291,6 +302,7 @@
                   <div class="editor-meta">
                     <small id="test-editor-label">circuit.test.js · CodeMirror 6</small>
                     <button id="test-go-to-definition" type="button">Go to definition</button>
+                    <button id="test-explain-operator" type="button">Explain operator</button>
                     <button id="test-editor-mode" type="button">Native editor</button>
                   </div>
                 </div>
@@ -301,6 +313,16 @@
                   aria-label="Project files"
                 ></nav>
                 <div id="test-editor" class="source-editor test-editor"></div>
+                <div
+                  id="test-operator-explanation"
+                  class="operator-explanation"
+                  role="status"
+                  aria-live="polite"
+                  hidden
+                >
+                  <span data-operator-explanation-text></span>
+                  <button type="button" aria-label="Dismiss operator explanation">×</button>
+                </div>
               </div>
             </section>
           </section>

@@ -16,7 +16,12 @@ import {
   type NetworkId,
 } from '@comblang/shared';
 import type { SourceParameterOverride } from '@comblang/runtime/source-parameter-binding';
-import type { SourceProjectModuleReference, SourceProjectSnapshot } from '@comblang/language';
+import type {
+  SourceProjectModuleReference,
+  SourceProjectOperatorExplanation,
+  SourceProjectOperatorRole,
+  SourceProjectSnapshot,
+} from '@comblang/language';
 
 import {
   blueprintExportFailure,
@@ -36,6 +41,7 @@ import { builtinPrototypeAsset, fetchBuiltinPrototypeAsset } from './builtin-pro
 import {
   codeMirrorInputPolicy,
   createSourceEditor,
+  type OperatorHoverProvider,
   type SourceEditor,
   type SourceEditorKind,
 } from './code-editor.js';
@@ -136,6 +142,13 @@ import {
   type ProjectDefinitionRequest,
   type ProjectDefinitionResponse,
 } from './project-definition.js';
+import {
+  projectOperatorExplanationResponseMatches,
+  type ProjectOperatorExplanationRequest,
+  type ProjectOperatorExplanationResponse,
+  type ProjectOperatorQueryIdentity,
+} from './project-definition.js';
+import { operatorExplanationText } from './operator-explanation-text.js';
 import {
   activateWorkbenchTestInspection,
   activateWorkbenchBlueprintTool,
@@ -333,6 +346,10 @@ const projectEditorTabLists = [
 ];
 const sourceGoToDefinition = requiredElement<HTMLButtonElement>('#source-go-to-definition');
 const testGoToDefinition = requiredElement<HTMLButtonElement>('#test-go-to-definition');
+const sourceExplainOperator = requiredElement<HTMLButtonElement>('#source-explain-operator');
+const testExplainOperator = requiredElement<HTMLButtonElement>('#test-explain-operator');
+const sourceOperatorExplanation = requiredElement<HTMLDivElement>('#source-operator-explanation');
+const testOperatorExplanation = requiredElement<HTMLDivElement>('#test-operator-explanation');
 const workbenchShell = requiredElement<HTMLElement>('#workbench-shell');
 const documentPanels: Readonly<Record<WorkbenchDocumentId, HTMLElement>> = {
   source: requiredElement<HTMLElement>('#source-document'),
@@ -655,6 +672,24 @@ let currentRevision = 0;
 let sourceEditIdentity = 0;
 let projectDefinitionRequestId = 0;
 let activeProjectDefinitionQuery: ProjectDefinitionQueryIdentity | undefined;
+type OperatorQueryIntent = 'hover' | 'caret';
+interface PendingProjectOperatorQuery {
+  readonly identity: ProjectOperatorQueryIdentity;
+  readonly intents: Set<OperatorQueryIntent>;
+  readonly promise: Promise<SourceProjectOperatorExplanation | undefined>;
+  readonly resolve: (value: SourceProjectOperatorExplanation | undefined) => void;
+}
+const pendingProjectOperatorQueries = new Map<number, PendingProjectOperatorQuery>();
+const projectOperatorQueriesByKey = new Map<string, PendingProjectOperatorQuery>();
+const completedProjectOperatorQueries = new Map<
+  string,
+  {
+    readonly identity: ProjectOperatorQueryIdentity;
+    readonly explanation: SourceProjectOperatorExplanation | undefined;
+  }
+>();
+let activeHoverOperatorQuery: ProjectOperatorQueryIdentity | undefined;
+let activeCaretOperatorQuery: ProjectOperatorQueryIdentity | undefined;
 let parameterSourceRevision: number | undefined;
 let appliedParameterOverrides: readonly SourceParameterOverride[] = [];
 let pendingParameterOverrides: readonly SourceParameterOverride[] | undefined;
@@ -1500,6 +1535,9 @@ function requestActiveEditorMeasure(): void {
 }
 
 function activateDocument(documentId: WorkbenchDocumentId): void {
+  if (workbenchViewState.activeDocument !== documentId) clearPendingProjectOperatorQueries();
+  if (documentId !== 'source') dismissOperatorExplanation(sourceOperatorExplanation);
+  if (documentId !== 'tests') dismissOperatorExplanation(testOperatorExplanation);
   workbenchViewState = activateWorkbenchDocument(workbenchViewState, documentId);
   renderWorkbenchView();
   requestAnimationFrame(() => {
@@ -1618,6 +1656,173 @@ function requestProjectDefinition(filePath: string, editor: SourceEditor, offset
   ensureCompilerWorker().postMessage(request);
 }
 
+function requestProjectOperatorExplanation(
+  filePath: string,
+  role: SourceProjectOperatorRole,
+  editor: SourceEditor,
+  offset: number | undefined,
+  intent: OperatorQueryIntent,
+  bias: 'exact' | 'left',
+): Promise<SourceProjectOperatorExplanation | undefined> {
+  if (intent === 'hover' && offset === undefined) {
+    if (activeHoverOperatorQuery?.filePath === filePath && activeHoverOperatorQuery.role === role) {
+      activeHoverOperatorQuery = undefined;
+    }
+    return Promise.resolve(undefined);
+  }
+  if (
+    offset === undefined ||
+    workbenchProject.activeFile !== filePath ||
+    (role === 'test'
+      ? workbenchViewState.activeDocument !== 'tests'
+      : workbenchViewState.activeDocument !== 'source') ||
+    !Number.isSafeInteger(offset) ||
+    offset < 0 ||
+    offset > editor.getValue().length
+  ) {
+    return Promise.resolve(undefined);
+  }
+
+  const key = projectOperatorQueryKey(currentRevision, filePath, role, offset, bias);
+  const completed = completedProjectOperatorQueries.get(key);
+  if (completed !== undefined) {
+    if (intent === 'hover') activeHoverOperatorQuery = completed.identity;
+    else activeCaretOperatorQuery = completed.identity;
+    return Promise.resolve(completed.explanation);
+  }
+  const existing = projectOperatorQueriesByKey.get(key);
+  if (existing !== undefined) {
+    existing.intents.add(intent);
+    if (intent === 'hover') activeHoverOperatorQuery = existing.identity;
+    else activeCaretOperatorQuery = existing.identity;
+    return existing.promise;
+  }
+  if (pendingProjectOperatorQueries.size >= 24) return Promise.resolve(undefined);
+
+  const identity: ProjectOperatorQueryIdentity = {
+    requestId: ++projectDefinitionRequestId,
+    sourceRevision: currentRevision,
+    filePath,
+    offset,
+    role,
+    bias,
+  };
+  let resolve!: (value: SourceProjectOperatorExplanation | undefined) => void;
+  const promise = new Promise<SourceProjectOperatorExplanation | undefined>((complete) => {
+    resolve = complete;
+  });
+  const pending: PendingProjectOperatorQuery = {
+    identity,
+    intents: new Set([intent]),
+    promise,
+    resolve,
+  };
+  pendingProjectOperatorQueries.set(identity.requestId, pending);
+  projectOperatorQueriesByKey.set(key, pending);
+  if (intent === 'hover') activeHoverOperatorQuery = identity;
+  else activeCaretOperatorQuery = identity;
+  const request: ProjectOperatorExplanationRequest = {
+    kind: 'explain-project-operator',
+    ...identity,
+    snapshot: workbenchProject.snapshot,
+  };
+  ensureCompilerWorker().postMessage(request);
+  return promise;
+}
+
+function projectOperatorQueryKey(
+  sourceRevision: number,
+  filePath: string,
+  role: SourceProjectOperatorRole,
+  offset: number,
+  bias: 'exact' | 'left',
+): string {
+  return JSON.stringify([sourceRevision, filePath, role, offset, bias]);
+}
+
+function sourceOperatorHoverProvider(offset: number | undefined) {
+  return requestProjectOperatorExplanation(
+    sourceEditorPath,
+    'circuit',
+    sourceEditor,
+    offset,
+    'hover',
+    'exact',
+  );
+}
+
+function testOperatorHoverProvider(offset: number | undefined) {
+  return testEditorPath === undefined
+    ? Promise.resolve(undefined)
+    : requestProjectOperatorExplanation(
+        testEditorPath,
+        'test',
+        testEditor,
+        offset,
+        'hover',
+        'exact',
+      );
+}
+
+function dismissOperatorExplanation(panel: HTMLElement): void {
+  panel.hidden = true;
+  const text = panel.querySelector<HTMLElement>('[data-operator-explanation-text]');
+  if (text !== null) text.textContent = '';
+}
+
+function clearPendingProjectOperatorQueries(): void {
+  for (const pending of pendingProjectOperatorQueries.values()) pending.resolve(undefined);
+  pendingProjectOperatorQueries.clear();
+  projectOperatorQueriesByKey.clear();
+  activeHoverOperatorQuery = undefined;
+  activeCaretOperatorQuery = undefined;
+}
+
+function showOperatorExplanation(
+  panel: HTMLElement,
+  explanation: SourceProjectOperatorExplanation | undefined,
+): void {
+  const text = panel.querySelector<HTMLElement>('[data-operator-explanation-text]');
+  if (text === null) return;
+  text.textContent =
+    explanation === undefined
+      ? 'No statically classifiable operator at the caret.'
+      : operatorExplanationText(explanation);
+  panel.hidden = false;
+}
+
+let sourceOperatorActionId = 0;
+let testOperatorActionId = 0;
+
+function explainOperatorAtCaret(
+  filePath: string | undefined,
+  role: SourceProjectOperatorRole,
+  editor: SourceEditor,
+  panel: HTMLElement,
+): void {
+  if (filePath === undefined) return;
+  const actionId = role === 'test' ? ++testOperatorActionId : ++sourceOperatorActionId;
+  const offset = editor.getSelection().head;
+  const revision = currentRevision;
+  dismissOperatorExplanation(panel);
+  void requestProjectOperatorExplanation(filePath, role, editor, offset, 'caret', 'left').then(
+    (explanation) => {
+      const currentActionId = role === 'test' ? testOperatorActionId : sourceOperatorActionId;
+      const activeDocument = role === 'test' ? 'tests' : 'source';
+      if (
+        actionId !== currentActionId ||
+        revision !== currentRevision ||
+        workbenchProject.activeFile !== filePath ||
+        workbenchViewState.activeDocument !== activeDocument ||
+        editor.getSelection().head !== offset
+      ) {
+        return;
+      }
+      showOperatorExplanation(panel, explanation);
+    },
+  );
+}
+
 function clearTestExplorer(message: string, state: 'pending' | 'invalid' = 'pending'): void {
   currentTestRun = undefined;
   currentTestRunSnapshot = undefined;
@@ -1691,6 +1896,7 @@ function bindTabList(
 }
 
 function onSourceChanged(): void {
+  dismissOperatorExplanation(sourceOperatorExplanation);
   const update = editWorkbenchProjectFile(
     workbenchProject,
     sourceEditorPath,
@@ -1709,6 +1915,7 @@ function onSourceChanged(): void {
 }
 
 function onTestChanged(): void {
+  dismissOperatorExplanation(testOperatorExplanation);
   const testEntry = workbenchProject.snapshot.testEntry;
   if (testEntry === undefined || testEditorPath !== testEntry) return;
   const update = editWorkbenchProjectFile(workbenchProject, testEditorPath, testEditor.getValue());
@@ -1791,6 +1998,7 @@ let sourceEditor = createSourceEditor(
   undefined,
   sourceEditorDiagnostics,
   (offset) => requestProjectDefinition(sourceEditorPath, sourceEditor, offset),
+  sourceOperatorHoverProvider,
 );
 let testEditor = createSourceEditor(
   testHost,
@@ -1802,6 +2010,7 @@ let testEditor = createSourceEditor(
   (offset) => {
     if (testEditorPath !== undefined) requestProjectDefinition(testEditorPath, testEditor, offset);
   },
+  testOperatorHoverProvider,
 );
 let sourceEditorPath =
   initialActiveFile === workbenchProject.snapshot.testEntry
@@ -1985,6 +2194,7 @@ function mountWorkbenchProjectFile(path: string): void {
       `CombLang test editor, ${path}`,
       testEditorDiagnostics,
       (offset) => requestProjectDefinition(testEditorPath!, testEditor, offset),
+      testOperatorHoverProvider,
     );
     updateTestEditorModeUi();
     applyCurrentProjectDiagnostics();
@@ -2001,6 +2211,7 @@ function mountWorkbenchProjectFile(path: string): void {
       `CombLang source editor, ${path}`,
       sourceEditorDiagnostics,
       (offset) => requestProjectDefinition(sourceEditorPath, sourceEditor, offset),
+      sourceOperatorHoverProvider,
     );
     updateEditorModeUi();
     applyCurrentProjectDiagnostics();
@@ -2031,6 +2242,7 @@ function mountWorkbenchProjectState(): void {
     `CombLang source editor, ${sourceEditorPath}`,
     sourceEditorDiagnostics,
     (offset) => requestProjectDefinition(sourceEditorPath, sourceEditor, offset),
+    sourceOperatorHoverProvider,
   );
   testEditor = createSourceEditor(
     testHost,
@@ -2043,6 +2255,7 @@ function mountWorkbenchProjectState(): void {
       if (testEditorPath !== undefined)
         requestProjectDefinition(testEditorPath, testEditor, offset);
     },
+    testOperatorHoverProvider,
   );
   currentProjectDiagnostics = [];
   updateEditorModeUi();
@@ -2559,6 +2772,7 @@ function replaceSourceEditor(kind: SourceEditorKind): void {
     undefined,
     sourceEditorDiagnostics,
     (offset) => requestProjectDefinition(sourceEditorPath, sourceEditor, offset),
+    sourceOperatorHoverProvider,
   );
   updateEditorModeUi();
 }
@@ -2569,6 +2783,12 @@ editorMode.addEventListener('click', () => {
 sourceGoToDefinition.addEventListener('click', () =>
   requestProjectDefinition(sourceEditorPath, sourceEditor, sourceEditor.getSelection().head),
 );
+sourceExplainOperator.addEventListener('click', () =>
+  explainOperatorAtCaret(sourceEditorPath, 'circuit', sourceEditor, sourceOperatorExplanation),
+);
+sourceOperatorExplanation
+  .querySelector('button')
+  ?.addEventListener('click', () => dismissOperatorExplanation(sourceOperatorExplanation));
 findInSchematic.addEventListener('click', findCurrentSourceSelectionInSchematic);
 updateEditorModeUi();
 
@@ -2626,6 +2846,7 @@ function replaceTestEditor(kind: SourceEditorKind): void {
       if (testEditorPath !== undefined)
         requestProjectDefinition(testEditorPath, testEditor, offset);
     },
+    testOperatorHoverProvider,
   );
   updateTestEditorModeUi();
 }
@@ -2637,6 +2858,12 @@ testGoToDefinition.addEventListener('click', () => {
   if (testEditorPath !== undefined)
     requestProjectDefinition(testEditorPath, testEditor, testEditor.getSelection().head);
 });
+testExplainOperator.addEventListener('click', () =>
+  explainOperatorAtCaret(testEditorPath, 'test', testEditor, testOperatorExplanation),
+);
+testOperatorExplanation
+  .querySelector('button')
+  ?.addEventListener('click', () => dismissOperatorExplanation(testOperatorExplanation));
 updateTestEditorModeUi();
 
 bindTabList(requiredElement<HTMLElement>('.document-tabs'), '[role="tab"]', (button) => {
@@ -4693,7 +4920,9 @@ function submitParameterReset(): void {
 }
 
 function handleWorkerMessage(
-  event: MessageEvent<CompilerWorkerMessageResponse | ProjectDefinitionResponse>,
+  event: MessageEvent<
+    CompilerWorkerMessageResponse | ProjectDefinitionResponse | ProjectOperatorExplanationResponse
+  >,
   worker: Worker,
   workerId: number,
 ): void {
@@ -4715,6 +4944,66 @@ function handleWorkerMessage(
     if (pending?.requestId === event.data.requestId) activeProjectDefinitionQuery = undefined;
     if (!matches || event.data.target === undefined) return;
     revealWorkbenchSourceSpan(event.data.target.declaration);
+    return;
+  }
+  if (event.data.kind === 'project-operator-explanation') {
+    const pending = pendingProjectOperatorQueries.get(event.data.requestId);
+    if (pending === undefined) return;
+    let matches = false;
+    for (const intent of pending.intents) {
+      const active = intent === 'hover' ? activeHoverOperatorQuery : activeCaretOperatorQuery;
+      const activeDocument = pending.identity.role === 'test' ? 'tests' : 'source';
+      if (
+        active?.requestId !== pending.identity.requestId ||
+        workbenchViewState.activeDocument !== activeDocument
+      ) {
+        continue;
+      }
+      const offset =
+        intent === 'hover'
+          ? pending.identity.offset
+          : pending.identity.role === 'test'
+            ? testEditor.getSelection().head
+            : sourceEditor.getSelection().head;
+      const current = {
+        sourceRevision: currentRevision,
+        filePath: workbenchProject.activeFile,
+        offset,
+        role: pending.identity.role,
+        bias: pending.identity.bias,
+      };
+      if (projectOperatorExplanationResponseMatches(event.data, pending.identity, current)) {
+        matches = true;
+        break;
+      }
+    }
+    pendingProjectOperatorQueries.delete(event.data.requestId);
+    projectOperatorQueriesByKey.delete(
+      projectOperatorQueryKey(
+        pending.identity.sourceRevision,
+        pending.identity.filePath,
+        pending.identity.role,
+        pending.identity.offset,
+        pending.identity.bias,
+      ),
+    );
+    const key = projectOperatorQueryKey(
+      pending.identity.sourceRevision,
+      pending.identity.filePath,
+      pending.identity.role,
+      pending.identity.offset,
+      pending.identity.bias,
+    );
+    completedProjectOperatorQueries.delete(key);
+    completedProjectOperatorQueries.set(key, {
+      identity: pending.identity,
+      explanation: event.data.explanation,
+    });
+    if (completedProjectOperatorQueries.size > 128) {
+      const oldest = completedProjectOperatorQueries.keys().next().value as string | undefined;
+      if (oldest !== undefined) completedProjectOperatorQueries.delete(oldest);
+    }
+    pending.resolve(matches ? event.data.explanation : undefined);
     return;
   }
   if (event.data.kind === 'ready') {
@@ -5142,6 +5431,7 @@ function handleWorkerBootstrapNotice(worker: Worker, workerId: number): void {
 
 function handleWorkerError(event: ErrorEvent, worker: Worker, workerId: number): void {
   if (parserWorker !== worker || !compilerWorkerScheduler.isCurrent(workerId)) return;
+  clearPendingProjectOperatorQueries();
   const failedRequest = compilerWorkerScheduler.activeRequest;
   const queuedRequest = compilerWorkerScheduler.queuedRequest;
   const pendingBlueprintExport = activeBlueprintExportRequest;
@@ -5312,8 +5602,13 @@ function ensureCompilerWorker(): Worker {
   parserWorkerId = workerId;
   worker.addEventListener(
     'message',
-    (event: MessageEvent<CompilerWorkerMessageResponse | ProjectDefinitionResponse>) =>
-      handleWorkerMessage(event, worker, workerId),
+    (
+      event: MessageEvent<
+        | CompilerWorkerMessageResponse
+        | ProjectDefinitionResponse
+        | ProjectOperatorExplanationResponse
+      >,
+    ) => handleWorkerMessage(event, worker, workerId),
   );
   worker.addEventListener('error', (event) => handleWorkerError(event, worker, workerId));
   workerBootstrapNoticeTimer = setTimeout(() => {

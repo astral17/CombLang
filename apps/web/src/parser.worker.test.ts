@@ -13,11 +13,17 @@ import type {
   CompilerWorkerRequest,
 } from './worker-protocol.js';
 import type { ProjectFileReferenceRequest } from './project-file-reference.js';
-import type { ProjectDefinitionRequest } from './project-definition.js';
+import type {
+  ProjectDefinitionRequest,
+  ProjectOperatorExplanationRequest,
+} from './project-definition.js';
 
 type WorkerMessageListener = (
   event: MessageEvent<
-    CompilerWorkerMessageRequest | ProjectFileReferenceRequest | ProjectDefinitionRequest
+    | CompilerWorkerMessageRequest
+    | ProjectFileReferenceRequest
+    | ProjectDefinitionRequest
+    | ProjectOperatorExplanationRequest
   >,
 ) => void;
 
@@ -117,6 +123,82 @@ describe('compiler parser Worker operation routing', () => {
         label: 'value',
       },
     });
+    expect(handle).not.toHaveBeenCalled();
+    expect(handleProject).not.toHaveBeenCalled();
+    expect(handleBinding).not.toHaveBeenCalled();
+  });
+
+  test('answers repeated operator queries without rebuilding or binding the executable circuit', async () => {
+    const worker = await installWorker();
+    worker.postMessage.mockClear();
+    const text = `const folded = 7 * 5;
+const input: Readonly<Network> = new Network();
+const output = input * 2;`;
+    const snapshot = {
+      circuitEntry: 'src/main.ts',
+      files: [{ path: 'src/main.ts', text }],
+    };
+    const requests: ProjectOperatorExplanationRequest[] = [
+      {
+        kind: 'explain-project-operator',
+        requestId: 51,
+        sourceRevision: 91,
+        filePath: 'src/main.ts',
+        offset: text.indexOf('*'),
+        role: 'circuit',
+        bias: 'exact',
+        snapshot,
+      },
+      {
+        kind: 'explain-project-operator',
+        requestId: 52,
+        sourceRevision: 91,
+        filePath: 'src/main.ts',
+        offset: text.lastIndexOf('*'),
+        role: 'circuit',
+        bias: 'exact',
+        snapshot,
+      },
+    ];
+    const handle = vi.spyOn(worker.runtimeModule.CompilerWorkerRuntime.prototype, 'handle');
+    const handleProject = vi.spyOn(
+      worker.runtimeModule.CompilerWorkerRuntime.prototype,
+      'handleProject',
+    );
+    const handleBinding = vi.spyOn(
+      worker.runtimeModule.CompilerWorkerRuntime.prototype,
+      'handleBinding',
+    );
+
+    for (const request of requests) {
+      worker.messageListener({ data: request } as MessageEvent<ProjectOperatorExplanationRequest>);
+    }
+
+    expect(worker.postMessage).toHaveBeenCalledWith({
+      kind: 'project-operator-explanation',
+      requestId: 51,
+      sourceRevision: 91,
+      filePath: 'src/main.ts',
+      offset: requests[0]!.offset,
+      role: 'circuit',
+      bias: 'exact',
+      explanation: {
+        operator: '*',
+        domain: 'compile-time',
+        span: {
+          fileId: 'file:src/main.ts',
+          start: requests[0]!.offset,
+          end: requests[0]!.offset + 1,
+        },
+      },
+    });
+    expect(worker.postMessage).toHaveBeenCalledWith(
+      expect.objectContaining({
+        kind: 'project-operator-explanation',
+        requestId: 52,
+        explanation: expect.objectContaining({ domain: 'circuit-arithmetic' }),
+      }),
+    );
     expect(handle).not.toHaveBeenCalled();
     expect(handleProject).not.toHaveBeenCalled();
     expect(handleBinding).not.toHaveBeenCalled();

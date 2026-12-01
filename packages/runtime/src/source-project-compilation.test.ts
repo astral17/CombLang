@@ -6,6 +6,39 @@ import { compileSourceProjectProgram } from './source-compilation.js';
 import { runSourceCompilationProjectTests } from './source-compilation-test-runner.js';
 
 describe('linked source project execution', () => {
+  test.each([
+    {
+      name: 'reassigned captured binding',
+      source: `let value = new Network();
+function calc() { return value * 2; }
+value = 5;
+if (calc() !== 10) throw new Error('expected runtime numeric multiplication');`,
+    },
+    {
+      name: 'local alias of a reassigned captured binding',
+      source: `let value = new Network();
+function calc() { const copy = value; return copy * 2; }
+value = 5;
+if (calc() !== 10) throw new Error('expected runtime numeric multiplication');`,
+    },
+    {
+      name: 'destructured block shadow',
+      source: `const value = new Network();
+{
+  const { value } = { value: 5 };
+  if (value * 2 !== 10) throw new Error('expected runtime numeric multiplication');
+}`,
+    },
+  ])('executes $name as numeric code without circuit producers', ({ source }) => {
+    const result = compileSourceProjectProgram(
+      { circuitEntry: 'main.ts', files: [{ path: 'main.ts', text: source }] },
+      {},
+    );
+
+    expect(result.diagnostics).toEqual([]);
+    expect(result.compilation?.plan?.producers).toHaveLength(0);
+  });
+
   test('executes one circuit graph and an independent TypeScript test graph', () => {
     const stages: string[] = [];
     const result = compileSourceProjectProgram(

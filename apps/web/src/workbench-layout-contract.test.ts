@@ -4,6 +4,7 @@ import ts from 'typescript';
 
 const html = readFileSync(new URL('../index.html', import.meta.url), 'utf8');
 const main = readFileSync(new URL('./main.ts', import.meta.url), 'utf8');
+const codeEditor = readFileSync(new URL('./code-editor.ts', import.meta.url), 'utf8');
 const css = readFileSync(new URL('./styles.css', import.meta.url), 'utf8');
 const placementEdit = readFileSync(new URL('./placement-edit.ts', import.meta.url), 'utf8');
 const schematicView = readFileSync(
@@ -36,6 +37,10 @@ describe('wide debugging workspace structure', () => {
     expect(requiredIds.has('source-editor')).toBe(true);
     expect(requiredIds.has('source-go-to-definition')).toBe(true);
     expect(requiredIds.has('test-go-to-definition')).toBe(true);
+    expect(requiredIds.has('source-explain-operator')).toBe(true);
+    expect(requiredIds.has('test-explain-operator')).toBe(true);
+    expect(requiredIds.has('source-operator-explanation')).toBe(true);
+    expect(requiredIds.has('test-operator-explanation')).toBe(true);
     expect(requiredIds.has('debug-workspace-header')).toBe(true);
     const invalid = [...requiredIds].filter(
       (id) => ids.filter((candidate) => candidate === id).length !== 1,
@@ -44,6 +49,24 @@ describe('wide debugging workspace structure', () => {
       invalid,
       'Missing or duplicate required bootstrap IDs prevent editor initialization',
     ).toEqual([]);
+  });
+
+  test('provides dismissible caret actions and non-layout-shifting CodeMirror operator hovers', () => {
+    for (const id of ['source', 'test']) {
+      expect(html).toContain(`id="${id}-explain-operator"`);
+      expect(html).toContain(`id="${id}-operator-explanation"`);
+    }
+    expect(html.match(/aria-label="Dismiss operator explanation"/g)).toHaveLength(2);
+    expect(css).toContain('.operator-explanation {\n  position: absolute;');
+    expect(codeEditor).toContain('hoverTooltip(');
+    expect(codeEditor).toContain("view.dom.addEventListener('pointerleave'");
+    expect(codeEditor).toContain(
+      'autocompletion({ activateOnTyping: inputPolicy.activateOnTyping })',
+    );
+    expect(main).toContain("'No statically classifiable operator at the caret.'");
+    expect(main).toContain('completedProjectOperatorQueries.size > 128');
+    expect(main).toContain("'hover',\n    'exact',");
+    expect(main).toContain("'caret', 'left'");
   });
 
   test('gives every static form field an identity and disables autocomplete for filters', () => {

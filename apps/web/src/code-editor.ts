@@ -39,9 +39,11 @@ import {
   EditorView,
   highlightActiveLine,
   highlightActiveLineGutter,
+  hoverTooltip,
   keymap,
   lineNumbers,
 } from '@codemirror/view';
+import type { SourceProjectOperatorExplanation } from '@comblang/language';
 import type { Diagnostic } from '@comblang/shared';
 import { tags } from '@lezer/highlight';
 import {
@@ -50,6 +52,45 @@ import {
   recordCodeMirrorTransaction,
   type EditorInputDiagnosticRole,
 } from './editor-input-diagnostics.js';
+import { operatorExplanationText } from './operator-explanation-text.js';
+
+export type OperatorHoverProvider = (
+  offset: number | undefined,
+) => Promise<SourceProjectOperatorExplanation | undefined>;
+
+function operatorOffsetAt(view: EditorView, position: number): number | undefined {
+  const operators = '+-*/%&|^<>'.split('');
+  const current = view.state.doc.sliceString(position, position + 1);
+  if (operators.includes(current)) return position;
+  const previous = position > 0 ? view.state.doc.sliceString(position - 1, position) : '';
+  return operators.includes(previous) ? position - 1 : undefined;
+}
+
+function operatorHoverExtension(provider: OperatorHoverProvider) {
+  return hoverTooltip(
+    (view, position) => {
+      const offset = operatorOffsetAt(view, position);
+      if (offset === undefined) {
+        void provider(undefined);
+        return null;
+      }
+      return provider(offset).then((explanation) => {
+        if (explanation === undefined) return null;
+        return {
+          pos: explanation.span.start,
+          end: explanation.span.end,
+          create: () => {
+            const dom = document.createElement('div');
+            dom.className = 'operator-explanation-tooltip';
+            dom.textContent = operatorExplanationText(explanation);
+            return { dom };
+          },
+        };
+      });
+    },
+    { hoverTime: 300 },
+  );
+}
 
 const combLangHighlightStyle = HighlightStyle.define([
   { tag: tags.keyword, color: '#c59770' },
@@ -246,6 +287,7 @@ export function createSourceEditor(
   ariaLabel = 'CombLang source editor, main.factorio.ts',
   diagnostics?: SourceEditorDiagnostics,
   onGoToDefinition?: (offset: number) => void,
+  onOperatorHover?: OperatorHoverProvider,
 ): SourceEditor {
   const kind = chooseSourceEditorKind(
     mode,
@@ -355,6 +397,7 @@ export function createSourceEditor(
   }
 
   const inputPolicy = codeMirrorInputPolicy(navigator.userAgent);
+  let pointerOperatorOffset: number | undefined;
   let readCompositionState = (): boolean => false;
   const state = EditorState.create({
     doc: initialValue,
@@ -370,6 +413,14 @@ export function createSourceEditor(
       bracketMatching(),
       closeBrackets(),
       autocompletion({ activateOnTyping: inputPolicy.activateOnTyping }),
+      ...(onOperatorHover === undefined
+        ? []
+        : [
+            operatorHoverExtension((offset) => {
+              pointerOperatorOffset = offset;
+              return onOperatorHover(offset);
+            }),
+          ]),
       lintGutter(),
       highlightActiveLine(),
       highlightActiveLineGutter(),
@@ -418,6 +469,21 @@ export function createSourceEditor(
     ],
   });
   const view = new inputPolicy.view({ state, parent });
+  const invalidateOperatorHover = (): void => {
+    if (pointerOperatorOffset === undefined) return;
+    pointerOperatorOffset = undefined;
+    void onOperatorHover?.(undefined);
+  };
+  const trackOperatorPointer = (event: PointerEvent): void => {
+    if (onOperatorHover === undefined) return;
+    const position = view.posAtCoords({ x: event.clientX, y: event.clientY });
+    const offset = position === null ? undefined : operatorOffsetAt(view, position);
+    if (offset === pointerOperatorOffset) return;
+    pointerOperatorOffset = offset;
+    void onOperatorHover(undefined);
+  };
+  view.dom.addEventListener('pointermove', trackOperatorPointer);
+  view.dom.addEventListener('pointerleave', invalidateOperatorHover);
   const diagnosticObserver =
     diagnostics === undefined
       ? undefined
@@ -483,6 +549,8 @@ export function createSourceEditor(
     },
     destroy: () => {
       diagnosticObserver?.destroy();
+      view.dom.removeEventListener('pointermove', trackOperatorPointer);
+      view.dom.removeEventListener('pointerleave', invalidateOperatorHover);
       view.destroy();
     },
   };
