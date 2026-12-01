@@ -5,6 +5,7 @@ import {
   normalizeSourceProjectSnapshot,
   sourceProjectModuleReferences,
   sourceProjectLimits,
+  sourceProjectDefinitionAt,
 } from './source-project.js';
 
 describe('local TypeScript project snapshots and linker', () => {
@@ -94,6 +95,130 @@ describe('local TypeScript project snapshots and linker', () => {
       declaration: { fileId: 'file:lib/count.ts' },
       declarationKind: 'function',
     });
+  });
+
+  it('resolves aliased circuit and test imports through named export lists with UTF-16 spans', () => {
+    const shared = '/* 🛰️ */\nconst helper = () => 1;\nexport { helper as publicCount };';
+    const circuit = `import { publicCount as count } from '../lib/index.ts';
+const actual = count();
+const record = { count: 1 };
+record.count;
+const literal = 'count';
+// count
+function shadow(count: number) { return count; }
+function shadowVariable() { const count = 2; return count; }`;
+    const tests = `import { publicCount as count } from '../lib/index.ts';
+const expected = count();`;
+    const project = {
+      circuitEntry: 'src/main.ts',
+      testEntry: 'tests/main.test.ts',
+      files: [
+        { path: 'src/main.ts', text: circuit },
+        { path: 'tests/main.test.ts', text: tests },
+        { path: 'lib/index.ts', text: shared },
+      ],
+    };
+    const expected = {
+      declaration: {
+        fileId: 'file:lib/index.ts',
+        start: shared.indexOf('helper'),
+        end: shared.indexOf('helper') + 'helper'.length,
+      },
+      label: 'helper',
+    };
+
+    expect(
+      sourceProjectDefinitionAt(project, 'src/main.ts', circuit.indexOf('publicCount')),
+    ).toEqual(expected);
+    expect(
+      sourceProjectDefinitionAt(project, 'src/main.ts', circuit.indexOf('count();') + 1),
+    ).toEqual(expected);
+    expect(
+      sourceProjectDefinitionAt(project, 'tests/main.test.ts', tests.indexOf('count();') + 1),
+    ).toEqual(expected);
+    expect(
+      sourceProjectDefinitionAt(project, 'src/main.ts', circuit.indexOf('shadow(count') + 8),
+    ).toBeUndefined();
+    expect(
+      sourceProjectDefinitionAt(project, 'src/main.ts', circuit.indexOf('return count') + 8),
+    ).toBeUndefined();
+    expect(
+      sourceProjectDefinitionAt(project, 'src/main.ts', circuit.indexOf('count = 2') + 1),
+    ).toBeUndefined();
+    expect(
+      sourceProjectDefinitionAt(project, 'src/main.ts', circuit.lastIndexOf('return count') + 9),
+    ).toBeUndefined();
+    expect(
+      sourceProjectDefinitionAt(project, 'src/main.ts', circuit.indexOf('record.count') + 8),
+    ).toBeUndefined();
+    expect(
+      sourceProjectDefinitionAt(project, 'src/main.ts', circuit.indexOf("'count'") + 2),
+    ).toBeUndefined();
+    expect(
+      sourceProjectDefinitionAt(project, 'src/main.ts', circuit.lastIndexOf('// count') + 4),
+    ).toBeUndefined();
+  });
+
+  it('does not guess definitions for broken or ambiguous named imports', () => {
+    const broken = {
+      circuitEntry: 'src/main.ts',
+      files: [
+        { path: 'src/main.ts', text: `import { absent as value } from '../lib/value.ts';\nvalue;` },
+        { path: 'lib/value.ts', text: 'export const present = 1;' },
+      ],
+    };
+    expect(
+      sourceProjectDefinitionAt(broken, 'src/main.ts', broken.files[0]!.text.indexOf('absent')),
+    ).toBeUndefined();
+    expect(
+      sourceProjectDefinitionAt(broken, 'src/main.ts', broken.files[0]!.text.lastIndexOf('value')),
+    ).toBeUndefined();
+
+    const ambiguous = {
+      circuitEntry: 'src/main.ts',
+      files: [
+        {
+          path: 'src/main.ts',
+          text: `import { chosen as value } from '../lib/value.ts';\nvalue;`,
+        },
+        {
+          path: 'lib/value.ts',
+          text: 'const first = 1;\nexport { first as chosen };\nconst second = 2;\nexport { second as chosen };',
+        },
+      ],
+    };
+    expect(
+      sourceProjectDefinitionAt(
+        ambiguous,
+        'src/main.ts',
+        ambiguous.files[0]!.text.indexOf('chosen'),
+      ),
+    ).toBeUndefined();
+    expect(
+      sourceProjectDefinitionAt(
+        ambiguous,
+        'src/main.ts',
+        ambiguous.files[0]!.text.lastIndexOf('value'),
+      ),
+    ).toBeUndefined();
+
+    const duplicateLocalName = {
+      circuitEntry: 'src/main.ts',
+      files: [
+        { path: 'src/main.ts', text: `import { chosen as value } from '../lib/value.ts';\nvalue;` },
+        {
+          path: 'lib/value.ts',
+          text: 'const chosen = 1;\nconst chosen = 2;\nexport { chosen };',
+        },
+      ],
+    };
+    expect(
+      sourceProjectDefinitionAt(
+        duplicateLocalName,
+        'src/main.ts',
+        duplicateLocalName.files[0]!.text.indexOf('chosen'),
+      ),
+    ).toBeUndefined();
   });
 
   it('rejects cycles at the closing import and rejects crossing between entry graphs', () => {

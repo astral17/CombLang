@@ -36,6 +36,10 @@ rewrite before you confirm. Removing a file with known dependents asks for
 confirmation. Removing the test entry clears that role, and the circuit entry
 must be reassigned before it can be removed.
 
+To follow a named import or its use, put the caret on the name and choose **Go
+to definition** or press **F12**. The workbench opens the declaring project file,
+including when the import uses an alias.
+
 The workbench saves file contents and entrypoint choices in the browser. The
 first load migrates existing source and test drafts into the project while
 retaining the original drafts for recovery. **Export project** downloads a

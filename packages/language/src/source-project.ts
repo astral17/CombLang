@@ -58,6 +58,11 @@ export interface LinkedSourceProject {
   readonly diagnostics: readonly Diagnostic[];
 }
 
+export interface SourceProjectDefinition {
+  readonly declaration: SourceSpan;
+  readonly label: string;
+}
+
 export interface SourceProjectNormalization {
   readonly snapshot?: SourceProjectSnapshot;
   readonly diagnostics: readonly Diagnostic[];
@@ -750,4 +755,222 @@ export function linkSourceProject(input: unknown): LinkedSourceProject | undefin
     ...(test === undefined ? {} : { test }),
     diagnostics: Object.freeze([...unique.values()]),
   };
+}
+
+function normalizedProjectPath(path: string): string {
+  return path.replace(/\\/g, '/').replace(/^\.\//, '').replace(/^\/+/, '');
+}
+
+function identifierAtOffset(source: ts.SourceFile, offset: number): ts.Identifier | undefined {
+  const visit = (node: ts.Node): ts.Identifier | undefined => {
+    const start = node.getStart(source);
+    const end = node.getEnd();
+    if (offset < start || offset > end) return undefined;
+    if (ts.isIdentifier(node)) return node;
+    let match: ts.Identifier | undefined;
+    node.forEachChild((child) => {
+      if (match !== undefined || offset < child.getFullStart() || offset > child.getEnd()) return;
+      match = visit(child);
+    });
+    return match;
+  };
+  return visit(source);
+}
+
+function linkedImportForSpecifier(
+  module: LinkedSourceModule,
+  specifier: ts.ImportSpecifier,
+): LinkedImportBinding | undefined {
+  const namedImports = specifier.parent;
+  if (!ts.isNamedImports(namedImports)) return undefined;
+  const clause = namedImports.parent;
+  if (!ts.isImportClause(clause)) return undefined;
+  const declaration = clause.parent;
+  if (!ts.isImportDeclaration(declaration)) return undefined;
+  const linkedImport = module.imports.find(
+    (candidate) => candidate.statementStart === declaration.getStart(module.file.ast),
+  );
+  if (linkedImport === undefined) return undefined;
+  const importedName = specifier.propertyName?.text ?? specifier.name.text;
+  const matches = linkedImport.bindings.filter(
+    (binding) => binding.localName === specifier.name.text && binding.importedName === importedName,
+  );
+  return matches.length === 1 ? matches[0] : undefined;
+}
+
+function uniqueImportedDeclaration(
+  project: LinkedSourceProject,
+  checker: ts.TypeChecker,
+  alias: ts.Symbol,
+): SourceSpan | undefined {
+  let target: ts.Symbol;
+  try {
+    target = checker.getAliasedSymbol(alias);
+  } catch {
+    return undefined;
+  }
+  const declarations = target.declarations ?? [];
+  if (declarations.length !== 1) return undefined;
+  const declaration = declarations[0]!;
+  const file = [...project.files.values()].find(
+    (candidate) => candidate.ast === declaration.getSourceFile(),
+  );
+  const name = (declaration as ts.NamedDeclaration).name;
+  if (file === undefined || name === undefined || !ts.isIdentifier(name)) return undefined;
+  return sourceSpan(file.id, name.getStart(file.ast), name.getEnd());
+}
+
+function sourceProjectTypeChecker(project: LinkedSourceProject): ts.TypeChecker {
+  const files = new Map(project.files);
+  const fileAt = (name: string): ParsedSourceFile | undefined =>
+    files.get(normalizedProjectPath(name));
+  const options: ts.CompilerOptions = {
+    allowImportingTsExtensions: true,
+    module: ts.ModuleKind.ESNext,
+    moduleResolution: ts.ModuleResolutionKind.Bundler,
+    noEmit: true,
+    noLib: true,
+    skipLibCheck: true,
+    target: ts.ScriptTarget.Latest,
+    types: [],
+  };
+  const host: ts.CompilerHost = {
+    getSourceFile(fileName) {
+      return fileAt(fileName)?.ast;
+    },
+    getDefaultLibFileName: () => '',
+    writeFile: () => undefined,
+    getCurrentDirectory: () => '',
+    getDirectories: () => [],
+    fileExists: (fileName) => fileAt(fileName) !== undefined,
+    readFile: (fileName) => fileAt(fileName)?.text,
+    getCanonicalFileName: normalizedProjectPath,
+    useCaseSensitiveFileNames: () => true,
+    getNewLine: () => '\n',
+    resolveModuleNames(moduleNames, containingFile) {
+      const importer = normalizedProjectPath(containingFile);
+      return moduleNames.map((specifier) => {
+        const target = resolveSourceProjectImportTarget(importer, specifier);
+        return target !== undefined && files.has(target)
+          ? { resolvedFileName: target, extension: ts.Extension.Ts }
+          : undefined;
+      });
+    },
+  };
+  const program = ts.createProgram([...files.keys()], options, host);
+  return program.getTypeChecker();
+}
+
+/** Resolves an import or reference only when the linked project proves one declaration. */
+export function createSourceProjectDefinitionResolver(
+  input: unknown,
+): ((filePath: string, offset: number) => SourceProjectDefinition | undefined) | undefined {
+  const project = linkSourceProject(input);
+  if (project === undefined) return undefined;
+  let checker: ts.TypeChecker;
+  try {
+    checker = sourceProjectTypeChecker(project);
+  } catch {
+    return undefined;
+  }
+  return (filePath, offset) =>
+    sourceProjectDefinitionInLinkedProject(project, checker, filePath, offset);
+}
+
+function sourceProjectDefinitionInLinkedProject(
+  project: LinkedSourceProject,
+  checker: ts.TypeChecker,
+  filePath: string,
+  offset: number,
+): SourceProjectDefinition | undefined {
+  if (!Number.isSafeInteger(offset) || offset < 0) return undefined;
+  const path = normalizedProjectPath(filePath);
+  if (path !== filePath) return undefined;
+  const file = project.files.get(path);
+  if (file === undefined || offset > file.text.length) return undefined;
+  const identifier = identifierAtOffset(file.ast, offset);
+  if (identifier === undefined) return undefined;
+
+  let specifier: ts.ImportSpecifier | undefined;
+  if (ts.isImportSpecifier(identifier.parent)) {
+    const candidate = identifier.parent;
+    if (candidate.name === identifier || candidate.propertyName === identifier)
+      specifier = candidate;
+  }
+  if (specifier === undefined) {
+    const symbol = checker.getSymbolAtLocation(identifier);
+    if (symbol === undefined || (symbol.flags & ts.SymbolFlags.Alias) === 0) return undefined;
+    const declarations = symbol.declarations ?? [];
+    if (declarations.length !== 1 || !ts.isImportSpecifier(declarations[0]!)) return undefined;
+    specifier = declarations[0];
+  }
+
+  const alias = checker.getSymbolAtLocation(specifier.name);
+  if (
+    alias === undefined ||
+    (alias.flags & ts.SymbolFlags.Alias) === 0 ||
+    alias.declarations?.length !== 1 ||
+    alias.declarations[0] !== specifier
+  ) {
+    return undefined;
+  }
+  const targetSpan = uniqueImportedDeclaration(project, checker, alias);
+  if (targetSpan === undefined) return undefined;
+
+  const candidates = new Map<string, SourceProjectDefinition>();
+  for (const graph of [project.circuit, project.test]) {
+    if (graph === undefined) continue;
+    const module = graph.modules.find((candidate) => candidate.file.path === path);
+    if (module === undefined) continue;
+    const binding = linkedImportForSpecifier(module, specifier);
+    if (binding === undefined) continue;
+    const importStart = specifier.getStart(file.ast);
+    const importEnd = specifier.getEnd();
+    const hasImportDiagnostic = graph.diagnostics.some(
+      (diagnostic) =>
+        diagnostic.span?.fileId === file.id &&
+        diagnostic.span.start <= importEnd &&
+        diagnostic.span.end >= importStart,
+    );
+    const declarationFile = [...project.files.values()].find(
+      (candidate) => candidate.id === binding.declaration.fileId,
+    );
+    const hasAmbiguousExport = graph.diagnostics.some(
+      (diagnostic) =>
+        diagnostic.span?.fileId === binding.declaration.fileId &&
+        diagnostic.message === `Duplicate exported name ${JSON.stringify(binding.importedName)}.`,
+    );
+    if (
+      hasImportDiagnostic ||
+      hasAmbiguousExport ||
+      binding.declaration.fileId !== targetSpan.fileId ||
+      binding.declaration.start !== targetSpan.start ||
+      binding.declaration.end !== targetSpan.end ||
+      declarationFile === undefined ||
+      binding.declaration.start < 0 ||
+      binding.declaration.end <= binding.declaration.start ||
+      binding.declaration.end > declarationFile.text.length
+    ) {
+      continue;
+    }
+    const definition = {
+      declaration: binding.declaration,
+      label: declarationFile.text.slice(binding.declaration.start, binding.declaration.end),
+    };
+    const key = `${binding.declaration.fileId}:${binding.declaration.start}:${binding.declaration.end}`;
+    candidates.set(key, definition);
+  }
+  return candidates.size === 1 ? [...candidates.values()][0] : undefined;
+}
+
+/** Resolves an import or reference only when the linked project proves one declaration. */
+export function sourceProjectDefinitionAt(
+  input: unknown,
+  filePath: string,
+  offset: number,
+): SourceProjectDefinition | undefined {
+  if (!Number.isSafeInteger(offset) || offset < 0 || normalizedProjectPath(filePath) !== filePath) {
+    return undefined;
+  }
+  return createSourceProjectDefinitionResolver(input)?.(filePath, offset);
 }

@@ -13,9 +13,12 @@ import type {
   CompilerWorkerRequest,
 } from './worker-protocol.js';
 import type { ProjectFileReferenceRequest } from './project-file-reference.js';
+import type { ProjectDefinitionRequest } from './project-definition.js';
 
 type WorkerMessageListener = (
-  event: MessageEvent<CompilerWorkerMessageRequest | ProjectFileReferenceRequest>,
+  event: MessageEvent<
+    CompilerWorkerMessageRequest | ProjectFileReferenceRequest | ProjectDefinitionRequest
+  >,
 ) => void;
 
 async function installWorker() {
@@ -72,6 +75,51 @@ describe('compiler parser Worker operation routing', () => {
         ],
       }),
     );
+  });
+
+  test('routes a definition query through the parser Worker without entering compiler operations', async () => {
+    const worker = await installWorker();
+    worker.postMessage.mockClear();
+    const request: ProjectDefinitionRequest = {
+      kind: 'resolve-project-definition',
+      requestId: 42,
+      sourceRevision: 9,
+      filePath: 'src/main.ts',
+      offset: 11,
+      snapshot: {
+        circuitEntry: 'src/main.ts',
+        files: [
+          { path: 'src/main.ts', text: "import { value } from '../lib/value.ts';" },
+          { path: 'lib/value.ts', text: 'export const value = 1;' },
+        ],
+      },
+    };
+    const handle = vi.spyOn(worker.runtimeModule.CompilerWorkerRuntime.prototype, 'handle');
+    const handleProject = vi.spyOn(
+      worker.runtimeModule.CompilerWorkerRuntime.prototype,
+      'handleProject',
+    );
+    const handleBinding = vi.spyOn(
+      worker.runtimeModule.CompilerWorkerRuntime.prototype,
+      'handleBinding',
+    );
+
+    worker.messageListener({ data: request } as MessageEvent<ProjectDefinitionRequest>);
+
+    expect(worker.postMessage).toHaveBeenCalledWith({
+      kind: 'project-definition',
+      requestId: 42,
+      sourceRevision: 9,
+      filePath: 'src/main.ts',
+      offset: 11,
+      target: {
+        declaration: { fileId: 'file:lib/value.ts', start: 13, end: 18 },
+        label: 'value',
+      },
+    });
+    expect(handle).not.toHaveBeenCalled();
+    expect(handleProject).not.toHaveBeenCalled();
+    expect(handleBinding).not.toHaveBeenCalled();
   });
 
   test('keeps ready and parse progress/response routing unchanged', async () => {

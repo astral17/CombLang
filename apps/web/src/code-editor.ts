@@ -245,6 +245,7 @@ export function createSourceEditor(
   mode: SourceEditorMode = 'auto',
   ariaLabel = 'CombLang source editor, main.factorio.ts',
   diagnostics?: SourceEditorDiagnostics,
+  onGoToDefinition?: (offset: number) => void,
 ): SourceEditor {
   const kind = chooseSourceEditorKind(
     mode,
@@ -262,6 +263,18 @@ export function createSourceEditor(
     textarea.spellcheck = false;
     textarea.wrap = 'off';
     textarea.addEventListener('input', onChange);
+    if (onGoToDefinition !== undefined)
+      textarea.addEventListener('keydown', (event) => {
+        if (event.key !== 'F12') return;
+        event.preventDefault();
+        onGoToDefinition(
+          sourceSelectionFromNative(
+            textarea.selectionStart,
+            textarea.selectionEnd,
+            textarea.selectionDirection,
+          ).head,
+        );
+      });
     parent.append(textarea);
     const diagnosticObserver =
       diagnostics === undefined
@@ -382,6 +395,17 @@ export function createSourceEditor(
             );
       }),
       keymap.of([
+        ...(onGoToDefinition === undefined
+          ? []
+          : [
+              {
+                key: 'F12',
+                run: (editor: EditorView) => {
+                  onGoToDefinition(editor.state.selection.main.head);
+                  return true;
+                },
+              },
+            ]),
         ...closeBracketsKeymap,
         ...defaultKeymap,
         ...searchKeymap,

@@ -34,6 +34,8 @@ describe('wide debugging workspace structure', () => {
     };
     visit(source);
     expect(requiredIds.has('source-editor')).toBe(true);
+    expect(requiredIds.has('source-go-to-definition')).toBe(true);
+    expect(requiredIds.has('test-go-to-definition')).toBe(true);
     expect(requiredIds.has('debug-workspace-header')).toBe(true);
     const invalid = [...requiredIds].filter(
       (id) => ids.filter((candidate) => candidate === id).length !== 1,

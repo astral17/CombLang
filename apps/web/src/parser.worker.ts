@@ -5,6 +5,7 @@ import {
   inspectProjectFileReferences,
   type ProjectFileReferenceRequest,
 } from './project-file-reference.js';
+import { inspectProjectDefinition, type ProjectDefinitionRequest } from './project-definition.js';
 import {
   blueprintImportResponseRevision,
   rejectedBlueprintImportResponse,
@@ -20,9 +21,17 @@ const compiler = new CompilerWorkerRuntime();
 
 worker.addEventListener(
   'message',
-  (event: MessageEvent<CompilerWorkerMessageRequest | ProjectFileReferenceRequest>) => {
+  (
+    event: MessageEvent<
+      CompilerWorkerMessageRequest | ProjectFileReferenceRequest | ProjectDefinitionRequest
+    >,
+  ) => {
     if (event.data.kind === 'inspect-project-file-references') {
       worker.postMessage(inspectProjectFileReferences(event.data));
+      return;
+    }
+    if (event.data.kind === 'resolve-project-definition') {
+      worker.postMessage(inspectProjectDefinition(event.data));
       return;
     }
     if (event.data.kind === 'bind-parameters') {

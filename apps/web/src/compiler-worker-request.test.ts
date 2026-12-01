@@ -22,6 +22,7 @@ import {
 
 import { CompilerWorkerRuntime, handleCompilerWorkerRequest } from './compiler-worker-request.js';
 import { sourceFileId } from '@comblang/shared';
+import { inspectProjectDefinition } from './project-definition.js';
 import type {
   CompilerWorkerProgressStage,
   CompilerWorkerProjectRequest,
@@ -235,9 +236,31 @@ output += CC(amount * Signal('virtual', 'signal-A'));`,
       throw new Error('Expected a retained project parameter token.');
     }
 
+    expect(
+      inspectProjectDefinition({
+        kind: 'resolve-project-definition',
+        requestId: 1,
+        sourceRevision: 21,
+        filePath: 'src/main.ts',
+        offset: project(5).files[0]!.text.indexOf('value()') + 1,
+        snapshot: project(5),
+      }).target,
+    ).toMatchObject({
+      declaration: { fileId: sourceFileId('lib/count.ts') },
+      label: 'value',
+    });
+    expect(
+      runtime.handleBinding({
+        kind: 'bind-parameters',
+        revision: 22,
+        sourceRevision: 21,
+        token: first.parameterBinding.token,
+      }).result,
+    ).toMatchObject({ ok: true });
+
     const edited = await runtime.handleProject({
       kind: 'project',
-      revision: 22,
+      revision: 23,
       project: project(6),
       parameterBinding: true,
       prototypeProfile: { source: builtinPrototypeDatabaseSource },
@@ -246,7 +269,7 @@ output += CC(amount * Signal('virtual', 'signal-A'));`,
     expect(
       runtime.handleBinding({
         kind: 'bind-parameters',
-        revision: 23,
+        revision: 24,
         sourceRevision: 21,
         token: first.parameterBinding.token,
       }).result,
@@ -254,14 +277,14 @@ output += CC(amount * Signal('virtual', 'signal-A'));`,
     expect(
       runtime.handleBlueprintExport({
         kind: 'export-blueprint',
-        revision: 24,
-        sourceRevision: 22,
+        revision: 25,
+        sourceRevision: 23,
       }).result,
     ).toMatchObject({ ok: true, document: { blueprint: { entities: expect.any(Array) } } });
     expect(
       runtime.handleBlueprintExport({
         kind: 'export-blueprint',
-        revision: 25,
+        revision: 26,
         sourceRevision: 21,
       }).result,
     ).toMatchObject({

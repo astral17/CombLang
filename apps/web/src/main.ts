@@ -131,6 +131,12 @@ import { TestTracePanel } from './test-trace-panel.js';
 import { nextEnabledTabIndex } from './tab-list-navigation.js';
 import type { ProjectFileReferenceResponse } from './project-file-reference.js';
 import {
+  projectDefinitionResponseMatches,
+  type ProjectDefinitionQueryIdentity,
+  type ProjectDefinitionRequest,
+  type ProjectDefinitionResponse,
+} from './project-definition.js';
+import {
   activateWorkbenchTestInspection,
   activateWorkbenchBlueprintTool,
   activateWorkbenchDocument,
@@ -325,6 +331,8 @@ const projectEditorTabLists = [
   requiredElement<HTMLElement>('#project-editor-tabs-source'),
   requiredElement<HTMLElement>('#project-editor-tabs-tests'),
 ];
+const sourceGoToDefinition = requiredElement<HTMLButtonElement>('#source-go-to-definition');
+const testGoToDefinition = requiredElement<HTMLButtonElement>('#test-go-to-definition');
 const workbenchShell = requiredElement<HTMLElement>('#workbench-shell');
 const documentPanels: Readonly<Record<WorkbenchDocumentId, HTMLElement>> = {
   source: requiredElement<HTMLElement>('#source-document'),
@@ -645,6 +653,8 @@ let workerBootstrapNoticeTimer: ReturnType<typeof setTimeout> | undefined;
 let operationCounter = 0;
 let currentRevision = 0;
 let sourceEditIdentity = 0;
+let projectDefinitionRequestId = 0;
+let activeProjectDefinitionQuery: ProjectDefinitionQueryIdentity | undefined;
 let parameterSourceRevision: number | undefined;
 let appliedParameterOverrides: readonly SourceParameterOverride[] = [];
 let pendingParameterOverrides: readonly SourceParameterOverride[] | undefined;
@@ -1584,6 +1594,30 @@ function revealWorkbenchSourceSpan(span: Parameters<typeof sourceNavigationRange
   editor.revealRange(range.start, range.end);
 }
 
+function requestProjectDefinition(filePath: string, editor: SourceEditor, offset: number): void {
+  if (
+    workbenchProject.activeFile !== filePath ||
+    !Number.isSafeInteger(offset) ||
+    offset < 0 ||
+    offset > editor.getValue().length
+  ) {
+    return;
+  }
+  const query: ProjectDefinitionQueryIdentity = {
+    requestId: ++projectDefinitionRequestId,
+    sourceRevision: currentRevision,
+    filePath,
+    offset,
+  };
+  activeProjectDefinitionQuery = query;
+  const request: ProjectDefinitionRequest = {
+    kind: 'resolve-project-definition',
+    ...query,
+    snapshot: workbenchProject.snapshot,
+  };
+  ensureCompilerWorker().postMessage(request);
+}
+
 function clearTestExplorer(message: string, state: 'pending' | 'invalid' = 'pending'): void {
   currentTestRun = undefined;
   currentTestRunSnapshot = undefined;
@@ -1756,6 +1790,7 @@ let sourceEditor = createSourceEditor(
   'auto',
   undefined,
   sourceEditorDiagnostics,
+  (offset) => requestProjectDefinition(sourceEditorPath, sourceEditor, offset),
 );
 let testEditor = createSourceEditor(
   testHost,
@@ -1764,6 +1799,9 @@ let testEditor = createSourceEditor(
   'auto',
   `CombLang test editor, ${workbenchProject.snapshot.testEntry ?? 'no test entry'}`,
   testEditorDiagnostics,
+  (offset) => {
+    if (testEditorPath !== undefined) requestProjectDefinition(testEditorPath, testEditor, offset);
+  },
 );
 let sourceEditorPath =
   initialActiveFile === workbenchProject.snapshot.testEntry
@@ -1946,6 +1984,7 @@ function mountWorkbenchProjectFile(path: string): void {
       kind,
       `CombLang test editor, ${path}`,
       testEditorDiagnostics,
+      (offset) => requestProjectDefinition(testEditorPath!, testEditor, offset),
     );
     updateTestEditorModeUi();
     applyCurrentProjectDiagnostics();
@@ -1961,6 +2000,7 @@ function mountWorkbenchProjectFile(path: string): void {
       kind,
       `CombLang source editor, ${path}`,
       sourceEditorDiagnostics,
+      (offset) => requestProjectDefinition(sourceEditorPath, sourceEditor, offset),
     );
     updateEditorModeUi();
     applyCurrentProjectDiagnostics();
@@ -1990,6 +2030,7 @@ function mountWorkbenchProjectState(): void {
     sourceKind,
     `CombLang source editor, ${sourceEditorPath}`,
     sourceEditorDiagnostics,
+    (offset) => requestProjectDefinition(sourceEditorPath, sourceEditor, offset),
   );
   testEditor = createSourceEditor(
     testHost,
@@ -1998,6 +2039,10 @@ function mountWorkbenchProjectState(): void {
     testKind,
     `CombLang test editor, ${testEntry ?? 'no test entry'}`,
     testEditorDiagnostics,
+    (offset) => {
+      if (testEditorPath !== undefined)
+        requestProjectDefinition(testEditorPath, testEditor, offset);
+    },
   );
   currentProjectDiagnostics = [];
   updateEditorModeUi();
@@ -2513,6 +2558,7 @@ function replaceSourceEditor(kind: SourceEditorKind): void {
     kind,
     undefined,
     sourceEditorDiagnostics,
+    (offset) => requestProjectDefinition(sourceEditorPath, sourceEditor, offset),
   );
   updateEditorModeUi();
 }
@@ -2520,6 +2566,9 @@ function replaceSourceEditor(kind: SourceEditorKind): void {
 editorMode.addEventListener('click', () => {
   replaceSourceEditor(sourceEditor.kind === 'native' ? 'codemirror' : 'native');
 });
+sourceGoToDefinition.addEventListener('click', () =>
+  requestProjectDefinition(sourceEditorPath, sourceEditor, sourceEditor.getSelection().head),
+);
 findInSchematic.addEventListener('click', findCurrentSourceSelectionInSchematic);
 updateEditorModeUi();
 
@@ -2573,12 +2622,20 @@ function replaceTestEditor(kind: SourceEditorKind): void {
     kind,
     `CombLang test editor, ${testEditorPath ?? 'no test entry'}`,
     testEditorDiagnostics,
+    (offset) => {
+      if (testEditorPath !== undefined)
+        requestProjectDefinition(testEditorPath, testEditor, offset);
+    },
   );
   updateTestEditorModeUi();
 }
 
 testEditorMode.addEventListener('click', () => {
   replaceTestEditor(testEditor.kind === 'native' ? 'codemirror' : 'native');
+});
+testGoToDefinition.addEventListener('click', () => {
+  if (testEditorPath !== undefined)
+    requestProjectDefinition(testEditorPath, testEditor, testEditor.getSelection().head);
 });
 updateTestEditorModeUi();
 
@@ -4636,11 +4693,30 @@ function submitParameterReset(): void {
 }
 
 function handleWorkerMessage(
-  event: MessageEvent<CompilerWorkerMessageResponse>,
+  event: MessageEvent<CompilerWorkerMessageResponse | ProjectDefinitionResponse>,
   worker: Worker,
   workerId: number,
 ): void {
   if (parserWorker !== worker || !compilerWorkerScheduler.isCurrent(workerId)) return;
+  if (event.data.kind === 'project-definition') {
+    const pending = activeProjectDefinitionQuery;
+    const offset =
+      workbenchViewState.activeDocument === 'tests' && event.data.filePath === testEditorPath
+        ? testEditor.getSelection().head
+        : workbenchViewState.activeDocument === 'source' && event.data.filePath === sourceEditorPath
+          ? sourceEditor.getSelection().head
+          : -1;
+    const current = {
+      sourceRevision: currentRevision,
+      filePath: workbenchProject.activeFile,
+      offset,
+    };
+    const matches = projectDefinitionResponseMatches(event.data, pending, current);
+    if (pending?.requestId === event.data.requestId) activeProjectDefinitionQuery = undefined;
+    if (!matches || event.data.target === undefined) return;
+    revealWorkbenchSourceSpan(event.data.target.declaration);
+    return;
+  }
   if (event.data.kind === 'ready') {
     if (!compilerWorkerScheduler.markReady(workerId)) return;
     if (workerBootstrapNoticeTimer !== undefined) clearTimeout(workerBootstrapNoticeTimer);
@@ -5234,8 +5310,10 @@ function ensureCompilerWorker(): Worker {
   parserWorker = worker;
   const workerId = compilerWorkerScheduler.createWorker();
   parserWorkerId = workerId;
-  worker.addEventListener('message', (event: MessageEvent<CompilerWorkerMessageResponse>) =>
-    handleWorkerMessage(event, worker, workerId),
+  worker.addEventListener(
+    'message',
+    (event: MessageEvent<CompilerWorkerMessageResponse | ProjectDefinitionResponse>) =>
+      handleWorkerMessage(event, worker, workerId),
   );
   worker.addEventListener('error', (event) => handleWorkerError(event, worker, workerId));
   workerBootstrapNoticeTimer = setTimeout(() => {

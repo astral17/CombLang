@@ -193,6 +193,34 @@ describe('CodeMirror diagnostic adapter', () => {
     expect(JSON.stringify(recorder.read())).not.toContain('private');
   });
 
+  test('native editor F12 uses the explicit definition action at its UTF-16 caret', () => {
+    vi.stubGlobal('window', { matchMedia: () => ({ matches: true }) });
+    vi.stubGlobal('document', { createElement: () => new FakeTextarea() });
+    const host = new FakeEditorHost();
+    const navigate = vi.fn();
+    const editor = createSourceEditor(
+      host as unknown as HTMLElement,
+      '/* 🛰️ */ count();',
+      vi.fn(),
+      'native',
+      'Source editor',
+      undefined,
+      navigate,
+    );
+    const textarea = host.children[0]!;
+    textarea.selectionStart = '/* 🛰️'.length;
+    textarea.selectionEnd = '/* 🛰️ */ '.length;
+    textarea.selectionDirection = 'forward';
+    const key = new Event('keydown', { cancelable: true });
+    Object.defineProperty(key, 'key', { value: 'F12' });
+
+    textarea.dispatchEvent(key);
+
+    expect(navigate).toHaveBeenCalledWith('/* 🛰️ */ '.length);
+    expect(key.defaultPrevented).toBe(true);
+    editor.destroy();
+  });
+
   test('native range replacement applies one batch and reports one source change', () => {
     vi.stubGlobal('window', { matchMedia: () => ({ matches: true }) });
     vi.stubGlobal('document', { createElement: () => new FakeTextarea() });
