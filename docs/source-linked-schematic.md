@@ -207,9 +207,11 @@ pipeline; numeric fields remain available for keyboard and touch input. The
 controls also provide **Cancel** and **Apply**. Editing replaces numeric
 literals in a uniquely attributed direct `.at(...)` call. For automatically
 placed Constant, operator Arithmetic and Decider expressions with a supported
-unique creation site, it can insert `.at(x, y)`.
+unique creation site, it can insert `.at(x, y)`. In a linked project, **Apply**
+opens and edits the file that owns the placement or creation expression, which
+may be an imported module.
 
-Preview compiles the candidate in a separate Worker and shows the proposed
+Preview compiles the whole candidate project in a separate Worker and shows the proposed
 position on the schematic. It checks that topology, configuration, direction
 and other authored placements are preserved. Other automatically placed devices
 may reflow. You can drag the device again from its preview position. Each drop

@@ -56,12 +56,17 @@ describe('isolated placement candidate Worker', () => {
       profileSelectionRevision: 2,
       buildIdentity: 7,
     };
+    const project = {
+      circuitEntry: source.path,
+      files: [source],
+    };
     const context: PlacementEditContext = {
       workspace: true,
       sourceFileId: sourceFileId(source.path),
       currentIdentity: identity,
       artifactIdentity: identity,
       sourceEditIdentity: 3,
+      projectSnapshot: project,
       selectedNodeId: node.id,
       placement: node.placement,
       placementOrigin: node.placementOrigin,
@@ -94,6 +99,12 @@ describe('isolated placement candidate Worker', () => {
         createWorker,
         baseline,
         proposal,
+        project: {
+          ...project,
+          files: project.files.map((file) =>
+            file.path === source.path ? { ...file, text: proposal.resultText } : file,
+          ),
+        },
         identity: {
           ...identity,
           sourceText: proposal.resultText,
@@ -102,7 +113,7 @@ describe('isolated placement candidate Worker', () => {
         revision: 30,
         sourceParameterCount: 1,
         parameterOverrides: [{ id: 1, value: 5 }],
-        parseRequest: { parameterBinding: true },
+        projectRequest: { parameterBinding: true, validateTestGraph: false },
       },
       abort.signal,
     );
@@ -111,10 +122,14 @@ describe('isolated placement candidate Worker', () => {
     expect(candidateWorker).not.toBe(acceptedWorker);
     candidateWorker.emit({ kind: 'ready' });
     expect(candidateWorker.posted[0]).toMatchObject({
-      kind: 'parse',
+      kind: 'project',
       revision: 30,
-      file: { text: proposal.resultText },
+      project: {
+        circuitEntry: source.path,
+        files: [{ path: source.path, text: proposal.resultText }],
+      },
       parameterBinding: true,
+      validateTestGraph: false,
     });
     candidateWorker.emit({
       kind: 'parsed',

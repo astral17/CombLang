@@ -10,17 +10,22 @@ import {
 import type { CircuitSchematicIdentity } from './circuit-schematic-freshness.js';
 import type { PlacementEditProposal } from './placement-edit.js';
 import { verifyPlacementCandidate, type PlacementCandidate } from './placement-candidate.js';
-import type { CompilerWorkerMessageResponse, CompilerWorkerRequest } from './worker-protocol.js';
+import type {
+  CompilerWorkerMessageResponse,
+  CompilerWorkerProjectRequest,
+} from './worker-protocol.js';
+import type { SourceProjectSnapshot } from '@comblang/language';
 
 export interface PlacementCandidateWorkerOptions {
   readonly createWorker: () => Worker;
   readonly baseline: SourceCircuitArtifact;
   readonly proposal: PlacementEditProposal;
+  readonly project: SourceProjectSnapshot;
   readonly identity: CircuitSchematicIdentity;
   readonly revision: number;
   readonly sourceParameterCount: number;
   readonly parameterOverrides: readonly SourceParameterOverride[];
-  readonly parseRequest: Omit<CompilerWorkerRequest, 'kind' | 'revision' | 'file'>;
+  readonly projectRequest: Omit<CompilerWorkerProjectRequest, 'kind' | 'revision' | 'project'>;
 }
 
 /** Compile and verify in a disposable Worker, preserving the accepted Worker's binding session. */
@@ -90,11 +95,11 @@ export function compilePlacementCandidateInWorker(
         if (requestSent) return;
         requestSent = true;
         worker.postMessage({
-          kind: 'parse',
+          kind: 'project',
           revision,
-          file: { path: 'main.factorio.ts', text: proposal.resultText },
-          ...options.parseRequest,
-        } satisfies CompilerWorkerRequest);
+          project: options.project,
+          ...options.projectRequest,
+        } satisfies CompilerWorkerProjectRequest);
         return;
       }
       if (response.kind === 'parsed' && response.revision === revision) {

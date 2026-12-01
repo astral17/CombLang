@@ -742,7 +742,15 @@ describe('blueprint panel browser wiring contract', () => {
     expect(commentsHandler).toContain('refreshBlueprintExportPanel()');
     expect(commentsHandler).not.toContain('scheduleRender');
     expect(commentsHandler).not.toMatch(/setValue|save.*Draft|localStorage|sessionStorage|reload/);
-    expect(main).toContain('blueprintExportRequest(includeNumericParameters.checked, false, true)');
+    const placementCandidate = main.slice(
+      main.indexOf('function compilePlacementCandidate('),
+      main.indexOf('function blueprintImportAvailability('),
+    );
+    expect(placementCandidate).toContain('placementCandidateProjectSnapshot(proposal)');
+    expect(placementCandidate).toContain('projectRequest: {');
+    expect(placementCandidate).toContain('parameterBinding: true');
+    expect(placementCandidate).toContain('parameterOverrides: [...appliedParameterOverrides]');
+    expect(placementCandidate).toContain('validateTestGraph: false');
     expect(main).toContain("kind: 'export-blueprint'");
     expect(main).toContain('requested.profileRevision === profileSelectionRevision');
     expect(main).toContain('requested.parameters === includeNumericParameters.checked');

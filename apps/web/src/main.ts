@@ -68,6 +68,7 @@ import {
   bindPlacementEditControls,
   createPlacementEditController,
   inspectPlacementEditCapability,
+  placementCandidateProjectSnapshot,
   type PlacementEditController,
   type PlacementEditControllerState,
   type PlacementEditContext,
@@ -974,12 +975,14 @@ function placementNumberText(value: number): string {
 function currentPlacementEditContext(): PlacementEditContext {
   const node = selectedSchematicNode;
   const artifactIdentity = circuitSchematic.currentIdentity();
+  const placementOwner = node?.placementOrigin?.source ?? node?.source;
   return {
     workspace: workbenchViewState.inspectionContext.kind === 'workspace',
-    sourceFileId: sourceFileId(sourceEditorPath),
+    sourceFileId: placementOwner?.fileId ?? sourceFileId(sourceEditorPath),
     currentIdentity: currentSchematicIdentity(),
     ...(artifactIdentity === undefined ? {} : { artifactIdentity }),
     sourceEditIdentity,
+    projectSnapshot: workbenchProject.snapshot,
     ...(node === undefined ? {} : { selectedNodeId: node.id }),
     ...(node?.placement === undefined ? {} : { placement: node.placement }),
     ...(node?.placementOrigin === undefined ? {} : { placementOrigin: node.placementOrigin }),
@@ -1309,22 +1312,7 @@ function renderSchematicSelection(): void {
   const liveWorkspace = workbenchViewState.inspectionContext.kind === 'workspace';
   placementEditControlsSection.hidden = node.kind === 'network';
   const placementContext = currentPlacementEditContext();
-  const sourceEditorOwnsCircuitEntry = sourceEditorPath === workbenchProject.snapshot.circuitEntry;
-  const projectLinkedForPlacement =
-    workbenchProject.snapshot.files.length > 2 ||
-    workbenchProject.snapshot.circuitEntry !== DEFAULT_CIRCUIT_PATH;
-  const placementCapability = projectLinkedForPlacement
-    ? {
-        kind: 'blocked' as const,
-        reason:
-          'Placement editing is disabled for linked projects until candidate builds use the full project snapshot.',
-      }
-    : !sourceEditorOwnsCircuitEntry
-      ? {
-          kind: 'blocked' as const,
-          reason: 'Open the circuit entry file before editing this placement.',
-        }
-      : inspectPlacementEditCapability(placementContext);
+  const placementCapability = inspectPlacementEditCapability(placementContext);
   const parameterBindingPending = pendingParameterOverrides !== undefined;
   const dragEnabled =
     fresh &&
@@ -1502,7 +1490,6 @@ function requestActiveEditorMeasure(): void {
 }
 
 function activateDocument(documentId: WorkbenchDocumentId): void {
-  if (workbenchViewState.activeDocument !== documentId) placementEditController?.sourceChanged();
   workbenchViewState = activateWorkbenchDocument(workbenchViewState, documentId);
   renderWorkbenchView();
   requestAnimationFrame(() => {
@@ -1695,6 +1682,8 @@ function onTestChanged(): void {
     workbenchProject = update.project;
     persistWorkbenchProject();
   }
+  sourceEditIdentity += 1;
+  placementEditController?.sourceChanged();
   scheduleRender(false);
 }
 
@@ -1945,7 +1934,6 @@ function renderProjectFiles(): void {
 }
 
 function mountWorkbenchProjectFile(path: string): void {
-  placementEditController?.sourceChanged();
   const text = projectFileText(path);
   if (path === workbenchProject.snapshot.testEntry) {
     testEditorPath = path;
@@ -2314,6 +2302,8 @@ function applyWorkbenchProjectUpdate(
   }
   workbenchProject = update.project;
   persistWorkbenchProject();
+  sourceEditIdentity += 1;
+  placementEditController?.sourceChanged();
   mountWorkbenchProjectFile(workbenchProject.activeFile);
   if (compile) scheduleRender(false);
 }
@@ -2335,6 +2325,8 @@ function createWorkbenchHelperFile(): void {
   }
   workbenchProject = update.project;
   persistWorkbenchProject();
+  sourceEditIdentity += 1;
+  placementEditController?.sourceChanged();
   mountWorkbenchProjectFile(workbenchProject.activeFile);
   scheduleRender(false);
 }
@@ -2361,6 +2353,8 @@ function ensureWorkbenchTestEntry(): string | undefined {
   }
   workbenchProject = assigned.project;
   persistWorkbenchProject();
+  sourceEditIdentity += 1;
+  placementEditController?.sourceChanged();
   renderProjectFiles();
   scheduleRender(false);
   return path;
@@ -2409,8 +2403,22 @@ renderProjectFiles();
 placementEditController = createPlacementEditController(
   currentPlacementEditContext,
   {
-    getValue: () => sourceEditor.getValue(),
-    replaceRanges: (ranges) => sourceEditor.replaceRanges(ranges),
+    getValue: () => projectTextForFileId(currentPlacementEditContext().sourceFileId),
+    replaceRanges: (ranges) => {
+      const context = currentPlacementEditContext();
+      const path = projectPathForFileId(context.sourceFileId);
+      if (path === undefined || path === workbenchProject.snapshot.testEntry)
+        throw new Error('The placement owner file is no longer an editable circuit source.');
+      if (sourceEditorPath !== path) {
+        const ownerSpan = context.placementOrigin?.source ?? context.sourceOrigin;
+        if (ownerSpan === undefined || ownerSpan.fileId !== context.sourceFileId)
+          throw new Error('The placement owner source range is unavailable for navigation.');
+        revealWorkbenchSourceSpan(ownerSpan);
+      }
+      if (sourceEditorPath !== path)
+        throw new Error('Could not open the placement owner source file.');
+      sourceEditor.replaceRanges(ranges);
+    },
   },
   renderPlacementEditState,
   compilePlacementCandidate,
@@ -4348,23 +4356,32 @@ function compilePlacementCandidate(
     );
 
   const prototypeProfile = placementCandidatePrototypeProfile();
+  const project = placementCandidateProjectSnapshot(proposal);
+  if (project === undefined)
+    return Promise.reject(new Error('The placement candidate has no captured linked project.'));
+  const candidateCircuitText = project.files.find(
+    ({ path }) => path === project.circuitEntry,
+  )?.text;
+  if (candidateCircuitText === undefined)
+    return Promise.reject(new Error('The candidate project is missing its circuit entry file.'));
   return compilePlacementCandidateInWorker(
     {
       createWorker: () =>
         new Worker(new URL('./parser.worker.ts', import.meta.url), { type: 'module' }),
       baseline,
       proposal,
+      project,
       identity: {
         ...proposal.context.currentIdentity,
-        sourceText: proposal.resultText,
+        sourceText: candidateCircuitText,
         buildIdentity: proposal.context.currentIdentity.buildIdentity + 1,
       },
       revision: ++placementCandidateWorkerRevision,
       sourceParameterCount: currentSourceParameterCount,
       parameterOverrides: [...appliedParameterOverrides],
-      parseRequest: {
+      projectRequest: {
         parameterBinding: true,
-        ...blueprintExportRequest(includeNumericParameters.checked, false, true),
+        validateTestGraph: false,
         ...(prototypeProfile === undefined ? {} : { prototypeProfile }),
       },
     },
@@ -4523,6 +4540,7 @@ function applyBlueprintImport(): void {
   blueprintImportProfileWarnings = [];
   refreshBlueprintImportPanel();
   sourceEditIdentity += 1;
+  placementEditController?.sourceChanged();
   scheduleRender(false);
 }
 

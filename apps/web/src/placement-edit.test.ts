@@ -8,7 +8,12 @@ import type { EntityProfile } from '@comblang/compiler/entity';
 import { createTrustedEntityReplayContext } from '@comblang/compiler/entity-replay-context';
 import { generateBlueprintJson } from '@comblang/compiler/blueprint-json';
 import type { EntityPrototype } from '@comblang/prototypes';
-import { compileSourceProgram } from '@comblang/runtime/source-compilation';
+import type { SourceProjectSnapshot } from '@comblang/language';
+import {
+  compileSourceProgram,
+  compileSourceProjectProgram,
+  sourceCompilationBlueprintProjection,
+} from '@comblang/runtime/source-compilation';
 
 import { buildCircuitSchematicScene } from './circuit-schematic-data.js';
 import { buildPhysicalBlueprintScene } from './blueprint-physical-scene.js';
@@ -17,6 +22,7 @@ import {
   bindPlacementEditControls,
   createPlacementEditController,
   createPlacementEditProposal,
+  placementCandidateProjectSnapshot,
   type PlacementEditContext,
   type PlacementEditControllerState,
   type PlacementEditEditor,
@@ -69,6 +75,20 @@ function compileArtifact(sourceText: string, environment = {}) {
   if (compilation.plan === undefined || compilation.resolvedCircuit === undefined)
     throw new Error('Expected a resolved source circuit for the placement fixture.');
   return createSourceCircuitArtifact(compilation.plan, compilation.resolvedCircuit);
+}
+
+function compileProjectArtifact(project: SourceProjectSnapshot, environment = {}) {
+  const result = compileSourceProjectProgram(project, environment, { validateTestGraph: false });
+  const compilation = result.compilation;
+  if (compilation?.plan === undefined || compilation.resolvedCircuit === undefined)
+    throw new Error(
+      `Expected a linked source project to compile: ${result.diagnostics.map(({ message }) => message).join('; ')}`,
+    );
+  const projection = sourceCompilationBlueprintProjection(
+    compilation,
+    compilation.resolvedCircuit.ir,
+  );
+  return createSourceCircuitArtifact(compilation.plan, compilation.resolvedCircuit, projection);
 }
 
 function contextFromArtifact(
@@ -279,7 +299,10 @@ class FakeControl {
   }
 }
 
-function applyRanges(source: string, ranges: readonly PlacementEditRange[]): string {
+function applyRanges(
+  source: string,
+  ranges: readonly { readonly from: number; readonly to: number; readonly insert: string }[],
+): string {
   let updated = source;
   for (const range of [...ranges].sort((left, right) => right.from - left.from)) {
     updated = `${updated.slice(0, range.from)}${range.insert}${updated.slice(range.to)}`;
@@ -809,8 +832,251 @@ describe('automatic source-backed placement insertion', () => {
   });
 });
 
+describe('linked-project placement editing', () => {
+  test('moves an automatic helper placement twice, applies only its owner file, and undoes cleanly', async () => {
+    const project: SourceProjectSnapshot = {
+      circuitEntry: 'src/main.ts',
+      testEntry: 'tests/circuit.test.ts',
+      files: [
+        {
+          path: 'src/main.ts',
+          text: [
+            "import { generated } from '../lib/generated.ts';",
+            "import { authored } from '../lib/authored.ts';",
+            'const output = new Network();',
+            'output += generated;',
+            'output += authored;',
+          ].join('\n'),
+        },
+        {
+          path: 'lib/generated.ts',
+          text: [
+            "const A = Signal('virtual', 'signal-A');",
+            'const input = new Network();',
+            'input += CC(2 * A);',
+            'export const generated = input[A] + 1;',
+          ].join('\n'),
+        },
+        {
+          path: 'lib/authored.ts',
+          text: [
+            "const B = Signal('virtual', 'signal-B');",
+            'export const authored = CC(3 * B).at(70, 80);',
+          ].join('\n'),
+        },
+        { path: 'tests/circuit.test.ts', text: "test('linked project', () => {});" },
+      ],
+    };
+    const originalGeneratedText = project.files.find(
+      ({ path }) => path === 'lib/generated.ts',
+    )!.text;
+    const environment = syntheticArithmeticEnvironment();
+    const baseline = compileProjectArtifact(project, environment);
+    const node = buildCircuitSchematicScene(baseline).nodes.find(
+      (candidate) =>
+        candidate.kind === 'entity' &&
+        candidate.source?.fileId === sourceFileId('lib/generated.ts'),
+    );
+    const physicalNode = buildPhysicalBlueprintScene(baseline).nodes.find(
+      (candidate) => candidate.id === node?.id,
+    );
+    if (node?.id === undefined || node.source === undefined || physicalNode === undefined)
+      throw new Error('Expected the generated helper Arithmetic placement.');
+
+    const acceptedIdentity = {
+      sourceRevision: 4,
+      sourceText: project.files.find(({ path }) => path === project.circuitEntry)!.text,
+      profileSelectionRevision: 2,
+      buildIdentity: 7,
+    };
+    let projectSnapshot = project;
+    let sourceEditIdentity = 12;
+    const ownerFileId = sourceFileId('lib/generated.ts');
+    const context: PlacementEditContext = {
+      workspace: true,
+      sourceFileId: ownerFileId,
+      currentIdentity: acceptedIdentity,
+      artifactIdentity: acceptedIdentity,
+      sourceEditIdentity,
+      projectSnapshot,
+      selectedNodeId: node.id,
+      placement: {
+        x: physicalNode.position.x,
+        y: physicalNode.position.y,
+        direction: physicalNode.direction,
+      },
+      ...(node.placementOrigin === undefined ? {} : { placementOrigin: node.placementOrigin }),
+      ...((node.placementOriginInstanceCount ?? node.sourceOriginInstanceCount) === undefined
+        ? {}
+        : { instanceCount: node.placementOriginInstanceCount ?? node.sourceOriginInstanceCount }),
+      sourceOrigin: node.source,
+      sourceInstancePath: node.instancePath,
+      ...(node.sourceOriginInstanceCount === undefined
+        ? {}
+        : { sourceInstanceCount: node.sourceOriginInstanceCount }),
+    };
+    const currentContext = (): PlacementEditContext => ({
+      ...context,
+      sourceEditIdentity,
+      projectSnapshot,
+    });
+    const ownerText = (): string =>
+      projectSnapshot.files.find(({ path }) => path === 'lib/generated.ts')?.text ?? '';
+    const editor: PlacementEditEditor = {
+      getValue: ownerText,
+      replaceRanges(ranges) {
+        const updatedText = applyRanges(ownerText(), ranges);
+        projectSnapshot = {
+          ...projectSnapshot,
+          files: projectSnapshot.files.map((file) =>
+            file.path === 'lib/generated.ts' ? { ...file, text: updatedText } : file,
+          ),
+        };
+        sourceEditIdentity += 1;
+      },
+    };
+    const compileCandidate = async (
+      proposal: PlacementEditProposal,
+    ): Promise<PlacementCandidate> => {
+      const candidateProject = placementCandidateProjectSnapshot(proposal);
+      if (candidateProject === undefined) throw new Error('Expected a complete candidate project.');
+      const candidateArtifact = compileProjectArtifact(candidateProject, environment);
+      const candidateCircuitText = candidateProject.files.find(
+        ({ path }) => path === candidateProject.circuitEntry,
+      )?.text;
+      if (candidateCircuitText === undefined)
+        throw new Error('Candidate circuit entry is missing.');
+      const verified = verifyPlacementCandidate(baseline, candidateArtifact, proposal, {
+        ...acceptedIdentity,
+        sourceText: candidateCircuitText,
+        buildIdentity: acceptedIdentity.buildIdentity + 1,
+      });
+      if (!verified.ok) throw new Error(verified.reason);
+      return verified.candidate;
+    };
+    const controller = createPlacementEditController(
+      currentContext,
+      editor,
+      () => undefined,
+      compileCandidate,
+    );
+    const settleCandidate = async (x: number, y: number): Promise<void> => {
+      for (
+        let attempt = 0;
+        attempt < 12 &&
+        (controller.state().proposal?.values.requested.x !== x ||
+          controller.state().proposal?.values.requested.y !== y);
+        attempt += 1
+      )
+        await Promise.resolve();
+      if (
+        controller.state().proposal?.values.requested.x !== x ||
+        controller.state().proposal?.values.requested.y !== y
+      )
+        throw new Error(`Candidate did not settle: ${controller.state().status}`);
+    };
+
+    controller.preview(20, 30);
+    await settleCandidate(20, 30);
+    expect(controller.state().proposal?.values.requested).toEqual({ x: 20, y: 30 });
+    controller.preview(40, 50);
+    await settleCandidate(40, 50);
+    expect(controller.state().proposal?.values.requested).toEqual({ x: 40, y: 50 });
+    controller.apply();
+
+    const appliedGeneratedText = ownerText();
+    expect(appliedGeneratedText).toContain('.at(40, 50)');
+    expect(projectSnapshot.files.find(({ path }) => path === 'src/main.ts')?.text).toBe(
+      project.files.find(({ path }) => path === 'src/main.ts')?.text,
+    );
+    expect(projectSnapshot.files.find(({ path }) => path === 'lib/authored.ts')?.text).toBe(
+      project.files.find(({ path }) => path === 'lib/authored.ts')?.text,
+    );
+    expect(projectSnapshot.files.find(({ path }) => path === 'tests/circuit.test.ts')?.text).toBe(
+      project.files.find(({ path }) => path === 'tests/circuit.test.ts')?.text,
+    );
+    const appliedArtifact = compileProjectArtifact(projectSnapshot, environment);
+    expect(
+      buildPhysicalBlueprintScene(appliedArtifact).nodes.find(({ id }) => id === node.id)?.position,
+    ).toEqual({ x: 40, y: 50 });
+
+    controller.undo();
+    expect(ownerText()).toBe(originalGeneratedText);
+    expect(projectSnapshot.files).toEqual(project.files);
+    expect(controller.state().undoAvailable).toBe(false);
+  });
+
+  test('unrelated source edits and owner renames invalidate previews', async () => {
+    const callText = 'input.at(1, 2)';
+    const originalText = `const output = ${callText};`;
+    let projectSnapshot: NonNullable<PlacementEditContext['projectSnapshot']> = {
+      circuitEntry: 'main.factorio.ts',
+      files: [
+        { path: 'main.factorio.ts', text: originalText },
+        { path: 'lib/helper.ts', text: 'export const helper = 1;' },
+      ],
+    };
+    let context = contextFor(originalText, callText, 'input', ['1', '2'], {
+      placement: { x: 1, y: 2 },
+      projectSnapshot,
+    });
+    let previewSignal: AbortSignal | undefined;
+    const editor: PlacementEditEditor = {
+      getValue: () =>
+        projectSnapshot.files.find(({ path }) => path === 'main.factorio.ts')?.text ?? '',
+      replaceRanges: vi.fn(),
+    };
+    const controller = createPlacementEditController(
+      () => context,
+      editor,
+      () => undefined,
+      (_proposal, signal) => {
+        previewSignal = signal;
+        return new Promise(() => undefined);
+      },
+    );
+
+    controller.preview(8, 9);
+    await Promise.resolve();
+    projectSnapshot = {
+      ...projectSnapshot,
+      files: projectSnapshot.files.map((file) =>
+        file.path === 'lib/helper.ts' ? { ...file, text: 'export const helper = 2;' } : file,
+      ),
+    };
+    context = { ...context, projectSnapshot };
+    controller.refresh();
+    expect(previewSignal?.aborted).toBe(true);
+    expect(controller.state().proposal).toBeUndefined();
+
+    controller.preview(8, 9);
+    await Promise.resolve();
+    const helperEditSignal = previewSignal;
+    projectSnapshot = { ...projectSnapshot, testEntry: 'lib/helper.ts' };
+    context = { ...context, projectSnapshot };
+    controller.refresh();
+    expect(helperEditSignal?.aborted).toBe(true);
+    expect(controller.state().proposal).toBeUndefined();
+
+    controller.preview(8, 9);
+    await Promise.resolve();
+    const ownerRenameSignal = previewSignal;
+    projectSnapshot = {
+      ...projectSnapshot,
+      circuitEntry: 'src/renamed.ts',
+      files: projectSnapshot.files.map((file) =>
+        file.path === 'main.factorio.ts' ? { ...file, path: 'src/renamed.ts' } : file,
+      ),
+    };
+    context = { ...context, projectSnapshot };
+    controller.refresh();
+    expect(ownerRenameSignal?.aborted).toBe(true);
+    expect(controller.state().proposal).toBeUndefined();
+  });
+});
+
 describe('placement edit controls and undo', () => {
-  test('file switches invalidate pending previews even when helper text is identical', async () => {
+  test('opening another project file does not invalidate a placement preview', async () => {
     const callText = 'input.at(1, 2)';
     const originalText = `const output = ${callText};`;
     let context = contextFor(originalText, callText, 'input', ['1', '2'], {
@@ -839,34 +1105,72 @@ describe('placement edit controls and undo', () => {
     await Promise.resolve();
     expect(previewSignal?.aborted).toBe(false);
 
-    context = { ...context, sourceFileId: sourceFileId('lib/helper.ts') };
     controller.refresh();
 
+    expect(previewSignal?.aborted).toBe(false);
+    expect(controller.state().compilingCandidate).toBe(true);
+    controller.cancel();
     expect(previewSignal?.aborted).toBe(true);
-    expect(controller.state().proposal).toBeUndefined();
     resolveCandidate?.({} as PlacementCandidate);
     await Promise.resolve();
     expect(editor.replaceRanges).not.toHaveBeenCalled();
   });
 
-  test('Apply and Undo require the circuit entry file even when another file has identical text', () => {
+  test('Apply and Undo edit exactly the placement owner file in a linked project', () => {
     const callText = 'input.at(1, 2)';
     const originalText = `const output = ${callText};`;
-    let context = contextFor(originalText, callText, 'input', ['1', '2'], {
+    const circuitText = "import { output } from './lib/helper.ts';";
+    const ownerPath = 'lib/helper.ts';
+    const ownerId = sourceFileId(ownerPath);
+    let projectSnapshot: NonNullable<PlacementEditContext['projectSnapshot']> = {
+      circuitEntry: 'main.factorio.ts',
+      files: [
+        { path: 'main.factorio.ts', text: circuitText },
+        { path: ownerPath, text: originalText },
+        { path: 'lib/other.ts', text: originalText },
+      ],
+    };
+    const entryIdentity = {
+      sourceRevision: 7,
+      sourceText: circuitText,
+      profileSelectionRevision: 3,
+      buildIdentity: 11,
+    };
+    const originalContext = contextFor(originalText, callText, 'input', ['1', '2'], {
       placement: { x: 1, y: 2 },
     });
-    let text = originalText;
+    const moveSpan = <T extends { readonly fileId: unknown }>(value: T) => ({
+      ...value,
+      fileId: ownerId,
+    });
+    let context: PlacementEditContext = {
+      ...originalContext,
+      sourceFileId: ownerId,
+      currentIdentity: entryIdentity,
+      artifactIdentity: entryIdentity,
+      projectSnapshot,
+      placementOrigin: {
+        ...originalContext.placementOrigin!,
+        source: moveSpan(originalContext.placementOrigin!.source!),
+        receiver: moveSpan(originalContext.placementOrigin!.receiver!),
+        arguments: originalContext.placementOrigin!.arguments!.map(moveSpan),
+      },
+    };
+    const ownerText = (): string =>
+      projectSnapshot.files.find(({ path }) => path === ownerPath)?.text ?? '';
     const editor: PlacementEditEditor = {
-      getValue: () => text,
+      getValue: ownerText,
       replaceRanges: vi.fn((ranges) => {
-        text = applyRanges(text, ranges);
+        const updatedText = applyRanges(ownerText(), ranges);
+        projectSnapshot = {
+          ...projectSnapshot,
+          files: projectSnapshot.files.map((file) =>
+            file.path === ownerPath ? { ...file, text: updatedText } : file,
+          ),
+        };
         context = {
           ...context,
-          currentIdentity: {
-            ...context.currentIdentity,
-            sourceRevision: context.currentIdentity.sourceRevision + 1,
-            sourceText: text,
-          },
+          projectSnapshot,
           sourceEditIdentity: context.sourceEditIdentity + 1,
         };
       }),
@@ -878,22 +1182,25 @@ describe('placement edit controls and undo', () => {
     );
 
     controller.preview(8, 9);
-    context = { ...context, sourceFileId: sourceFileId('lib/helper.ts') };
     controller.apply();
-    expect(editor.replaceRanges).not.toHaveBeenCalled();
-
-    context = { ...context, sourceFileId: fileId };
-    controller.preview(8, 9);
-    controller.apply();
+    expect(ownerText()).toContain('input.at(8, 9)');
+    expect(projectSnapshot.files.find(({ path }) => path === 'main.factorio.ts')?.text).toBe(
+      circuitText,
+    );
+    expect(projectSnapshot.files.find(({ path }) => path === 'lib/other.ts')?.text).toBe(
+      originalText,
+    );
     expect(controller.state().undoAvailable).toBe(true);
-    const appliedText = text;
-
-    // The helper now has exactly the edited text; ownership still forbids Undo there.
-    context = { ...context, sourceFileId: sourceFileId('lib/helper.ts') };
     controller.undo();
 
-    expect(text).toBe(appliedText);
-    expect(editor.replaceRanges).toHaveBeenCalledTimes(1);
+    expect(ownerText()).toBe(originalText);
+    expect(projectSnapshot.files.find(({ path }) => path === 'main.factorio.ts')?.text).toBe(
+      circuitText,
+    );
+    expect(projectSnapshot.files.find(({ path }) => path === 'lib/other.ts')?.text).toBe(
+      originalText,
+    );
+    expect(editor.replaceRanges).toHaveBeenCalledTimes(2);
     expect(controller.state().undoAvailable).toBe(false);
   });
 

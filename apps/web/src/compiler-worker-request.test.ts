@@ -318,6 +318,50 @@ output += CC(count() * Signal('virtual', 'signal-A'));`,
     expect(response.result.resolvedCircuit?.ir.entities).toHaveLength(1);
     expect(response.blueprintProjection).toBeDefined();
   });
+
+  test('candidate project requests can skip test-only graph diagnostics', async () => {
+    const project: CompilerWorkerProjectRequest['project'] = {
+      circuitEntry: 'src/main.ts',
+      testEntry: 'tests/circuit.test.ts',
+      files: [
+        {
+          path: 'src/main.ts',
+          text: `const output = new Network();
+output += CC(1 * Signal('virtual', 'signal-A'));`,
+        },
+        {
+          path: 'tests/circuit.test.ts',
+          text: `import { missing } from '../lib/test-helper.ts';
+test('candidate circuit', () => missing);`,
+        },
+        { path: 'lib/test-helper.ts', text: 'export const present = 1;' },
+      ],
+    };
+    const runtime = new CompilerWorkerRuntime();
+    const ordinary = await runtime.handleProject({
+      kind: 'project',
+      revision: 28,
+      project,
+      prototypeProfile: { source: builtinPrototypeDatabaseSource },
+    });
+    expect(
+      [...ordinary.result.compilerDiagnostics, ...ordinary.result.pipelineDiagnostics].some(
+        ({ message }) => message.includes('does not export "missing"'),
+      ),
+    ).toBe(true);
+
+    const candidate = await runtime.handleProject({
+      kind: 'project',
+      revision: 29,
+      project,
+      validateTestGraph: false,
+      prototypeProfile: { source: builtinPrototypeDatabaseSource },
+    });
+    expect(candidate.result.compilerDiagnostics).toEqual([]);
+    expect(candidate.result.pipelineDiagnostics).toEqual([]);
+    expect(candidate.result.plan).toBeDefined();
+    expect(candidate.blueprintProjection).toBeDefined();
+  });
 });
 
 describe('Worker blueprint export ingress', () => {

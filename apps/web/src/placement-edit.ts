@@ -1,7 +1,12 @@
 import ts from 'typescript';
 
 import type { EntityPlacement, PlacementOrigin } from '@comblang/compiler/ir';
-import type { SourceFileId, SourceSpan } from '@comblang/shared';
+import {
+  sourceFileId as sourceFileIdFromPath,
+  type SourceFileId,
+  type SourceSpan,
+} from '@comblang/shared';
+import type { SourceProjectSnapshot } from '@comblang/language';
 
 import {
   isCircuitSchematicCurrent,
@@ -19,6 +24,8 @@ export interface PlacementEditContext {
   readonly currentIdentity: CircuitSchematicIdentity;
   readonly artifactIdentity?: CircuitSchematicIdentity;
   readonly sourceEditIdentity: number;
+  /** Immutable linked project captured with the accepted physical artifact. */
+  readonly projectSnapshot?: SourceProjectSnapshot;
   readonly selectedNodeId?: string;
   readonly placement?: EntityPlacement;
   readonly placementOrigin?: PlacementEditOrigin;
@@ -157,6 +164,7 @@ function samePlacement(
 
 function snapshotContext(context: PlacementEditContext): PlacementEditContext {
   const origin = context.placementOrigin;
+  const projectSnapshot = context.projectSnapshot;
   return {
     workspace: context.workspace,
     sourceFileId: context.sourceFileId,
@@ -165,6 +173,17 @@ function snapshotContext(context: PlacementEditContext): PlacementEditContext {
       ? {}
       : { artifactIdentity: { ...context.artifactIdentity } }),
     sourceEditIdentity: context.sourceEditIdentity,
+    ...(projectSnapshot === undefined
+      ? {}
+      : {
+          projectSnapshot: {
+            circuitEntry: projectSnapshot.circuitEntry,
+            ...(projectSnapshot.testEntry === undefined
+              ? {}
+              : { testEntry: projectSnapshot.testEntry }),
+            files: projectSnapshot.files.map((file) => ({ ...file })),
+          },
+        }),
     ...(context.selectedNodeId === undefined ? {} : { selectedNodeId: context.selectedNodeId }),
     ...(context.placement === undefined ? {} : { placement: { ...context.placement } }),
     ...(origin === undefined
@@ -189,6 +208,54 @@ function snapshotContext(context: PlacementEditContext): PlacementEditContext {
       ? {}
       : { sourceInstanceCount: context.sourceInstanceCount }),
   };
+}
+
+function placementSourceFile(
+  context: PlacementEditContext,
+): SourceProjectSnapshot['files'][number] | undefined {
+  if (context.projectSnapshot === undefined)
+    return { path: 'main.factorio.ts', text: context.currentIdentity.sourceText };
+  return context.projectSnapshot.files.find(
+    ({ path }) => sourceFileIdFromPath(path) === context.sourceFileId,
+  );
+}
+
+function sameProjectSnapshot(
+  left: SourceProjectSnapshot | undefined,
+  right: SourceProjectSnapshot | undefined,
+): boolean {
+  if (left === undefined || right === undefined) return left === right;
+  return (
+    left.circuitEntry === right.circuitEntry &&
+    left.testEntry === right.testEntry &&
+    left.files.length === right.files.length &&
+    left.files.every(
+      (file, index) =>
+        file.path === right.files[index]?.path && file.text === right.files[index]?.text,
+    )
+  );
+}
+
+/** Makes a candidate snapshot with the placement patch applied to exactly its owning file. */
+export function placementCandidateProjectSnapshot(
+  proposal: PlacementEditProposal,
+): SourceProjectSnapshot | undefined {
+  const project = proposal.context.projectSnapshot;
+  const owner = placementSourceFile(proposal.context);
+  if (project === undefined || owner === undefined) return undefined;
+  let matches = 0;
+  let validOwner = true;
+  const files = project.files.map((file) => {
+    if (sourceFileIdFromPath(file.path) !== proposal.context.sourceFileId) return file;
+    matches += 1;
+    if (file.path !== owner.path || file.text !== owner.text) {
+      validOwner = false;
+      return file;
+    }
+    return { ...file, text: proposal.resultText };
+  });
+  if (matches !== 1 || !validOwner) return undefined;
+  return { ...project, files };
 }
 
 function spanMatchesNode(
@@ -343,6 +410,16 @@ export function createPlacementEditProposal(
     return blocked(
       'The workspace source, profile or build is stale; wait for a current compilation.',
     );
+  const owningSourceFile = placementSourceFile(context);
+  if (owningSourceFile === undefined)
+    return blocked('The selected placement source file is no longer in the project snapshot.');
+  if (
+    context.projectSnapshot !== undefined &&
+    context.projectSnapshot.files.find(({ path }) => path === context.projectSnapshot?.circuitEntry)
+      ?.text !== context.currentIdentity.sourceText
+  )
+    return blocked('The captured project does not match the accepted circuit revision.');
+  const sourceText = owningSourceFile.text;
   if (context.selectedNodeId === undefined)
     return blocked('Select a physical Entity or standalone Producer first.');
   if (context.placement === undefined)
@@ -356,9 +433,7 @@ export function createPlacementEditProposal(
       return blocked('No source-backed creation expression was recorded for automatic placement.');
     if (sourceOrigin.fileId !== context.sourceFileId)
       return blocked('The creation expression belongs to a different source file.');
-    if (
-      !spanMatchesNodeShape(sourceOrigin, context.sourceFileId, context.currentIdentity.sourceText)
-    )
+    if (!spanMatchesNodeShape(sourceOrigin, context.sourceFileId, sourceText))
       return blocked(
         'The recorded creation expression is foreign or stale for this source snapshot.',
       );
@@ -374,8 +449,8 @@ export function createPlacementEditProposal(
       );
 
     const sourceFile = ts.createSourceFile(
-      'main.factorio.ts',
-      context.currentIdentity.sourceText,
+      owningSourceFile.path,
+      sourceText,
       ts.ScriptTarget.Latest,
       true,
       ts.ScriptKind.TS,
@@ -442,19 +517,10 @@ export function createPlacementEditProposal(
   if (origin.source.fileId !== context.sourceFileId)
     return blocked('The placement call belongs to a different source file.');
   if (
-    !spanMatchesNodeShape(
-      origin.source,
-      context.sourceFileId,
-      context.currentIdentity.sourceText,
-    ) ||
-    !spanMatchesNodeShape(
-      origin.receiver,
-      context.sourceFileId,
-      context.currentIdentity.sourceText,
-    ) ||
+    !spanMatchesNodeShape(origin.source, context.sourceFileId, sourceText) ||
+    !spanMatchesNodeShape(origin.receiver, context.sourceFileId, sourceText) ||
     origin.arguments.some(
-      (argument) =>
-        !spanMatchesNodeShape(argument, context.sourceFileId, context.currentIdentity.sourceText),
+      (argument) => !spanMatchesNodeShape(argument, context.sourceFileId, sourceText),
     )
   )
     return blocked('One or more recorded placement ranges are foreign or stale.');
@@ -463,8 +529,8 @@ export function createPlacementEditProposal(
     return { kind: 'no-op', reason: 'Requested coordinates already match the current placement.' };
 
   const sourceFile = ts.createSourceFile(
-    'main.factorio.ts',
-    context.currentIdentity.sourceText,
+    owningSourceFile.path,
+    sourceText,
     ts.ScriptTarget.Latest,
     true,
     ts.ScriptKind.TS,
@@ -580,9 +646,14 @@ function proposalMatchesContext(
   editorText: string,
 ): boolean {
   const captured = proposal.context;
+  const capturedSourceFile = placementSourceFile(captured);
+  const currentSourceFile = placementSourceFile(current);
   return (
+    capturedSourceFile !== undefined &&
+    currentSourceFile !== undefined &&
     current.workspace &&
     captured.workspace &&
+    sameProjectSnapshot(current.projectSnapshot, captured.projectSnapshot) &&
     current.sourceFileId === captured.sourceFileId &&
     current.sourceEditIdentity === captured.sourceEditIdentity &&
     current.selectedNodeId === captured.selectedNodeId &&
@@ -597,7 +668,8 @@ function proposalMatchesContext(
     sameIdentity(current.artifactIdentity, captured.artifactIdentity) &&
     samePlacement(current.placement, captured.placement) &&
     sameOrigin(current.placementOrigin, captured.placementOrigin) &&
-    editorText === captured.currentIdentity.sourceText &&
+    editorText === capturedSourceFile.text &&
+    currentSourceFile.text === capturedSourceFile.text &&
     current.currentIdentity.sourceText === captured.currentIdentity.sourceText &&
     current.artifactIdentity !== undefined &&
     isCircuitSchematicCurrent(current.artifactIdentity, current.currentIdentity) &&
@@ -645,6 +717,7 @@ export function createPlacementEditController(
         readonly sourceFileId: PlacementEditContext['sourceFileId'];
         readonly workspace: boolean;
         readonly sourceEditIdentity: number;
+        readonly projectSnapshot?: SourceProjectSnapshot;
         readonly ranges: readonly SourceEditorRangeEdit[];
       }
     | undefined;
@@ -775,13 +848,14 @@ export function createPlacementEditController(
       mutationDepth -= 1;
 
       const after = getContext();
-      const expectedText = applyProposalEdits(
-        currentProposal.context.currentIdentity.sourceText,
-        currentProposal.edits,
-      );
+      const owner = placementSourceFile(currentProposal.context);
+      const candidateProject = placementCandidateProjectSnapshot(currentProposal);
+      const expectedText = applyProposalEdits(owner?.text ?? '', currentProposal.edits);
+      const afterOwner = placementSourceFile(after);
       if (
         editor.getValue() === expectedText &&
-        after.currentIdentity.sourceText === expectedText &&
+        afterOwner?.text === expectedText &&
+        sameProjectSnapshot(after.projectSnapshot, candidateProject) &&
         after.sourceFileId === currentProposal.context.sourceFileId &&
         after.workspace === currentProposal.context.workspace &&
         after.sourceEditIdentity !== currentProposal.context.sourceEditIdentity
@@ -791,6 +865,9 @@ export function createPlacementEditController(
           sourceFileId: after.sourceFileId,
           workspace: after.workspace,
           sourceEditIdentity: after.sourceEditIdentity,
+          ...(after.projectSnapshot === undefined
+            ? {}
+            : { projectSnapshot: after.projectSnapshot }),
           ranges: inverseEdits(currentProposal),
         };
         status = 'Placement applied. Undo is available while the source remains unchanged.';
@@ -802,9 +879,11 @@ export function createPlacementEditController(
     undo() {
       if (undo === undefined) return;
       const current = getContext();
+      const currentSourceFile = placementSourceFile(current);
       if (
         editor.getValue() !== undo.expectedText ||
-        current.currentIdentity.sourceText !== undo.expectedText ||
+        currentSourceFile?.text !== undo.expectedText ||
+        !sameProjectSnapshot(current.projectSnapshot, undo.projectSnapshot) ||
         current.sourceFileId !== undo.sourceFileId ||
         current.workspace !== undo.workspace ||
         current.sourceEditIdentity !== undo.sourceEditIdentity
@@ -857,19 +936,19 @@ export function createPlacementEditController(
     },
     refresh() {
       const preview = proposal ?? pendingProposal ?? candidateProposal;
-      if (
-        preview !== undefined &&
-        !proposalMatchesContext(preview, getContext(), editor.getValue())
-      ) {
+      const current = getContext();
+      const currentSourceFile = placementSourceFile(current);
+      if (preview !== undefined && !proposalMatchesContext(preview, current, editor.getValue())) {
         clearProposal('Placement preview is stale; preview again against the current source.');
       }
       if (
         undo !== undefined &&
         (editor.getValue() !== undo.expectedText ||
-          getContext().currentIdentity.sourceText !== undo.expectedText ||
-          getContext().sourceFileId !== undo.sourceFileId ||
-          getContext().workspace !== undo.workspace ||
-          getContext().sourceEditIdentity !== undo.sourceEditIdentity)
+          currentSourceFile?.text !== undo.expectedText ||
+          !sameProjectSnapshot(current.projectSnapshot, undo.projectSnapshot) ||
+          current.sourceFileId !== undo.sourceFileId ||
+          current.workspace !== undo.workspace ||
+          current.sourceEditIdentity !== undo.sourceEditIdentity)
       ) {
         undo = undefined;
         status = 'Undo is unavailable because the source changed after Apply.';

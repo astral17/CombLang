@@ -442,27 +442,36 @@ describe('multi-file workbench write ownership', () => {
     expect(main).not.toContain('saveTestDraft(');
   });
 
-  test('requires the mounted circuit entry for placement edits and invalidates on switches', () => {
+  test('routes linked placement edits to their owner and preserves previews when files open', () => {
     const context = main.slice(
       main.indexOf('function currentPlacementEditContext()'),
       main.indexOf('function renderPlacementEditState('),
     );
     const mount = main.slice(
       main.indexOf('function mountWorkbenchProjectFile('),
-      main.indexOf('function openWorkbenchProjectFile('),
+      main.indexOf('function mountWorkbenchProjectState('),
     );
     const activate = main.slice(
       main.indexOf('function activateDocument('),
       main.indexOf('function activateOutput('),
     );
-
-    expect(context).toContain('sourceFileId: sourceFileId(sourceEditorPath)');
-    expect(main).toContain(
-      'sourceEditorOwnsCircuitEntry = sourceEditorPath === workbenchProject.snapshot.circuitEntry',
+    const editorAdapter = main.slice(
+      main.indexOf('placementEditController = createPlacementEditController('),
+      main.indexOf('bindPlacementEditControls('),
     );
-    expect(mount).toContain('placementEditController?.sourceChanged();');
-    expect(activate).toContain('placementEditController?.sourceChanged();');
+
+    expect(context).toContain('placementOwner?.fileId ?? sourceFileId(sourceEditorPath)');
+    expect(context).toContain('projectSnapshot: workbenchProject.snapshot');
+    expect(main).not.toContain('sourceEditorOwnsCircuitEntry');
+    expect(mount).not.toContain('placementEditController?.sourceChanged();');
+    expect(activate).not.toContain('placementEditController?.sourceChanged();');
+    expect(editorAdapter).toContain('projectPathForFileId(context.sourceFileId)');
+    expect(editorAdapter).toContain('revealWorkbenchSourceSpan(ownerSpan)');
+    expect(editorAdapter).toContain('sourceEditor.replaceRanges(ranges)');
     expect(placementEdit).toContain('current.sourceFileId === captured.sourceFileId');
     expect(placementEdit).toContain('current.sourceFileId !== undo.sourceFileId');
+    expect(placementEdit).toContain(
+      'sameProjectSnapshot(current.projectSnapshot, captured.projectSnapshot)',
+    );
   });
 });

@@ -365,7 +365,7 @@ export class CompilerWorkerRuntime {
         const result = compileLinkedSourceProjectProgram(
           linked,
           resolved.environment,
-          { validateTestGraph: true },
+          { validateTestGraph: request.validateTestGraph !== false },
           observe,
         );
         if (result.compilation === undefined) {

@@ -61,6 +61,8 @@ export interface CompilerWorkerProjectRequest {
   readonly prototypeProfile?: BrowserPrototypeProfile;
   readonly entityReplayContext?: EntityReplayContextTransport;
   readonly parameterBinding?: boolean;
+  /** Skip diagnostics produced only by the project's test graph. */
+  readonly validateTestGraph?: boolean;
 }
 
 export type CompilerWorkerSourceRequest = CompilerWorkerRequest | CompilerWorkerProjectRequest;
