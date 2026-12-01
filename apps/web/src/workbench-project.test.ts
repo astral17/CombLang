@@ -1,19 +1,35 @@
 import { readFileSync } from 'node:fs';
 import { describe, expect, it } from 'vitest';
-import { sourceProjectLimits } from '@comblang/language';
+import {
+  linkSourceProject,
+  sourceProjectLimits,
+  sourceProjectModuleReferences,
+} from '@comblang/language';
+import { CompilerWorkerRuntime } from './compiler-worker-request.js';
+import { runWebProjectTestsWithExecutionResolver } from './web-test-runner.js';
 
 import { SOURCE_DRAFT_KEY } from './source-draft.js';
 import { TEST_DRAFT_KEY } from './test-draft.js';
 import {
   addWorkbenchProjectFile,
+  commitWorkbenchProjectImport,
   createWorkbenchProject,
   editWorkbenchProjectFile,
   loadWorkbenchProject,
+  parseWorkbenchProjectDocument,
+  readWorkbenchProjectImportFile,
+  removeWorkbenchProjectFile,
+  renameWorkbenchProjectFile,
   saveWorkbenchProject,
+  serializeWorkbenchProjectDocument,
   setWorkbenchActiveFile,
   setWorkbenchCircuitEntry,
   setWorkbenchTestEntry,
+  WORKBENCH_PROJECT_DOCUMENT_FORMAT,
+  WORKBENCH_PROJECT_DOCUMENT_MAX_BYTES,
   WORKBENCH_PROJECT_KEY,
+  WorkbenchProjectImportRequestGate,
+  type WorkbenchProjectState,
 } from './workbench-project.js';
 
 function storage(seed: Record<string, string> = {}) {
@@ -31,6 +47,33 @@ function storage(seed: Record<string, string> = {}) {
 
 const examples = { source: 'const output = new Network();', tests: 'test("sample", () => {});' };
 const mainSource = readFileSync(new URL('./main.ts', import.meta.url), 'utf8');
+const projectSource = readFileSync(new URL('./workbench-project.ts', import.meta.url), 'utf8');
+const workbenchHtml = readFileSync(new URL('../index.html', import.meta.url), 'utf8');
+
+function projectReferences(project: WorkbenchProjectState) {
+  return sourceProjectModuleReferences(project.snapshot) ?? [];
+}
+
+function encodedBuffer(text: string): ArrayBuffer {
+  const bytes = new TextEncoder().encode(text);
+  return bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength) as ArrayBuffer;
+}
+
+function serializedProjectText(project: WorkbenchProjectState): string {
+  const serialized = serializeWorkbenchProjectDocument(project);
+  if (!serialized.ok) throw new Error(serialized.message);
+  return serialized.text;
+}
+
+function deferred<Value>() {
+  let resolve!: (value: Value) => void;
+  let reject!: (reason?: unknown) => void;
+  const promise = new Promise<Value>((resolvePromise, rejectPromise) => {
+    resolve = resolvePromise;
+    reject = rejectPromise;
+  });
+  return { promise, resolve, reject };
+}
 
 describe('multi-file workbench project state', () => {
   it('migrates legacy drafts exactly, including an empty draft, without removing legacy keys', () => {
@@ -251,5 +294,563 @@ describe('multi-file workbench project state', () => {
   it('keeps legacy drafts read-only after project storage takes ownership', () => {
     expect(mainSource).not.toContain('saveSourceDraft(');
     expect(mainSource).not.toContain('saveTestDraft(');
+  });
+
+  it('wires bounded import, explicit Apply/Cancel, one replacement build, and stale Worker rejection', () => {
+    const intake = mainSource.slice(
+      mainSource.indexOf('async function prepareWorkbenchProjectImport('),
+      mainSource.indexOf('function cancelWorkbenchProjectImport('),
+    );
+    const apply = mainSource.slice(
+      mainSource.indexOf('function applyWorkbenchProjectImport('),
+      mainSource.indexOf('function openWorkbenchProjectFile('),
+    );
+    const cancel = mainSource.slice(
+      mainSource.indexOf('function cancelWorkbenchProjectImport('),
+      mainSource.indexOf('function applyWorkbenchProjectImport('),
+    );
+    const render = mainSource.slice(
+      mainSource.indexOf('function scheduleRender('),
+      mainSource.indexOf('includeNumericParameters.addEventListener'),
+    );
+    const changeHandler = mainSource.slice(
+      mainSource.indexOf("projectImportInput.addEventListener('change'"),
+      mainSource.indexOf("projectImportCancel.addEventListener('click'"),
+    );
+
+    expect(workbenchHtml).toContain('id="project-export"');
+    expect(workbenchHtml).toContain('id="project-import"');
+    expect(workbenchHtml).toContain('id="project-import-cancel"');
+    expect(workbenchHtml).toContain('id="project-import-apply"');
+    expect(mainSource).toContain("new URL('./parser.worker.ts', import.meta.url)");
+    expect(mainSource).not.toContain('sourceProjectModuleReferences(');
+    expect(intake).toContain('readWorkbenchProjectImportFile(');
+    expect(intake).not.toContain('projectImportInput.value');
+    expect(changeHandler).toContain("projectImportInput.value = ''");
+    expect(projectSource.indexOf('file.size > WORKBENCH_PROJECT_DOCUMENT_MAX_BYTES')).toBeLessThan(
+      projectSource.indexOf('await file.arrayBuffer()'),
+    );
+    expect(changeHandler.indexOf('.begin(workbenchProject)')).toBeLessThan(
+      changeHandler.indexOf('prepareWorkbenchProjectImport(file, request)'),
+    );
+    expect(apply).toContain('commitWorkbenchProjectImport(');
+    expect(apply).toContain('workbenchProjectImportRequests.invalidate()');
+    expect(apply).toContain('mountWorkbenchProjectState();');
+    expect(apply.match(/scheduleRender\(false\)/g)).toHaveLength(1);
+    expect(cancel).not.toContain('workbenchProject =');
+    expect(cancel).not.toContain('saveWorkbenchProject(');
+    expect(cancel).toContain('workbenchProjectImportRequests.invalidate()');
+    expect(render).toContain('currentRevision = ++operationCounter;');
+    expect(mainSource).toContain('event.data.revision !== currentRevision');
+  });
+
+  it('ignores an older delayed import after the newer selection resolves first', async () => {
+    const current = createWorkbenchProject({
+      files: [{ path: 'current.ts', text: 'current' }],
+      circuitEntry: 'current.ts',
+    });
+    const firstCandidate = createWorkbenchProject({
+      files: [{ path: 'first.ts', text: 'first' }],
+      circuitEntry: 'first.ts',
+    });
+    const latestCandidate = createWorkbenchProject({
+      files: [{ path: 'latest.ts', text: 'latest' }],
+      circuitEntry: 'latest.ts',
+    });
+    expect(current.ok && firstCandidate.ok && latestCandidate.ok).toBe(true);
+    if (!current.ok || !firstCandidate.ok || !latestCandidate.ok) return;
+
+    const gate = new WorkbenchProjectImportRequestGate();
+    const firstFile = deferred<ArrayBuffer>();
+    const firstRequest = gate.begin(current.project);
+    const firstRead = readWorkbenchProjectImportFile(
+      { name: 'first.json', size: 1, arrayBuffer: () => firstFile.promise },
+      gate,
+      firstRequest,
+      () => current.project,
+    );
+    const latestFile = deferred<ArrayBuffer>();
+    const latestRequest = gate.begin(current.project);
+    const latestRead = readWorkbenchProjectImportFile(
+      { name: 'latest.json', size: 1, arrayBuffer: () => latestFile.promise },
+      gate,
+      latestRequest,
+      () => current.project,
+    );
+
+    latestFile.resolve(encodedBuffer(serializedProjectText(latestCandidate.project)));
+    expect(await latestRead).toEqual({ status: 'ready', project: latestCandidate.project });
+    firstFile.resolve(encodedBuffer(serializedProjectText(firstCandidate.project)));
+    expect(await firstRead).toEqual({ status: 'obsolete' });
+    expect(gate.isCurrent(latestRequest, current.project)).toBe(true);
+  });
+
+  it('ignores import read failures after a newer request replaces them', async () => {
+    const current = createWorkbenchProject({
+      files: [{ path: 'current.ts', text: 'current' }],
+      circuitEntry: 'current.ts',
+    });
+    expect(current.ok).toBe(true);
+    if (!current.ok) return;
+
+    const gate = new WorkbenchProjectImportRequestGate();
+    const delayedRead = deferred<ArrayBuffer>();
+    const obsoleteRequest = gate.begin(current.project);
+    const obsoleteRead = readWorkbenchProjectImportFile(
+      { name: 'obsolete.json', size: 1, arrayBuffer: () => delayedRead.promise },
+      gate,
+      obsoleteRequest,
+      () => current.project,
+    );
+    gate.begin(current.project);
+    delayedRead.reject(new Error('read failed'));
+
+    expect(await obsoleteRead).toEqual({ status: 'obsolete' });
+  });
+
+  it('ignores a delayed import when the project changes or the dialog is canceled', async () => {
+    const current = createWorkbenchProject({
+      files: [{ path: 'current.ts', text: 'current' }],
+      circuitEntry: 'current.ts',
+    });
+    expect(current.ok).toBe(true);
+    if (!current.ok) return;
+
+    const gate = new WorkbenchProjectImportRequestGate();
+    const changedProjectRead = deferred<ArrayBuffer>();
+    const changedProjectRequest = gate.begin(current.project);
+    let activeProject = current.project;
+    const changedProjectResult = readWorkbenchProjectImportFile(
+      { name: 'changed.json', size: 1, arrayBuffer: () => changedProjectRead.promise },
+      gate,
+      changedProjectRequest,
+      () => activeProject,
+    );
+    const changedProject = editWorkbenchProjectFile(current.project, 'current.ts', 'edited');
+    expect(changedProject.ok).toBe(true);
+    if (!changedProject.ok) return;
+    activeProject = changedProject.project;
+    changedProjectRead.resolve(encodedBuffer('{}'));
+    expect(await changedProjectResult).toEqual({ status: 'obsolete' });
+
+    activeProject = current.project;
+    const canceledRead = deferred<ArrayBuffer>();
+    const canceledRequest = gate.begin(current.project);
+    const canceledResult = readWorkbenchProjectImportFile(
+      { name: 'canceled.json', size: 1, arrayBuffer: () => canceledRead.promise },
+      gate,
+      canceledRequest,
+      () => activeProject,
+    );
+    gate.invalidate();
+    canceledRead.resolve(encodedBuffer('{}'));
+    expect(await canceledResult).toEqual({ status: 'obsolete' });
+  });
+
+  it('rejects oversized imports before reading their bytes', async () => {
+    const current = createWorkbenchProject({
+      files: [{ path: 'current.ts', text: 'current' }],
+      circuitEntry: 'current.ts',
+    });
+    expect(current.ok).toBe(true);
+    if (!current.ok) return;
+    const gate = new WorkbenchProjectImportRequestGate();
+    const request = gate.begin(current.project);
+    let reads = 0;
+    const result = await readWorkbenchProjectImportFile(
+      {
+        name: 'oversized.json',
+        size: WORKBENCH_PROJECT_DOCUMENT_MAX_BYTES + 1,
+        arrayBuffer: async () => {
+          reads += 1;
+          return encodedBuffer('{}');
+        },
+      },
+      gate,
+      request,
+      () => current.project,
+    );
+    expect(result).toMatchObject({
+      status: 'invalid',
+      message: expect.stringContaining('size limit'),
+    });
+    expect(reads).toBe(0);
+  });
+
+  it('round-trips an arbitrary multi-file snapshot, roles, active file, Unicode and empty text', () => {
+    const project = createWorkbenchProject(
+      {
+        files: [
+          { path: 'src/схема.ts', text: 'const символ = "сигнал";\r\n' },
+          { path: 'src/lib/empty.ts', text: '' },
+          { path: 'qa/run.test.ts', text: `import { assertValue } from '../src/lib/assert.ts';` },
+          { path: 'src/lib/assert.ts', text: 'export const assertValue = 1;' },
+        ],
+        circuitEntry: 'src/схема.ts',
+        testEntry: 'qa/run.test.ts',
+      },
+      'src/lib/empty.ts',
+    );
+    expect(project.ok).toBe(true);
+    if (!project.ok) return;
+
+    const exported = serializeWorkbenchProjectDocument(project.project);
+    expect(exported.ok).toBe(true);
+    if (!exported.ok || exported.text === undefined) return;
+    expect(JSON.parse(exported.text)).toMatchObject({ format: WORKBENCH_PROJECT_DOCUMENT_FORMAT });
+    const restored = parseWorkbenchProjectDocument(exported.text);
+
+    expect(restored).toEqual(project);
+    expect(restored.ok && restored.project.snapshot.files).toContainEqual({
+      path: 'src/lib/empty.ts',
+      text: '',
+    });
+  });
+
+  it('compiles and runs the same shared-helper project after portable export and import', async () => {
+    const project = createWorkbenchProject({
+      files: [
+        {
+          path: 'src/circuit.ts',
+          text: "import { value } from '../lib/value.ts';\nconst A = Signal('virtual', 'signal-A');\nconst output = new Network();\noutput += CC(value() * A);",
+        },
+        { path: 'lib/value.ts', text: 'export function value(): number { return 5; }' },
+        {
+          path: 'tests/circuit.test.ts',
+          text: "import { value } from '../lib/value.ts';\ntest('portable project', ({ network, tick, expectSignal }) => {\n  tick(1);\n  expectSignal(network('output'), Signal('virtual', 'signal-A')).toBe(value());\n});",
+        },
+      ],
+      circuitEntry: 'src/circuit.ts',
+      testEntry: 'tests/circuit.test.ts',
+    });
+    expect(project.ok).toBe(true);
+    if (!project.ok) return;
+    const serialized = serializeWorkbenchProjectDocument(project.project);
+    expect(serialized.ok).toBe(true);
+    if (!serialized.ok) return;
+    const imported = parseWorkbenchProjectDocument(serialized.text);
+    expect(imported.ok).toBe(true);
+    if (!imported.ok) return;
+
+    const compiled = await new CompilerWorkerRuntime().handleProject({
+      kind: 'project',
+      revision: 1,
+      project: imported.project.snapshot,
+    });
+    expect(compiled.result.compilerDiagnostics).toEqual([]);
+    expect(compiled.result.pipelineDiagnostics).toEqual([]);
+    if (compiled.result.plan === undefined || compiled.result.resolvedCircuit === undefined)
+      throw new Error('Expected the imported project to produce a concrete circuit pair.');
+    const run = await runWebProjectTestsWithExecutionResolver(
+      async () => ({
+        plan: compiled.result.plan!,
+        resolvedCircuit: compiled.result.resolvedCircuit!,
+      }),
+      imported.project.snapshot,
+    );
+
+    expect(run).toMatchObject({ passed: 1, failed: 0 });
+  });
+
+  it('rejects invalid formats, invalid active paths, malformed JSON and oversized documents', () => {
+    const base = {
+      snapshot: { files: [{ path: 'main.ts', text: '' }], circuitEntry: 'main.ts' },
+    };
+    expect(parseWorkbenchProjectDocument('{not json')).toMatchObject({ ok: false });
+    expect(
+      parseWorkbenchProjectDocument(
+        JSON.stringify({ format: WORKBENCH_PROJECT_DOCUMENT_FORMAT, ...base }),
+      ),
+    ).toMatchObject({ ok: true, project: { activeFile: 'main.ts' } });
+    expect(
+      parseWorkbenchProjectDocument(JSON.stringify({ format: 'factorio-blueprint/v1', ...base })),
+    ).toMatchObject({ ok: false, message: expect.stringContaining('Unsupported project format') });
+    expect(
+      parseWorkbenchProjectDocument(
+        JSON.stringify({
+          format: WORKBENCH_PROJECT_DOCUMENT_FORMAT,
+          ...base,
+          activeFile: 'missing.ts',
+        }),
+      ),
+    ).toMatchObject({ ok: false, message: expect.stringContaining('Active file') });
+    expect(
+      parseWorkbenchProjectDocument(' '.repeat(WORKBENCH_PROJECT_DOCUMENT_MAX_BYTES + 1)),
+    ).toMatchObject({ ok: false, message: expect.stringContaining('size limit') });
+  });
+
+  it('keeps project state and saved data untouched until an import is explicitly committed', () => {
+    const local = storage({ [WORKBENCH_PROJECT_KEY]: 'saved-before-import' });
+    const current = createWorkbenchProject({
+      files: [{ path: 'main.ts', text: 'current' }],
+      circuitEntry: 'main.ts',
+    });
+    const incoming = createWorkbenchProject({
+      files: [{ path: 'incoming.ts', text: 'incoming' }],
+      circuitEntry: 'incoming.ts',
+    });
+    expect(current.ok && incoming.ok).toBe(true);
+    if (!current.ok || !incoming.ok) return;
+    const parsed = parseWorkbenchProjectDocument(
+      JSON.stringify({
+        format: WORKBENCH_PROJECT_DOCUMENT_FORMAT,
+        snapshot: incoming.project.snapshot,
+        activeFile: incoming.project.activeFile,
+      }),
+    );
+    expect(parsed.ok).toBe(true);
+    expect(current.project.snapshot.files[0]?.text).toBe('current');
+    expect(local.values.get(WORKBENCH_PROJECT_KEY)).toBe('saved-before-import');
+  });
+
+  it('rejects a stale import without writing and keeps the previous saved project on quota failure', () => {
+    const expected = createWorkbenchProject({
+      files: [{ path: 'main.ts', text: 'before' }],
+      circuitEntry: 'main.ts',
+    });
+    const candidate = createWorkbenchProject({
+      files: [{ path: 'new.ts', text: 'incoming' }],
+      circuitEntry: 'new.ts',
+    });
+    expect(expected.ok && candidate.ok).toBe(true);
+    if (!expected.ok || !candidate.ok) return;
+    const changed = editWorkbenchProjectFile(expected.project, 'main.ts', 'changed');
+    expect(changed.ok).toBe(true);
+    if (!changed.ok) return;
+    let writes = 0;
+    const stale = commitWorkbenchProjectImport(
+      {
+        getItem: () => 'saved-before-import',
+        setItem: () => {
+          writes += 1;
+        },
+      },
+      changed.project,
+      expected.project,
+      candidate.project,
+      true,
+    );
+    expect(stale).toEqual({ status: 'stale' });
+    expect(writes).toBe(0);
+
+    const local = storage({ [WORKBENCH_PROJECT_KEY]: 'saved-before-import' });
+    const failed = commitWorkbenchProjectImport(
+      {
+        getItem: (key) => local.getItem(key),
+        setItem: () => {
+          throw new Error('quota');
+        },
+      },
+      expected.project,
+      expected.project,
+      candidate.project,
+      true,
+    );
+    expect(failed).toMatchObject({ status: 'applied', saved: false });
+    expect(local.values.get(WORKBENCH_PROJECT_KEY)).toBe('saved-before-import');
+    expect(failed.status === 'applied' && failed.project.snapshot.files[0]?.text).toBe('incoming');
+
+    const unavailable = commitWorkbenchProjectImport(
+      undefined,
+      expected.project,
+      expected.project,
+      candidate.project,
+      false,
+    );
+    expect(unavailable).toMatchObject({ status: 'applied', saved: false });
+  });
+
+  it('renames files and rewrites supported imports from other files and the moved file', () => {
+    const project = createWorkbenchProject(
+      {
+        files: [
+          {
+            path: 'src/level/main.ts',
+            text: `import { count } from '../../lib/count.ts';\nexport const output = count(); // keep`,
+          },
+          { path: 'lib/count.ts', text: 'export function count() { return 1; }' },
+          { path: 'qa/test.ts', text: `import { count } from '../lib/count.ts';` },
+        ],
+        circuitEntry: 'src/level/main.ts',
+        testEntry: 'qa/test.ts',
+      },
+      'src/level/main.ts',
+    );
+    expect(project.ok).toBe(true);
+    if (!project.ok) return;
+
+    const targetMoved = renameWorkbenchProjectFile(
+      project.project,
+      'lib/count.ts',
+      'lib/math/count.ts',
+      projectReferences(project.project),
+    );
+    expect(targetMoved.ok).toBe(true);
+    if (!targetMoved.ok) return;
+    expect(
+      targetMoved.project.snapshot.files.find(({ path }) => path === 'src/level/main.ts')?.text,
+    ).toContain(`from '../../lib/math/count.ts'`);
+    expect(
+      targetMoved.project.snapshot.files.find(({ path }) => path === 'qa/test.ts')?.text,
+    ).toContain(`from '../lib/math/count.ts'`);
+
+    const importerMoved = renameWorkbenchProjectFile(
+      targetMoved.project,
+      'src/level/main.ts',
+      'src/main.ts',
+      projectReferences(targetMoved.project),
+    );
+    expect(importerMoved.ok).toBe(true);
+    if (!importerMoved.ok) return;
+    expect(importerMoved.project.snapshot.circuitEntry).toBe('src/main.ts');
+    expect(importerMoved.project.activeFile).toBe('src/main.ts');
+    expect(
+      importerMoved.project.snapshot.files.find(({ path }) => path === 'src/main.ts')?.text,
+    ).toContain(`from '../lib/math/count.ts'`);
+    expect(
+      importerMoved.project.snapshot.files.find(({ path }) => path === 'src/main.ts')?.text,
+    ).toContain('export const output = count(); // keep');
+    expect(linkSourceProject(importerMoved.project.snapshot)?.diagnostics).toEqual([]);
+  });
+
+  it.each(['lib/count#2.ts', 'lib/count?2.ts'])(
+    'rejects a referenced rename to %s when the existing resolver cannot express its target',
+    (requestedPath) => {
+      const project = createWorkbenchProject({
+        files: [
+          {
+            path: 'main.ts',
+            text: `import { count } from './lib/count.ts';\nexport const output = count();`,
+          },
+          { path: 'lib/count.ts', text: 'export function count() { return 1; }' },
+        ],
+        circuitEntry: 'main.ts',
+      });
+      expect(project.ok).toBe(true);
+      if (!project.ok) return;
+
+      const renamed = renameWorkbenchProjectFile(
+        project.project,
+        'lib/count.ts',
+        requestedPath,
+        projectReferences(project.project),
+      );
+
+      expect(renamed).toMatchObject({
+        ok: false,
+        message: expect.stringContaining('supported import'),
+      });
+      expect(project.project.snapshot.files).toEqual([
+        {
+          path: 'main.ts',
+          text: `import { count } from './lib/count.ts';\nexport const output = count();`,
+        },
+        { path: 'lib/count.ts', text: 'export function count() { return 1; }' },
+      ]);
+    },
+  );
+
+  it('keeps rewritten imports linkable when the renamed target contains quotes and Unicode', () => {
+    const project = createWorkbenchProject({
+      files: [
+        {
+          path: 'src/main.ts',
+          text: "import { count } from '../lib/count.ts';\nexport const output = count();",
+        },
+        { path: 'lib/count.ts', text: 'export function count() { return 7; }' },
+      ],
+      circuitEntry: 'src/main.ts',
+    });
+    expect(project.ok).toBe(true);
+    if (!project.ok) return;
+
+    const renamed = renameWorkbenchProjectFile(
+      project.project,
+      'lib/count.ts',
+      "lib/счётчик'one.ts",
+      projectReferences(project.project),
+    );
+    expect(renamed.ok).toBe(true);
+    if (!renamed.ok) return;
+    const source = renamed.project.snapshot.files.find(({ path }) => path === 'src/main.ts')?.text;
+    expect(source).toContain(String.raw`from '../lib/счётчик\'one.ts'`);
+    expect(linkSourceProject(renamed.project.snapshot)?.diagnostics).toEqual([]);
+  });
+
+  it('reports unsupported relative imports before rename and leaves their syntax unchanged', () => {
+    const project = createWorkbenchProject({
+      files: [
+        {
+          path: 'main.ts',
+          text: `import value from './helper.ts';\nconst pending = import('./helper.ts');`,
+        },
+        { path: 'helper.ts', text: 'export default 1;' },
+      ],
+      circuitEntry: 'main.ts',
+    });
+    expect(project.ok).toBe(true);
+    if (!project.ok) return;
+    const renamed = renameWorkbenchProjectFile(
+      project.project,
+      'helper.ts',
+      'lib/helper.ts',
+      projectReferences(project.project),
+    );
+    expect(renamed.ok).toBe(true);
+    if (!renamed.ok) return;
+    expect(renamed.warnings).toHaveLength(2);
+    expect(renamed.project.snapshot.files[0]?.text).toContain(`from './helper.ts'`);
+    expect(renamed.project.snapshot.files[0]?.text).toContain(`import('./helper.ts')`);
+  });
+
+  it('rejects a canonical rename conflict before changing the project', () => {
+    const project = createWorkbenchProject({
+      files: [
+        { path: 'main.ts', text: 'circuit' },
+        { path: 'lib/helper.ts', text: 'helper' },
+      ],
+      circuitEntry: 'main.ts',
+    });
+    expect(project.ok).toBe(true);
+    if (!project.ok) return;
+    const renamed = renameWorkbenchProjectFile(project.project, 'lib/helper.ts', './main.ts');
+    expect(renamed).toMatchObject({
+      ok: false,
+      message: expect.stringContaining('Duplicate project path'),
+    });
+    expect(project.project.snapshot.files.map(({ path }) => path)).toEqual([
+      'main.ts',
+      'lib/helper.ts',
+    ]);
+  });
+
+  it('clears a removed test role, reassigns active selection, and protects the circuit entry', () => {
+    const project = createWorkbenchProject(
+      {
+        files: [
+          { path: 'main.ts', text: '' },
+          { path: 'tests.ts', text: '' },
+          { path: 'helper.ts', text: '' },
+        ],
+        circuitEntry: 'main.ts',
+        testEntry: 'tests.ts',
+      },
+      'tests.ts',
+    );
+    expect(project.ok).toBe(true);
+    if (!project.ok) return;
+    expect(removeWorkbenchProjectFile(project.project, 'main.ts')).toMatchObject({
+      ok: false,
+      message: expect.stringContaining('Choose another circuit entry'),
+    });
+    const removed = removeWorkbenchProjectFile(project.project, 'tests.ts');
+    expect(removed.ok).toBe(true);
+    if (!removed.ok) return;
+    expect(removed.project.snapshot.testEntry).toBeUndefined();
+    expect(removed.project.activeFile).toBe('main.ts');
+    expect(removed.project.snapshot.files.map(({ path }) => path)).toEqual([
+      'main.ts',
+      'helper.ts',
+    ]);
   });
 });

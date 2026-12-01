@@ -63,6 +63,24 @@ export interface SourceProjectNormalization {
   readonly diagnostics: readonly Diagnostic[];
 }
 
+export interface SourceProjectModuleReference {
+  readonly importerPath: string;
+  readonly kind:
+    | 'import'
+    | 're-export'
+    | 'import-equals'
+    | 'import-type'
+    | 'dynamic-import'
+    | 'require'
+    | 'import-meta';
+  readonly specifier?: string;
+  readonly targetPath?: string;
+  readonly safelyRewritable: boolean;
+  /** Source offsets covering only the quoted module specifier contents. */
+  readonly specifierStart?: number;
+  readonly specifierEnd?: number;
+}
+
 function error(message: string, span?: SourceSpan): Diagnostic {
   return { code: 'CL2000', severity: 'error', message, ...(span === undefined ? {} : { span }) };
 }
@@ -347,13 +365,128 @@ function exportedDeclarations(
   return result;
 }
 
-function importTargetPath(importerPath: string, specifier: string): string | undefined {
+/** Resolves a supported relative import using the same path rules as the project linker. */
+export function resolveSourceProjectImportTarget(
+  importerPath: string,
+  specifier: string,
+): string | undefined {
   if (!specifier.startsWith('./') && !specifier.startsWith('../')) return undefined;
   if (specifier.includes('\\') || specifier.includes('?') || specifier.includes('#'))
     return undefined;
   const base = importerPath.split('/').slice(0, -1);
   const target = canonicalRelativePath([...base, specifier].join('/'));
   return target;
+}
+
+/** Finds module references in every file, including currently unreachable helpers. */
+export function sourceProjectModuleReferences(
+  input: unknown,
+): readonly SourceProjectModuleReference[] | undefined {
+  const normalized = normalizeSourceProjectSnapshot(input);
+  if (normalized.snapshot === undefined) return undefined;
+  const references: SourceProjectModuleReference[] = [];
+  for (const snapshot of normalized.snapshot.files) {
+    const file = parseFile(snapshot);
+    const add = (
+      kind: SourceProjectModuleReference['kind'],
+      literal: ts.StringLiteralLike | undefined,
+      safelyRewritable = false,
+    ): void => {
+      const specifier = literal?.text;
+      const targetPath =
+        specifier === undefined
+          ? undefined
+          : resolveSourceProjectImportTarget(snapshot.path, specifier);
+      references.push({
+        importerPath: snapshot.path,
+        kind,
+        ...(specifier === undefined ? {} : { specifier }),
+        ...(targetPath === undefined ? {} : { targetPath }),
+        safelyRewritable: safelyRewritable && literal !== undefined,
+        ...(literal === undefined
+          ? {}
+          : {
+              specifierStart: literal.getStart(file.ast) + 1,
+              specifierEnd: literal.getEnd() - 1,
+            }),
+      });
+    };
+
+    for (const statement of file.ast.statements) {
+      if (ts.isImportDeclaration(statement)) {
+        const clause = statement.importClause;
+        const supported =
+          clause !== undefined &&
+          !clause.isTypeOnly &&
+          clause.name === undefined &&
+          clause.namedBindings !== undefined &&
+          ts.isNamedImports(clause.namedBindings) &&
+          clause.namedBindings.elements.every((element) => !element.isTypeOnly) &&
+          statement.attributes === undefined &&
+          ts.isStringLiteral(statement.moduleSpecifier);
+        add(
+          'import',
+          ts.isStringLiteral(statement.moduleSpecifier) ? statement.moduleSpecifier : undefined,
+          supported,
+        );
+      } else if (ts.isExportDeclaration(statement) && statement.moduleSpecifier !== undefined) {
+        add(
+          're-export',
+          ts.isStringLiteral(statement.moduleSpecifier) ? statement.moduleSpecifier : undefined,
+        );
+      } else if (
+        ts.isImportEqualsDeclaration(statement) &&
+        ts.isExternalModuleReference(statement.moduleReference)
+      ) {
+        const expression = statement.moduleReference.expression;
+        add(
+          'import-equals',
+          expression !== undefined && ts.isStringLiteral(expression) ? expression : undefined,
+        );
+      }
+    }
+
+    const inspect = (node: ts.Node): void => {
+      if (ts.isImportTypeNode(node)) {
+        const argument = node.argument;
+        const literal =
+          ts.isLiteralTypeNode(argument) && ts.isStringLiteral(argument.literal)
+            ? argument.literal
+            : undefined;
+        add('import-type', literal);
+      } else if (
+        ts.isCallExpression(node) &&
+        node.expression.kind === ts.SyntaxKind.ImportKeyword
+      ) {
+        const argument = node.arguments[0];
+        add(
+          'dynamic-import',
+          argument !== undefined && ts.isStringLiteralLike(argument) ? argument : undefined,
+        );
+      } else if (
+        ts.isCallExpression(node) &&
+        ((ts.isIdentifier(node.expression) && node.expression.text === 'require') ||
+          (ts.isPropertyAccessExpression(node.expression) &&
+            ((ts.isIdentifier(node.expression.expression) &&
+              node.expression.expression.text === 'require' &&
+              node.expression.name.text === 'resolve') ||
+              (ts.isIdentifier(node.expression.expression) &&
+                node.expression.expression.text === 'module' &&
+                node.expression.name.text === 'require'))))
+      ) {
+        const argument = node.arguments[0];
+        add(
+          'require',
+          argument !== undefined && ts.isStringLiteralLike(argument) ? argument : undefined,
+        );
+      } else if (ts.isMetaProperty(node) && node.keywordToken === ts.SyntaxKind.ImportKeyword) {
+        add('import-meta', undefined);
+      }
+      node.forEachChild(inspect);
+    };
+    inspect(file.ast);
+  }
+  return Object.freeze(references);
 }
 
 interface MutableModule extends LinkedSourceModule {
@@ -444,7 +577,7 @@ function linkGraph(
         );
         continue;
       }
-      const targetPath = importTargetPath(path, source.text);
+      const targetPath = resolveSourceProjectImportTarget(path, source.text);
       if (targetPath === undefined) {
         diagnostics.push(
           error(

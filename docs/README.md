@@ -52,9 +52,10 @@ building; API pages answer what an operation accepts, returns and changes.
 ## What the documentation promises
 
 Source-language examples use globals such as `Signal`, `Network`, `CC` and
-`when`; do not import packages into a circuit source file. Current source
-compilation accepts one synchronous file; local library imports and project
-module linking are not implemented yet.
+`when`; circuit projects can also import local TypeScript helpers through the
+supported relative `.ts` module syntax. Circuit and test entry graphs link
+within the project; external packages and runtime module loading are not part
+of source compilation. See [supported local module syntax](compile-time-javascript.md).
 
 A normal source program, a JavaScript test file and an embedding-host API example
 are different contexts. Test files are not operator-transformed: they use

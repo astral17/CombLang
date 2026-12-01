@@ -3,6 +3,7 @@ import { describe, expect, it } from 'vitest';
 import {
   linkSourceProject,
   normalizeSourceProjectSnapshot,
+  sourceProjectModuleReferences,
   sourceProjectLimits,
 } from './source-project.js';
 
@@ -163,5 +164,66 @@ describe('local TypeScript project snapshots and linker', () => {
         message: expect.stringContaining('does not exist with exact case'),
       }),
     );
+  });
+
+  it('finds supported and unsupported module references across unreachable project files', () => {
+    const source = [
+      `import { value } from '../lib/value.ts';`,
+      `import type { Shape } from '../types/shape.ts';`,
+      `export * from '../lib/all.ts';`,
+      `const pending = import('../lib/lazy.ts');`,
+      `const legacy = require('../lib/legacy.ts');`,
+      `const resolved = require.resolve('../lib/resolved.ts');`,
+      `const moduleLoad = module.require('../lib/module.ts');`,
+      `type ShapeAgain = import('../types/shape.ts').Shape;`,
+      `const url = import.meta.url;`,
+    ].join('\n');
+    const references = sourceProjectModuleReferences({
+      circuitEntry: 'src/main.ts',
+      files: [
+        { path: 'src/main.ts', text: source },
+        { path: 'unused/helper.ts', text: `import { other } from '../lib/other.ts';` },
+        { path: 'lib/value.ts', text: 'export const value = 1;' },
+      ],
+    });
+
+    expect(references).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({
+          importerPath: 'src/main.ts',
+          kind: 'import',
+          specifier: '../lib/value.ts',
+          targetPath: 'lib/value.ts',
+          safelyRewritable: true,
+        }),
+        expect.objectContaining({
+          kind: 'import',
+          specifier: '../types/shape.ts',
+          safelyRewritable: false,
+        }),
+        expect.objectContaining({ kind: 're-export', targetPath: 'lib/all.ts' }),
+        expect.objectContaining({ kind: 'dynamic-import', targetPath: 'lib/lazy.ts' }),
+        expect.objectContaining({ kind: 'require', targetPath: 'lib/legacy.ts' }),
+        expect.objectContaining({ kind: 'require', targetPath: 'lib/resolved.ts' }),
+        expect.objectContaining({ kind: 'require', targetPath: 'lib/module.ts' }),
+        expect.objectContaining({ kind: 'import-type', targetPath: 'types/shape.ts' }),
+        expect.objectContaining({ kind: 'import-meta', safelyRewritable: false }),
+        expect.objectContaining({
+          importerPath: 'unused/helper.ts',
+          kind: 'import',
+          targetPath: 'lib/other.ts',
+          safelyRewritable: true,
+        }),
+      ]),
+    );
+    const primary = references?.find(
+      ({ importerPath, kind }) => importerPath === 'src/main.ts' && kind === 'import',
+    );
+    expect(primary?.specifierStart).toBe(source.indexOf('../lib/value.ts'));
+    expect(
+      primary === undefined
+        ? undefined
+        : source.slice(primary.specifierStart, primary.specifierEnd),
+    ).toBe('../lib/value.ts');
   });
 });

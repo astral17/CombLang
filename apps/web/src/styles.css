@@ -2086,8 +2086,30 @@ body[data-workbench-resizing] * {
   overflow: auto;
 }
 
+.project-file-row {
+  display: grid;
+  min-width: 0;
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-items: stretch;
+  gap: 2px;
+}
+
 .project-file-list .explorer-item {
   min-height: 39px;
+}
+
+.project-file-actions {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+}
+
+.project-file-actions button {
+  min-width: 27px;
+  min-height: 27px;
+  padding: 3px 5px;
+  color: #aeb9b1;
+  font-size: var(--ui-meta-font-size);
 }
 
 .project-file-roles {
@@ -2124,6 +2146,67 @@ body[data-workbench-resizing] * {
 
 .project-file-roles #project-clear-test {
   grid-column: 1 / -1;
+}
+
+.project-transfer-actions,
+.project-import-dialog-actions {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 5px;
+}
+
+.project-transfer-actions {
+  margin-top: 8px;
+}
+
+.project-transfer-actions button {
+  min-width: 0;
+  padding: 5px 4px;
+  font-size: var(--ui-meta-font-size);
+}
+
+.project-import-dialog {
+  width: min(560px, calc(100vw - 24px));
+  max-height: min(80vh, 720px);
+  overflow: auto;
+  padding: 20px;
+  border: 1px solid #536257;
+  border-radius: 5px;
+  color: #e8eee9;
+  background: #111914;
+  box-shadow: 0 16px 60px #000b;
+}
+
+.project-import-dialog::backdrop {
+  background: #0009;
+}
+
+.project-import-dialog h2 {
+  margin: 0 0 8px;
+  font-size: 1.15rem;
+}
+
+.project-import-dialog p {
+  color: #bdc9c1;
+}
+
+.project-import-dialog ul {
+  max-height: 35vh;
+  margin: 12px 0 18px;
+  padding: 10px 10px 10px 28px;
+  overflow: auto;
+  border: 1px solid #34463a;
+  background: #0d1410;
+  overflow-wrap: anywhere;
+}
+
+.project-import-dialog li + li {
+  margin-top: 4px;
+}
+
+.project-import-dialog-actions {
+  justify-content: end;
+  grid-template-columns: repeat(2, minmax(100px, max-content));
 }
 
 .project-editor-tabs {

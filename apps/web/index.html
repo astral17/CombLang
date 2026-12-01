@@ -155,6 +155,11 @@
               <button id="project-clear-test" type="button">Clear tests</button>
             </div>
           </div>
+          <div class="project-transfer-actions">
+            <button id="project-export" type="button">Export project</button>
+            <button id="project-import" type="button">Import project</button>
+            <input id="project-import-file" type="file" accept=".json,application/json" hidden />
+          </div>
         </section>
         <section class="explorer-section" aria-labelledby="outputs-heading">
           <h3 id="outputs-heading">Generated views</h3>
@@ -215,6 +220,22 @@
           <div id="test-explorer-list" class="explorer-items" aria-live="polite"></div>
         </section>
       </aside>
+
+      <dialog
+        id="project-import-dialog"
+        class="project-import-dialog"
+        aria-labelledby="project-import-title"
+      >
+        <form method="dialog">
+          <h2 id="project-import-title">Replace the open project?</h2>
+          <p id="project-import-summary"></p>
+          <ul id="project-import-files"></ul>
+          <div class="project-import-dialog-actions">
+            <button id="project-import-cancel" type="button">Cancel</button>
+            <button id="project-import-apply" type="button">Apply project</button>
+          </div>
+        </form>
+      </dialog>
 
       <section id="editor-column" class="editor-column" aria-label="Editor and output">
         <section class="document-views" aria-label="Active document">

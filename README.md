@@ -46,12 +46,12 @@ and native game acceptance remain separate from this support. See the
 - [ ] Phase 11 — project modules, language services, and execution-environment polish: multi-file TypeScript projects, operator-domain hovers, completions, code actions, semantic tokens, exact native views, mobile editing tools, optional reproducible-build policy, and a fully hardened module sandbox.
   - [ ] Continue workbench and mobile interaction improvements. Verify cached offline reload on the production workbench and confirm editing and simulation controls on a physical phone.
   - [x] Edit named TypeScript files in a browser-local project with selectable circuit and test entrypoints. Link relative modules across CLI and web builds with file-scoped diagnostics and independent test sessions.
-  - [ ] Persist, import, and export complete projects offline, migrating existing per-tab source/test drafts without overwriting them. Keep the module graph compatible with static GitHub Pages hosting and reserve an explicit, versioned import surface for a future bundled standard library.
+  - [x] Persist, import, and export complete projects offline, migrating existing per-tab source/test drafts without overwriting them. Keep the module graph compatible with static GitHub Pages hosting and reserve an explicit, versioned import surface for a future bundled standard library.
   - [ ] Verify Each-to-concrete copy-count behavior, constant-row interaction, duplicate multiplicity, conditional subsets, and `pair(red, green)` selections against exported Factorio fixtures; never lower these rows as a sum/reduce.
   - [ ] Decide whether the provisional `input.into(A)` spelling is valid only in final Each-mode after conformance evidence; keep it Decider-output-specific and leave raw `input[A]` legal.
   - [ ] Enable `decider.each-concrete-copy` as a note/hint only after its legal native behavior, explicit-intent spelling, and fixture evidence are complete.
 
-Remaining work covers additional reviewed prototype capabilities, fixture-backed native parameter/formula semantics, broader interactive schematic editing and safe write-back, physical placement validation, multi-file project linking and language services, reproducible builds, and a fully hardened sandbox.
+Remaining work covers additional reviewed prototype capabilities, fixture-backed native parameter/formula semantics, broader interactive schematic editing and safe write-back, physical placement validation, cross-file language services, reproducible builds, and a fully hardened sandbox.
 
 ## Documentation
 

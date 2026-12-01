@@ -12,8 +12,11 @@ import type {
   CompilerWorkerProjectRequest,
   CompilerWorkerRequest,
 } from './worker-protocol.js';
+import type { ProjectFileReferenceRequest } from './project-file-reference.js';
 
-type WorkerMessageListener = (event: MessageEvent<CompilerWorkerMessageRequest>) => void;
+type WorkerMessageListener = (
+  event: MessageEvent<CompilerWorkerMessageRequest | ProjectFileReferenceRequest>,
+) => void;
 
 async function installWorker() {
   vi.resetModules();
@@ -38,6 +41,39 @@ afterEach(() => {
 });
 
 describe('compiler parser Worker operation routing', () => {
+  test('routes project reference inspection through the parser Worker with a correlated response', async () => {
+    const worker = await installWorker();
+    worker.postMessage.mockClear();
+    const request: ProjectFileReferenceRequest = {
+      kind: 'inspect-project-file-references',
+      requestId: 31,
+      snapshot: {
+        circuitEntry: 'src/main.ts',
+        files: [
+          { path: 'src/main.ts', text: `import { value } from '../lib/value.ts';` },
+          { path: 'lib/value.ts', text: 'export const value = 1;' },
+        ],
+      },
+    };
+
+    worker.messageListener({ data: request } as MessageEvent<ProjectFileReferenceRequest>);
+
+    expect(worker.postMessage).toHaveBeenCalledWith(
+      expect.objectContaining({
+        kind: 'project-file-references',
+        requestId: 31,
+        ok: true,
+        references: [
+          expect.objectContaining({
+            importerPath: 'src/main.ts',
+            targetPath: 'lib/value.ts',
+            safelyRewritable: true,
+          }),
+        ],
+      }),
+    );
+  });
+
   test('keeps ready and parse progress/response routing unchanged', async () => {
     const worker = await installWorker();
     expect(worker.postMessage).toHaveBeenCalledOnce();

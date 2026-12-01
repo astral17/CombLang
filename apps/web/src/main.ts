@@ -16,7 +16,7 @@ import {
   type NetworkId,
 } from '@comblang/shared';
 import type { SourceParameterOverride } from '@comblang/runtime/source-parameter-binding';
-import type { SourceProjectSnapshot } from '@comblang/language';
+import type { SourceProjectModuleReference, SourceProjectSnapshot } from '@comblang/language';
 
 import {
   blueprintExportFailure,
@@ -112,15 +112,23 @@ import {
   DEFAULT_TEST_PATH,
   editWorkbenchProjectFile,
   loadWorkbenchProject,
+  commitWorkbenchProjectImport,
+  removeWorkbenchProjectFile,
+  readWorkbenchProjectImportFile,
+  renameWorkbenchProjectFile,
   saveWorkbenchProject,
+  serializeWorkbenchProjectDocument,
   setWorkbenchActiveFile,
   setWorkbenchCircuitEntry,
   setWorkbenchTestEntry,
   type WorkbenchProjectState,
   type WorkbenchProjectStorage,
+  type WorkbenchProjectImportRequest,
+  WorkbenchProjectImportRequestGate,
 } from './workbench-project.js';
 import { TestTracePanel } from './test-trace-panel.js';
 import { nextEnabledTabIndex } from './tab-list-navigation.js';
+import type { ProjectFileReferenceResponse } from './project-file-reference.js';
 import {
   activateWorkbenchTestInspection,
   activateWorkbenchBlueprintTool,
@@ -241,6 +249,15 @@ const loadedWorkbenchProject = loadWorkbenchProject(
 let workbenchProject: WorkbenchProjectState = loadedWorkbenchProject.project;
 let workbenchProjectWritable = loadedWorkbenchProject.writable;
 let workbenchProjectStorageMessage = loadedWorkbenchProject.saveMessage ?? '';
+let pendingWorkbenchImport:
+  | {
+      readonly project: WorkbenchProjectState;
+      readonly expectedCurrent: WorkbenchProjectState;
+      readonly fileName: string;
+    }
+  | undefined;
+const workbenchProjectImportRequests = new WorkbenchProjectImportRequestGate();
+let projectFileReferenceRequestId = 0;
 function projectFileText(path: string | undefined): string {
   return workbenchProject.snapshot.files.find((file) => file.path === path)?.text ?? '';
 }
@@ -291,6 +308,14 @@ const sourceHost = requiredElement<HTMLElement>('#source-editor');
 const projectFileList = requiredElement<HTMLElement>('#project-file-list');
 const projectFileCreate = requiredElement<HTMLButtonElement>('#project-file-create');
 const projectStorageStatus = requiredElement<HTMLOutputElement>('#project-storage-status');
+const projectExportButton = requiredElement<HTMLButtonElement>('#project-export');
+const projectImportButton = requiredElement<HTMLButtonElement>('#project-import');
+const projectImportInput = requiredElement<HTMLInputElement>('#project-import-file');
+const projectImportDialog = requiredElement<HTMLDialogElement>('#project-import-dialog');
+const projectImportSummary = requiredElement<HTMLElement>('#project-import-summary');
+const projectImportFiles = requiredElement<HTMLUListElement>('#project-import-files');
+const projectImportCancel = requiredElement<HTMLButtonElement>('#project-import-cancel');
+const projectImportApply = requiredElement<HTMLButtonElement>('#project-import-apply');
 const projectActiveFileLabel = requiredElement<HTMLOutputElement>('#project-active-file');
 const projectSetCircuit = requiredElement<HTMLButtonElement>('#project-set-circuit');
 const projectSetTest = requiredElement<HTMLButtonElement>('#project-set-test');
@@ -1857,11 +1882,13 @@ function renderProjectFileTabs(): void {
 }
 
 function renderProjectFiles(): void {
-  const buttons = workbenchProject.snapshot.files.map((file) => {
+  const rows = workbenchProject.snapshot.files.map((file) => {
+    const row = document.createElement('div');
+    row.className = 'project-file-row';
+    row.setAttribute('role', 'listitem');
     const button = document.createElement('button');
     button.className = 'explorer-item';
     button.type = 'button';
-    button.setAttribute('role', 'listitem');
     if (file.path === workbenchProject.activeFile) button.setAttribute('aria-current', 'page');
     button.setAttribute('aria-label', `${file.path}, ${projectFileRole(file.path)}`);
     const glyph = document.createElement('span');
@@ -1876,9 +1903,25 @@ function renderProjectFiles(): void {
     label.append(name, role);
     button.append(glyph, label);
     button.addEventListener('click', () => openWorkbenchProjectFile(file.path));
-    return button;
+    const actions = document.createElement('span');
+    actions.className = 'project-file-actions';
+    const rename = document.createElement('button');
+    rename.type = 'button';
+    rename.textContent = '✎';
+    rename.title = `Rename ${file.path}`;
+    rename.setAttribute('aria-label', `Rename ${file.path}`);
+    rename.addEventListener('click', () => renameWorkbenchProjectFileFromList(file.path));
+    const remove = document.createElement('button');
+    remove.type = 'button';
+    remove.textContent = '×';
+    remove.title = `Remove ${file.path}`;
+    remove.setAttribute('aria-label', `Remove ${file.path}`);
+    remove.addEventListener('click', () => removeWorkbenchProjectFileFromList(file.path));
+    actions.append(rename, remove);
+    row.append(button, actions);
+    return row;
   });
-  projectFileList.replaceChildren(...buttons);
+  projectFileList.replaceChildren(...rows);
   const active = workbenchProject.activeFile;
   const testEntry = workbenchProject.snapshot.testEntry;
   projectActiveFileLabel.textContent = `${active} · ${projectFileRole(active)}`;
@@ -1937,6 +1980,315 @@ function mountWorkbenchProjectFile(path: string): void {
   }
   renderProjectFiles();
   requestAnimationFrame(requestActiveEditorMeasure);
+}
+
+function mountWorkbenchProjectState(): void {
+  placementEditController?.sourceChanged();
+  sourceEditIdentity += 1;
+  const testEntry = workbenchProject.snapshot.testEntry;
+  const activeIsTest = workbenchProject.activeFile === testEntry;
+  sourceEditorPath = activeIsTest
+    ? workbenchProject.snapshot.circuitEntry
+    : workbenchProject.activeFile;
+  testEditorPath = testEntry;
+  const sourceKind = sourceEditor.kind;
+  const testKind = testEditor.kind;
+  sourceEditor.destroy();
+  testEditor.destroy();
+  sourceEditor = createSourceEditor(
+    sourceHost,
+    projectFileText(sourceEditorPath),
+    onSourceChanged,
+    sourceKind,
+    `CombLang source editor, ${sourceEditorPath}`,
+    sourceEditorDiagnostics,
+  );
+  testEditor = createSourceEditor(
+    testHost,
+    projectFileText(testEntry),
+    onTestChanged,
+    testKind,
+    `CombLang test editor, ${testEntry ?? 'no test entry'}`,
+    testEditorDiagnostics,
+  );
+  currentProjectDiagnostics = [];
+  updateEditorModeUi();
+  updateTestEditorModeUi();
+  applyCurrentProjectDiagnostics();
+  renderProjectFiles();
+  activateDocument(activeIsTest ? 'tests' : 'source');
+  requestAnimationFrame(requestActiveEditorMeasure);
+}
+
+function applyWorkbenchProjectFileMutation(
+  update: ReturnType<typeof renameWorkbenchProjectFile>,
+): void {
+  if (!update.ok) {
+    workbenchProjectStorageMessage = update.message;
+    renderProjectFiles();
+    return;
+  }
+  workbenchProject = update.project;
+  persistWorkbenchProject();
+  mountWorkbenchProjectState();
+  scheduleRender(false);
+}
+
+function inspectWorkbenchProjectReferences(
+  snapshot: SourceProjectSnapshot,
+): Promise<readonly SourceProjectModuleReference[] | undefined> {
+  return new Promise((resolve) => {
+    const requestId = ++projectFileReferenceRequestId;
+    let worker: Worker;
+    try {
+      worker = new Worker(new URL('./parser.worker.ts', import.meta.url), {
+        type: 'module',
+      });
+    } catch {
+      resolve(undefined);
+      return;
+    }
+    let settled = false;
+    const finish = (references: readonly SourceProjectModuleReference[] | undefined): void => {
+      if (settled) return;
+      settled = true;
+      worker.terminate();
+      resolve(references);
+    };
+    worker.addEventListener('message', (event: MessageEvent<ProjectFileReferenceResponse>) => {
+      if (event.data.kind !== 'project-file-references') return;
+      if (event.data.requestId !== requestId) return;
+      finish(event.data.ok ? event.data.references : undefined);
+    });
+    worker.addEventListener(
+      'error',
+      (event) => {
+        event.preventDefault();
+        finish(undefined);
+      },
+      { once: true },
+    );
+    try {
+      worker.postMessage({ kind: 'inspect-project-file-references', requestId, snapshot });
+    } catch {
+      finish(undefined);
+    }
+  });
+}
+
+async function renameWorkbenchProjectFileFromList(path: string): Promise<void> {
+  const requestedPath = window.prompt('New project-relative TypeScript path', path);
+  if (requestedPath === null || requestedPath === path) return;
+  const expectedProject = workbenchProject;
+  const preview = renameWorkbenchProjectFile(expectedProject, path, requestedPath);
+  if (!preview.ok) {
+    workbenchProjectStorageMessage = preview.message;
+    renderProjectFiles();
+    return;
+  }
+  if (preview.project === expectedProject) return;
+  const references = await inspectWorkbenchProjectReferences(expectedProject.snapshot);
+  if (workbenchProject !== expectedProject) {
+    workbenchProjectStorageMessage =
+      'Rename canceled because the project changed during reference inspection.';
+    renderProjectFiles();
+    return;
+  }
+  if (references === undefined) {
+    workbenchProjectStorageMessage =
+      'Project references could not be inspected; rename was canceled.';
+    renderProjectFiles();
+    return;
+  }
+  const update = renameWorkbenchProjectFile(expectedProject, path, requestedPath, references);
+  if (!update.ok) {
+    workbenchProjectStorageMessage = update.message;
+    renderProjectFiles();
+    return;
+  }
+  if (
+    update.warnings !== undefined &&
+    update.warnings.length > 0 &&
+    !window.confirm(
+      `Some imports could not be safely rewritten. They will remain unchanged and may need manual edits:\n\n${update.warnings.join('\n')}\n\nRename anyway?`,
+    )
+  )
+    return;
+  applyWorkbenchProjectFileMutation(update);
+}
+
+async function removeWorkbenchProjectFileFromList(path: string): Promise<void> {
+  const update = removeWorkbenchProjectFile(workbenchProject, path);
+  if (!update.ok) {
+    workbenchProjectStorageMessage = update.message;
+    renderProjectFiles();
+    return;
+  }
+  const expectedProject = workbenchProject;
+  const references = await inspectWorkbenchProjectReferences(expectedProject.snapshot);
+  if (workbenchProject !== expectedProject) {
+    workbenchProjectStorageMessage =
+      'Removal canceled because the project changed during reference inspection.';
+    renderProjectFiles();
+    return;
+  }
+  if (references === undefined) {
+    workbenchProjectStorageMessage =
+      'Project references could not be inspected; removal was canceled.';
+    renderProjectFiles();
+    return;
+  }
+  const direct =
+    references?.filter(
+      (reference) => reference.importerPath !== path && reference.targetPath === path,
+    ) ?? [];
+  const uncertain =
+    references?.filter(
+      (reference) =>
+        reference.importerPath !== path &&
+        reference.targetPath === undefined &&
+        (reference.specifier === undefined ||
+          reference.specifier.startsWith('./') ||
+          reference.specifier.startsWith('../')),
+    ) ?? [];
+  const warningLines = [
+    ...direct.map(
+      (reference) =>
+        `${reference.importerPath}: ${reference.kind}${reference.specifier === undefined ? '' : ` ${JSON.stringify(reference.specifier)}`}`,
+    ),
+    ...uncertain.map(
+      (reference) =>
+        `${reference.importerPath}: ${reference.kind} dependency could not be resolved automatically`,
+    ),
+  ];
+  if (references === undefined) warningLines.push('Project references could not be inspected.');
+  if (
+    warningLines.length > 0 &&
+    !window.confirm(
+      `Removing ${path} may affect these references:\n\n${warningLines.join('\n')}\n\nRemove anyway?`,
+    )
+  )
+    return;
+  applyWorkbenchProjectFileMutation(update);
+}
+
+function currentWorkbenchProjectForExport(): WorkbenchProjectState {
+  let project = workbenchProject;
+  const drafts: [string, string][] = [[sourceEditorPath, sourceEditor.getValue()]];
+  if (testEditorPath !== undefined) drafts.push([testEditorPath, testEditor.getValue()]);
+  for (const [path, text] of drafts) {
+    const update = editWorkbenchProjectFile(project, path, text);
+    if (update.ok) project = update.project;
+  }
+  return project;
+}
+
+function exportWorkbenchProject(): void {
+  const exported = serializeWorkbenchProjectDocument(currentWorkbenchProjectForExport());
+  if (!exported.ok) {
+    workbenchProjectStorageMessage = exported.message;
+    renderProjectFiles();
+    return;
+  }
+  try {
+    const blob = new Blob([exported.text], { type: 'application/json;charset=utf-8' });
+    const url = URL.createObjectURL(blob);
+    const link = document.createElement('a');
+    link.href = url;
+    link.download = 'comblang-project.json';
+    link.hidden = true;
+    document.body.append(link);
+    link.click();
+    link.remove();
+    window.setTimeout(() => URL.revokeObjectURL(url), 1000);
+  } catch {
+    workbenchProjectStorageMessage = 'Project export could not be started in this browser.';
+    renderProjectFiles();
+  }
+}
+
+async function prepareWorkbenchProjectImport(
+  file: File,
+  request: WorkbenchProjectImportRequest,
+): Promise<void> {
+  const result = await readWorkbenchProjectImportFile(
+    file,
+    workbenchProjectImportRequests,
+    request,
+    () => workbenchProject,
+  );
+  if (
+    result.status === 'obsolete' ||
+    !workbenchProjectImportRequests.isCurrent(request, workbenchProject)
+  )
+    return;
+  if (result.status === 'invalid') {
+    workbenchProjectStorageMessage = result.message;
+    renderProjectFiles();
+    return;
+  }
+  pendingWorkbenchImport = {
+    project: result.project,
+    expectedCurrent: request.expectedProject,
+    fileName: file.name,
+  };
+  const snapshot = result.project.snapshot;
+  projectImportSummary.textContent = `${file.name} · ${snapshot.files.length} files · ${file.size.toLocaleString()} bytes. Applying replaces the complete open project.`;
+  projectImportFiles.replaceChildren(
+    ...snapshot.files.map((fileEntry) => {
+      const item = document.createElement('li');
+      const roles = [
+        ...(fileEntry.path === snapshot.circuitEntry ? ['circuit entry'] : []),
+        ...(fileEntry.path === snapshot.testEntry ? ['test entry'] : []),
+        ...(fileEntry.path === result.project.activeFile ? ['active file'] : []),
+      ];
+      item.textContent = `${fileEntry.path}${roles.length === 0 ? '' : ` · ${roles.join(' · ')}`}`;
+      return item;
+    }),
+  );
+  projectImportDialog.showModal();
+  projectImportApply.focus();
+}
+
+function cancelWorkbenchProjectImport(): void {
+  workbenchProjectImportRequests.invalidate();
+  pendingWorkbenchImport = undefined;
+  projectImportDialog.close();
+}
+
+function applyWorkbenchProjectImport(): void {
+  workbenchProjectImportRequests.invalidate();
+  const pending = pendingWorkbenchImport;
+  if (pending === undefined) {
+    projectImportDialog.close();
+    return;
+  }
+  const result = commitWorkbenchProjectImport(
+    workbenchStorage,
+    workbenchProject,
+    pending.expectedCurrent,
+    pending.project,
+    workbenchProjectWritable,
+  );
+  pendingWorkbenchImport = undefined;
+  projectImportDialog.close();
+  if (result.status === 'stale') {
+    workbenchProjectStorageMessage =
+      'Import canceled because the open project changed. Choose the file again to review it.';
+    renderProjectFiles();
+    return;
+  }
+  if (result.status === 'invalid') {
+    workbenchProjectStorageMessage = result.message;
+    renderProjectFiles();
+    return;
+  }
+  workbenchProject = result.project;
+  workbenchProjectStorageMessage = result.saved
+    ? ''
+    : 'Imported project is open in memory but was not saved. The previous saved project remains unchanged.';
+  mountWorkbenchProjectState();
+  scheduleRender(false);
 }
 
 function openWorkbenchProjectFile(path: string): void {
@@ -2015,6 +2367,28 @@ function ensureWorkbenchTestEntry(): string | undefined {
 }
 
 projectFileCreate.addEventListener('click', createWorkbenchHelperFile);
+projectExportButton.addEventListener('click', exportWorkbenchProject);
+projectImportButton.addEventListener('click', () => projectImportInput.click());
+projectImportInput.addEventListener('change', () => {
+  const file = projectImportInput.files?.[0];
+  projectImportInput.value = '';
+  if (file === undefined) {
+    workbenchProjectImportRequests.invalidate();
+    return;
+  }
+  const request = workbenchProjectImportRequests.begin(workbenchProject);
+  void prepareWorkbenchProjectImport(file, request);
+});
+projectImportCancel.addEventListener('click', cancelWorkbenchProjectImport);
+projectImportApply.addEventListener('click', applyWorkbenchProjectImport);
+projectImportDialog.addEventListener('cancel', () => {
+  workbenchProjectImportRequests.invalidate();
+  pendingWorkbenchImport = undefined;
+});
+projectImportDialog.addEventListener('close', () => {
+  workbenchProjectImportRequests.invalidate();
+  pendingWorkbenchImport = undefined;
+});
 projectSetCircuit.addEventListener('click', () =>
   applyWorkbenchProjectUpdate(
     setWorkbenchCircuitEntry(workbenchProject, workbenchProject.activeFile),

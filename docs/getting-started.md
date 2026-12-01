@@ -30,12 +30,26 @@ Use **Files** → **New file** to create a TypeScript file, then open it from th
 file list or an editor tab. **Set as circuit** selects the file to compile.
 **Set as tests** selects the test entry. Both can import shared helpers using
 relative paths with the `.ts` extension. Selecting a file tab keeps the
-entrypoints in place.
+entrypoints in place. Rename updates supported relative named imports, including
+imports inside the moved file; the workbench lists imports it cannot safely
+rewrite before you confirm. Removing a file with known dependents asks for
+confirmation. Removing the test entry clears that role, and the circuit entry
+must be reassigned before it can be removed.
 
 The workbench saves file contents and entrypoint choices in the browser. The
 first load migrates existing source and test drafts into the project while
-retaining the original drafts for recovery. See
-[supported local module syntax](compile-time-javascript.md).
+retaining the original drafts for recovery. **Export project** downloads a
+versioned `comblang.workbench-project/v1` JSON document containing the exact
+source files, canonical project paths, circuit/test entrypoints, and active-file
+preference. Import validates the complete document and previews its files and
+roles before **Apply project** replaces the open project. **Cancel** leaves the
+open project untouched. Project JSON is limited to 64 MiB; source snapshots
+remain limited to 256 files and 8 MiB of source text. If browser storage is
+unavailable or saving fails, the imported project remains editable in the page
+and the previous saved project is left intact. Compiler state, prototype
+profiles, test results, and parameter-binding tokens are not part of the
+document. Project transfer is separate from **Import blueprint** and **Export
+blueprint**. See [supported local module syntax](compile-time-javascript.md).
 
 ## Compile your first circuit
 
