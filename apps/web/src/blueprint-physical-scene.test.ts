@@ -797,8 +797,8 @@ for (let k = 1; k <= 12; k++) bus += input[A] + k;`;
 
     expect(artifact.blueprint.blueprint.wires).toHaveLength(22);
     expect(layout.routes).toHaveLength(22);
-    expect(layout.metrics).toMatchObject({ routedEdges: 4, unresolvedEdges: 18 });
-    expect(layout.metrics.routeWork).toBe(137_166);
+    expect(layout.metrics).toMatchObject({ routedEdges: 6, unresolvedEdges: 16 });
+    expect(layout.metrics.routeWork).toBe(138_214);
     expect(layout.metrics.routeWork).toBeLessThan(PHYSICAL_SCENE_LIMITS.sceneRouteWork);
   });
 
@@ -964,7 +964,7 @@ c += (b + 0).at(${secondX}, 0.5, 12);`;
       right: 1.53125,
       bottom: 1.1875,
     });
-    expect(scene.nodes[1]?.displayFootprint).toEqual({ width: 1, height: 2.25 });
+    expect(scene.nodes[1]?.displayFootprint).toEqual({ width: 0.859375, height: 2.0625 });
   });
 
   test('builds known ports once with stable roles, color lanes, and direction-relative anchors', () => {
@@ -1025,6 +1025,79 @@ c += (b + 0).at(${secondX}, 0.5, 12);`;
     );
     expect(Math.abs(initial.get('2:1')!.anchor.y - initial.get('2:2')!.anchor.y)).toBeCloseTo(
       PHYSICAL_DISPLAY_GEOMETRY.contactSpacing,
+      8,
+    );
+    expect(initial.get('2:1')?.observed).toBe(true);
+    expect(initial.get('2:2')?.observed).toBe(false);
+  });
+
+  test('keeps calibrated bodies and directional contacts aligned in all cardinal rotations', () => {
+    const positions = [
+      { x: -2.5, y: -1.25 },
+      { x: 2.5, y: -1.25 },
+      { x: -2.5, y: 2.75 },
+      { x: 2.5, y: 2.75 },
+    ];
+    const directions = [0, 4, 8, 12];
+    const names = Array.from({ length: 4 }, () => 'decider-combinator');
+    const artifact = physicalArtifact(positions, directions, [], [], names);
+    const nativePositions = structuredClone(
+      artifact.blueprintProjection.blueprint.blueprint.entities,
+    );
+    const nativeWires = structuredClone(artifact.blueprintProjection.blueprint.blueprint.wires);
+    const scene = buildPhysicalBlueprintScene(artifact);
+    const expectedForward = [
+      { x: 0, y: -1 },
+      { x: 1, y: 0 },
+      { x: 0, y: 1 },
+      { x: -1, y: 0 },
+    ];
+
+    for (let index = 0; index < directions.length; index += 1) {
+      const node = scene.nodes[index]!;
+      const forward = expectedForward[index]!;
+      const input = scene.ports.find((port) => port.key === `${index + 1}:1`)!;
+      const greenInput = scene.ports.find((port) => port.key === `${index + 1}:2`)!;
+      const output = scene.ports.find((port) => port.key === `${index + 1}:3`)!;
+      const greenOutput = scene.ports.find((port) => port.key === `${index + 1}:4`)!;
+      const expectedLength =
+        PHYSICAL_DISPLAY_GEOMETRY.directionalBodyLength * PHYSICAL_DISPLAY_GEOMETRY.pitch;
+      const expectedThickness =
+        PHYSICAL_DISPLAY_GEOMETRY.directionalBodyThickness * PHYSICAL_DISPLAY_GEOMETRY.pitch;
+
+      expect(node.displayFootprint.width).toBeCloseTo(
+        forward.x === 0 ? expectedThickness : expectedLength,
+        8,
+      );
+      expect(node.displayFootprint.height).toBeCloseTo(
+        forward.y === 0 ? expectedThickness : expectedLength,
+        8,
+      );
+      expect(input.normal.x).toBeCloseTo(-forward.x, 8);
+      expect(input.normal.y).toBeCloseTo(-forward.y, 8);
+      expect(input.color).toBe('red');
+      expect(greenInput.color).toBe('green');
+      expect(output.normal).toEqual(forward);
+      expect(output.color).toBe('red');
+      expect(greenOutput.color).toBe('green');
+      expect(input.observed).toBe(false);
+      expect(output.observed).toBe(false);
+      expect(
+        (node.position.x - Math.floor(positions[0]!.x)) * PHYSICAL_DISPLAY_GEOMETRY.pitch,
+      ).toBe(node.displayPosition.x);
+      if (input.normal.x < 0) expect(input.anchor.x).toBeCloseTo(node.displayRect.left, 8);
+      else if (input.normal.x > 0) expect(input.anchor.x).toBeCloseTo(node.displayRect.right, 8);
+      else if (input.normal.y < 0) expect(input.anchor.y).toBeCloseTo(node.displayRect.top, 8);
+      else expect(input.anchor.y).toBeCloseTo(node.displayRect.bottom, 8);
+    }
+
+    expect(scene.nodes.map(({ position, direction }) => ({ position, direction }))).toEqual(
+      nativePositions.map(({ position, direction }) => ({ position, direction })),
+    );
+    expect(scene.edges).toEqual(nativeWires);
+    expect(scene.nodes[0]?.displayPosition.x).toBeCloseTo(0.5 * PHYSICAL_DISPLAY_GEOMETRY.pitch, 8);
+    expect(scene.nodes[0]?.displayPosition.y).toBeCloseTo(
+      0.75 * PHYSICAL_DISPLAY_GEOMETRY.pitch,
       8,
     );
   });
@@ -1918,6 +1991,101 @@ c += (b + 0).at(${secondX}, 0.5, 12);`;
     });
     for (const route of layout.routes) assertIndependentOrthogonalClearance(route, scene);
     assertIndependentRouteSeparation(layout.routes, scene);
+    expect(scene.edges).toEqual(nativeEdges);
+  });
+
+  test('measures the archived dense native geometry through the scene router', () => {
+    // Keep only native centers, directions, and connector pairs; display paths stay out of the input.
+    const positions = [
+      { x: 1, y: 0.5 },
+      { x: 3, y: 0.5 },
+      { x: 5, y: 0.5 },
+      { x: 7, y: 0.5 },
+      { x: 1, y: 1.5 },
+      { x: 3, y: 1.5 },
+      { x: 5, y: 1.5 },
+      { x: 7, y: 1.5 },
+      { x: 1, y: 2.5 },
+      { x: 3, y: 2.5 },
+      { x: 5, y: 2.5 },
+      { x: 7, y: 2.5 },
+    ];
+    const directions = [4, 4, 4, 4, 4, 4, 4, 4, 12, 12, 12, 12];
+    const wires: readonly (readonly [number, number, number, number])[] = [
+      [1, 3, 2, 1],
+      [1, 3, 9, 1],
+      [5, 3, 6, 1],
+      [2, 3, 3, 1],
+      [6, 3, 7, 1],
+      [3, 3, 4, 1],
+      [3, 3, 11, 1],
+      [7, 3, 8, 1],
+      [11, 3, 10, 1],
+      [1, 4, 6, 2],
+      [5, 4, 2, 2],
+      [2, 4, 7, 2],
+      [6, 4, 3, 2],
+      [3, 4, 8, 2],
+      [7, 4, 4, 2],
+      [8, 4, 12, 2],
+      [10, 4, 9, 2],
+      [11, 4, 10, 2],
+      [12, 4, 11, 2],
+    ];
+    const artifact = physicalArtifact(
+      positions,
+      directions,
+      wires,
+      [],
+      Array.from({ length: 12 }, () => 'decider-combinator'),
+    );
+    const nativeGeometry = artifact.blueprintProjection.blueprint.blueprint.entities.map(
+      ({ entity_number, position, direction }) => ({
+        entityNumber: entity_number,
+        position,
+        direction,
+      }),
+    );
+    const nativeWires = structuredClone(artifact.blueprintProjection.blueprint.blueprint.wires);
+    const scene = buildPhysicalBlueprintScene(artifact);
+    const nativeEdges = structuredClone(scene.edges);
+    const layout = routePhysicalBlueprintScene(scene);
+
+    expect(scene.nodes).toHaveLength(12);
+    expect(scene.edges).toHaveLength(19);
+    expect(new Set(scene.edges.map((edge) => edge.electricalGroupId)).size).toBe(17);
+    expect(layout.metrics).toMatchObject({
+      routedEdges: 19,
+      unresolvedEdges: 0,
+      routeWork: 70_479,
+      searchExpansions: 1_169,
+      foreignOverlaps: 0,
+    });
+    expect(
+      scene.nodes.map(({ entityNumber, position, direction }) => ({
+        entityNumber,
+        position,
+        direction,
+      })),
+    ).toEqual(nativeGeometry);
+    expect(
+      scene.edges.map(({ from, to }) => [
+        from.entityNumber,
+        from.connector,
+        to.entityNumber,
+        to.connector,
+      ]),
+    ).toEqual(nativeWires);
+    expect(
+      artifact.blueprintProjection.blueprint.blueprint.entities.map(
+        ({ entity_number, position, direction }) => ({
+          entityNumber: entity_number,
+          position,
+          direction,
+        }),
+      ),
+    ).toEqual(nativeGeometry);
+    expect(artifact.blueprintProjection.blueprint.blueprint.wires).toEqual(nativeWires);
     expect(scene.edges).toEqual(nativeEdges);
   });
 

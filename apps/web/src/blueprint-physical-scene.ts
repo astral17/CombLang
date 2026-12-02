@@ -147,10 +147,12 @@ export const PHYSICAL_DISPLAY_GEOMETRY = Object.freeze({
   gap: 0.25,
   pitch: 1.375,
   bodyPitch: 1.25,
+  directionalBodyLength: 1.5,
+  directionalBodyThickness: 0.625,
   clearance: 0.0625,
   trackSpacing: 0.09375,
   contactSpacing: 0.1875,
-  contactRadius: 0.052,
+  contactRadius: 0.075,
   escapeLead: 0.125,
 });
 
@@ -233,11 +235,32 @@ function mapDisplayNode(
     x: (node.position.x - origin.x) * PHYSICAL_DISPLAY_GEOMETRY.pitch,
     y: (node.position.y - origin.y) * PHYSICAL_DISPLAY_GEOMETRY.pitch,
   };
+  const isDirectionalCombinator =
+    !node.footprint.approximate &&
+    (node.name === 'arithmetic-combinator' ||
+      node.name === 'decider-combinator' ||
+      node.name === 'selector-combinator');
+  const displayFootprint = isDirectionalCombinator
+    ? {
+        width:
+          (node.footprint.width > node.footprint.height
+            ? PHYSICAL_DISPLAY_GEOMETRY.directionalBodyLength
+            : PHYSICAL_DISPLAY_GEOMETRY.directionalBodyThickness) * PHYSICAL_DISPLAY_GEOMETRY.pitch,
+        height:
+          (node.footprint.height > node.footprint.width
+            ? PHYSICAL_DISPLAY_GEOMETRY.directionalBodyLength
+            : PHYSICAL_DISPLAY_GEOMETRY.directionalBodyThickness) * PHYSICAL_DISPLAY_GEOMETRY.pitch,
+      }
+    : {
+        width:
+          node.footprint.width * PHYSICAL_DISPLAY_GEOMETRY.bodyPitch -
+          PHYSICAL_DISPLAY_GEOMETRY.gap,
+        height:
+          node.footprint.height * PHYSICAL_DISPLAY_GEOMETRY.bodyPitch -
+          PHYSICAL_DISPLAY_GEOMETRY.gap,
+      };
   const displayRect = centerRect(displayPosition, {
-    width:
-      node.footprint.width * PHYSICAL_DISPLAY_GEOMETRY.bodyPitch - PHYSICAL_DISPLAY_GEOMETRY.gap,
-    height:
-      node.footprint.height * PHYSICAL_DISPLAY_GEOMETRY.bodyPitch - PHYSICAL_DISPLAY_GEOMETRY.gap,
+    ...displayFootprint,
     ...(node.footprint.approximate === true ? { approximate: true } : {}),
   });
   return {

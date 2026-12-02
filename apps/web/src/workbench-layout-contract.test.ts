@@ -170,10 +170,9 @@ describe('wide debugging workspace structure', () => {
     expect(html).toContain('Find generated objects');
     expect(schematicView).toContain('function isCameraControlTarget');
     expect(schematicView).toContain('if (isCameraControlTarget(event.target)) return');
-    expect(schematicView).toContain(
-      "pin.setAttribute('r', String(PHYSICAL_DISPLAY_GEOMETRY.contactRadius))",
-    );
+    expect(schematicView).toContain("pin.setAttribute('width', String(markerHalfSize * 2))");
     expect(schematicView).toContain('physical-port');
+    expect(schematicView).toContain('physical-port-chevron');
     expect(css).toContain('.physical-port-red');
     expect(css).toContain('.physical-port-green');
     expect(css).toMatch(/\.physical-blueprint-node:focus\s*\{\s*outline:\s*none;/);

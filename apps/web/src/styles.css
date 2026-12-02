@@ -4229,11 +4229,23 @@ body:has(.workbench-shell[data-explorer-visible='false']) {
   height: 100%;
 }
 
-.physical-tile-line {
+.physical-tile-cross {
   fill: none;
-  stroke: #1b2920;
-  stroke-width: 0.6;
+  stroke: #64766a;
+  stroke-width: 1px;
+  stroke-linecap: round;
   vector-effect: non-scaling-stroke;
+  pointer-events: none;
+}
+
+.physical-tile-grid,
+.physical-tile-subgrid {
+  pointer-events: none;
+}
+
+.physical-tile-dot {
+  fill: #46594d;
+  pointer-events: none;
 }
 
 .physical-wire {
@@ -4383,6 +4395,37 @@ body:has(.workbench-shell[data-explorer-visible='false']) {
 
 .physical-port-copper {
   fill: #e4b45e;
+}
+
+.physical-port.is-unused {
+  fill: #111813;
+  stroke: #8b988e;
+}
+
+.physical-port.is-unused.physical-port-red {
+  stroke: #bd7568;
+}
+
+.physical-port.is-unused.physical-port-green {
+  stroke: #6fa681;
+}
+
+.physical-port-chevron {
+  fill: none;
+  stroke: #111813;
+  stroke-width: 1.2px;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+  vector-effect: non-scaling-stroke;
+  pointer-events: none;
+}
+
+.physical-port-chevron.is-unused.physical-port-red {
+  stroke: #bd7568;
+}
+
+.physical-port-chevron.is-unused.physical-port-green {
+  stroke: #6fa681;
 }
 
 .physical-device-glyph {

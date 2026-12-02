@@ -2,6 +2,7 @@ import { afterEach, describe, expect, test, vi } from 'vitest';
 import * as blueprintJson from '@comblang/compiler/blueprint-json';
 import { sourceFileId } from '@comblang/shared';
 import { compileSourceProgram } from '@comblang/runtime/source-compilation';
+import { sampleSource } from './sample-source.js';
 import { buildCircuitSchematicScene } from './circuit-schematic-data.js';
 import {
   createSourceCircuitArtifact,
@@ -480,11 +481,13 @@ output += CC(3 * A).at(-2.5, 4.25);`,
     if (canvas === undefined) throw new Error('Expected a rendered physical SVG canvas.');
     const pins = canvas
       .descendants()
-      .filter((element) => element.className.includes('physical-port'));
+      .filter((element) => element.tagName === 'rect' && element.dataset.portKey !== undefined);
     expect(pins.length).toBeGreaterThan(0);
     expect(
       pins.every(
-        (pin) => Number(pin.getAttribute('r')) === PHYSICAL_DISPLAY_GEOMETRY.contactRadius,
+        (pin) =>
+          pin.getAttribute('width') === pin.getAttribute('height') &&
+          Number(pin.getAttribute('width')) <= PHYSICAL_DISPLAY_GEOMETRY.contactRadius * 2,
       ),
     ).toBe(true);
     expect(projection).not.toHaveBeenCalled();
@@ -518,11 +521,14 @@ output += CC(3 * A).at(-2.5, 4.25);`,
     const selectedPins =
       selectedCanvas
         ?.descendants()
-        .filter((element) => element.className.includes('physical-port')) ?? [];
+        .filter((element) => element.tagName === 'rect' && element.dataset.portKey !== undefined) ??
+      [];
     expect(selectedPins.length).toBeGreaterThan(0);
     expect(
       selectedPins.every(
-        (pin) => Number(pin.getAttribute('r')) === PHYSICAL_DISPLAY_GEOMETRY.contactRadius,
+        (pin) =>
+          pin.getAttribute('width') === pin.getAttribute('height') &&
+          Number(pin.getAttribute('width')) <= PHYSICAL_DISPLAY_GEOMETRY.contactRadius * 2,
       ),
     ).toBe(true);
     const viewport = find(
@@ -546,6 +552,161 @@ output += CC(3 * A).at(-2.5, 4.25);`,
     expect(after).not.toBe(before);
     expect(view.currentPage()).toEqual({ devices: 0, networks: 0, incidences: 0, wires: 0 });
     expect(projection).not.toHaveBeenCalled();
+  });
+
+  test('renders Gate ports as directional squares and anchors the tile grid during camera changes', async () => {
+    vi.stubGlobal('document', new FakeDocument());
+    vi.useFakeTimers();
+    const artifact = compilePhysicalArtifact('physical-gate-grid.factorio.ts', sampleSource);
+    const scene = buildPhysicalBlueprintScene(artifact);
+    const connectedInput = scene.ports.find((port) => port.role === 'input' && port.observed);
+    const unusedInput = scene.ports.find((port) => port.role === 'input' && !port.observed);
+    if (connectedInput === undefined || unusedInput === undefined)
+      throw new Error('Expected the Gate fixture to contain connected and unused inputs.');
+
+    const host = new FakeElement('div');
+    const view = createView(host);
+    view.setArtifact(artifact, {
+      sourceRevision: 1,
+      sourceText: sampleSource,
+      profileSelectionRevision: 1,
+      buildIdentity: 1,
+    });
+    await vi.runAllTimersAsync();
+
+    const canvas = find(host, (element) => element.getAttribute('role') === 'group');
+    const viewport = find(host, (element) => element.className === 'physical-schematic-viewport');
+    if (canvas === undefined || viewport === undefined)
+      throw new Error('Expected the compiled Gate schematic and its viewport.');
+    const pads = canvas
+      .descendants()
+      .filter((element) => element.tagName === 'rect' && element.dataset.portKey !== undefined);
+    const chevrons = canvas
+      .descendants()
+      .filter((element) => element.className.includes('physical-port-chevron'));
+    expect(scene.nodes.some((node) => node.name === 'decider-combinator')).toBe(true);
+    expect(pads.length).toBeGreaterThan(0);
+    expect(pads.every((pad) => pad.getAttribute('width') === pad.getAttribute('height'))).toBe(
+      true,
+    );
+
+    for (const port of scene.ports) {
+      const chevron = chevrons.find((element) => element.dataset.portKey === port.key);
+      if (port.role === 'input') {
+        expect(chevron).toBeDefined();
+        expect(chevron?.getAttribute('d')).not.toMatch(/Z/i);
+        const coordinates = chevron
+          ?.getAttribute('d')
+          ?.match(/-?\d+(?:\.\d+)?/g)
+          ?.map(Number);
+        if (coordinates?.length !== 6)
+          throw new Error(`Expected an inward chevron for input ${port.key}.`);
+        const inward = { x: -port.normal.x, y: -port.normal.y };
+        expect(
+          (coordinates[2]! - port.anchor.x) * inward.x +
+            (coordinates[3]! - port.anchor.y) * inward.y,
+        ).toBeGreaterThan(0);
+      } else expect(chevron).toBeUndefined();
+    }
+    const connectedInputPad = pads.find((pad) => pad.dataset.portKey === connectedInput.key);
+    const unusedInputPad = pads.find((pad) => pad.dataset.portKey === unusedInput.key);
+    const unusedInputChevron = chevrons.find(
+      (element) => element.dataset.portKey === unusedInput.key,
+    );
+    if (
+      connectedInputPad === undefined ||
+      unusedInputPad === undefined ||
+      unusedInputChevron === undefined
+    )
+      throw new Error('Expected both connected and unused input markers.');
+    expect(connectedInputPad.classList.contains('is-unused')).toBe(false);
+    expect(unusedInputPad.classList.contains('is-unused')).toBe(true);
+    expect(unusedInputChevron.classList.contains('is-unused')).toBe(true);
+    const unusedInputNodeId = scene.nodes.find(
+      (node) => node.entityNumber === unusedInput.entityNumber,
+    )?.id;
+    const accessibleNode = canvas
+      .descendants()
+      .find((element) => element.dataset.nodeId === unusedInputNodeId);
+    expect(accessibleNode?.getAttribute('aria-label')).toContain('known unused');
+
+    const patternInfo = () => {
+      const major = find(
+        canvas,
+        (element) => element.getAttribute('id') === 'physical-tile-pattern',
+      );
+      const minor = find(
+        canvas,
+        (element) => element.getAttribute('id') === 'physical-tile-subgrid-pattern',
+      );
+      const cross = major?.children.find((element) => element.className === 'physical-tile-cross');
+      const viewBox = canvas.getAttribute('viewBox')?.split(' ').map(Number);
+      if (major === undefined || cross === undefined || viewBox?.length !== 4)
+        throw new Error('Expected a user-space tile cross pattern.');
+      const pixelsPerDisplayUnit = viewport.clientWidth / viewBox[2]!;
+      const crossNumbers = cross
+        .getAttribute('d')
+        ?.match(/-?\d+(?:\.\d+)?/g)
+        ?.map(Number);
+      if (crossNumbers?.length !== 6) throw new Error('Expected a centered tile-corner cross.');
+      const steps = Number(major.getAttribute('width')) / PHYSICAL_DISPLAY_GEOMETRY.pitch;
+      expect(major.getAttribute('patternUnits')).toBe('userSpaceOnUse');
+      expect(major.getAttribute('x')).toBe('0');
+      expect(major.getAttribute('y')).toBe('0');
+      expect(Math.log2(steps)).toBeCloseTo(Math.round(Math.log2(steps)), 8);
+      expect(Math.abs(crossNumbers[2]! * pixelsPerDisplayUnit)).toBeCloseTo(3.25, 6);
+      if (minor !== undefined) {
+        const dots = minor.children;
+        expect(dots).toHaveLength(15);
+        expect(
+          dots.every((dot) => {
+            const xQuarter = Number(dot.getAttribute('cx')) / PHYSICAL_DISPLAY_GEOMETRY.pitch;
+            const yQuarter = Number(dot.getAttribute('cy')) / PHYSICAL_DISPLAY_GEOMETRY.pitch;
+            return (
+              Number.isInteger(xQuarter * 4) &&
+              Number.isInteger(yQuarter * 4) &&
+              !(xQuarter === 0 && yQuarter === 0)
+            );
+          }),
+        ).toBe(true);
+        expect(Number(dots[0]?.getAttribute('r')) * pixelsPerDisplayUnit).toBeCloseTo(1, 6);
+      }
+    };
+
+    const initialViewBox = canvas.getAttribute('viewBox');
+    patternInfo();
+    const initialMinorPattern = find(
+      canvas,
+      (element) => element.getAttribute('id') === 'physical-tile-subgrid-pattern',
+    );
+    if (initialMinorPattern === undefined)
+      throw new Error('Expected quarter-tile dots at the fitted Gate zoom.');
+    expect(initialMinorPattern.children).toHaveLength(15);
+    viewport.dispatch('pointerdown', {
+      target: viewport,
+      button: 0,
+      isPrimary: true,
+      pointerId: 31,
+      clientX: 350,
+      clientY: 220,
+    });
+    viewport.dispatch('pointermove', { pointerId: 31, clientX: 385, clientY: 245 });
+    viewport.dispatch('pointerup', { pointerId: 31 });
+    expect(canvas.getAttribute('viewBox')).not.toBe(initialViewBox);
+    patternInfo();
+    viewport.dispatch('wheel', {
+      target: viewport,
+      preventDefault() {},
+      clientX: 400,
+      clientY: 250,
+      deltaY: -120,
+    });
+    patternInfo();
+    const fit = find(host, (element) => element.dataset.physicalAction === 'fit');
+    if (fit === undefined) throw new Error('Expected Fit to restore the Gate scene camera.');
+    fit.click();
+    expect(canvas.getAttribute('viewBox')).toBe(initialViewBox);
+    patternInfo();
   });
 
   test('shows endpoint links while automatic routes are pending and exact contacts when complete', async () => {

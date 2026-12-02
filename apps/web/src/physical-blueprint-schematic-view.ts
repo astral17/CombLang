@@ -1056,6 +1056,7 @@ export function createPhysicalBlueprintSchematicView(
     const defs = svg('defs');
     const queried = nodeIndex!.query(world);
     const visibleNodes = queried.nodes;
+    const pixelsPerTile = camera.pixelsPerDisplayUnit * PHYSICAL_DISPLAY_GEOMETRY.pitch;
     const nodeLayer = svg('g');
     nodeLayer.setAttribute('class', 'physical-blueprint-entities');
     for (const node of visibleNodes) {
@@ -1073,7 +1074,10 @@ export function createPhysicalBlueprintSchematicView(
       group.setAttribute('aria-pressed', String(selectedPhysicalIds.has(node.id)));
       const nodePorts = physicalPortsByEntity.get(node.entityNumber) ?? [];
       const portsText = nodePorts
-        .map((port) => `${port.role} ${port.color ?? port.domain} connector ${port.connector}`)
+        .map(
+          (port) =>
+            `${port.role} ${port.color ?? port.domain} connector ${port.connector}${port.observed ? ', connected' : ', known unused'}`,
+        )
         .join(', ');
       group.setAttribute(
         'aria-label',
@@ -1176,22 +1180,62 @@ export function createPhysicalBlueprintSchematicView(
         marker.setAttribute('class', 'physical-device-direction');
         group.append(marker);
       }
-      if (camera.pixelsPerDisplayUnit >= 18) {
+      if (pixelsPerTile >= 18) {
         for (const port of nodePorts) {
-          const pin = svg('circle');
-          pin.setAttribute('cx', String(port.anchor.x));
-          pin.setAttribute('cy', String(port.anchor.y));
-          pin.setAttribute('r', String(PHYSICAL_DISPLAY_GEOMETRY.contactRadius));
+          const markerHalfSize = Math.min(
+            PHYSICAL_DISPLAY_GEOMETRY.contactRadius,
+            4 / camera.pixelsPerDisplayUnit,
+          );
+          const unused = !port.observed && port.role !== 'unknown';
+          const pin = svg('rect');
+          pin.setAttribute('x', String(port.anchor.x - markerHalfSize));
+          pin.setAttribute('y', String(port.anchor.y - markerHalfSize));
+          pin.setAttribute('width', String(markerHalfSize * 2));
+          pin.setAttribute('height', String(markerHalfSize * 2));
           pin.setAttribute('vector-effect', 'non-scaling-stroke');
           pin.setAttribute(
             'class',
-            `physical-port${port.color === undefined ? '' : ` physical-port-${port.color}`}${port.domain === 'copper' ? ' physical-port-copper' : ''}`,
+            `physical-port${port.color === undefined ? '' : ` physical-port-${port.color}`}${port.domain === 'copper' ? ' physical-port-copper' : ''}${unused ? ' is-unused' : ''}`,
           );
           pin.dataset.portKey = port.key;
           const pinTitle = svg('title');
           pinTitle.textContent = `${port.role} ${port.color ?? port.domain} connector ${port.connector}${port.observed ? ' · connected' : ' · known unused port'}${port.approximate ? ' · approximate position' : ''}`;
           pin.append(pinTitle);
           group.append(pin);
+
+          if (port.role === 'input' && port.domain === 'circuit') {
+            const inward = { x: -port.normal.x, y: -port.normal.y };
+            const tangent = { x: -inward.y, y: inward.x };
+            const chevronSize = markerHalfSize * 0.8;
+            const tip = {
+              x: port.anchor.x + inward.x * chevronSize * 0.55,
+              y: port.anchor.y + inward.y * chevronSize * 0.55,
+            };
+            const base = {
+              x: port.anchor.x - inward.x * chevronSize * 0.45,
+              y: port.anchor.y - inward.y * chevronSize * 0.45,
+            };
+            const wingA = {
+              x: base.x + tangent.x * chevronSize * 0.42,
+              y: base.y + tangent.y * chevronSize * 0.42,
+            };
+            const wingB = {
+              x: base.x - tangent.x * chevronSize * 0.42,
+              y: base.y - tangent.y * chevronSize * 0.42,
+            };
+            const chevron = svg('path');
+            chevron.setAttribute(
+              'd',
+              `M ${wingA.x} ${wingA.y} L ${tip.x} ${tip.y} L ${wingB.x} ${wingB.y}`,
+            );
+            chevron.setAttribute(
+              'class',
+              `physical-port-chevron${port.color === undefined ? '' : ` physical-port-${port.color}`}${unused ? ' is-unused' : ''}`,
+            );
+            chevron.setAttribute('aria-hidden', 'true');
+            chevron.dataset.portKey = port.key;
+            group.append(chevron);
+          }
         }
       }
       const tip = svg('title');
@@ -1383,16 +1427,20 @@ export function createPhysicalBlueprintSchematicView(
     const pattern = svg('pattern');
     pattern.setAttribute('id', 'physical-tile-pattern');
     const tilePitch = PHYSICAL_DISPLAY_GEOMETRY.pitch;
-    const gridStep =
-      tilePitch *
-      2 ** Math.ceil(Math.log2(Math.max(1, 12 / (camera.pixelsPerDisplayUnit * tilePitch))));
+    const gridSkipTiles = 2 ** Math.ceil(Math.log2(Math.max(1, 16 / pixelsPerTile)));
+    const gridStep = tilePitch * gridSkipTiles;
     pattern.setAttribute('width', String(gridStep));
     pattern.setAttribute('height', String(gridStep));
+    pattern.setAttribute('x', '0');
+    pattern.setAttribute('y', '0');
     pattern.setAttribute('patternUnits', 'userSpaceOnUse');
-    const tile = svg('path');
-    tile.setAttribute('d', `M ${gridStep} 0 L 0 0 0 ${gridStep}`);
-    tile.setAttribute('class', 'physical-tile-line');
-    pattern.append(tile);
+    pattern.setAttribute('patternContentUnits', 'userSpaceOnUse');
+    pattern.setAttribute('overflow', 'visible');
+    const crossArm = 3.25 / camera.pixelsPerDisplayUnit;
+    const cross = svg('path');
+    cross.setAttribute('d', `M ${-crossArm} 0 H ${crossArm} M 0 ${-crossArm} V ${crossArm}`);
+    cross.setAttribute('class', 'physical-tile-cross');
+    pattern.append(cross);
     defs.append(pattern);
     const grid = svg('rect');
     grid.setAttribute('x', String(world.left));
@@ -1401,8 +1449,38 @@ export function createPhysicalBlueprintSchematicView(
     grid.setAttribute('height', String(world.bottom - world.top));
     grid.setAttribute('class', 'physical-tile-grid');
     grid.setAttribute('fill', 'url(#physical-tile-pattern)');
+    const minorGrid = svg('rect');
+    minorGrid.setAttribute('x', String(world.left));
+    minorGrid.setAttribute('y', String(world.top));
+    minorGrid.setAttribute('width', String(world.right - world.left));
+    minorGrid.setAttribute('height', String(world.bottom - world.top));
+    minorGrid.setAttribute('class', 'physical-tile-subgrid');
+    minorGrid.setAttribute('fill', 'none');
+    if (pixelsPerTile >= 16) {
+      const minorPattern = svg('pattern');
+      minorPattern.setAttribute('id', 'physical-tile-subgrid-pattern');
+      minorPattern.setAttribute('width', String(tilePitch));
+      minorPattern.setAttribute('height', String(tilePitch));
+      minorPattern.setAttribute('x', '0');
+      minorPattern.setAttribute('y', '0');
+      minorPattern.setAttribute('patternUnits', 'userSpaceOnUse');
+      minorPattern.setAttribute('patternContentUnits', 'userSpaceOnUse');
+      for (const xQuarter of [0, 1, 2, 3]) {
+        for (const yQuarter of [0, 1, 2, 3]) {
+          if (xQuarter === 0 && yQuarter === 0) continue;
+          const dot = svg('circle');
+          dot.setAttribute('cx', String((tilePitch * xQuarter) / 4));
+          dot.setAttribute('cy', String((tilePitch * yQuarter) / 4));
+          dot.setAttribute('r', String(1 / camera.pixelsPerDisplayUnit));
+          dot.setAttribute('class', 'physical-tile-dot');
+          minorPattern.append(dot);
+        }
+      }
+      defs.append(minorPattern);
+      minorGrid.setAttribute('fill', 'url(#physical-tile-subgrid-pattern)');
+    }
     placementGhostLayer = ghostLayer;
-    canvas.replaceChildren(defs, grid, edgeLayer, nodeLayer, contactLayer, ghostLayer);
+    canvas.replaceChildren(defs, grid, minorGrid, edgeLayer, nodeLayer, contactLayer, ghostLayer);
     paintPlacementGhost();
     edgeList.replaceChildren();
     for (const row of edgeRows.slice(0, 200)) {

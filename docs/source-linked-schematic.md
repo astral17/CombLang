@@ -13,10 +13,11 @@ or navigating the view does not replay source or export another blueprint.
 
 Open **Schematic** beside the source and test-code tabs. Blueprint export is in
 the lower workspace beside test output and blueprint import. The display uses a
-1.375-unit center pitch for each native tile. A 1×1 body remains 1×1 and a 2×1
-body displays as 2.25×1. The added space between bodies gives wires room to
-leave adjacent ports. The grid keeps native tile alignment, including for
-negative and fractional coordinates. The transform affects only the drawing.
+1.375-unit center pitch for each native tile. Directional combinators use
+display bodies 1.5 tiles long and 0.625 tiles wide. The gap gives wires room to
+leave adjacent ports. Grid crosses mark native tile corners and finer points
+appear between them as you zoom in. Tile alignment holds for negative and
+fractional coordinates. The transform affects only the drawing.
 Exported positions, `.at` edits, and wires use native Factorio coordinates.
 Constant combinators use a known 1×1 footprint. Arithmetic and decider
 combinators and selector combinators use a 1×2 footprint, rotated for the
@@ -25,7 +26,9 @@ Other prototypes currently use a visibly approximate 1×1 body until a known
 footprint is supplied. Pins use the concrete native connector IDs and stable
 direction-relative positions. Built-in combinators show input connectors 1/2 and
 output connectors 3/4; constant combinators show their output connectors 1/2.
-Generic device contacts are shown only when observed in the export. Copper
+Circuit contacts are square. Inputs have an inward chevron and known unused
+ports have a dark fill with a colored outline. Generic device contacts are
+shown only when observed in the export. Copper
 connectors 5/6 remain distinct. Pin coordinates and non-cardinal orientations are
 approximate because blueprint wire tuples identify entity and connector numbers,
 not exact socket coordinates.
