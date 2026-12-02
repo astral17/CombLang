@@ -16,7 +16,9 @@ import {
   type NetworkId,
 } from '@comblang/shared';
 import type { SourceParameterOverride } from '@comblang/runtime/source-parameter-binding';
-import type {
+import {
+  SourceProjectCompletionIndex,
+  type SourceProjectCompletionRole,
   SourceProjectModuleReference,
   SourceProjectOperatorExplanation,
   SourceProjectOperatorRole,
@@ -149,6 +151,7 @@ import {
   type ProjectOperatorQueryIdentity,
 } from './project-definition.js';
 import { operatorExplanationText } from './operator-explanation-text.js';
+import { createSourceProjectCompletionSource } from './project-completions.js';
 import {
   activateWorkbenchTestInspection,
   activateWorkbenchBlueprintTool,
@@ -1990,6 +1993,53 @@ function closeSourceOriginChooser(): void {
   findInSchematic.focus();
 }
 
+let sourceEditorPath =
+  initialActiveFile === workbenchProject.snapshot.testEntry
+    ? workbenchProject.snapshot.circuitEntry
+    : initialActiveFile;
+let testEditorPath = workbenchProject.snapshot.testEntry;
+const sourceProjectCompletionIndex = new SourceProjectCompletionIndex();
+
+function completionRoleForFile(filePath: string): SourceProjectCompletionRole {
+  if (filePath === workbenchProject.snapshot.circuitEntry) return 'circuit';
+  if (filePath === workbenchProject.snapshot.testEntry) return 'test';
+  return 'module';
+}
+
+const sourceProjectCompletionSource = createSourceProjectCompletionSource(
+  sourceProjectCompletionIndex,
+  () => {
+    const filePath = sourceEditorPath;
+    const role = completionRoleForFile(filePath);
+    return {
+      snapshot: workbenchProject.snapshot,
+      filePath,
+      role,
+      isCurrent: () =>
+        sourceEditorPath === filePath &&
+        workbenchProject.activeFile === filePath &&
+        workbenchViewState.activeDocument === 'source',
+    };
+  },
+);
+
+const testProjectCompletionSource = createSourceProjectCompletionSource(
+  sourceProjectCompletionIndex,
+  () => {
+    const filePath = testEditorPath;
+    if (filePath === undefined) return undefined;
+    return {
+      snapshot: workbenchProject.snapshot,
+      filePath,
+      role: 'test',
+      isCurrent: () =>
+        testEditorPath === filePath &&
+        workbenchProject.activeFile === filePath &&
+        workbenchViewState.activeDocument === 'tests',
+    };
+  },
+);
+
 let sourceEditor = createSourceEditor(
   sourceHost,
   initialSource,
@@ -1999,6 +2049,7 @@ let sourceEditor = createSourceEditor(
   sourceEditorDiagnostics,
   (offset) => requestProjectDefinition(sourceEditorPath, sourceEditor, offset),
   sourceOperatorHoverProvider,
+  sourceProjectCompletionSource,
 );
 let testEditor = createSourceEditor(
   testHost,
@@ -2011,12 +2062,8 @@ let testEditor = createSourceEditor(
     if (testEditorPath !== undefined) requestProjectDefinition(testEditorPath, testEditor, offset);
   },
   testOperatorHoverProvider,
+  testProjectCompletionSource,
 );
-let sourceEditorPath =
-  initialActiveFile === workbenchProject.snapshot.testEntry
-    ? workbenchProject.snapshot.circuitEntry
-    : initialActiveFile;
-let testEditorPath = workbenchProject.snapshot.testEntry;
 let currentProjectDiagnostics: readonly Diagnostic[] = [];
 
 function persistWorkbenchProject(): void {
@@ -2195,6 +2242,7 @@ function mountWorkbenchProjectFile(path: string): void {
       testEditorDiagnostics,
       (offset) => requestProjectDefinition(testEditorPath!, testEditor, offset),
       testOperatorHoverProvider,
+      testProjectCompletionSource,
     );
     updateTestEditorModeUi();
     applyCurrentProjectDiagnostics();
@@ -2212,6 +2260,7 @@ function mountWorkbenchProjectFile(path: string): void {
       sourceEditorDiagnostics,
       (offset) => requestProjectDefinition(sourceEditorPath, sourceEditor, offset),
       sourceOperatorHoverProvider,
+      sourceProjectCompletionSource,
     );
     updateEditorModeUi();
     applyCurrentProjectDiagnostics();
@@ -2243,6 +2292,7 @@ function mountWorkbenchProjectState(): void {
     sourceEditorDiagnostics,
     (offset) => requestProjectDefinition(sourceEditorPath, sourceEditor, offset),
     sourceOperatorHoverProvider,
+    sourceProjectCompletionSource,
   );
   testEditor = createSourceEditor(
     testHost,
@@ -2256,6 +2306,7 @@ function mountWorkbenchProjectState(): void {
         requestProjectDefinition(testEditorPath, testEditor, offset);
     },
     testOperatorHoverProvider,
+    testProjectCompletionSource,
   );
   currentProjectDiagnostics = [];
   updateEditorModeUi();
@@ -2773,6 +2824,7 @@ function replaceSourceEditor(kind: SourceEditorKind): void {
     sourceEditorDiagnostics,
     (offset) => requestProjectDefinition(sourceEditorPath, sourceEditor, offset),
     sourceOperatorHoverProvider,
+    sourceProjectCompletionSource,
   );
   updateEditorModeUi();
 }
@@ -2847,6 +2899,7 @@ function replaceTestEditor(kind: SourceEditorKind): void {
         requestProjectDefinition(testEditorPath, testEditor, offset);
     },
     testOperatorHoverProvider,
+    testProjectCompletionSource,
   );
   updateTestEditorModeUi();
 }

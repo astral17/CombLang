@@ -4,6 +4,7 @@ export * from './numeric-constant.js';
 export * from './operator-explanation.js';
 export * from './parser.js';
 export * from './source-comment-descriptions.js';
+export * from './source-completion.js';
 export * from './protocol.js';
 export * from './source-project.js';
 export * from './semantic.js';

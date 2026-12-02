@@ -3,6 +3,8 @@ import { readFileSync } from 'node:fs';
 import { afterEach, describe, expect, test, vi } from 'vitest';
 import { CompletionContext } from '@codemirror/autocomplete';
 import { history, isolateHistory, undo } from '@codemirror/commands';
+import { javascript } from '@codemirror/lang-javascript';
+import { ensureSyntaxTree } from '@codemirror/language';
 import { EditorState, type Transaction } from '@codemirror/state';
 import { EditorView } from '@codemirror/view';
 
@@ -18,6 +20,16 @@ import {
 import { EditorInputDiagnosticRecorder } from './editor-input-diagnostics.js';
 
 const codeEditorSource = readFileSync(new URL('./code-editor.ts', import.meta.url), 'utf8');
+
+function completionContextFor(text: string): CompletionContext {
+  const state = EditorState.create({
+    doc: text,
+    selection: { anchor: text.length },
+    extensions: [javascript({ typescript: true })],
+  });
+  ensureSyntaxTree(state, text.length, 1000);
+  return new CompletionContext(state, text.length, true);
+}
 
 class FakeTextarea extends EventTarget {
   value = '';
@@ -54,17 +66,24 @@ class FakeEditorHost {
 afterEach(() => vi.unstubAllGlobals());
 
 describe('CodeMirror diagnostic adapter', () => {
-  test('DSL completions insert identifiers without templates or assumed arguments', () => {
-    for (const text of ['new Net', 'Sig', 'CC', 'IF', 'when', 'to']) {
-      const context = new CompletionContext(EditorState.create({ doc: text }), text.length, true);
+  test('DSL completions are prefix-filtered identifiers without templates or assumed arguments', () => {
+    for (const [text, prefix] of [
+      ['new Net', 'Net'],
+      ['Sig', 'Sig'],
+      ['CC', 'CC'],
+      ['IF', 'IF'],
+      ['when', 'when'],
+      ['to', 'to'],
+    ] as const) {
+      const context = completionContextFor(text);
       const result = dslCompletionSource(context);
       expect(result).not.toBeNull();
+      expect(result!.options.every(({ label }) => label.startsWith(prefix))).toBe(true);
+      expect(result!.options.length).toBeLessThanOrEqual(24);
       for (const option of result!.options) {
         expect(option.label).toMatch(/^[A-Za-z_$][\w$]*$/);
-        expect(option.apply).toBeUndefined();
+        expect(typeof option.apply).toBe('function');
       }
-      expect(result!.options.filter(({ label }) => label === 'Network')).toHaveLength(1);
-      expect(result!.options.filter(({ label }) => label === 'Signal')).toHaveLength(1);
     }
   });
 
@@ -73,11 +92,11 @@ describe('CodeMirror diagnostic adapter', () => {
       ['new Net', 'Network', 'new Network'],
       ['Sig', 'Signal', 'Signal'],
     ] as const) {
-      const context = new CompletionContext(EditorState.create({ doc: text }), text.length, true);
+      const context = completionContextFor(text);
       const result = dslCompletionSource(context);
       const completion = result?.options.find((option) => option.label === label);
       expect(completion).toBeDefined();
-      expect(completion?.apply).toBeUndefined();
+      expect(typeof completion?.apply).toBe('function');
       const inserted = `${text.slice(0, result!.from)}${completion!.label}${text.slice(text.length)}`;
       expect(inserted).toBe(expected);
       expect(completion?.label).not.toMatch(/<|>|\(|\)/);
@@ -134,6 +153,7 @@ describe('CodeMirror diagnostic adapter', () => {
     const testHost = new FakeEditorHost();
     const sourceChanged = vi.fn();
     const testsChanged = vi.fn();
+    const automaticCompletion = vi.fn();
     const source = createSourceEditor(
       sourceHost as unknown as HTMLElement,
       'private source text',
@@ -141,6 +161,9 @@ describe('CodeMirror diagnostic adapter', () => {
       'native',
       'Source editor',
       { recorder, role: 'source' },
+      undefined,
+      undefined,
+      automaticCompletion,
     );
     const tests = createSourceEditor(
       testHost as unknown as HTMLElement,
@@ -171,6 +194,7 @@ describe('CodeMirror diagnostic adapter', () => {
     sourceTextarea.dispatchEvent(new Event('input'));
 
     expect(sourceChanged).toHaveBeenCalledTimes(2);
+    expect(automaticCompletion).not.toHaveBeenCalled();
     expect(testsChanged).toHaveBeenCalledTimes(1);
     expect(
       recorder.read().records.map(({ role, mode, eventType }) => [role, mode, eventType]),

@@ -229,6 +229,11 @@ interface ExportDeclaration {
   readonly statementStart: number;
 }
 
+export interface SourceProjectExportCompletion {
+  readonly label: string;
+  readonly declarationKind: 'const' | 'function';
+}
+
 function hasModifier(node: ts.Node, kind: ts.SyntaxKind): boolean {
   return (
     ts.canHaveModifiers(node) &&
@@ -368,6 +373,18 @@ function exportedDeclarations(
     );
   }
   return result;
+}
+
+/** Returns only named exports accepted by the local project linker. */
+export function sourceProjectExportCompletions(
+  file: ParsedSourceFile,
+): readonly SourceProjectExportCompletion[] {
+  return Object.freeze(
+    [...exportedDeclarations(file, []).values()].map(({ exportedName, declarationKind }) => ({
+      label: exportedName,
+      declarationKind,
+    })),
+  );
 }
 
 /** Resolves a supported relative import using the same path rules as the project linker. */

@@ -3,9 +3,7 @@ import {
   closeBrackets,
   closeBracketsKeymap,
   completionKeymap,
-  type Completion,
-  type CompletionContext,
-  type CompletionResult,
+  type CompletionSource,
 } from '@codemirror/autocomplete';
 import {
   defaultKeymap,
@@ -53,6 +51,8 @@ import {
   type EditorInputDiagnosticRole,
 } from './editor-input-diagnostics.js';
 import { operatorExplanationText } from './operator-explanation-text.js';
+import { dslCompletionSource } from './project-completions.js';
+export { dslCompletionSource } from './project-completions.js';
 
 export type OperatorHoverProvider = (
   offset: number | undefined,
@@ -107,32 +107,6 @@ const combLangHighlightStyle = HighlightStyle.define([
   { tag: [tags.comment, tags.docComment], color: '#687a70', fontStyle: 'italic' },
   { tag: tags.invalid, color: '#df857c', textDecoration: 'underline' },
 ]);
-
-const dslCompletions: readonly Completion[] = [
-  { label: 'Network', type: 'class' },
-  { label: 'Signal', type: 'function' },
-  { label: 'CC', type: 'function' },
-  { label: 'IF', type: 'function' },
-  { label: 'when', type: 'function' },
-  { label: 'to', type: 'function' },
-  { label: 'Each', detail: 'each signal wildcard', type: 'constant' },
-  { label: 'Anything', detail: 'anything wildcard', type: 'constant' },
-  { label: 'Any', detail: 'alias of Anything', type: 'constant' },
-  { label: 'Everything', detail: 'everything wildcard', type: 'constant' },
-  { label: 'All', detail: 'alias of Everything', type: 'constant' },
-  { label: 'pair', detail: 'read both wire colors', type: 'function' },
-  { label: 'Combinator', detail: 'physical combinator and primary Network view', type: 'type' },
-  { label: 'Producer', detail: 'deprecated Combinator alias', type: 'type' },
-  { label: 'DeciderCombinator', detail: 'stored decider producer', type: 'type' },
-  { label: 'ArithmeticCombinator', detail: 'stored arithmetic producer', type: 'type' },
-  { label: 'ConstantCombinator', detail: 'stored constant producer', type: 'type' },
-];
-
-export function dslCompletionSource(context: CompletionContext): CompletionResult | null {
-  const word = context.matchBefore(/[\w$]*$/);
-  if (word === null || (word.from === word.to && !context.explicit)) return null;
-  return { from: word.from, options: dslCompletions, validFor: /^[\w$]*$/ };
-}
 
 function diagnosticMessage(diagnostic: Diagnostic): string {
   const semanticLevel =
@@ -288,6 +262,7 @@ export function createSourceEditor(
   diagnostics?: SourceEditorDiagnostics,
   onGoToDefinition?: (offset: number) => void,
   onOperatorHover?: OperatorHoverProvider,
+  onCompletions?: CompletionSource,
 ): SourceEditor {
   const kind = chooseSourceEditorKind(
     mode,
@@ -426,7 +401,7 @@ export function createSourceEditor(
       highlightActiveLineGutter(),
       highlightSelectionMatches(),
       javascript({ typescript: true }),
-      typescriptLanguage.data.of({ autocomplete: dslCompletionSource }),
+      typescriptLanguage.data.of({ autocomplete: onCompletions ?? dslCompletionSource }),
       EditorView.contentAttributes.of({
         'aria-label': ariaLabel,
         autocapitalize: 'off',
