@@ -60,16 +60,17 @@ reversals and validates the complete path again before drawing.
 
 Routes use sparse orthogonal candidates around indexed display-body obstacles.
 The corridor packer assigns local track order and spacing with a bounded DAG
-lower/upper-bound solver, then makes at most one repair pass for up to three
-conflicting wires. Continuous prefixes are shared only when every wire has the
+lower/upper-bound solver, then makes up to four repair passes for up to three
+conflicting wires per pass. Continuous prefixes are shared only when every wire has the
 same native root PortKey; each native wire keeps its own identity and coverage.
 After packing, junctions are recomputed from final paths and native contact
 components per domain and color. Same-component T/X and overlap events with
 three or more incident rays receive a display-only dot; ordinary bends and
 crossings between different components do not. Candidate routing rejects foreign
 tracks that touch a same-component dot, with local escape candidates for repair.
-These markers do not change native wire tuples. Mandatory red and green circuit
-lines are solid; other wire kinds retain their existing styles.
+At eligible crossings of independent groups, a small gap in the lower wire
+distinguishes the crossing from a junction. The gap affects only that wire's
+drawing. Mandatory red and green circuit lines are solid.
 
 Routing runs as resumable presentation work. Port-degree preparation handles at
 most 128 native edges per slice. Each following slice keeps progress for the

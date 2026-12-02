@@ -408,6 +408,101 @@ function crossingWireArtifact(
   } as unknown as SourceCircuitArtifact;
 }
 
+function multipleCrossingWireArtifact(): SourceCircuitArtifact {
+  const positions = [
+    { x: -60, y: 0 },
+    { x: 60, y: 0 },
+    { x: -60, y: 0.25 },
+    { x: 60, y: 0.25 },
+    { x: -15, y: -60 },
+    { x: -15, y: 60 },
+    { x: 15, y: -60 },
+    { x: 15, y: 60 },
+    { x: -30, y: 30 },
+    { x: 30, y: 30 },
+    { x: 30, y: 40 },
+  ];
+  const entities = positions.map((position, index) => ({
+    entity_number: index + 1,
+    name: 'constant-combinator',
+    position,
+    direction: 0,
+  }));
+  const endpoints = [
+    [1, 2],
+    [3, 4],
+    [5, 6],
+    [7, 8],
+    [9, 10],
+    [9, 11],
+  ] as const;
+  const networkIds = [
+    'network:red-under',
+    'network:red-neighbor',
+    'network:red-over-a',
+    'network:red-over-b',
+    'network:red-junction',
+    'network:red-junction',
+  ];
+  const blueprint = {
+    blueprint: {
+      entities,
+      wires: endpoints.map(([from, to]) => [from, 1, to, 1] as const),
+    },
+  };
+  const networkIdForWire = (index: number) => networkIds[index]!;
+  return {
+    plan: { networkAliases: [] },
+    blueprint,
+    blueprintProjection: {
+      blueprint,
+      presentation: {
+        entities: entities.map((entity) => ({
+          entityNumber: entity.entity_number,
+          owners: [
+            { kind: 'entity' as const, entityId: `entity:${entity.entity_number}` as never },
+          ],
+        })),
+        contacts: endpoints.flatMap(([from, to], index) => [
+          {
+            entityNumber: from,
+            connector: 1,
+            networkIds: [networkIdForWire(index)] as never,
+            copper: false,
+          },
+          {
+            entityNumber: to,
+            connector: 1,
+            networkIds: [networkIdForWire(index)] as never,
+            copper: false,
+          },
+        ]),
+        wires: endpoints.map((_, index) => ({
+          index,
+          kind: 'circuit' as const,
+          networkIds: [networkIdForWire(index)] as never,
+        })),
+      },
+    },
+    execution: {
+      circuit: {
+        ir: {
+          entities: [],
+          producers: [],
+          networks: [...new Set(networkIds)].map((id) => ({
+            id,
+            color: 'red' as const,
+            provenance: { instancePath: [] },
+          })),
+        },
+      },
+      network: () => {
+        throw new Error('No networks in the masked-crossing fixture.');
+      },
+    },
+  } as unknown as SourceCircuitArtifact;
+}
+
 describe('physical blueprint schematic view', () => {
   test('canvas activation selects without moving the camera while catalog reveal recenters', async () => {
     vi.stubGlobal('document', new FakeDocument());
@@ -1685,6 +1780,287 @@ const output = (input + 1).at(-2.5, -1.25, 4);`;
         'physical-wire-green',
       ]),
     );
+  });
+
+  test('masks only the selected same-color underpass across multiple crossings', async () => {
+    vi.stubGlobal('document', new FakeDocument());
+    vi.useFakeTimers();
+    const host = new FakeElement('div');
+    const artifact = multipleCrossingWireArtifact();
+    const fixtureScene = buildPhysicalBlueprintScene(artifact);
+    const [underEdge, neighborEdge, firstOverEdge, secondOverEdge, junctionEdgeA, junctionEdgeB] =
+      fixtureScene.edges;
+    if (
+      underEdge === undefined ||
+      neighborEdge === undefined ||
+      firstOverEdge === undefined ||
+      secondOverEdge === undefined ||
+      junctionEdgeA === undefined ||
+      junctionEdgeB === undefined
+    )
+      throw new Error('Expected the multi-wire crossing fixture.');
+    expect(
+      [underEdge, neighborEdge, firstOverEdge, secondOverEdge].map((edge) => edge.color),
+    ).toEqual(['red', 'red', 'red', 'red']);
+    expect(
+      new Set(
+        [underEdge, neighborEdge, firstOverEdge, secondOverEdge].map(
+          (edge) => edge.electricalGroupId,
+        ),
+      ).size,
+    ).toBe(4);
+    expect(junctionEdgeA.electricalGroupId).toBe(junctionEdgeB.electricalGroupId);
+    let firstCrossing: { readonly x: number; readonly y: number } | undefined;
+    const expectedPaths = new Map<string, string>();
+    const routeJobFactory: PhysicalBlueprintRouteJobFactory = (scene) => {
+      const job = createPhysicalBlueprintRouteJob(scene);
+      return {
+        step: () => {
+          const result = job.step();
+          if (result.layout === undefined) return result;
+          const portFor = (edgeIndex: number, endpoint: 'from' | 'to') => {
+            const edge = scene.edges[edgeIndex]!;
+            const reference = edge[endpoint];
+            const port = scene.ports.find(
+              (candidate) => candidate.key === `${reference.entityNumber}:${reference.connector}`,
+            );
+            if (port === undefined) throw new Error(`Missing ${endpoint} port for ${edge.id}.`);
+            return port;
+          };
+          const underFrom = portFor(0, 'from');
+          const underTo = portFor(0, 'to');
+          const startX = Math.min(underFrom.escape.x, underTo.escape.x);
+          const endX = Math.max(underFrom.escape.x, underTo.escape.x);
+          const underY = (underFrom.escape.y + underTo.escape.y) / 2;
+          const x1 = startX + (endX - startX) * 0.4;
+          const x2 = startX + (endX - startX) * 0.6;
+          firstCrossing = { x: x1, y: underY };
+          const routePoints = new Map<
+            string,
+            readonly { readonly x: number; readonly y: number }[]
+          >([
+            [
+              underEdge.id,
+              [
+                underFrom.anchor,
+                underFrom.escape,
+                { x: startX, y: underY },
+                { x: endX, y: underY },
+                underTo.escape,
+                underTo.anchor,
+              ],
+            ],
+          ]);
+          const neighborFrom = portFor(1, 'from');
+          const neighborTo = portFor(1, 'to');
+          const neighborY = underY + 0.09375;
+          routePoints.set(neighborEdge.id, [
+            neighborFrom.anchor,
+            neighborFrom.escape,
+            { x: startX, y: neighborY },
+            { x: endX, y: neighborY },
+            neighborTo.escape,
+            neighborTo.anchor,
+          ]);
+          const verticalClearance = (edgeIndex: number) => {
+            const from = portFor(edgeIndex, 'from');
+            const to = portFor(edgeIndex, 'to');
+            const top = Math.min(from.escape.y, to.escape.y);
+            const bottom = Math.max(from.escape.y, to.escape.y);
+            routePoints.set(scene.edges[edgeIndex]!.id, [
+              from.anchor,
+              from.escape,
+              { x: edgeIndex === 2 ? x1 : x2, y: top },
+              { x: edgeIndex === 2 ? x1 : x2, y: bottom },
+              to.escape,
+              to.anchor,
+            ]);
+            return Math.min(underY - top, bottom - underY);
+          };
+          const firstOverClearance = verticalClearance(2);
+          const secondOverClearance = verticalClearance(3);
+          const junctionSource = portFor(4, 'from');
+          const junctionTargetA = portFor(4, 'to');
+          const junctionTargetB = portFor(5, 'to');
+          const junctionPoint = {
+            x: junctionSource.escape.x + 1,
+            y: junctionSource.escape.y + 1,
+          };
+          const branchPoints = (target: typeof junctionTargetA, branchX: number) => [
+            junctionSource.anchor,
+            junctionSource.escape,
+            { x: junctionPoint.x, y: junctionSource.escape.y },
+            junctionPoint,
+            { x: branchX, y: junctionPoint.y },
+            { x: target.escape.x, y: junctionPoint.y },
+            target.escape,
+            target.anchor,
+          ];
+          routePoints.set(junctionEdgeA.id, branchPoints(junctionTargetA, junctionPoint.x + 1));
+          routePoints.set(junctionEdgeB.id, branchPoints(junctionTargetB, junctionPoint.x + 3));
+          const boundsFor = (points: readonly { readonly x: number; readonly y: number }[]) =>
+            points.reduce(
+              (bounds, point) => ({
+                left: Math.min(bounds.left, point.x),
+                top: Math.min(bounds.top, point.y),
+                right: Math.max(bounds.right, point.x),
+                bottom: Math.max(bounds.bottom, point.y),
+              }),
+              {
+                left: Number.POSITIVE_INFINITY,
+                top: Number.POSITIVE_INFINITY,
+                right: Number.NEGATIVE_INFINITY,
+                bottom: Number.NEGATIVE_INFINITY,
+              },
+            );
+          const routes = result.layout.routes.map((route) => {
+            const points = routePoints.get(route.edgeId);
+            if (points === undefined) return route;
+            expectedPaths.set(
+              route.edgeId,
+              points
+                .map((point, index) => `${index === 0 ? 'M' : 'L'} ${point.x} ${point.y}`)
+                .join(' '),
+            );
+            return { ...route, points, bounds: boundsFor(points) };
+          });
+          return {
+            ...result,
+            layout: {
+              ...result.layout,
+              routes,
+              crossings: [
+                {
+                  point: { x: x1, y: underY },
+                  underEdgeId: underEdge.id,
+                  overEdgeId: firstOverEdge.id,
+                  underOrientation: 'horizontal' as const,
+                  underClearance: Math.min(x1 - startX, endX - x1),
+                  overClearance: firstOverClearance,
+                },
+                {
+                  point: { x: x2, y: underY },
+                  underEdgeId: underEdge.id,
+                  overEdgeId: secondOverEdge.id,
+                  underOrientation: 'horizontal' as const,
+                  underClearance: Math.min(x2 - startX, endX - x2),
+                  overClearance: secondOverClearance,
+                },
+              ],
+              junctions: [
+                {
+                  point: junctionPoint,
+                  rootPortKey: junctionSource.key,
+                  edgeIds: [junctionEdgeA.id, junctionEdgeB.id],
+                },
+              ],
+            },
+          };
+        },
+        cancel: () => job.cancel(),
+      };
+    };
+    const view = createView(host, () => {}, routeJobFactory);
+    view.setArtifact(artifact, {
+      sourceRevision: 11,
+      sourceText: 'edge-scoped crossing mask fixture',
+      profileSelectionRevision: 1,
+      buildIdentity: 22,
+    });
+    await vi.runAllTimersAsync();
+
+    const viewport = find(host, (element) => element.className === 'physical-schematic-viewport');
+    const canvas = find(host, (element) => element.getAttribute('role') === 'group');
+    let underPath = find(host, (element) => element.dataset.edgeId === underEdge.id);
+    let neighborPath = find(host, (element) => element.dataset.edgeId === neighborEdge.id);
+    let firstMask = find(
+      host,
+      (element) =>
+        element.className === 'physical-wire-crossing-mask' &&
+        element.dataset.crossingUnderEdgeId === underEdge.id,
+    );
+    if (
+      viewport === undefined ||
+      canvas === undefined ||
+      underPath === undefined ||
+      neighborPath === undefined ||
+      firstMask === undefined ||
+      firstCrossing === undefined
+    )
+      throw new Error('Expected edge-scoped masks and continuous route geometry.');
+    expect(firstMask.getAttribute('mask-type')).toBe('luminance');
+    expect(
+      firstMask.children.filter((child) => child.className === 'physical-wire-crossing-mask-gap'),
+    ).toHaveLength(2);
+    expect(underPath.getAttribute('mask')).toBe(`url(#${firstMask.getAttribute('id')})`);
+    expect(neighborPath.getAttribute('mask')).toBeNull();
+    expect(
+      find(host, (element) => element.dataset.edgeId === firstOverEdge.id)?.getAttribute('mask'),
+    ).toBeNull();
+    expect(
+      find(host, (element) => element.dataset.edgeId === secondOverEdge.id)?.getAttribute('mask'),
+    ).toBeNull();
+    expect(expectedPaths.get(underEdge.id)).toBe(underPath.getAttribute('d'));
+    expect(expectedPaths.get(neighborEdge.id)).toBe(neighborPath.getAttribute('d'));
+    expect(
+      find(host, (element) => element.dataset.edgeId === firstOverEdge.id)?.getAttribute('d'),
+    ).toBe(expectedPaths.get(firstOverEdge.id));
+    expect(
+      find(host, (element) => element.dataset.edgeId === secondOverEdge.id)?.getAttribute('d'),
+    ).toBe(expectedPaths.get(secondOverEdge.id));
+    expect(
+      host
+        .descendants()
+        .some((element) => element.className.includes('physical-wire-crossing-overpass')),
+    ).toBe(false);
+    expect(
+      find(host, (element) => element.className.includes('physical-wire-junction-red')),
+    ).toBeDefined();
+    expect(host.descendants().some((element) => element.className === 'physical-tile-cross')).toBe(
+      true,
+    );
+    expect(
+      find(host, (element) => element.className === 'physical-wire-crossing-gap'),
+    ).toBeUndefined();
+
+    const pixelX = () => {
+      const viewBox = canvas.getAttribute('viewBox')?.split(' ').map(Number);
+      if (viewBox === undefined || viewBox.length !== 4)
+        throw new Error('Expected the schematic camera viewBox.');
+      return ((firstCrossing!.x - viewBox[0]!) / viewBox[2]!) * viewport.clientWidth;
+    };
+    const initialPixelX = pixelX();
+    viewport.dispatch('pointerdown', {
+      button: 0,
+      clientX: 400,
+      clientY: 250,
+      pointerId: 51,
+      target: viewport,
+    });
+    viewport.dispatch('pointermove', {
+      clientX: 402 - initialPixelX,
+      clientY: 250,
+      pointerId: 51,
+    });
+    viewport.dispatch('pointerup', { pointerId: 51 });
+    underPath = find(host, (element) => element.dataset.edgeId === underEdge.id);
+    neighborPath = find(host, (element) => element.dataset.edgeId === neighborEdge.id);
+    firstMask = find(
+      host,
+      (element) =>
+        element.className === 'physical-wire-crossing-mask' &&
+        element.dataset.crossingUnderEdgeId === underEdge.id,
+    );
+    expect(firstMask).toBeDefined();
+    expect(
+      firstMask?.children.filter((child) => child.className === 'physical-wire-crossing-mask-gap'),
+    ).toHaveLength(2);
+    expect(underPath?.getAttribute('mask')).toBe(`url(#${firstMask?.getAttribute('id')})`);
+    expect(neighborPath?.getAttribute('mask')).toBeNull();
+    expect(pixelX()).toBeGreaterThan(0);
+    expect(pixelX()).toBeLessThan(5);
+    expect(expectedPaths.get(underEdge.id)).toBe(underPath?.getAttribute('d'));
+    expect(expectedPaths.get(neighborEdge.id)).toBe(neighborPath?.getAttribute('d'));
   });
 
   test('scales junction dots for screen readability within the neighboring track gap', async () => {

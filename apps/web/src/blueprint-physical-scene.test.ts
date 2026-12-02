@@ -7,10 +7,12 @@ import { sampleSource } from './sample-source.js';
 import {
   buildPhysicalBlueprintScene,
   createPhysicalBlueprintRouteJob,
+  derivePhysicalBlueprintCrossings,
   derivePhysicalBlueprintJunctions,
   PHYSICAL_DISPLAY_GEOMETRY,
   PHYSICAL_SCENE_LIMITS,
   type PhysicalBlueprintScene,
+  type RoutedPhysicalEdge,
   type PhysicalRect,
   RouteReservationIndex,
   routePhysicalBlueprintScene,
@@ -107,6 +109,36 @@ function physicalArtifact(
       },
     },
   } as unknown as SourceCircuitArtifact;
+}
+
+function perpendicularCrossingRoutes(
+  scene: PhysicalBlueprintScene,
+  center: { readonly x: number; readonly y: number } = { x: 0, y: 0 },
+): RoutedPhysicalEdge[] {
+  return scene.edges.slice(0, 2).map((edge, index) => ({
+    edgeId: edge.id,
+    rootPortKey: `${edge.from.entityNumber}:${edge.from.connector}`,
+    approximateAnchors: true as const,
+    work: 0,
+    points:
+      index === 0
+        ? [
+            { x: center.x - 5, y: center.y },
+            { x: center.x - 4, y: center.y },
+            { x: center.x - 3, y: center.y },
+            { x: center.x + 3, y: center.y },
+            { x: center.x + 4, y: center.y },
+            { x: center.x + 5, y: center.y },
+          ]
+        : [
+            { x: center.x, y: center.y - 5 },
+            { x: center.x, y: center.y - 4 },
+            { x: center.x, y: center.y - 3 },
+            { x: center.x, y: center.y + 3 },
+            { x: center.x, y: center.y + 4 },
+            { x: center.x, y: center.y + 5 },
+          ],
+  }));
 }
 
 function exactDisplayScene(
@@ -265,10 +297,13 @@ function expectExactRouteSafe(
   const to = scene.ports.find(
     ({ key }) => key === `${edge?.to.entityNumber}:${edge?.to.connector}`,
   );
-  expect(points[0]).toEqual(from?.anchor);
-  expect(points[1]).toEqual(from?.escape);
-  expect(points.at(-2)).toEqual(to?.escape);
-  expect(points.at(-1)).toEqual(to?.anchor);
+  const rootAtTo = route.rootPortKey === to?.key;
+  const source = rootAtTo ? to : from;
+  const target = rootAtTo ? from : to;
+  expect(points[0]).toEqual(source?.anchor);
+  expect(points[1]).toEqual(source?.escape);
+  expect(points.at(-2)).toEqual(target?.escape);
+  expect(points.at(-1)).toEqual(target?.anchor);
   for (let index = 2; index < points.length - 1; index += 1) {
     const a = points[index - 1]!;
     const b = points[index]!;
@@ -793,13 +828,51 @@ for (let k = 1; k <= 12; k++) bus += input[A] + k;`;
       throw new Error('Expected the dense wire regression to compile.');
     const artifact = createSourceCircuitArtifact(compilation.plan, compilation.resolvedCircuit);
     const scene = buildPhysicalBlueprintScene(artifact);
+    const nativeWires = structuredClone(artifact.blueprint.blueprint.wires);
     const layout = routePhysicalBlueprintScene(scene);
 
     expect(artifact.blueprint.blueprint.wires).toHaveLength(22);
     expect(layout.routes).toHaveLength(22);
-    expect(layout.metrics).toMatchObject({ routedEdges: 6, unresolvedEdges: 16 });
-    expect(layout.metrics.routeWork).toBe(138_214);
+    expect(layout.metrics).toMatchObject({
+      routedEdges: 22,
+      unresolvedEdges: 0,
+      repairRounds: PHYSICAL_SCENE_LIMITS.routeRepairRounds,
+    });
+    expect(layout.metrics.routeWork).toBe(207_465);
+    expect(layout.metrics.crossingWork).toBe(854);
     expect(layout.metrics.routeWork).toBeLessThan(PHYSICAL_SCENE_LIMITS.sceneRouteWork);
+    for (const route of layout.routes) expectExactRouteSafe(route, scene);
+    expect(artifact.blueprint.blueprint.wires).toEqual(nativeWires);
+
+    const repairedRouteIds = [
+      'wire:0:10:1:11:1',
+      'wire:1:10:1:7:1',
+      'wire:2:11:1:12:1',
+      'wire:9:7:1:8:1',
+      'wire:10:8:1:9:1',
+    ];
+    expect(
+      layout.routes
+        .filter((route) => repairedRouteIds.includes(route.edgeId))
+        .map((route) => ({
+          edgeId: route.edgeId,
+          length: route.points?.reduce(
+            (length, point, index, points) =>
+              index === 0
+                ? length
+                : length +
+                  Math.abs(point.x - points[index - 1]!.x) +
+                  Math.abs(point.y - points[index - 1]!.y),
+            0,
+          ),
+        })),
+    ).toEqual([
+      { edgeId: 'wire:0:10:1:11:1', length: 4.359375 },
+      { edgeId: 'wire:1:10:1:7:1', length: 3.25 },
+      { edgeId: 'wire:2:11:1:12:1', length: 4.359375 },
+      { edgeId: 'wire:9:7:1:8:1', length: 4.234375 },
+      { edgeId: 'wire:10:8:1:9:1', length: 4.359375 },
+    ]);
   });
 
   test.each([
@@ -1411,6 +1484,147 @@ c += (b + 0).at(${secondX}, 0.5, 12);`;
     );
     expect(scene.nodes).toHaveLength(4);
     expect(scene.edges.map((edge) => edge.id)).toEqual(['wire:0:1:1:2:1', 'wire:1:3:1:4:1']);
+    expect(derivePhysicalBlueprintJunctions(scene, perpendicularCrossingRoutes(scene))).toEqual([]);
+    const routes = perpendicularCrossingRoutes(scene);
+    const crossings = derivePhysicalBlueprintCrossings(scene, routes);
+    expect(crossings).toEqual([
+      {
+        point: { x: 0, y: 0 },
+        underEdgeId: scene.edges[1]!.id,
+        overEdgeId: scene.edges[0]!.id,
+        underOrientation: 'vertical',
+        underClearance: 3,
+        overClearance: 3,
+      },
+    ]);
+    expect(derivePhysicalBlueprintCrossings(scene, [...routes].reverse())).toEqual(crossings);
+  });
+
+  test('keeps red and green independent crossings visibly separate', () => {
+    const scene = buildPhysicalBlueprintScene(
+      physicalArtifact(
+        [
+          { x: -5, y: 0 },
+          { x: 5, y: 0 },
+          { x: 0, y: -5 },
+          { x: 0, y: 5 },
+        ],
+        [0, 0, 0, 0],
+        [
+          [1, 1, 2, 1],
+          [3, 2, 4, 2],
+        ],
+      ),
+    );
+    expect(scene.edges[0]?.electricalGroupId).not.toBe(scene.edges[1]?.electricalGroupId);
+    expect(derivePhysicalBlueprintCrossings(scene, perpendicularCrossingRoutes(scene))).toEqual([
+      {
+        point: { x: 0, y: 0 },
+        underEdgeId: scene.edges[0]!.id,
+        overEdgeId: scene.edges[1]!.id,
+        underOrientation: 'horizontal',
+        underClearance: 3,
+        overClearance: 3,
+      },
+    ]);
+  });
+
+  test('suppresses a crossing gap near a physical port', () => {
+    const scene = buildPhysicalBlueprintScene(
+      physicalArtifact(
+        [
+          { x: -5, y: 0 },
+          { x: 5, y: 0 },
+          { x: 0, y: -5 },
+          { x: 0, y: 5 },
+        ],
+        [0, 0, 0, 0],
+        [
+          [1, 1, 2, 1],
+          [3, 1, 4, 1],
+        ],
+      ),
+    );
+    const port = scene.ports[0]!;
+    expect(
+      derivePhysicalBlueprintCrossings(scene, perpendicularCrossingRoutes(scene, port.anchor)),
+    ).toEqual([]);
+  });
+
+  test('suppresses a crossing gap that would consume a short segment', () => {
+    const scene = buildPhysicalBlueprintScene(
+      physicalArtifact(
+        [
+          { x: -5, y: 0 },
+          { x: 5, y: 0 },
+          { x: 0, y: -5 },
+          { x: 0, y: 5 },
+        ],
+        [0, 0, 0, 0],
+        [
+          [1, 1, 2, 1],
+          [3, 1, 4, 1],
+        ],
+      ),
+    );
+    const [horizontal, vertical] = perpendicularCrossingRoutes(scene);
+    expect(
+      derivePhysicalBlueprintCrossings(scene, [
+        {
+          ...horizontal!,
+          points: [
+            { x: -3, y: 0 },
+            { x: -2, y: 0 },
+            { x: -0.1, y: 0 },
+            { x: 4, y: 0 },
+            { x: 5, y: 0 },
+          ],
+        },
+        vertical!,
+      ]),
+    ).toEqual([]);
+  });
+
+  test('indexes crossings in a locally congested group of independent routes', () => {
+    const scene = buildPhysicalBlueprintScene(
+      physicalArtifact(
+        [
+          { x: -5, y: 0 },
+          { x: 5, y: 0 },
+          { x: 0, y: -5 },
+          { x: 0, y: 5 },
+          { x: -5, y: 1 },
+          { x: 5, y: 1 },
+        ],
+        [0, 0, 0, 0, 0, 0],
+        [
+          [1, 1, 2, 1],
+          [3, 1, 4, 1],
+          [5, 1, 6, 1],
+        ],
+      ),
+    );
+    const routes = [
+      ...perpendicularCrossingRoutes(scene),
+      {
+        edgeId: scene.edges[2]!.id,
+        rootPortKey: '5:1',
+        approximateAnchors: true as const,
+        work: 0,
+        points: [
+          { x: -5, y: 0.5 },
+          { x: -4, y: 0.5 },
+          { x: -3, y: 0.5 },
+          { x: 3, y: 0.5 },
+          { x: 4, y: 0.5 },
+          { x: 5, y: 0.5 },
+        ],
+      },
+    ];
+    expect(derivePhysicalBlueprintCrossings(scene, routes).map(({ point }) => point)).toEqual([
+      { x: 0, y: 0 },
+      { x: 0, y: 0.5 },
+    ]);
   });
 
   test('derives a same-component X junction outside the rooted shared prefix', () => {
@@ -1463,6 +1677,7 @@ c += (b + 0).at(${secondX}, 0.5, 12);`;
         edgeIds: scene.edges.map((edge) => edge.id).sort(),
       },
     ]);
+    expect(derivePhysicalBlueprintCrossings(scene, routes)).toEqual([]);
   });
 
   test('marks T forks and retains every wire through subdivision and reversal', () => {

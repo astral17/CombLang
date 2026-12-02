@@ -47,6 +47,7 @@ const TARGET_JUNCTION_RADIUS_PX = 4;
 const MAX_JUNCTION_STROKE_WIDTH_PX = 1.2;
 const MIN_JUNCTION_STROKE_WIDTH_PX = 0.25;
 const INITIAL_PAGE: CircuitSchematicPage = { devices: 0, networks: 0, incidences: 0, wires: 0 };
+let nextPhysicalWireCrossingMaskId = 0;
 
 function wireStrokeWidth(pixelsPerDisplayUnit: number): number {
   return Math.min(
@@ -206,6 +207,7 @@ function emptyPhysicalLayout(
   return {
     routes,
     junctions: [],
+    crossings: [],
     bounds: scene.bounds,
     metrics: {
       contactEndpointsScanned: scene.metrics.contactEndpointsScanned,
@@ -224,6 +226,7 @@ function emptyPhysicalLayout(
       packingVariables: 0,
       packingConstraints: 0,
       repairRounds: 0,
+      crossingWork: 0,
     },
   };
 }
@@ -1276,6 +1279,12 @@ export function createPhysicalBlueprintSchematicView(
     const unresolvedRoutes = sceneLayout.metrics.unresolvedEdges;
     let visibleEdgeCount = 0;
     let materializedEdgeCount = 0;
+    const visibleRoutedEdgeIds = new Set<string>();
+    const routedPathsById = new Map<string, SVGPathElement>();
+    const crossingGapsByUnderEdge = new Map<
+      string,
+      { readonly d: string; readonly strokeWidth: number }[]
+    >();
     const edgeRows: {
       readonly edge: PhysicalBlueprintEdge;
       readonly label: string;
@@ -1362,6 +1371,8 @@ export function createPhysicalBlueprintSchematicView(
         path.dataset.edgeId = edge.id;
         path.dataset.fromPortKey = `${edge.from.entityNumber}:${edge.from.connector}`;
         path.dataset.toPortKey = `${edge.to.entityNumber}:${edge.to.connector}`;
+        visibleRoutedEdgeIds.add(edge.id);
+        routedPathsById.set(edge.id, path);
         const tip = svg('title');
         tip.textContent = `${edge.kind} · ${edge.id} · ${fromPort?.role ?? 'unknown'} ${fromPort?.color ?? fromPort?.domain ?? ''} entity ${edge.from.entityNumber} connector ${edge.from.connector} → ${toPort?.role ?? 'unknown'} ${toPort?.color ?? toPort?.domain ?? ''} entity ${edge.to.entityNumber} connector ${edge.to.connector}${edge.networkIds.length === 0 ? '' : ` · ${edge.networkIds.join(', ')}`} · approximate display anchors`;
         path.append(tip);
@@ -1371,6 +1382,71 @@ export function createPhysicalBlueprintSchematicView(
           label: `${edge.kind}: ${edge.from.entityNumber}/${edge.from.connector} → ${edge.to.entityNumber}/${edge.to.connector}${edge.networkIds.length === 0 ? '' : ` · ${edge.networkIds.join(', ')}`}`,
         });
       }
+    }
+    for (const crossing of sceneLayout.crossings ?? []) {
+      if (
+        crossing.point.x < viewBounds.left ||
+        crossing.point.x > viewBounds.right ||
+        crossing.point.y < viewBounds.top ||
+        crossing.point.y > viewBounds.bottom ||
+        !visibleRoutedEdgeIds.has(crossing.underEdgeId) ||
+        !visibleRoutedEdgeIds.has(crossing.overEdgeId)
+      )
+        continue;
+      const underPath = routedPathsById.get(crossing.underEdgeId);
+      if (underPath === undefined || routedPathsById.get(crossing.overEdgeId) === undefined)
+        continue;
+      const wireWidth = wireStrokeWidth(camera.pixelsPerDisplayUnit);
+      const availableHalfWidth =
+        Math.min(crossing.underClearance, crossing.overClearance) * camera.pixelsPerDisplayUnit;
+      const gapRadiusPx = Math.min(5, availableHalfWidth * 0.2);
+      if (gapRadiusPx < 0.25) continue;
+      const gapRadius = gapRadiusPx / camera.pixelsPerDisplayUnit;
+      const { x, y } = crossing.point;
+      const gaps = crossingGapsByUnderEdge.get(crossing.underEdgeId) ?? [];
+      gaps.push({
+        d:
+          crossing.underOrientation === 'horizontal'
+            ? `M ${x - gapRadius} ${y} L ${x + gapRadius} ${y}`
+            : `M ${x} ${y - gapRadius} L ${x} ${y + gapRadius}`,
+        strokeWidth: wireWidth + Math.min(2, gapRadiusPx),
+      });
+      crossingGapsByUnderEdge.set(crossing.underEdgeId, gaps);
+    }
+    for (const [underEdgeId, gaps] of crossingGapsByUnderEdge) {
+      const underPath = routedPathsById.get(underEdgeId);
+      if (underPath === undefined || gaps.length === 0) continue;
+      const mask = svg('mask');
+      const maskId = `physical-wire-crossing-mask-${nextPhysicalWireCrossingMaskId++}`;
+      mask.setAttribute('id', maskId);
+      mask.setAttribute('class', 'physical-wire-crossing-mask');
+      mask.setAttribute('maskUnits', 'userSpaceOnUse');
+      mask.setAttribute('maskContentUnits', 'userSpaceOnUse');
+      mask.setAttribute('mask-type', 'luminance');
+      mask.setAttribute('x', String(viewBounds.left));
+      mask.setAttribute('y', String(viewBounds.top));
+      mask.setAttribute('width', String(viewBounds.right - viewBounds.left));
+      mask.setAttribute('height', String(viewBounds.bottom - viewBounds.top));
+      mask.dataset.crossingUnderEdgeId = underEdgeId;
+      const visibleMask = svg('rect');
+      visibleMask.setAttribute('x', String(viewBounds.left));
+      visibleMask.setAttribute('y', String(viewBounds.top));
+      visibleMask.setAttribute('width', String(viewBounds.right - viewBounds.left));
+      visibleMask.setAttribute('height', String(viewBounds.bottom - viewBounds.top));
+      visibleMask.setAttribute('fill', '#fff');
+      mask.append(visibleMask);
+      for (const gap of gaps) {
+        const cutout = svg('path');
+        cutout.setAttribute('d', gap.d);
+        cutout.setAttribute('stroke', '#000');
+        cutout.setAttribute('stroke-width', String(gap.strokeWidth));
+        cutout.setAttribute('stroke-linecap', 'round');
+        cutout.setAttribute('vector-effect', 'non-scaling-stroke');
+        cutout.setAttribute('class', 'physical-wire-crossing-mask-gap');
+        mask.append(cutout);
+      }
+      defs.append(mask);
+      underPath.setAttribute('mask', `url(#${maskId})`);
     }
     for (const contact of unresolvedContacts) {
       const marker = svg('circle');

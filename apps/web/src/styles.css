@@ -4255,6 +4255,17 @@ body:has(.workbench-shell[data-explorer-visible='false']) {
   pointer-events: none;
 }
 
+.physical-wire-crossing-mask {
+  mask-type: luminance;
+}
+
+.physical-wire-crossing-mask-gap {
+  fill: none;
+  stroke: #000;
+  stroke-linecap: round;
+  vector-effect: non-scaling-stroke;
+}
+
 .physical-wire-red {
   stroke: #d76c58;
 }

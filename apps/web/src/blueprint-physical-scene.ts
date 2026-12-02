@@ -114,6 +114,15 @@ export interface RoutedPhysicalEdge {
   readonly searchExpansions?: number;
 }
 
+export interface PhysicalBlueprintCrossing {
+  readonly point: PhysicalPoint;
+  readonly underEdgeId: string;
+  readonly overEdgeId: string;
+  readonly underOrientation: 'horizontal' | 'vertical';
+  readonly underClearance: number;
+  readonly overClearance: number;
+}
+
 export interface PhysicalBlueprintSceneLayout {
   readonly routes: readonly RoutedPhysicalEdge[];
   readonly junctions: readonly {
@@ -121,6 +130,8 @@ export interface PhysicalBlueprintSceneLayout {
     readonly rootPortKey?: string;
     readonly edgeIds: readonly string[];
   }[];
+  readonly crossings?: readonly PhysicalBlueprintCrossing[];
+  readonly crossingsTruncated?: boolean;
   readonly bounds: PhysicalRect;
   readonly metrics: {
     readonly contactEndpointsScanned: number;
@@ -139,6 +150,7 @@ export interface PhysicalBlueprintSceneLayout {
     readonly packingVariables: number;
     readonly packingConstraints: number;
     readonly repairRounds: number;
+    readonly crossingWork?: number;
   };
 }
 
@@ -154,6 +166,7 @@ export const PHYSICAL_DISPLAY_GEOMETRY = Object.freeze({
   contactSpacing: 0.1875,
   contactRadius: 0.075,
   escapeLead: 0.125,
+  crossingClearance: 0.1875,
 });
 
 export const PHYSICAL_SCENE_LIMITS = Object.freeze({
@@ -166,6 +179,11 @@ export const PHYSICAL_SCENE_LIMITS = Object.freeze({
   segmentChecks: 14000,
   routeEdgeWorkSlice: 20000,
   routePreparationEdgesSlice: 128,
+  routeRepairRounds: 4,
+  routeRepairEdges: 3,
+  crossingWork: 100_000,
+  crossingQueryWorkSlice: 2_000,
+  crossingCandidates: 4_096,
   routePackingWork: 25000,
   routeClearanceTiles: PHYSICAL_DISPLAY_GEOMETRY.clearance,
   sceneRouteWork: 500_000,
@@ -2116,6 +2134,215 @@ export function derivePhysicalBlueprintJunctions(
   }
 }
 
+function* derivePhysicalBlueprintCrossingsSteps(
+  scene: PhysicalBlueprintScene,
+  routes: readonly RoutedPhysicalEdge[],
+  junctions: PhysicalBlueprintSceneLayout['junctions'],
+): Generator<
+  number,
+  {
+    readonly crossings: readonly PhysicalBlueprintCrossing[];
+    readonly work: number;
+    readonly truncated: boolean;
+  },
+  void
+> {
+  interface Segment {
+    readonly edgeId: string;
+    readonly groupId: string;
+    readonly orientation: 'horizontal' | 'vertical';
+    readonly a: PhysicalPoint;
+    readonly b: PhysicalPoint;
+  }
+  const edgeById = new Map(scene.edges.map((edge) => [edge.id, edge]));
+  const horizontalIndex = new RouteReservationIndex();
+  const horizontalByReservation = new Map<RouteReservation, Segment>();
+  const verticalSegments: Segment[] = [];
+  const clearance = PHYSICAL_DISPLAY_GEOMETRY.crossingClearance;
+  const protectedPoints = new Map<string, PhysicalPoint[]>();
+  const cellKey = (point: PhysicalPoint): string =>
+    `${Math.floor(point.x / clearance)}:${Math.floor(point.y / clearance)}`;
+  const addProtectedPoint = (point: PhysicalPoint): void => {
+    const key = cellKey(point);
+    const points = protectedPoints.get(key) ?? [];
+    points.push(point);
+    protectedPoints.set(key, points);
+  };
+  let work = 0;
+  const limit = PHYSICAL_SCENE_LIMITS.crossingWork;
+  for (const point of [
+    ...junctions.map(({ point }) => point),
+    ...scene.ports.flatMap((port) => [port.anchor, port.escape]),
+  ]) {
+    if (work >= limit) return { crossings: [], work, truncated: true };
+    addProtectedPoint(point);
+    work += 1;
+    yield 1;
+  }
+  for (const route of routes) {
+    const edge = edgeById.get(route.edgeId);
+    if (edge?.electricalGroupId === undefined || route.points === undefined) continue;
+    for (let index = 1; index < route.points.length; index += 1) {
+      if (work >= limit) return { crossings: [], work, truncated: true };
+      const a = route.points[index - 1]!;
+      const b = route.points[index]!;
+      work += 1;
+      yield 1;
+      if (samePhysicalPoint(a, b)) continue;
+      const horizontal = Math.abs(a.y - b.y) <= 1e-8;
+      const vertical = Math.abs(a.x - b.x) <= 1e-8;
+      if ((!horizontal && !vertical) || (horizontal && vertical)) continue;
+      // The first and last segments are the physical contact stubs.
+      if (index === 1 || index === route.points.length - 1) continue;
+      const segment: Segment = {
+        edgeId: route.edgeId,
+        groupId: edge.electricalGroupId,
+        orientation: horizontal ? 'horizontal' : 'vertical',
+        a,
+        b,
+      };
+      if (horizontal) {
+        const reservation: RouteReservation = {
+          a,
+          b,
+          edgeId: route.edgeId,
+          rootPortKey: route.rootPortKey ?? '',
+          electricalGroupId: edge.electricalGroupId,
+        };
+        const indexWork = horizontalIndex.addAll([reservation]);
+        work += indexWork;
+        horizontalByReservation.set(reservation, segment);
+        if (indexWork > 0) yield indexWork;
+      } else verticalSegments.push(segment);
+    }
+  }
+
+  const nearProtectedPoint = (
+    point: PhysicalPoint,
+    maxChecks: number,
+  ): { readonly near: boolean; readonly work: number; readonly exhausted: boolean } => {
+    const column = Math.floor(point.x / clearance);
+    const row = Math.floor(point.y / clearance);
+    let checks = 0;
+    for (let rowOffset = -1; rowOffset <= 1; rowOffset += 1)
+      for (let columnOffset = -1; columnOffset <= 1; columnOffset += 1) {
+        if (checks >= maxChecks) return { near: false, work: checks, exhausted: true };
+        checks += 1;
+        for (const protectedPoint of protectedPoints.get(
+          `${column + columnOffset}:${row + rowOffset}`,
+        ) ?? []) {
+          if (checks >= maxChecks) return { near: false, work: checks, exhausted: true };
+          checks += 1;
+          if (
+            Math.abs(protectedPoint.x - point.x) <= clearance &&
+            Math.abs(protectedPoint.y - point.y) <= clearance
+          )
+            return { near: true, work: checks, exhausted: false };
+        }
+      }
+    return { near: false, work: checks, exhausted: false };
+  };
+  const candidates = new Map<string, PhysicalBlueprintCrossing>();
+  let truncated = false;
+  for (const vertical of verticalSegments) {
+    const lowY = Math.min(vertical.a.y, vertical.b.y);
+    const highY = Math.max(vertical.a.y, vertical.b.y);
+    if (highY - lowY <= 2 * clearance) continue;
+    const epsilon = 1e-7;
+    const query = horizontalIndex.queryWithin(
+      {
+        left: vertical.a.x - epsilon,
+        top: lowY + epsilon,
+        right: vertical.a.x + epsilon,
+        bottom: highY - epsilon,
+      },
+      Math.min(limit - work, PHYSICAL_SCENE_LIMITS.crossingQueryWorkSlice),
+    );
+    work += query.checks;
+    if (query.checks > 0) yield query.checks;
+    if (query.exhausted) {
+      truncated = true;
+      break;
+    }
+    for (const reservation of query.reservations) {
+      if (work >= limit) {
+        truncated = true;
+        break;
+      }
+      work += 1;
+      yield 1;
+      const horizontal = horizontalByReservation.get(reservation);
+      if (
+        horizontal === undefined ||
+        horizontal.edgeId === vertical.edgeId ||
+        horizontal.groupId === vertical.groupId
+      )
+        continue;
+      const point = { x: vertical.a.x, y: horizontal.a.y };
+      const horizontalLow = Math.min(horizontal.a.x, horizontal.b.x);
+      const horizontalHigh = Math.max(horizontal.a.x, horizontal.b.x);
+      const horizontalClearance = Math.min(point.x - horizontalLow, horizontalHigh - point.x);
+      const verticalClearance = Math.min(point.y - lowY, highY - point.y);
+      if (horizontalClearance <= clearance || verticalClearance <= clearance) continue;
+      const protectedCheck = nearProtectedPoint(point, limit - work);
+      work += protectedCheck.work;
+      if (protectedCheck.work > 0) yield protectedCheck.work;
+      if (protectedCheck.exhausted) {
+        truncated = true;
+        break;
+      }
+      if (protectedCheck.near) continue;
+
+      const horizontalKey = `${horizontal.groupId}\u0000${horizontal.edgeId}`;
+      const verticalKey = `${vertical.groupId}\u0000${vertical.edgeId}`;
+      const over = horizontalKey < verticalKey ? horizontal : vertical;
+      const under = over === horizontal ? vertical : horizontal;
+      const crossing: PhysicalBlueprintCrossing = {
+        point,
+        overEdgeId: over.edgeId,
+        underEdgeId: under.edgeId,
+        underOrientation: under.orientation,
+        underClearance: under === horizontal ? horizontalClearance : verticalClearance,
+        overClearance: over === horizontal ? horizontalClearance : verticalClearance,
+      };
+      candidates.set(
+        `${point.x.toFixed(8)}:${point.y.toFixed(8)}:${under.edgeId}:${over.edgeId}`,
+        crossing,
+      );
+      if (candidates.size >= PHYSICAL_SCENE_LIMITS.crossingCandidates) {
+        truncated = true;
+        break;
+      }
+    }
+    if (truncated) break;
+  }
+  let sortWork = 0;
+  const crossings = [...candidates.values()].sort((left, right) => {
+    sortWork += 1;
+    return (
+      left.point.x - right.point.x ||
+      left.point.y - right.point.y ||
+      left.underEdgeId.localeCompare(right.underEdgeId) ||
+      left.overEdgeId.localeCompare(right.overEdgeId)
+    );
+  });
+  work += sortWork;
+  if (sortWork > 0) yield sortWork;
+  return { crossings, work, truncated };
+}
+
+export function derivePhysicalBlueprintCrossings(
+  scene: PhysicalBlueprintScene,
+  routes: readonly RoutedPhysicalEdge[],
+  junctions: PhysicalBlueprintSceneLayout['junctions'] = [],
+): readonly PhysicalBlueprintCrossing[] {
+  const derivation = derivePhysicalBlueprintCrossingsSteps(scene, routes, junctions);
+  while (true) {
+    const step = derivation.next();
+    if (step.done) return step.value.crossings;
+  }
+}
+
 function samePhysicalPoint(a: PhysicalPoint, b: PhysicalPoint): boolean {
   return Math.abs(a.x - b.x) <= 1e-8 && Math.abs(a.y - b.y) <= 1e-8;
 }
@@ -3702,12 +3929,16 @@ export function createPhysicalBlueprintRouteJob(
     } else if (initialPacking.feasible) {
       routes = [...initialPacking.routes];
     } else {
-      const retryIds = new Set(initialPacking.conflictEdgeIds.slice(0, 3));
-      if (retryIds.size > 0) {
-        repairRounds = 1;
-        const edgeById = new Map(scene.edges.map((edge) => [edge.id, edge]));
-        const initialRoutesById = new Map(routes.map((route) => [route.edgeId, route]));
-        const initialRooted = rootedPathAnalysis(routes);
+      const edgeById = new Map(scene.edges.map((edge) => [edge.id, edge]));
+      let repairIds = initialPacking.conflictEdgeIds.slice(
+        0,
+        PHYSICAL_SCENE_LIMITS.routeRepairEdges,
+      );
+      while (repairIds.length > 0 && repairRounds < PHYSICAL_SCENE_LIMITS.routeRepairRounds) {
+        const retryIds = new Set(repairIds);
+        repairRounds += 1;
+        const currentRoutesById = new Map(routes.map((route) => [route.edgeId, route]));
+        const rooted = rootedPathAnalysis(routes);
         const retryReservations = new RouteReservationIndex();
         for (const route of routes) {
           if (retryIds.has(route.edgeId)) continue;
@@ -3721,11 +3952,11 @@ export function createPhysicalBlueprintRouteJob(
             ),
           );
         }
-        for (const edgeId of retryIds) {
-          const route = initialRoutesById.get(edgeId);
+        for (const edgeId of repairIds) {
+          const route = currentRoutesById.get(edgeId);
           const edge = edgeById.get(edgeId);
           if (route?.points === undefined || edge === undefined) continue;
-          const shared = initialRooted.sharedSegmentsByRoute.get(edgeId);
+          const shared = rooted.sharedSegmentsByRoute.get(edgeId);
           const rootPortKey = route.rootPortKey ?? routeRootPortKey(edge, portDegree);
           for (let index = 2; index < route.points.length - 1; index += 1) {
             if (shared?.has(index)) continue;
@@ -3754,7 +3985,12 @@ export function createPhysicalBlueprintRouteJob(
             routeRootPortKey(edge, portDegree),
             false,
           );
-          retriedById.set(edge.id, retry);
+          const previousRoute = currentRoutesById.get(edge.id);
+          const acceptedRetry =
+            retry.points === undefined && previousRoute?.points !== undefined
+              ? previousRoute
+              : retry;
+          retriedById.set(edge.id, acceptedRetry);
           routeWork += retry.work;
           obstacleIndexChecks += retry.obstacleIndexChecks ?? 0;
           candidateObstacleChecks += retry.candidateObstacleChecks ?? 0;
@@ -3763,7 +3999,7 @@ export function createPhysicalBlueprintRouteJob(
           routeCandidates += retry.routeCandidates ?? 0;
           searchExpansions += retry.searchExpansions ?? 0;
           const reservationWork = retryReservations.addAll(
-            routeInteriorReservations(retry, edge, routeRootPortKey(edge, portDegree)),
+            routeInteriorReservations(acceptedRetry, edge, routeRootPortKey(edge, portDegree)),
           );
           reservationChecks += reservationWork;
           routeWork += reservationWork;
@@ -3775,40 +4011,37 @@ export function createPhysicalBlueprintRouteJob(
           Number.MAX_SAFE_INTEGER,
         );
         packingWork += normalizedRetry.work;
-        const retryRoutes = normalizedRetry.exhausted
-          ? normalizedRetry.routes.map((route) =>
-              route.points === undefined ? route : routeWithoutGeometry(route, 'pending-work'),
-            )
-          : normalizedRetry.routes;
+        if (normalizedRetry.exhausted) {
+          routes = normalizedRetry.routes.map((route) =>
+            route.points === undefined ? route : routeWithoutGeometry(route, 'pending-work'),
+          );
+          break;
+        }
         const repairedPacking = yield* packPhysicalRoutesSteps(
           scene,
-          retryRoutes,
+          normalizedRetry.routes,
           Number.MAX_SAFE_INTEGER,
         );
         packingWork += repairedPacking.work;
         packingVariables += repairedPacking.variables;
         packingConstraints += repairedPacking.constraints;
-        if (repairedPacking.pending)
+        if (repairedPacking.pending) {
           routes = repairedPacking.routes.map((route) =>
             retryIds.has(route.edgeId) && route.points !== undefined
               ? routeWithoutGeometry(route, 'pending-work')
               : route,
           );
-        else if (repairedPacking.feasible) routes = [...repairedPacking.routes];
-        else {
-          const failedIds = new Set([...retryIds, ...repairedPacking.conflictEdgeIds]);
-          routes = repairedPacking.routes.map((route) => {
-            if (!failedIds.has(route.edgeId)) return route;
-            const { points: _points, bounds: _bounds, ...withoutGeometry } = route;
-            return { ...withoutGeometry, unresolvedReason: 'congested' as const };
-          });
+          break;
         }
-      } else {
-        routes = routes.map((route) => {
-          if (route.points === undefined) return route;
-          const { points: _points, bounds: _bounds, ...withoutGeometry } = route;
-          return { ...withoutGeometry, unresolvedReason: 'congested' as const };
-        });
+        if (repairedPacking.feasible) {
+          routes = [...repairedPacking.routes];
+          break;
+        }
+        routes = [...repairedPacking.routes];
+        repairIds = repairedPacking.conflictEdgeIds.slice(
+          0,
+          PHYSICAL_SCENE_LIMITS.routeRepairEdges,
+        );
       }
     }
     routeWork += packingWork;
@@ -3842,6 +4075,7 @@ export function createPhysicalBlueprintRouteJob(
     const junctionResult = yield* derivePhysicalBlueprintJunctionsSteps(scene, routes);
     const junctions = junctionResult.junctions;
     routeWork += junctionResult.work;
+    const crossingResult = yield* derivePhysicalBlueprintCrossingsSteps(scene, routes, junctions);
     const bounds = routes.reduce<PhysicalRect>((current, route) => {
       if (route.bounds === undefined) return current;
       return {
@@ -3854,6 +4088,8 @@ export function createPhysicalBlueprintRouteJob(
     return {
       routes,
       junctions,
+      crossings: crossingResult.crossings,
+      ...(crossingResult.truncated ? { crossingsTruncated: true } : {}),
       bounds,
       metrics: {
         contactEndpointsScanned: scene.metrics.contactEndpointsScanned,
@@ -3873,6 +4109,7 @@ export function createPhysicalBlueprintRouteJob(
         searchExpansions,
         packingWork,
         junctionWork: junctionResult.work,
+        crossingWork: crossingResult.work,
         packingVariables,
         packingConstraints,
         repairRounds,
