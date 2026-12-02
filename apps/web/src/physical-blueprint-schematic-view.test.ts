@@ -649,6 +649,59 @@ output += CC(3 * A).at(-2.5, 4.25);`,
     expect(projection).not.toHaveBeenCalled();
   });
 
+  test('exposes the selected native device while retaining its source and placement preview', async () => {
+    vi.stubGlobal('document', new FakeDocument());
+    vi.useFakeTimers();
+    const artifact = compilePhysicalArtifact('physical-native-inspector.factorio.ts', sampleSource);
+    const scene = buildPhysicalBlueprintScene(artifact);
+    const device = scene.nodes.find((node) => node.name === 'decider-combinator');
+    if (device === undefined) throw new Error('Expected the compiled Gate Decider.');
+    const semantic = buildCircuitSchematicScene(artifact).nodes.find(
+      (node) => node.id === device.id,
+    );
+    if (semantic === undefined || semantic.source === undefined)
+      throw new Error('Expected the compiled Decider to keep its source origin.');
+
+    const host = new FakeElement('div');
+    let dropped: { readonly x: number; readonly y: number } | undefined;
+    const view = createView(host);
+    view.setArtifact(artifact, {
+      sourceRevision: 7,
+      sourceText: sampleSource,
+      profileSelectionRevision: 3,
+      buildIdentity: 9,
+    });
+    await vi.runAllTimersAsync();
+    const physical = find(host, (element) => element.dataset.nodeId === device.id);
+    if (physical === undefined) throw new Error('Expected the compiled Decider body.');
+    physical.click();
+    expect(view.selectedNode()?.source).toEqual(semantic.source);
+    expect(view.physicalNode(device.id)?.native).toBe(device.native);
+
+    const zoomIn = find(host, (element) => element.getAttribute('aria-label') === 'Zoom in');
+    if (zoomIn === undefined) throw new Error('Expected schematic zoom controls.');
+    view.revealNode(device.id);
+    for (let index = 0; index < 12; index += 1) zoomIn.click();
+    const currentBody = find(host, (element) => element.dataset.nodeId === device.id);
+    const detail = currentBody?.children.find((element) =>
+      element.className.includes('physical-device-detail'),
+    );
+    if (detail === undefined) throw new Error('Expected a fitted Decider detail label.');
+    expect(detail.textContent).toBe('1 cond · 1 IF');
+    expect(detail.textContent).not.toContain('…');
+
+    view.setPlacementDragTarget({
+      nodeId: device.id,
+      contextKey: 'native-inspector-preview',
+      onDrop: (position) => {
+        dropped = position;
+      },
+    });
+    dispatchPlacementDrag(host, device.id, { x: 1, y: 0 });
+    expect(dropped).toBeDefined();
+    expect(view.physicalNode(device.id)?.native).toBe(device.native);
+  });
+
   test('renders Gate ports as directional squares and anchors the tile grid during camera changes', async () => {
     vi.stubGlobal('document', new FakeDocument());
     vi.useFakeTimers();

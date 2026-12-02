@@ -71,6 +71,10 @@ import {
 import type { SourceDraftStorage } from './source-draft.js';
 import { formatSourceDiagnostic, sourcePreviewDiagnostic } from './source-diagnostics.js';
 import { sourceNavigationRange, testFailureRange } from './source-navigation.js';
+import {
+  renderNativeDeciderInspector,
+  type NativeDeciderInspectorState,
+} from './physical-blueprint-labels.js';
 import { inspectPlacementOrigin } from './circuit-schematic-placement.js';
 import {
   bindPlacementEditControls,
@@ -597,6 +601,11 @@ const testResults = requiredElement<HTMLElement>('#test-results');
 let workbenchViewState = initialWorkbenchViewState;
 let renderedPlacementInspectionContext = workbenchViewState.inspectionContext.kind;
 let selectedSchematicNode: SchematicNode | undefined;
+let selectedDeciderInspectorKey = '';
+let selectedDeciderInspectorState: NativeDeciderInspectorState = {
+  section: 'conditions',
+  page: 0,
+};
 let sourceCommentPreviews: ReadonlyMap<string, string> = new Map();
 let placementEditController: PlacementEditController | undefined;
 let displayedPlacementCandidate: PlacementCandidate | undefined;
@@ -1305,6 +1314,8 @@ function renderSchematicSelection(): void {
   schematicPlacementJump.disabled = true;
   schematicPlacementReason.textContent = '';
   if (node === undefined) {
+    selectedDeciderInspectorKey = '';
+    selectedDeciderInspectorState = { section: 'conditions', page: 0 };
     circuitSchematic.setPlacementDragTarget(undefined);
     armDisplayedPlacementCandidateDragTarget();
     placementEditControlsSection.hidden = true;
@@ -1496,6 +1507,42 @@ function renderSchematicSelection(): void {
   }
   if (node.configuration !== undefined) {
     appendSchematicDetail('Configuration', node.configuration, true);
+  }
+
+  const physicalNode = circuitSchematic.physicalNode(node.id);
+  const nativeBehavior = physicalNode?.native.control_behavior;
+  const nativeBehaviorRecord =
+    nativeBehavior !== null && typeof nativeBehavior === 'object' && !Array.isArray(nativeBehavior)
+      ? (nativeBehavior as Record<string, unknown>)
+      : undefined;
+  const nativeDecider = nativeBehaviorRecord?.decider_conditions;
+  if (
+    nativeDecider !== null &&
+    typeof nativeDecider === 'object' &&
+    !Array.isArray(nativeDecider)
+  ) {
+    const inspectorKey = [
+      node.id,
+      identity?.sourceRevision ?? '',
+      identity?.profileSelectionRevision ?? '',
+      identity?.buildIdentity ?? '',
+    ].join('|');
+    if (inspectorKey !== selectedDeciderInspectorKey) {
+      selectedDeciderInspectorKey = inspectorKey;
+      selectedDeciderInspectorState = { section: 'conditions', page: 0 };
+    }
+    selectedDeciderInspectorState = renderNativeDeciderInspector(
+      schematicSelectionFields,
+      nativeBehaviorRecord,
+      selectedDeciderInspectorState,
+      (state) => {
+        selectedDeciderInspectorState = state;
+        renderSchematicSelection();
+      },
+    );
+  } else {
+    selectedDeciderInspectorKey = '';
+    selectedDeciderInspectorState = { section: 'conditions', page: 0 };
   }
 
   if (!fresh) {

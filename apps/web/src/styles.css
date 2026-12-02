@@ -5057,6 +5057,49 @@ body:has(.workbench-shell[data-explorer-visible='false']) {
   white-space: pre-wrap;
   overflow-wrap: anywhere;
 }
+.schematic-decider-inspector {
+  display: grid;
+  gap: 7px;
+  padding: 8px;
+  border: 1px solid #34443a;
+  border-radius: 5px;
+  background: #151d18;
+}
+.schematic-selection-fields > dd.schematic-decider-inspector {
+  grid-column: 1 / -1;
+}
+.schematic-decider-summary {
+  margin: 0;
+  color: #b7c5ba;
+}
+.schematic-decider-sections,
+.schematic-decider-paging {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+}
+.schematic-decider-sections button[aria-pressed='true'] {
+  border-color: #b49b55;
+  background: #34321e;
+}
+.schematic-decider-paging output {
+  min-width: 70px;
+  text-align: center;
+}
+.schematic-decider-rows {
+  display: grid;
+  gap: 4px;
+  max-height: 360px;
+  overflow: auto;
+  margin: 0;
+  padding: 0 0 0 26px;
+}
+.schematic-decider-rows li {
+  min-width: 0;
+  padding: 3px 4px;
+  overflow-wrap: anywhere;
+}
 .schematic-inspector output {
   color: #e0b977;
 }

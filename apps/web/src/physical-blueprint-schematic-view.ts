@@ -30,6 +30,7 @@ import {
   type PhysicalRect,
 } from './blueprint-physical-scene.js';
 import type { SourceCircuitArtifact } from './source-circuit-artifact.js';
+import { physicalControlBehaviorSummary } from './physical-blueprint-labels.js';
 import type {
   CircuitSchematicSelectionReason,
   CircuitSchematicView,
@@ -93,6 +94,7 @@ export interface PhysicalBlueprintRenderCounters {
 }
 
 export interface PhysicalBlueprintSchematicView extends CircuitSchematicView {
+  physicalNode(nodeId: string): PhysicalBlueprintNode | undefined;
   setPlacementDragTarget(target: PhysicalPlacementDragTarget | undefined): void;
   preserveCameraOnNextArtifact(): void;
   previewArtifact(
@@ -520,79 +522,6 @@ function resolveSemanticNode(
     networks: Math.floor(entry.ordinal / 24),
   };
   return buildCircuitSchematicScene(artifact, page).nodes.find((node) => node.id === entry.nodeId);
-}
-
-function objectValue(value: unknown): Record<string, unknown> | undefined {
-  return value !== null && typeof value === 'object' && !Array.isArray(value)
-    ? (value as Record<string, unknown>)
-    : undefined;
-}
-
-function signalLabel(value: unknown): string | undefined {
-  const signal = objectValue(value);
-  return typeof signal?.name === 'string' ? signal.name : undefined;
-}
-
-function operandLabel(
-  source: Record<string, unknown>,
-  signalKey: string,
-  constantKey: string,
-): string | undefined {
-  const signal = signalLabel(source[signalKey]);
-  if (signal !== undefined) return signal;
-  const constant = source[constantKey];
-  return typeof constant === 'number' && Number.isFinite(constant) ? String(constant) : undefined;
-}
-
-function controlBehaviorSummary(entityName: string, value: unknown): string | undefined {
-  const behavior = objectValue(value);
-  if (behavior === undefined) return undefined;
-  const arithmetic = objectValue(behavior.arithmetic_conditions);
-  if (arithmetic !== undefined) {
-    const first = operandLabel(arithmetic, 'first_signal', 'first_constant');
-    const second = operandLabel(arithmetic, 'second_signal', 'second_constant');
-    const operation = typeof arithmetic.operation === 'string' ? arithmetic.operation : undefined;
-    const output = signalLabel(arithmetic.output_signal);
-    if (first !== undefined && second !== undefined && operation !== undefined)
-      return `${first} ${operation} ${second}${output === undefined ? '' : ` → ${output}`}`;
-    return 'Arithmetic configured';
-  }
-  const decider = objectValue(behavior.decider_conditions);
-  if (decider !== undefined) {
-    const conditions = Array.isArray(decider.conditions) ? decider.conditions : [];
-    const outputs = Array.isArray(decider.outputs) ? decider.outputs : [];
-    const first = objectValue(conditions[0]);
-    if (first !== undefined) {
-      const left = operandLabel(first, 'first_signal', 'constant');
-      const right = operandLabel(first, 'second_signal', 'constant');
-      const comparator =
-        typeof first.comparator === 'string'
-          ? first.comparator
-          : typeof first.compare_type === 'string'
-            ? first.compare_type
-            : undefined;
-      const output = objectValue(outputs[0]);
-      const outputName = signalLabel(output?.signal);
-      if (left !== undefined && right !== undefined && comparator !== undefined)
-        return `if ${left} ${comparator} ${right}${outputName === undefined ? '' : ` → ${outputName}`}`;
-    }
-    return `${conditions.length} condition${conditions.length === 1 ? '' : 's'} · ${outputs.length} output${outputs.length === 1 ? '' : 's'}`;
-  }
-  const sections = objectValue(behavior.sections);
-  if (sections !== undefined) {
-    const rows = Array.isArray(sections.sections) ? sections.sections : [];
-    const count = rows.reduce((total, row) => {
-      const section = objectValue(row);
-      return total + (Array.isArray(section?.filters) ? section.filters.length : 0);
-    }, 0);
-    return `${count} signal${count === 1 ? '' : 's'}`;
-  }
-  const selector = objectValue(behavior.selector_conditions);
-  if (selector !== undefined || entityName === 'selector-combinator') {
-    const operation = selector?.operation;
-    return typeof operation === 'string' ? `Select ${operation}` : 'Selector configured';
-  }
-  return Object.keys(behavior).length === 0 ? undefined : 'Configured behavior';
 }
 
 function deviceDisplayName(node: PhysicalBlueprintNode): string {
@@ -1145,7 +1074,8 @@ export function createPhysicalBlueprintSchematicView(
         group.append(glyph);
       }
       const detail = node.native.control_behavior;
-      const summary = controlBehaviorSummary(node.name, detail);
+      const summaryBudget = Math.max(0, Math.floor((node.displayFootprint.width - 0.16) / 0.085));
+      const summary = physicalControlBehaviorSummary(node.name, detail, summaryBudget);
       if (camera.pixelsPerDisplayUnit >= 38 && summary !== undefined) {
         const subtitle = svg('text');
         subtitle.setAttribute('x', String(node.displayPosition.x));
@@ -1153,7 +1083,7 @@ export function createPhysicalBlueprintSchematicView(
         subtitle.setAttribute('text-anchor', 'middle');
         subtitle.setAttribute('class', 'physical-device-detail');
         setTextBounds(subtitle, node);
-        subtitle.textContent = clippedLabel(summary, node.displayFootprint.width, 0.09);
+        subtitle.textContent = summary;
         group.append(subtitle);
       }
       if (camera.pixelsPerDisplayUnit >= 18) {
@@ -2192,6 +2122,7 @@ export function createPhysicalBlueprintSchematicView(
       previewSnapshot === undefined ? identity : { ...previewSnapshot.identity },
     currentPage: () => ({ ...INITIAL_PAGE }),
     selectedNode: () => (previewSnapshot === undefined ? selected : previewSnapshot.selectedNode),
+    physicalNode: (nodeId) => physicalNodesById.get(nodeId),
     renderCounters: () => ({ ...counters }),
   };
 }
