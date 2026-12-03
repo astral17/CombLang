@@ -11,6 +11,7 @@ import {
 import { describe, expect, test } from 'vitest';
 
 import {
+  findRecordedNetworkTarget,
   inspectSelectedTestTraceValue,
   type SelectedTestTraceValue,
 } from './test-network-inspection.js';
@@ -55,6 +56,11 @@ function selection(
 }
 
 describe('selected recorded test values', () => {
+  test('resolves only the exact recorded Network identity', () => {
+    expect(findRecordedNetworkTarget(reader(), networkId)).toEqual(network);
+    expect(findRecordedNetworkTarget(reader(), 'network:missing' as NetworkId)).toBeUndefined();
+  });
+
   test('reads only the selected recorded Network at the selected tick', () => {
     expect(inspectSelectedTestTraceValue(reader(), selection(network), 9, 1)).toMatchObject({
       kind: 'network',

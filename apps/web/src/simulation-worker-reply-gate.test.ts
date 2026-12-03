@@ -48,6 +48,32 @@ describe('simulation Worker reply freshness', () => {
     expect(gate.accepts(oldOverview)).toBe(false);
   });
 
+  test('rejects late view replies and errors after their context is invalidated', () => {
+    const gate = new SimulationWorkerReplyGate();
+    const generation = gate.beginSession();
+    const requestId = gate.nextRequestId();
+    gate.trackViewRequest('schematic-values', requestId);
+    const view: SimulationWorkerResponse = {
+      kind: 'view',
+      generation,
+      requestId,
+      view: { kind: 'schematic-values', view: {} as never },
+    };
+    const error: SimulationWorkerResponse = {
+      kind: 'error',
+      generation,
+      requestId,
+      operation: 'query',
+      message: 'late schematic values failure',
+    };
+
+    expect(gate.accepts(view)).toBe(true);
+    expect(gate.accepts(error)).toBe(true);
+    gate.invalidateViewRequest('schematic-values');
+    expect(gate.accepts(view)).toBe(false);
+    expect(gate.accepts(error)).toBe(false);
+  });
+
   test('rejects superseded selection, edit, and query errors within the same session', () => {
     const gate = new SimulationWorkerReplyGate();
     const generation = gate.beginSession();

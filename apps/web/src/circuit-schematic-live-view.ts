@@ -50,6 +50,7 @@ export interface CircuitSchematicLiveValuesRequest {
 
 export interface CircuitSchematicLiveView {
   render(input: CircuitSchematicLiveViewInput): void;
+  invalidateRequest(): void;
 }
 
 /** Renders bounded Worker pages; filtering and sorting remain inside the Worker. */
@@ -195,5 +196,10 @@ export function createCircuitSchematicLiveView(
   });
   elements.returnToSchematic.addEventListener('click', onReturnToSchematic);
 
-  return { render };
+  return {
+    render,
+    invalidateRequest: () => {
+      lastRequestKey = undefined;
+    },
+  };
 }

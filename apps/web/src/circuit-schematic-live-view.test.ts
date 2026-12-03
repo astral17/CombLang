@@ -132,6 +132,11 @@ describe('selected Network live view', () => {
     });
     expect(elements.status.textContent).toContain('Loading');
 
+    const requestCount = requests.length;
+    view.invalidateRequest();
+    view.render({ ...base, tick: 0, values: undefined });
+    expect(requests).toHaveLength(requestCount + 1);
+
     view.render({
       ...base,
       tick: 0,

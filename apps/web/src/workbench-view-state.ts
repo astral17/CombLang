@@ -63,9 +63,6 @@ export function activateWorkbenchDocument(
     ...state,
     activeDocument: document,
     mobilePanel: 'editor',
-    ...(document === 'source' || document === 'schematic'
-      ? { inspectionContext: { kind: 'workspace' as const } }
-      : {}),
   };
 }
 
@@ -200,7 +197,6 @@ export function applyWorkbenchSchematicSelection(
   if (!hasSelection || intent !== 'explicit') return state;
   return {
     ...state,
-    inspectionContext: { kind: 'workspace' },
     mobilePanel: 'values',
     bottomView: 'inspection',
     panels: { ...state.panels, properties: true, debug: true },

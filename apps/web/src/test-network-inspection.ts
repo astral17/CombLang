@@ -8,6 +8,17 @@ export interface SelectedTestTraceValue {
   readonly tick: number;
 }
 
+/** Finds a Network only when that exact Network identity was recorded in the trace. */
+export function findRecordedNetworkTarget(
+  reader: TraceReader,
+  networkId: NetworkId,
+): Extract<TraceTarget, { readonly kind: 'network' }> | undefined {
+  return reader.targets.find(
+    (target): target is Extract<TraceTarget, { readonly kind: 'network' }> =>
+      target.kind === 'network' && target.networkId === networkId,
+  );
+}
+
 export type SelectedTestTraceInspection =
   | {
       readonly kind: 'network';

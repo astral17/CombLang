@@ -27,6 +27,10 @@ export class SimulationWorkerReplyGate {
     this.#latestViewRequest.set(kind, requestId);
   }
 
+  invalidateViewRequest(kind: string): void {
+    this.#latestViewRequest.delete(kind);
+  }
+
   trackCommandRequest(kind: string, requestId: number): void {
     this.#latestCommandRequest.set(kind, requestId);
   }

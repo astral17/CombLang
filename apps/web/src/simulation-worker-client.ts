@@ -173,6 +173,10 @@ export class SimulationWorkerClient {
     return requestId;
   }
 
+  invalidateViewRequest(kind: string): void {
+    this.#gate.invalidateViewRequest(kind);
+  }
+
   #nextId(): number | undefined {
     return this.#worker === undefined ? undefined : this.#gate.nextRequestId();
   }

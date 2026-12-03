@@ -11,6 +11,19 @@ import { afterEach, describe, expect, test, vi } from 'vitest';
 
 import { TestTracePanel } from './test-trace-panel.js';
 import type { WebTestRun } from './web-test-runner.js';
+import { compileSource } from './compile-source.js';
+import { sampleSource } from './sample-source.js';
+import { runWebTests } from './web-test-runner.js';
+import {
+  activateWorkbenchDocument,
+  activateWorkbenchMobilePanel,
+  activateWorkbenchTestInspection,
+  activateWorkspaceInspection,
+  applyWorkbenchSchematicSelection,
+  initialWorkbenchViewState,
+  selectedWorkbenchDockView,
+  selectWorkbenchTest,
+} from './workbench-view-state.js';
 
 type Listener = () => void;
 
@@ -89,6 +102,11 @@ class FakeElement {
 
   append(...children: FakeElement[]): void {
     this.children.push(...children);
+  }
+
+  add(child: FakeElement): void {
+    this.children.push(child);
+    if (this.tagName === 'select' && this.value === '') this.value = child.value;
   }
 
   replaceChildren(...children: FakeElement[]): void {
@@ -226,6 +244,28 @@ function run(...results: ReturnType<typeof testCase>[]): WebTestRun {
   return { results, passed: results.length, failed: 0 } as WebTestRun;
 }
 
+function gateTestRun(): WebTestRun {
+  const compiled = compileSource({ path: 'main.factorio.ts', text: sampleSource });
+  if (compiled.plan === undefined) throw new Error('The Gate sample did not compile.');
+  return runWebTests(
+    compiled.plan,
+    `const SIGNAL_A = Signal("virtual", "signal-A");
+test("gate opens above the threshold", ({ network, drive, tick, expectSignal, session }) => {
+  session.trace(network("input"), network("output"));
+  drive(network("input"), [[SIGNAL_A, 7]]);
+  tick(5);
+  expectSignal(network("output"), SIGNAL_A).toBe(41);
+});`,
+    compiled.resolvedCircuit,
+  );
+}
+
+function traceNetworkId(result: WebTestRun['results'][number], name: string): NetworkId {
+  const match = Object.entries(result.traceNetworkNames ?? {}).find(([, label]) => label === name);
+  if (match === undefined) throw new Error(`The Gate trace did not record Network ${name}.`);
+  return match[0] as NetworkId;
+}
+
 function panel(
   host: FakeElement,
   onCaseSelected: (index: number) => void = () => undefined,
@@ -340,7 +380,7 @@ describe('TestTracePanel recorded Network selection', () => {
     unknownTarget.value = networkTraceTarget('network:shared' as NetworkId).id;
     unknownTarget.dispatch('change');
     expect(unknownHost.selectors.get('#test-network-status')!.textContent).toContain(
-      'Unknown at T1',
+      'No known value is recorded at T1',
     );
     expect(unknownHost.selectors.get('#test-network-signals')!.textContent).toContain(
       'Unmodeled test value (test-origin)',
@@ -370,6 +410,97 @@ describe('TestTracePanel recorded Network selection', () => {
     view.clear('Test source changed');
     expect(host.selectors.get('#trace-target')!.disabled).toBe(true);
     expect(host.selectors.get('#test-network-inspector')!.hidden).toBe(true);
+  });
+
+  test('preserves the Gate recorded Network, tick, and value across workbench navigation', () => {
+    const host = installDom();
+    const view = panel(host);
+    const runRevision = 42;
+    const gateRun = gateTestRun();
+    const gateCase = gateRun.results[0];
+    if (gateCase === undefined || gateCase.trace === undefined)
+      throw new Error('The Gate test did not produce its recorded trace.');
+    const outputNetworkId = traceNetworkId(gateCase, 'output');
+    const inputNetworkId = traceNetworkId(gateCase, 'input');
+    const outputTarget = gateCase.trace.targets.find(
+      (target) => target.kind === 'network' && target.networkId === outputNetworkId,
+    );
+    expect(gateCase).toMatchObject({ name: 'gate opens above the threshold', status: 'passed' });
+    expect(gateCase.trace.endTick).toBe(5);
+    expect(outputTarget).toBeDefined();
+    let state = selectWorkbenchTest(initialWorkbenchViewState, runRevision, 0);
+    view.setRun(gateRun, runRevision);
+
+    expect(view.selectRecordedNetwork(outputNetworkId, runRevision, 0)).toEqual({
+      kind: 'selected',
+    });
+    const tickFive = descendants(host.selectors.get('#test-trace-table')!).find(
+      (element) => element.getAttribute('aria-label') === 'Select recorded tick T5',
+    );
+    expect(tickFive).toBeDefined();
+    tickFive!.click();
+    expect(view.inspectionState()).toEqual({
+      runRevision,
+      caseIndex: 0,
+      tick: 5,
+      targetId: outputTarget!.id,
+      networkId: outputNetworkId,
+    });
+    expect(host.selectors.get('#test-network-signals')!.textContent).toContain(
+      'virtual/signal-A: 41',
+    );
+
+    state = activateWorkbenchDocument(state, 'schematic');
+    state = applyWorkbenchSchematicSelection(state, 'explicit', true);
+    state = activateWorkbenchDocument(state, 'source');
+    state = activateWorkbenchDocument(state, 'tests');
+    expect(selectedWorkbenchDockView(state)).toBe('test');
+    view.show(state.selectedTest!.resultIndex, false);
+    expect(view.inspectionState()).toEqual({
+      runRevision,
+      caseIndex: 0,
+      tick: 5,
+      targetId: outputTarget!.id,
+      networkId: outputNetworkId,
+    });
+    expect(host.selectors.get('#test-network-signals')!.textContent).toContain(
+      'virtual/signal-A: 41',
+    );
+
+    expect(view.selectRecordedNetwork(inputNetworkId, runRevision, 0)).toEqual({
+      kind: 'selected',
+    });
+    expect(view.inspectionState()).toMatchObject({ tick: 5, networkId: inputNetworkId });
+    expect(host.selectors.get('#test-network-signals')!.textContent).toContain(
+      'virtual/signal-A: 7',
+    );
+
+    const inputSelection = view.inspectionState();
+    expect(view.selectRecordedNetwork('missing' as NetworkId, runRevision, 0)).toMatchObject({
+      kind: 'unavailable',
+      reason: 'network-not-recorded',
+    });
+    expect(view.selectRecordedNetwork('output' as NetworkId, runRevision + 1, 0)).toMatchObject({
+      kind: 'unavailable',
+      reason: 'run-mismatch',
+    });
+    expect(view.selectRecordedNetwork('output' as NetworkId, runRevision, 1)).toMatchObject({
+      kind: 'unavailable',
+      reason: 'case-mismatch',
+    });
+    expect(view.inspectionState()).toEqual(inputSelection);
+
+    state = activateWorkbenchMobilePanel(state, 'editor');
+    expect(selectedWorkbenchDockView(state)).toBe('test');
+    state = activateWorkbenchMobilePanel(state, 'values');
+    expect(selectedWorkbenchDockView(state)).toBe('test');
+    state = activateWorkspaceInspection(state);
+    expect(selectedWorkbenchDockView(state)).toBe('live');
+    expect(view.inspectionState()).toEqual(inputSelection);
+    state = activateWorkbenchTestInspection(state, runRevision, gateRun.results.length);
+    expect(selectedWorkbenchDockView(state)).toBe('test');
+    view.show(state.selectedTest!.resultIndex, false);
+    expect(view.inspectionState()).toEqual(inputSelection);
   });
 
   test('shows a known empty bus and quality-distinct signal values', () => {

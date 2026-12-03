@@ -1,10 +1,12 @@
 import { TraceReader } from '@comblang/simulator';
+import type { NetworkId } from '@comblang/shared';
 import type { SourceSpan } from '@comblang/shared';
 
 import { SELECTED_NETWORK_SIGNAL_PAGE_SIZE } from './circuit-schematic-live-view.js';
 import { TestDebugPanel } from './test-debug-panel.js';
 import { buildTestTraceTable, traceTargetLabel } from './test-trace-view.js';
 import {
+  findRecordedNetworkTarget,
   inspectSelectedTestTraceValue,
   type SelectedTestTraceValue,
 } from './test-network-inspection.js';
@@ -12,6 +14,22 @@ import { signalLabel } from './timeline-view.js';
 import type { WebTestRun } from './web-test-runner.js';
 
 const TEST_TRACE_UNKNOWN_ORIGIN_LIMIT = 50;
+
+export interface TestTraceInspectionState {
+  readonly runRevision: number;
+  readonly caseIndex: number;
+  readonly tick: number;
+  readonly targetId: string;
+  readonly networkId?: NetworkId;
+}
+
+export type RecordedNetworkSelectionResult =
+  | { readonly kind: 'selected' }
+  | {
+      readonly kind: 'unavailable';
+      readonly reason:
+        'run-mismatch' | 'case-mismatch' | 'trace-unavailable' | 'network-not-recorded';
+    };
 
 export class TestTracePanel {
   readonly #host: HTMLElement;
@@ -129,6 +147,36 @@ export class TestTracePanel {
       this.#render();
     }
     this.#host.scrollIntoView({ block: 'nearest', behavior: 'smooth' });
+  }
+
+  inspectionState(): TestTraceInspectionState | undefined {
+    const selection = this.#selection;
+    if (selection === undefined) return undefined;
+    return {
+      runRevision: selection.runRevision,
+      caseIndex: selection.caseIndex,
+      tick: selection.tick,
+      targetId: selection.target.id,
+      ...(selection.target.kind === 'network' ? { networkId: selection.target.networkId } : {}),
+    };
+  }
+
+  selectRecordedNetwork(
+    networkId: NetworkId,
+    expectedRunRevision: number,
+    expectedCaseIndex: number,
+  ): RecordedNetworkSelectionResult {
+    if (this.#runRevision !== expectedRunRevision)
+      return { kind: 'unavailable', reason: 'run-mismatch' };
+    if (Number(this.#case.value) !== expectedCaseIndex)
+      return { kind: 'unavailable', reason: 'case-mismatch' };
+    const reader = this.#reader;
+    if (reader === undefined) return { kind: 'unavailable', reason: 'trace-unavailable' };
+    const target = findRecordedNetworkTarget(reader, networkId);
+    if (target === undefined) return { kind: 'unavailable', reason: 'network-not-recorded' };
+    this.#target.value = target.id;
+    this.#selectTarget(true);
+    return { kind: 'selected' };
   }
 
   #enableRange(enabled: boolean): void {
@@ -300,8 +348,8 @@ export class TestTracePanel {
       const shown = origins.slice(0, TEST_TRACE_UNKNOWN_ORIGIN_LIMIT);
       this.#networkStatus.textContent =
         origins.length > shown.length
-          ? `Unknown at T${inspection.tick}; showing ${shown.length} of ${origins.length} recorded origins.`
-          : `Unknown at T${inspection.tick}; recorded origins follow.`;
+          ? `No known value is recorded at T${inspection.tick}; showing ${shown.length} of ${origins.length} recorded origins.`
+          : `No known value is recorded at T${inspection.tick}; recorded origins follow.`;
       this.#networkSignals.replaceChildren(
         ...shown.map((origin) => {
           const item = document.createElement('li');

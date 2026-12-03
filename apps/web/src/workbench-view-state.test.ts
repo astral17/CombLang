@@ -115,21 +115,45 @@ describe('workbench view state', () => {
     const source = activateWorkbenchDocument(testContext, 'source');
     expect(source).toMatchObject({
       activeDocument: 'source',
-      inspectionContext: { kind: 'workspace' },
+      inspectionContext: { kind: 'test' },
       selectedTest: { runRevision: 12, resultIndex: 1 },
     });
     expect(activateWorkbenchBlueprintTool(source, 'import')).toMatchObject({
       activeBlueprintTool: 'import',
       mobilePanel: 'files',
       activeDocument: 'source',
-      inspectionContext: { kind: 'workspace' },
+      inspectionContext: { kind: 'test' },
     });
     expect(activateWorkbenchMobilePanel(source, 'files').mobilePanel).toBe('files');
     expect(activateWorkbenchDocument(testContext, 'schematic')).toMatchObject({
       activeDocument: 'schematic',
-      inspectionContext: { kind: 'workspace' },
+      inspectionContext: { kind: 'test' },
       selectedTest: { runRevision: 12, resultIndex: 1 },
     });
+  });
+
+  test('preserves the selected Test inspection through schematic selection and mobile navigation', () => {
+    const selected = selectWorkbenchTest(initialWorkbenchViewState, 12, 1);
+    const schematic = activateWorkbenchDocument(selected, 'schematic');
+    const network = applyWorkbenchSchematicSelection(schematic, 'explicit', true);
+    const source = activateWorkbenchDocument(network, 'source');
+    const tests = activateWorkbenchDocument(source, 'tests');
+
+    for (const state of [schematic, network, source, tests]) {
+      expect(selectedWorkbenchDockView(state)).toBe('test');
+      expect(state.selectedTest).toEqual({ runRevision: 12, resultIndex: 1 });
+    }
+    expect(network).toMatchObject({ mobilePanel: 'values', inspectionContext: { kind: 'test' } });
+    expect(activateWorkbenchMobilePanel(tests, 'editor').inspectionContext).toEqual({
+      kind: 'test',
+    });
+    expect(activateWorkbenchMobilePanel(tests, 'values').inspectionContext).toEqual({
+      kind: 'test',
+    });
+
+    const live = activateWorkspaceInspection(tests);
+    expect(selectedWorkbenchDockView(live)).toBe('live');
+    expect(selectedWorkbenchDockView(activateWorkbenchTestInspection(live, 12, 3))).toBe('test');
   });
 
   test('restores the remembered valid case from Live without changing the current document or panel', () => {

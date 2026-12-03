@@ -601,6 +601,7 @@ const testResults = requiredElement<HTMLElement>('#test-results');
 let workbenchViewState = initialWorkbenchViewState;
 let renderedPlacementInspectionContext = workbenchViewState.inspectionContext.kind;
 let selectedSchematicNode: SchematicNode | undefined;
+let recordedTestSchematicNotice: string | undefined;
 let selectedDeciderInspectorKey = '';
 let selectedDeciderInspectorState: NativeDeciderInspectorState = {
   section: 'conditions',
@@ -627,6 +628,51 @@ const circuitSchematic = createPhysicalBlueprintSchematicView(
       node !== undefined,
     );
     selectedSchematicNode = node;
+    if (node === undefined || reason === 'clear') {
+      recordedTestSchematicNotice = undefined;
+    } else if (reason === 'explicit') {
+      recordedTestSchematicNotice = undefined;
+      if (node.kind === 'network' && workbenchViewState.inspectionContext.kind === 'test') {
+        const previousInspection = testTracePanel.inspectionState();
+        const retainedInspectionMessage =
+          previousInspection === undefined
+            ? 'No recorded Network values are selected in the Test dock.'
+            : 'The Test dock keeps its recorded selection.';
+        const selectedTest = workbenchViewState.selectedTest;
+        const runSnapshot = currentTestRunSnapshot;
+        const schematicIdentity = circuitSchematic.currentIdentity();
+        if (
+          selectedTest === undefined ||
+          runSnapshot === undefined ||
+          selectedTest.runRevision !== runSnapshot.runRevision ||
+          !testRunSnapshotIsCurrent(runSnapshot)
+        ) {
+          recordedTestSchematicNotice = `The selected Test run is no longer current. ${retainedInspectionMessage}`;
+        } else if (
+          schematicIdentity === undefined ||
+          !isCircuitSchematicCurrent(schematicIdentity, currentSchematicIdentity())
+        ) {
+          recordedTestSchematicNotice = `The displayed schematic does not match the current workspace. ${retainedInspectionMessage}`;
+        } else {
+          const networkId = node.id.slice('network:'.length) as NetworkId;
+          const result = testTracePanel.selectRecordedNetwork(
+            networkId,
+            selectedTest.runRevision,
+            selectedTest.resultIndex,
+          );
+          if (result.kind === 'selected') {
+            recordedTestSchematicNotice = undefined;
+          } else {
+            recordedTestSchematicNotice =
+              result.reason === 'network-not-recorded'
+                ? `${node.label} is not recorded in this Test. ${retainedInspectionMessage}`
+                : result.reason === 'trace-unavailable'
+                  ? `This Test has no readable trace for the selected Network. ${retainedInspectionMessage}`
+                  : `The selected Test run or case no longer matches. ${retainedInspectionMessage}`;
+          }
+        }
+      }
+    }
     renderSchematicSelection();
     renderSelectedNetworkValues();
     if (reason === 'explicit' && node !== undefined) {
@@ -954,8 +1000,13 @@ function renderWorkbenchView(): void {
   const placementInspectionContext = inTestContext ? 'test' : 'workspace';
   if (placementInspectionContext !== renderedPlacementInspectionContext) {
     renderedPlacementInspectionContext = placementInspectionContext;
-    if (inTestContext) circuitSchematic.setPlacementDragTarget(undefined);
-    else renderSchematicSelection();
+    if (inTestContext) {
+      circuitSchematic.setPlacementDragTarget(undefined);
+      simulationWorkerClient.invalidateViewRequest('schematic-values');
+      pendingSchematicValuesRequest = undefined;
+      selectedNetworkValuesResult = undefined;
+      selectedNetworkLiveView.invalidateRequest();
+    } else renderSchematicSelection();
   }
   const showingOutput = workbenchViewState.bottomView === 'output';
   simulationToolbar.hidden = showingOutput || inTestContext;
@@ -1362,6 +1413,12 @@ function renderSchematicSelection(): void {
   } else {
     appendSchematicDetail('Source origin', 'Not recorded', true);
   }
+  if (
+    workbenchViewState.inspectionContext.kind === 'test' &&
+    recordedTestSchematicNotice !== undefined
+  ) {
+    appendSchematicDetail('Recorded Test', recordedTestSchematicNotice, true);
+  }
   const identity = circuitSchematic.currentIdentity();
   const fresh =
     identity !== undefined && isCircuitSchematicCurrent(identity, currentSchematicIdentity());
@@ -1614,6 +1671,7 @@ function activateMobilePanel(panel: WorkbenchMobilePanelId): void {
 }
 
 function activateLiveInspection(): void {
+  recordedTestSchematicNotice = undefined;
   workbenchViewState = activateWorkbenchMobilePanel(workbenchViewState, 'values');
   workbenchViewState = activateWorkspaceInspection(workbenchViewState);
   renderWorkbenchView();
@@ -1650,6 +1708,7 @@ function syncSelectedTestContext(index: number): boolean {
   ) {
     return false;
   }
+  recordedTestSchematicNotice = undefined;
   workbenchViewState = selectWorkbenchTest(workbenchViewState, snapshotToCheck.runRevision, index);
   renderWorkbenchView();
   requestAnimationFrame(requestActiveEditorMeasure);
@@ -1874,6 +1933,7 @@ function explainOperatorAtCaret(
 }
 
 function clearTestExplorer(message: string, state: 'pending' | 'invalid' = 'pending'): void {
+  recordedTestSchematicNotice = undefined;
   currentTestRun = undefined;
   currentTestRunSnapshot = undefined;
   testTracePanel.clear(message);
@@ -1888,6 +1948,7 @@ function clearTestExplorer(message: string, state: 'pending' | 'invalid' = 'pend
 }
 
 function renderTestExplorer(run: TestWorkerTestedResponse['run']): void {
+  recordedTestSchematicNotice = undefined;
   currentTestRun = run;
   testExplorerEmpty.hidden = run.results.length > 0;
   testExplorerEmpty.textContent = 'No test(...) blocks were registered in this run.';

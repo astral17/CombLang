@@ -96,8 +96,13 @@ directions inside that viewport, with the **Tick** column pinned while Network
 columns move horizontally. Network paging appears only when the bounded view spans
 more than one page.
 Recorded test traces remain read-only and retain their run, case, target, and tick
-identity. Selecting a recorded row still chooses its captured tick. On mobile,
-Values opens a full scrollable panel rather than a narrow desktop strip. When no
+identity while moving between Tests, Schematic, and source or selecting schematic
+objects. Selecting a recorded Network in Schematic changes the Test target only
+when that exact Network ID exists in the selected trace; otherwise the previous
+recorded target stays selected and Schematic explains why. Missing trace values
+remain unknown and never fall back to Live values. Selecting a recorded row still
+chooses its captured tick. On mobile, Values opens a full scrollable panel rather
+than a narrow desktop strip. When no
 schematic object is selected, the empty Properties row collapses so the Values
 workspace can use the released space; selecting an object restores Properties.
 Existing source/profile/build freshness guards remain in force; selecting or
