@@ -737,6 +737,37 @@ output += CC(3 * A).at(-2.5, 4.25);`,
     expect(pads.every((pad) => pad.getAttribute('width') === pad.getAttribute('height'))).toBe(
       true,
     );
+    const expectVisiblePortsAtWorldScale = () => {
+      const visiblePads = canvas
+        .descendants()
+        .filter((element) => element.tagName === 'rect' && element.dataset.portKey !== undefined);
+      const visibleChevrons = canvas
+        .descendants()
+        .filter((element) => element.className.includes('physical-port-chevron'));
+      expect(visiblePads.length).toBeGreaterThan(0);
+      for (const pad of visiblePads)
+        expect(Number(pad.getAttribute('width'))).toBeCloseTo(
+          PHYSICAL_DISPLAY_GEOMETRY.contactRadius * 2,
+          8,
+        );
+      for (const port of scene.ports) {
+        if (port.role !== 'input') continue;
+        const chevron = visibleChevrons.find((element) => element.dataset.portKey === port.key);
+        if (chevron === undefined) continue;
+        const coordinates = chevron
+          .getAttribute('d')
+          ?.match(/-?\d+(?:\.\d+)?/g)
+          ?.map(Number);
+        if (coordinates?.length !== 6)
+          throw new Error(`Expected an inward chevron for input ${port.key}.`);
+        const inward = { x: -port.normal.x, y: -port.normal.y };
+        expect(
+          (coordinates[2]! - port.anchor.x) * inward.x +
+            (coordinates[3]! - port.anchor.y) * inward.y,
+        ).toBeCloseTo(PHYSICAL_DISPLAY_GEOMETRY.contactRadius * 0.8 * 0.55, 8);
+      }
+    };
+    expectVisiblePortsAtWorldScale();
 
     for (const port of scene.ports) {
       const chevron = chevrons.find((element) => element.dataset.portKey === port.key);
@@ -796,27 +827,47 @@ output += CC(3 * A).at(-2.5, 4.25);`,
         .getAttribute('d')
         ?.match(/-?\d+(?:\.\d+)?/g)
         ?.map(Number);
-      if (crossNumbers?.length !== 6) throw new Error('Expected a centered tile-corner cross.');
+      if (crossNumbers?.length !== 6) throw new Error('Expected a compensated tile cross.');
       const steps = Number(major.getAttribute('width')) / PHYSICAL_DISPLAY_GEOMETRY.pitch;
+      const crossArm = 3.25 / pixelsPerDisplayUnit;
+      const crossCenter = crossNumbers[1]!;
       expect(major.getAttribute('patternUnits')).toBe('userSpaceOnUse');
-      expect(major.getAttribute('x')).toBe('0');
-      expect(major.getAttribute('y')).toBe('0');
+      expect(Number(major.getAttribute('x')) + crossCenter).toBeCloseTo(0, 8);
+      expect(Number(major.getAttribute('y')) + crossCenter).toBeCloseTo(0, 8);
       expect(Math.log2(steps)).toBeCloseTo(Math.round(Math.log2(steps)), 8);
-      expect(Math.abs(crossNumbers[2]! * pixelsPerDisplayUnit)).toBeCloseTo(3.25, 6);
+      expect(crossNumbers[0]).toBeCloseTo(crossCenter - crossArm, 8);
+      expect(crossNumbers[2]).toBeCloseTo(crossCenter + crossArm, 8);
+      expect(crossNumbers[3]).toBeCloseTo(crossCenter, 8);
+      expect(crossNumbers[4]).toBeCloseTo(crossCenter - crossArm, 8);
+      expect(crossNumbers[5]).toBeCloseTo(crossCenter + crossArm, 8);
+      expect((crossCenter - crossArm) * pixelsPerDisplayUnit).toBeGreaterThan(0.5);
+      expect(
+        (steps * PHYSICAL_DISPLAY_GEOMETRY.pitch - crossCenter - crossArm) * pixelsPerDisplayUnit,
+      ).toBeGreaterThan(0.5);
       if (minor !== undefined) {
         const dots = minor.children;
+        const dotRadius = 1 / pixelsPerDisplayUnit;
         expect(dots).toHaveLength(15);
+        expect(Number(minor.getAttribute('x'))).toBeCloseTo(-dotRadius, 8);
+        expect(Number(minor.getAttribute('y'))).toBeCloseTo(-dotRadius, 8);
         expect(
           dots.every((dot) => {
-            const xQuarter = Number(dot.getAttribute('cx')) / PHYSICAL_DISPLAY_GEOMETRY.pitch;
-            const yQuarter = Number(dot.getAttribute('cy')) / PHYSICAL_DISPLAY_GEOMETRY.pitch;
+            const cx = Number(dot.getAttribute('cx'));
+            const cy = Number(dot.getAttribute('cy'));
+            const xQuarter = (cx - dotRadius) / PHYSICAL_DISPLAY_GEOMETRY.pitch;
+            const yQuarter = (cy - dotRadius) / PHYSICAL_DISPLAY_GEOMETRY.pitch;
             return (
-              Number.isInteger(xQuarter * 4) &&
-              Number.isInteger(yQuarter * 4) &&
-              !(xQuarter === 0 && yQuarter === 0)
+              Math.abs(xQuarter * 4 - Math.round(xQuarter * 4)) < 1e-8 &&
+              Math.abs(yQuarter * 4 - Math.round(yQuarter * 4)) < 1e-8 &&
+              !(Math.abs(xQuarter) < 1e-8 && Math.abs(yQuarter) < 1e-8) &&
+              cx - dotRadius >= -1e-8 &&
+              cy - dotRadius >= -1e-8 &&
+              cx + dotRadius <= PHYSICAL_DISPLAY_GEOMETRY.pitch + 1e-8 &&
+              cy + dotRadius <= PHYSICAL_DISPLAY_GEOMETRY.pitch + 1e-8
             );
           }),
         ).toBe(true);
+        expect(Number(dots[0]?.getAttribute('r'))).toBeCloseTo(dotRadius, 8);
         expect(Number(dots[0]?.getAttribute('r')) * pixelsPerDisplayUnit).toBeCloseTo(1, 6);
       }
     };
@@ -838,9 +889,10 @@ output += CC(3 * A).at(-2.5, 4.25);`,
       clientX: 350,
       clientY: 220,
     });
-    viewport.dispatch('pointermove', { pointerId: 31, clientX: 385, clientY: 245 });
+    viewport.dispatch('pointermove', { pointerId: 31, clientX: 485, clientY: 245 });
     viewport.dispatch('pointerup', { pointerId: 31 });
     expect(canvas.getAttribute('viewBox')).not.toBe(initialViewBox);
+    expect(Number(canvas.getAttribute('viewBox')?.split(' ')[0])).toBeLessThan(0);
     patternInfo();
     viewport.dispatch('wheel', {
       target: viewport,
@@ -849,6 +901,12 @@ output += CC(3 * A).at(-2.5, 4.25);`,
       clientY: 250,
       deltaY: -120,
     });
+    patternInfo();
+    expectVisiblePortsAtWorldScale();
+    const zoomIn = find(host, (element) => element.getAttribute('aria-label') === 'Zoom in');
+    if (zoomIn === undefined) throw new Error('Expected the schematic zoom-in control.');
+    for (let index = 0; index < 12; index += 1) zoomIn.click();
+    expectVisiblePortsAtWorldScale();
     patternInfo();
     const fit = find(host, (element) => element.dataset.physicalAction === 'fit');
     if (fit === undefined) throw new Error('Expected Fit to restore the Gate scene camera.');
@@ -894,6 +952,38 @@ output += CC(3 * A).at(-2.5, 4.25);`,
       .filter((element) => element.className.includes('physical-route-contact'));
     expect(pendingLinks).toHaveLength(4);
     expect(pendingMarkers).toHaveLength(8);
+    const pendingCanvas = find(pendingHost, (element) => element.getAttribute('role') === 'group');
+    const pendingViewport = find(
+      pendingHost,
+      (element) => element.className === 'physical-schematic-viewport',
+    );
+    if (pendingCanvas === undefined || pendingViewport === undefined)
+      throw new Error('Expected the pending route viewport.');
+    const expectReadableEndpointMarkers = () => {
+      const viewBox = pendingCanvas.getAttribute('viewBox')?.split(' ').map(Number);
+      if (viewBox?.length !== 4) throw new Error('Expected the pending view camera.');
+      const pixelsPerDisplayUnit = pendingViewport.clientWidth / viewBox[2]!;
+      const markers = pendingHost
+        .descendants()
+        .filter((element) => element.className.includes('physical-route-contact'));
+      expect(markers.length).toBeGreaterThan(0);
+      for (const marker of markers) {
+        expect(Number(marker.getAttribute('r'))).toBeCloseTo(
+          Math.min(0.2, Math.max(0.083, 5 / pixelsPerDisplayUnit)),
+          8,
+        );
+        expect(marker.getAttribute('vector-effect')).toBe('non-scaling-stroke');
+      }
+    };
+    expectReadableEndpointMarkers();
+    pendingViewport.dispatch('wheel', {
+      target: pendingViewport,
+      preventDefault() {},
+      clientX: pendingViewport.clientWidth / 2,
+      clientY: pendingViewport.clientHeight / 2,
+      deltaY: -120,
+    });
+    expectReadableEndpointMarkers();
     expect(pendingLinks.every((link) => link.textContent.includes('Pending display route'))).toBe(
       true,
     );
@@ -2114,6 +2204,33 @@ const output = (input + 1).at(-2.5, -1.25, 4);`;
     expect(pixelX()).toBeLessThan(5);
     expect(expectedPaths.get(underEdge.id)).toBe(underPath?.getAttribute('d'));
     expect(expectedPaths.get(neighborEdge.id)).toBe(neighborPath?.getAttribute('d'));
+
+    const pixelY = () => {
+      const viewBox = canvas.getAttribute('viewBox')?.split(' ').map(Number);
+      if (viewBox === undefined || viewBox.length !== 4)
+        throw new Error('Expected the schematic camera viewBox.');
+      return ((firstCrossing!.y - viewBox[1]!) / viewBox[3]!) * viewport.clientHeight;
+    };
+    for (let index = 0; index < 8; index += 1)
+      viewport.dispatch('wheel', {
+        target: viewport,
+        preventDefault() {},
+        clientX: pixelX(),
+        clientY: pixelY(),
+        deltaY: -120,
+      });
+    underPath = find(host, (element) => element.dataset.edgeId === underEdge.id);
+    firstMask = find(
+      host,
+      (element) =>
+        element.className === 'physical-wire-crossing-mask' &&
+        element.dataset.crossingUnderEdgeId === underEdge.id,
+    );
+    expect(underPath?.getAttribute('mask')).toBe(`url(#${firstMask?.getAttribute('id')})`);
+    expect(
+      firstMask?.children.filter((child) => child.className === 'physical-wire-crossing-mask-gap'),
+    ).toHaveLength(2);
+    expect(expectedPaths.get(underEdge.id)).toBe(underPath?.getAttribute('d'));
   });
 
   test('scales junction dots for screen readability within the neighboring track gap', async () => {
@@ -2184,7 +2301,7 @@ const output = (input + 1).at(-2.5, -1.25, 4);`;
       Math.min(2.5, Math.max(1.5, PHYSICAL_DISPLAY_GEOMETRY.trackSpacing * initialZoom * 0.6)),
       8,
     );
-    expect(overviewRadius).toBeCloseTo(Math.min(spacingLimit, 4 / initialZoom), 8);
+    expect(overviewRadius).toBeCloseTo(spacingLimit, 8);
     expect(overviewRadius * initialZoom).toBeGreaterThan(overviewJunctionStroke / 2);
     expect(overviewRadius).toBeLessThanOrEqual(spacingLimit);
 
@@ -2205,7 +2322,7 @@ const output = (input + 1).at(-2.5, -1.25, 4);`;
     const wireWidth = Number(zoomedWire.getAttribute('stroke-width'));
     const junctionStroke = Number(zoomedDot.getAttribute('stroke-width'));
     expect(wireWidth).toBe(2.5);
-    expect(radius).toBeCloseTo(Math.min(spacingLimit, 4 / zoom), 8);
+    expect(radius).toBeCloseTo(spacingLimit, 8);
     expect(radius).toBeLessThanOrEqual(spacingLimit);
     expect(radius * zoom - junctionStroke / 2).toBeGreaterThanOrEqual(2);
   });

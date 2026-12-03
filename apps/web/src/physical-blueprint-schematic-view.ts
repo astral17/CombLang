@@ -44,7 +44,6 @@ const MAX_EDGE_INDEX_CHECKS = MAX_VISIBLE_EDGES * 4;
 const OVERVIEW_GRID_SIDE = 36;
 const MAX_WIRE_STROKE_WIDTH_PX = 2.5;
 const WIRE_SPACING_RATIO = 0.6;
-const TARGET_JUNCTION_RADIUS_PX = 4;
 const MAX_JUNCTION_STROKE_WIDTH_PX = 1.2;
 const MIN_JUNCTION_STROKE_WIDTH_PX = 0.25;
 const INITIAL_PAGE: CircuitSchematicPage = { devices: 0, networks: 0, incidences: 0, wires: 0 };
@@ -65,10 +64,7 @@ function junctionMarkerGeometry(pixelsPerDisplayUnit: number): {
   readonly strokeWidth: number;
 } {
   const wireWidth = wireStrokeWidth(pixelsPerDisplayUnit);
-  const radius = Math.min(
-    PHYSICAL_DISPLAY_GEOMETRY.trackSpacing * 0.4,
-    TARGET_JUNCTION_RADIUS_PX / pixelsPerDisplayUnit,
-  );
+  const radius = PHYSICAL_DISPLAY_GEOMETRY.trackSpacing * 0.4;
   return {
     radius,
     strokeWidth: Math.min(
@@ -1115,10 +1111,7 @@ export function createPhysicalBlueprintSchematicView(
       }
       if (pixelsPerTile >= 18) {
         for (const port of nodePorts) {
-          const markerHalfSize = Math.min(
-            PHYSICAL_DISPLAY_GEOMETRY.contactRadius,
-            4 / camera.pixelsPerDisplayUnit,
-          );
+          const markerHalfSize = PHYSICAL_DISPLAY_GEOMETRY.contactRadius;
           const unused = !port.observed && port.role !== 'unknown';
           const pin = svg('rect');
           pin.setAttribute('x', String(port.anchor.x - markerHalfSize));
@@ -1437,14 +1430,19 @@ export function createPhysicalBlueprintSchematicView(
     const gridStep = tilePitch * gridSkipTiles;
     pattern.setAttribute('width', String(gridStep));
     pattern.setAttribute('height', String(gridStep));
-    pattern.setAttribute('x', '0');
-    pattern.setAttribute('y', '0');
     pattern.setAttribute('patternUnits', 'userSpaceOnUse');
     pattern.setAttribute('patternContentUnits', 'userSpaceOnUse');
-    pattern.setAttribute('overflow', 'visible');
     const crossArm = 3.25 / camera.pixelsPerDisplayUnit;
+    // Keep the 1 px stroke's round caps inside the repeated tile, too.
+    const crossInset = 0.75 / camera.pixelsPerDisplayUnit;
+    const crossCenter = crossArm + crossInset;
+    pattern.setAttribute('x', String(-crossCenter));
+    pattern.setAttribute('y', String(-crossCenter));
     const cross = svg('path');
-    cross.setAttribute('d', `M ${-crossArm} 0 H ${crossArm} M 0 ${-crossArm} V ${crossArm}`);
+    cross.setAttribute(
+      'd',
+      `M ${crossInset} ${crossCenter} H ${crossCenter + crossArm} M ${crossCenter} ${crossInset} V ${crossCenter + crossArm}`,
+    );
     cross.setAttribute('class', 'physical-tile-cross');
     pattern.append(cross);
     defs.append(pattern);
@@ -1467,17 +1465,18 @@ export function createPhysicalBlueprintSchematicView(
       minorPattern.setAttribute('id', 'physical-tile-subgrid-pattern');
       minorPattern.setAttribute('width', String(tilePitch));
       minorPattern.setAttribute('height', String(tilePitch));
-      minorPattern.setAttribute('x', '0');
-      minorPattern.setAttribute('y', '0');
+      const dotRadius = 1 / camera.pixelsPerDisplayUnit;
+      minorPattern.setAttribute('x', String(-dotRadius));
+      minorPattern.setAttribute('y', String(-dotRadius));
       minorPattern.setAttribute('patternUnits', 'userSpaceOnUse');
       minorPattern.setAttribute('patternContentUnits', 'userSpaceOnUse');
       for (const xQuarter of [0, 1, 2, 3]) {
         for (const yQuarter of [0, 1, 2, 3]) {
           if (xQuarter === 0 && yQuarter === 0) continue;
           const dot = svg('circle');
-          dot.setAttribute('cx', String((tilePitch * xQuarter) / 4));
-          dot.setAttribute('cy', String((tilePitch * yQuarter) / 4));
-          dot.setAttribute('r', String(1 / camera.pixelsPerDisplayUnit));
+          dot.setAttribute('cx', String(dotRadius + (tilePitch * xQuarter) / 4));
+          dot.setAttribute('cy', String(dotRadius + (tilePitch * yQuarter) / 4));
+          dot.setAttribute('r', String(dotRadius));
           dot.setAttribute('class', 'physical-tile-dot');
           minorPattern.append(dot);
         }

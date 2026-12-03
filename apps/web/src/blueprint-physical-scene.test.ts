@@ -833,13 +833,22 @@ for (let k = 1; k <= 12; k++) bus += input[A] + k;`;
 
     expect(artifact.blueprint.blueprint.wires).toHaveLength(22);
     expect(layout.routes).toHaveLength(22);
+    expect(
+      layout.routes
+        .filter((route) => route.points === undefined)
+        .map(({ edgeId, unresolvedReason }) => ({ edgeId, unresolvedReason })),
+    ).toEqual([]);
     expect(layout.metrics).toMatchObject({
       routedEdges: 22,
       unresolvedEdges: 0,
-      repairRounds: PHYSICAL_SCENE_LIMITS.routeRepairRounds,
+      foreignOverlaps: 0,
     });
-    expect(layout.metrics.routeWork).toBe(207_465);
-    expect(layout.metrics.crossingWork).toBe(854);
+    expect(layout.metrics.repairRounds).toBe(5);
+    expect(layout.metrics.repairRounds).toBeLessThanOrEqual(
+      PHYSICAL_SCENE_LIMITS.routeRepairRounds,
+    );
+    expect(layout.metrics.routeWork).toBe(235_092);
+    expect(layout.metrics.crossingWork).toBe(831);
     expect(layout.metrics.routeWork).toBeLessThan(PHYSICAL_SCENE_LIMITS.sceneRouteWork);
     for (const route of layout.routes) expectExactRouteSafe(route, scene);
     expect(artifact.blueprint.blueprint.wires).toEqual(nativeWires);
@@ -867,11 +876,11 @@ for (let k = 1; k <= 12; k++) bus += input[A] + k;`;
           ),
         })),
     ).toEqual([
-      { edgeId: 'wire:0:10:1:11:1', length: 4.359375 },
-      { edgeId: 'wire:1:10:1:7:1', length: 3.25 },
-      { edgeId: 'wire:2:11:1:12:1', length: 4.359375 },
-      { edgeId: 'wire:9:7:1:8:1', length: 4.234375 },
-      { edgeId: 'wire:10:8:1:9:1', length: 4.359375 },
+      { edgeId: 'wire:0:10:1:11:1', length: 4.265625 },
+      { edgeId: 'wire:1:10:1:7:1', length: 3.0625 },
+      { edgeId: 'wire:2:11:1:12:1', length: 4.203125 },
+      { edgeId: 'wire:9:7:1:8:1', length: 4.078125 },
+      { edgeId: 'wire:10:8:1:9:1', length: 4.203125 },
     ]);
   });
 
@@ -1092,6 +1101,10 @@ c += (b + 0).at(${secondX}, 0.5, 12);`;
     expect(PHYSICAL_DISPLAY_GEOMETRY.contactSpacing).toBeGreaterThan(
       PHYSICAL_DISPLAY_GEOMETRY.trackSpacing,
     );
+    expect(PHYSICAL_DISPLAY_GEOMETRY.contactSpacing).toBeCloseTo(
+      PHYSICAL_DISPLAY_GEOMETRY.pitch / 4,
+      8,
+    );
     expect(Math.abs(initial.get('1:1')!.anchor.y - initial.get('1:2')!.anchor.y)).toBeCloseTo(
       PHYSICAL_DISPLAY_GEOMETRY.contactSpacing,
       8,
@@ -1153,6 +1166,12 @@ c += (b + 0).at(${secondX}, 0.5, 12);`;
       expect(output.normal).toEqual(forward);
       expect(output.color).toBe('red');
       expect(greenOutput.color).toBe('green');
+      expect(
+        Math.hypot(input.anchor.x - greenInput.anchor.x, input.anchor.y - greenInput.anchor.y),
+      ).toBeCloseTo(PHYSICAL_DISPLAY_GEOMETRY.pitch / 4, 8);
+      expect(
+        Math.hypot(output.anchor.x - greenOutput.anchor.x, output.anchor.y - greenOutput.anchor.y),
+      ).toBeCloseTo(PHYSICAL_DISPLAY_GEOMETRY.pitch / 4, 8);
       expect(input.observed).toBe(false);
       expect(output.observed).toBe(false);
       expect(
@@ -2272,8 +2291,8 @@ c += (b + 0).at(${secondX}, 0.5, 12);`;
     expect(layout.metrics).toMatchObject({
       routedEdges: 19,
       unresolvedEdges: 0,
-      routeWork: 70_479,
-      searchExpansions: 1_169,
+      routeWork: 73_245,
+      searchExpansions: 1_237,
       foreignOverlaps: 0,
     });
     expect(
