@@ -80,6 +80,19 @@ export interface SimulationValuesView {
   readonly rows: readonly SimulationValueRow[];
 }
 
+export interface SimulationValuesMatrix {
+  readonly state: 'observed' | 'unavailable';
+  readonly unavailableReason?: 'tick' | 'network';
+  readonly tick: number;
+  readonly networks: readonly SimulationNetworkDescriptor[];
+  readonly signals: readonly SignalId[];
+  readonly values: readonly (readonly number[])[];
+  readonly networkOffset: number;
+  readonly networkTotal: number;
+  readonly signalOffset: number;
+  readonly signalTotal: number;
+}
+
 export interface SimulationTickWindow {
   readonly rows: readonly CircuitTimelineSample[];
   readonly offset: number;
@@ -299,6 +312,54 @@ export function simulationDetailView(
 }
 
 /** Filters and sorts the selected tick inside the Worker, then returns at most50 rows. */
+/** Page both axes of a single captured tick before materializing any cells. */
+export function simulationValuesMatrix(
+  timeline: readonly CircuitTimelineSample[],
+  tick: number,
+  networkId: NetworkId | undefined,
+  networkOffset: number,
+  signalOffset: number,
+): SimulationValuesMatrix {
+  const sample = timeline.find((entry) => entry.tick === tick);
+  const networks =
+    sample?.networks.filter((entry) => networkId === undefined || entry.id === networkId) ?? [];
+  const unavailableReason =
+    sample === undefined
+      ? 'tick'
+      : networkId !== undefined && networks.length === 0
+        ? 'network'
+        : undefined;
+  const allSignals = new Map<string, SignalId>();
+  for (const network of networks)
+    for (const { signal } of network.signals) allSignals.set(signalKey(signal), signal);
+  const signalKeys = [...allSignals.keys()].sort((a, b) => a.localeCompare(b));
+  const pageOffset = (offset: number, size: number, total: number) =>
+    Number.isSafeInteger(offset)
+      ? Math.min(Math.max(0, offset), Math.max(0, Math.ceil(total / size) - 1) * size)
+      : 0;
+  const networkStart = pageOffset(networkOffset, SIMULATION_VIEW_MAX_NETWORKS, networks.length);
+  const signalStart = pageOffset(signalOffset, SIMULATION_VIEW_MAX_SIGNALS, signalKeys.length);
+  const pageNetworks = networks.slice(networkStart, networkStart + SIMULATION_VIEW_MAX_NETWORKS);
+  const pageSignals = signalKeys.slice(signalStart, signalStart + SIMULATION_VIEW_MAX_SIGNALS);
+  return {
+    state: unavailableReason === undefined ? 'observed' : 'unavailable',
+    ...(unavailableReason === undefined ? {} : { unavailableReason }),
+    tick,
+    networks: networkDescriptors(pageNetworks),
+    signals: pageSignals.map((key) => allSignals.get(key)!),
+    values: pageNetworks.map((network) => {
+      const observed = new Map(
+        network.signals.map(({ signal, value }) => [signalKey(signal), value]),
+      );
+      return pageSignals.map((key) => observed.get(key) ?? 0);
+    }),
+    networkOffset: networkStart,
+    networkTotal: networks.length,
+    signalOffset: signalStart,
+    signalTotal: signalKeys.length,
+  };
+}
+
 export function simulationValuesView(
   timeline: readonly CircuitTimelineSample[],
   tick: number,

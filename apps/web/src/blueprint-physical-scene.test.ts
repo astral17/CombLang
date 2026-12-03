@@ -789,6 +789,37 @@ function assertNoAmbiguousForeignTouches(
 }
 
 describe('physical blueprint scene', () => {
+  test('keeps the same inter-device wire corridor beside single-tile bodies', () => {
+    const artifact = physicalArtifact(
+      [
+        { x: 0.5, y: 0.5 },
+        { x: 1.5, y: 0.5 },
+        { x: 4.5, y: 0.5 },
+        { x: 5.5, y: 0.5 },
+        { x: 8.5, y: 0.5 },
+        { x: 9.5, y: 0.5 },
+      ],
+      [0, 0, 0, 0, 0, 0],
+      [],
+      [],
+      [
+        'constant-combinator',
+        'constant-combinator',
+        'decider-combinator',
+        'decider-combinator',
+        'small-lamp',
+        'small-lamp',
+      ],
+    );
+    const scene = buildPhysicalBlueprintScene(artifact);
+    const gap = (i: number) =>
+      scene.nodes[i + 1]!.displayRect.left - scene.nodes[i]!.displayRect.right;
+    expect(gap(0)).toBeCloseTo(gap(2), 8);
+    expect(gap(4)).toBeCloseTo(gap(2), 8);
+    expect(scene.nodes[0]!.footprint.width).toBe(1);
+    expect(scene.nodes[0]!.position.x).toBe(0.5);
+  });
+
   test('routes all four automatically placed Arithmetic wires without changing native tuples', () => {
     const source = `const A = Signal('virtual', 'signal-A');
 const input = new Network(), bus = new Network();
@@ -1035,16 +1066,16 @@ c += (b + 0).at(${secondX}, 0.5, 12);`;
       }),
     ]);
     expect(scene.approximateFootprints).toBe(1);
-    expect(scene.bounds.left).toBeLessThanOrEqual(0.53125);
+    expect(scene.bounds.left).toBeCloseTo(0.6015625, 8);
     expect(scene.bounds.right).toBeGreaterThan(15.9375);
     expect(scene.nodes[0]?.position).toEqual({ x: -1.25, y: 2.5 });
     expect(scene.nodes[0]?.rect).toEqual({ left: -1.75, top: 2, right: -0.75, bottom: 3 });
     expect(scene.nodes[0]?.displayPosition).toEqual({ x: 1.03125, y: 0.6875 });
     expect(scene.nodes[0]?.displayRect).toEqual({
-      left: 0.53125,
-      top: 0.1875,
-      right: 1.53125,
-      bottom: 1.1875,
+      left: 0.6015625,
+      top: 0.2578125,
+      right: 1.4609375,
+      bottom: 1.1171875,
     });
     expect(scene.nodes[1]?.displayFootprint).toEqual({ width: 0.859375, height: 2.0625 });
   });

@@ -31,6 +31,70 @@ import {
 
 const createdViews: PhysicalBlueprintSchematicView[] = [];
 
+test('pinches around the midpoint and cancels touch placement without dropping', () => {
+  vi.stubGlobal('document', new FakeDocument());
+  const sourceText = pinnedArithmeticSource(4);
+  const artifact = compilePhysicalArtifact('placement-pinch.factorio.ts', sourceText);
+  const selected = buildCircuitSchematicScene(artifact).nodes.find(
+    (node) => node.placement?.x === 4 && node.placementOrigin?.kind === 'direct',
+  );
+  if (selected === undefined) throw Error('Expected placed node');
+  const host = new FakeElement('div');
+  const view = createView(host);
+  view.setArtifact(artifact, {
+    sourceRevision: 1,
+    sourceText,
+    profileSelectionRevision: 1,
+    buildIdentity: 5,
+  });
+  expect(view.revealNode(selected.id)).toBe(true);
+  const viewport = find(host, (el) => el.className === 'physical-schematic-viewport')!;
+  const canvas = find(host, (el) => el.getAttribute('role') === 'group')!;
+  const readBox = () => canvas.getAttribute('viewBox')!.split(' ').map(Number);
+  const drops = vi.fn();
+  view.setPlacementDragTarget({ nodeId: selected.id, contextKey: 'pinch', onDrop: drops });
+  const { node, center } = physicalNodeCenter(host, selected.id);
+  const { x, y } = schematicPointerPoint(viewport, canvas, center);
+  const before = readBox();
+  const down = (pointerId: number, clientX: number, target: FakeElement) =>
+    viewport.dispatch('pointerdown', {
+      target,
+      button: 0,
+      pointerType: 'touch',
+      isPrimary: pointerId === 1,
+      pointerId,
+      clientX,
+      clientY: y,
+      preventDefault() {},
+    });
+  const move = (pointerId: number, clientX: number) =>
+    viewport.dispatch('pointermove', { pointerType: 'touch', pointerId, clientX, clientY: y });
+  down(1, x, node);
+  move(1, x - 12);
+  expect(find(host, (el) => el.dataset.placementGhostNodeId === selected.id)).toBeDefined();
+  down(2, x + 88, viewport);
+  viewport.dispatch('lostpointercapture', { pointerId: 1, target: node });
+  expect(find(host, (el) => el.dataset.placementGhostNodeId === selected.id)).toBeUndefined();
+  move(1, x - 62);
+  move(2, x + 138);
+  const after = readBox();
+  expect(after[2]).toBeCloseTo(before[2]! / 2, 6);
+  const midpoint = x + 38;
+  expect(after[0]! + (midpoint * after[2]!) / viewport.clientWidth).toBeCloseTo(
+    before[0]! + (midpoint * before[2]!) / viewport.clientWidth,
+    6,
+  );
+  move(1, x - 12);
+  move(2, x + 88);
+  expect(readBox()[2]).toBeCloseTo(before[2]!, 6);
+  viewport.dispatch('pointerup', { pointerId: 2 });
+  const onceLifted = readBox();
+  move(1, x + 100);
+  expect(readBox()).toEqual(onceLifted);
+  viewport.dispatch('pointerup', { pointerId: 1 });
+  expect(drops).not.toHaveBeenCalled();
+});
+
 class FakeElement {
   readonly children: FakeElement[] = [];
   readonly attributes = new Map<string, string>();

@@ -12,6 +12,7 @@ import { SOURCE_DRAFT_KEY } from './source-draft.js';
 import { TEST_DRAFT_KEY } from './test-draft.js';
 import {
   addWorkbenchProjectFile,
+  addWorkbenchProjectFolder,
   commitWorkbenchProjectImport,
   createWorkbenchProject,
   editWorkbenchProjectFile,
@@ -76,6 +77,51 @@ function deferred<Value>() {
 }
 
 describe('multi-file workbench project state', () => {
+  it('uses one project tab strip outside both document panels and a common editor shell', () => {
+    const tabs = workbenchHtml.indexOf('id="project-editor-tabs"');
+    const source = workbenchHtml.indexOf('id="source-document"');
+    const tests = workbenchHtml.indexOf('id="tests-document"');
+    const schematic = workbenchHtml.indexOf('id="schematic-document"');
+    expect(tabs).toBeGreaterThan(-1);
+    expect(tabs).toBeLessThan(source);
+    expect(workbenchHtml.match(/class="project-editor-tabs"/g)).toHaveLength(1);
+    expect(workbenchHtml.slice(source, tests)).toContain('class="project-editor-pane"');
+    expect(workbenchHtml.slice(tests, schematic)).toContain('class="project-editor-pane"');
+  });
+
+  it('keeps new empty folders across edits, reloads and project export', () => {
+    const local = storage();
+    const { project } = loadWorkbenchProject(local, undefined, examples.source, examples.tests);
+    const added = addWorkbenchProjectFolder(project, 'lib/empty');
+    if (!added.ok) throw new Error(added.message);
+    expect(added.project.snapshot).toBe(project.snapshot);
+    expect(addWorkbenchProjectFolder(added.project, 'lib')).toMatchObject({ ok: false });
+    expect(addWorkbenchProjectFolder(added.project, 'main.factorio.ts/sub')).toMatchObject({
+      ok: false,
+    });
+    expect(addWorkbenchProjectFolder(added.project, '../outside')).toMatchObject({ ok: false });
+    const file = addWorkbenchProjectFile(added.project, 'lib/empty/math.ts');
+    if (!file.ok) throw new Error(file.message);
+    const edited = editWorkbenchProjectFile(
+      file.project,
+      'lib/empty/math.ts',
+      'export const n = 1;',
+    );
+    if (!edited.ok) throw new Error(edited.message);
+    expect(saveWorkbenchProject(local, edited.project)).toBe(true);
+    const reloaded = loadWorkbenchProject(
+      local,
+      undefined,
+      examples.source,
+      examples.tests,
+    ).project;
+    expect(reloaded.folders).toEqual(['lib/empty']);
+    expect(parseWorkbenchProjectDocument(serializedProjectText(reloaded))).toMatchObject({
+      ok: true,
+      project: { folders: ['lib/empty'] },
+    });
+  });
+
   it('migrates legacy drafts exactly, including an empty draft, without removing legacy keys', () => {
     const local = storage();
     const legacy = storage({

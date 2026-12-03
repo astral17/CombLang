@@ -612,7 +612,10 @@ export function createPhysicalBlueprintSchematicView(
   const viewport = html('div', 'physical-schematic-viewport');
   viewport.tabIndex = 0;
   viewport.setAttribute('role', 'region');
-  viewport.setAttribute('aria-label', 'Physical blueprint viewport; use wheel or drag to navigate');
+  viewport.setAttribute(
+    'aria-label',
+    'Physical blueprint viewport; use wheel, pinch or drag to navigate',
+  );
   const canvas = svg('svg');
   canvas.setAttribute('role', 'group');
   canvas.setAttribute('aria-label', 'Physical blueprint entities and exported wires');
@@ -650,6 +653,9 @@ export function createPhysicalBlueprintSchematicView(
   let placementDragTarget: PhysicalPlacementDragTarget | undefined;
   let pointerGesture: PointerGesture | undefined;
   let suppressNodeClickId: string | undefined;
+  const touchPoints = new Map<number, PhysicalPoint>();
+  let pinch: { distance: number; midpoint: PhysicalPoint } | undefined;
+  let touchSequencePinched = false;
   let previewSnapshot:
     | {
         readonly artifact: SourceCircuitArtifact;
@@ -1167,7 +1173,9 @@ export function createPhysicalBlueprintSchematicView(
       const tip = svg('title');
       tip.textContent = `${node.name} · entity ${node.entityNumber} · ${node.position.x}, ${node.position.y} native tiles${node.footprint.approximate ? ' · approximate footprint' : ''}${portsText.length === 0 ? '' : ` · ${portsText}`}${summary === undefined ? '' : ` · ${summary}`}${placementAdvisories.length === 0 ? '' : ` · ${placementAdvisories.map(({ message }) => message).join(' ')}`}`;
       group.append(tip);
-      group.addEventListener('click', () => {
+      group.addEventListener('click', (event) => {
+        if (touchSequencePinched && (event as PointerEvent | undefined)?.pointerType === 'touch')
+          return;
         if (suppressNodeClickId === node.id) {
           suppressNodeClickId = undefined;
           return;
@@ -1641,7 +1649,26 @@ export function createPhysicalBlueprintSchematicView(
     }
     if (gesture.kind === 'placement') paintPlacementGhost();
   };
+  const touchPair = (): { distance: number; midpoint: PhysicalPoint } => {
+    const [a, b] = touchPoints.values();
+    return {
+      distance: Math.hypot(a!.x - b!.x, a!.y - b!.y),
+      midpoint: { x: (a!.x + b!.x) / 2, y: (a!.y + b!.y) / 2 },
+    };
+  };
+  const endTouch = (pointerId: number): boolean => {
+    if (!touchPoints.delete(pointerId)) return false;
+    if (touchPoints.size < 2) pinch = undefined;
+    else if (pinch !== undefined) pinch = touchPair();
+    return touchSequencePinched;
+  };
+  const discardTouches = (): void => {
+    touchPoints.clear();
+    pinch = undefined;
+    touchSequencePinched = false;
+  };
   const finishPointerGesture = (event: PointerEvent): void => {
+    if (endTouch(event.pointerId)) return;
     const gesture = pointerGesture;
     if (
       gesture === undefined ||
@@ -1702,6 +1729,19 @@ export function createPhysicalBlueprintSchematicView(
   );
   viewport.addEventListener('pointerdown', (event) => {
     const target = event.target as Element | null;
+    if (event.pointerType === 'touch' && event.button === 0 && !isCameraControlTarget(target)) {
+      if (touchPoints.size === 0) touchSequencePinched = false;
+      touchPoints.set(event.pointerId, { x: event.clientX, y: event.clientY });
+      if (touchPoints.size === 2 && !touchSequencePinched) {
+        touchSequencePinched = true;
+        cancelPointerGesture(false);
+        pinch = touchPair();
+        for (const id of touchPoints.keys()) viewport.setPointerCapture(id);
+        event.preventDefault();
+        return;
+      }
+      if (touchSequencePinched) return;
+    }
     const buttonTarget = target?.closest?.('[role="button"]') as HTMLElement | null | undefined;
     if (
       pointerGesture !== undefined ||
@@ -1755,6 +1795,29 @@ export function createPhysicalBlueprintSchematicView(
     viewport.setPointerCapture(event.pointerId);
   });
   viewport.addEventListener('pointermove', (event) => {
+    if (touchPoints.has(event.pointerId)) {
+      touchPoints.set(event.pointerId, { x: event.clientX, y: event.clientY });
+      if (pinch !== undefined) {
+        const previous = pinch;
+        const next = touchPair();
+        pinch = next;
+        const before = clientToDisplay(previous.midpoint.x, previous.midpoint.y);
+        if (before === undefined) return;
+        if (previous.distance >= 1 && next.distance >= 1)
+          camera.pixelsPerDisplayUnit = Math.max(
+            0.0001,
+            Math.min(512, camera.pixelsPerDisplayUnit * (next.distance / previous.distance)),
+          );
+        const after = clientToDisplay(next.midpoint.x, next.midpoint.y);
+        if (after !== undefined) {
+          camera.x += before.x - after.x;
+          camera.y += before.y - after.y;
+          paint();
+        }
+        return;
+      }
+      if (touchSequencePinched) return;
+    }
     const gesture = pointerGesture;
     if (
       gesture === undefined ||
@@ -1777,14 +1840,20 @@ export function createPhysicalBlueprintSchematicView(
   });
   viewport.addEventListener('pointerup', finishPointerGesture);
   const cancelCapturedPointer = (event: PointerEvent): void => {
+    if (endTouch(event.pointerId)) return;
     if (pointerGesture?.pointerId === event.pointerId) cancelPointerGesture(false);
   };
   viewport.addEventListener('pointercancel', cancelCapturedPointer);
-  viewport.addEventListener('lostpointercapture', cancelCapturedPointer);
+  viewport.addEventListener('lostpointercapture', (event) => {
+    // Transferring implicit touch capture from a child to the viewport is not a cancellation.
+    if (event.target != null && event.target !== viewport) return;
+    cancelCapturedPointer(event);
+  });
   viewport.addEventListener('keydown', (event) => {
-    if (event.key === 'Escape' && pointerGesture !== undefined) {
+    if (event.key === 'Escape' && (pointerGesture !== undefined || pinch !== undefined)) {
       event.preventDefault();
       cancelPointerGesture();
+      pinch = undefined;
       return;
     }
     if (isCameraControlTarget(event.target)) return;
@@ -1818,6 +1887,7 @@ export function createPhysicalBlueprintSchematicView(
     cancelPointerGesture();
     placementDragTarget = undefined;
     delete viewport.dataset.placementDragMode;
+    discardTouches();
     disposed = true;
     cancelRouteJob();
   };
@@ -1853,6 +1923,7 @@ export function createPhysicalBlueprintSchematicView(
       cameraAnchorForNextArtifact = undefined;
       const allowRouteFit = cameraAnchor === undefined && !installingPreview && !restoringPreview;
       if (pointerGesture !== undefined) cancelPointerGesture();
+      discardTouches();
       placementDragTarget = undefined;
       delete viewport.dataset.placementDragMode;
       if (previewSnapshot !== undefined && !installingPreview) {
@@ -1967,6 +2038,7 @@ export function createPhysicalBlueprintSchematicView(
               if (
                 allowRouteFit &&
                 pointerGesture === undefined &&
+                pinch === undefined &&
                 camera.x === scheduledCamera.x &&
                 camera.y === scheduledCamera.y &&
                 camera.pixelsPerDisplayUnit === scheduledCamera.pixelsPerDisplayUnit
@@ -2000,6 +2072,7 @@ export function createPhysicalBlueprintSchematicView(
     },
     clear(message) {
       if (pointerGesture !== undefined) cancelPointerGesture();
+      discardTouches();
       previewSnapshot = undefined;
       previewBanner.hidden = true;
       previewBanner.textContent = '';

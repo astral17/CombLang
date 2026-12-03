@@ -51,6 +51,7 @@ export class TestTracePanel {
   readonly #networkPageStatus: HTMLOutputElement;
   readonly #debug: TestDebugPanel;
   readonly #onCaseSelected: (index: number) => void;
+  readonly #onInspectionChanged: () => void;
   #run: WebTestRun | undefined;
   #runRevision: number | undefined;
   #reader: TraceReader | undefined;
@@ -62,9 +63,11 @@ export class TestTracePanel {
     host: HTMLElement,
     revealSource: (span: SourceSpan) => void,
     onCaseSelected: (index: number) => void = () => undefined,
+    onInspectionChanged: () => void = () => undefined,
   ) {
     this.#host = host;
     this.#onCaseSelected = onCaseSelected;
+    this.#onInspectionChanged = onInspectionChanged;
     const element = <T extends HTMLElement>(selector: string): T => {
       const value = host.querySelector<T>(selector);
       if (value === null) throw new Error(`Missing trace control: ${selector}`);
@@ -149,6 +152,11 @@ export class TestTracePanel {
     this.#host.scrollIntoView({ block: 'nearest', behavior: 'smooth' });
   }
 
+  recordedPosition(): { readonly caseIndex: number; readonly tick: number } | undefined {
+    if (this.#reader === undefined || this.#selectedTick === undefined) return undefined;
+    return { caseIndex: Number(this.#case.value), tick: this.#selectedTick };
+  }
+
   inspectionState(): TestTraceInspectionState | undefined {
     const selection = this.#selection;
     if (selection === undefined) return undefined;
@@ -207,11 +215,13 @@ export class TestTracePanel {
     if (result === undefined) {
       this.#status.textContent = 'No selected test case';
       this.#message('No test case is available to inspect.');
+      this.#onInspectionChanged();
       return;
     }
     if (result?.trace === undefined) {
       this.#status.textContent = 'No recorded history';
       this.#message('This test has no trace document.');
+      this.#onInspectionChanged();
       return;
     }
     try {
@@ -230,6 +240,7 @@ export class TestTracePanel {
         this.#message(
           'No targets recorded. Add session.trace(network("output")) at tick zero inside this test.',
         );
+        this.#onInspectionChanged();
         return;
       }
       const count = this.#window.valueAsNumber;
@@ -240,6 +251,7 @@ export class TestTracePanel {
     } catch (error) {
       this.#status.textContent = 'Trace unavailable';
       this.#message(error instanceof Error ? error.message : 'Could not read the trace.');
+      this.#onInspectionChanged();
     }
   }
 
@@ -295,6 +307,7 @@ export class TestTracePanel {
     for (const button of this.#table.querySelectorAll<HTMLButtonElement>('[data-trace-tick]'))
       button.setAttribute('aria-pressed', String(Number(button.dataset.traceTick) === tick));
     this.#renderNetworkInspection();
+    this.#onInspectionChanged();
   }
 
   #clearNetworkInspection(): void {
@@ -485,5 +498,6 @@ export class TestTracePanel {
       this.#status.textContent = 'Invalid trace range';
       this.#message(error instanceof Error ? error.message : 'Could not display this range.');
     }
+    this.#onInspectionChanged();
   }
 }

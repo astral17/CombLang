@@ -13,6 +13,7 @@ import {
   simulationNetworkPage,
   simulationOverviewView,
   simulationValuesView,
+  simulationValuesMatrix,
 } from './simulation-worker-views.js';
 
 type SimulationControllerFactory = (
@@ -330,6 +331,17 @@ export class SimulationWorkerHost {
         };
         break;
       case 'values':
+        view = {
+          kind: 'values',
+          view: simulationValuesMatrix(
+            timeline,
+            request.query.tick,
+            request.query.networkId,
+            request.query.networkOffset,
+            request.query.signalOffset,
+          ),
+        };
+        break;
       case 'schematic-values':
         view = {
           kind: request.query.kind,

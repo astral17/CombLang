@@ -18,6 +18,37 @@ export const WORKBENCH_PROJECT_DOCUMENT_MAX_BYTES = 64 * 1024 * 1024;
 export interface WorkbenchProjectState {
   readonly snapshot: SourceProjectSnapshot;
   readonly activeFile: string;
+  readonly folders?: readonly string[];
+}
+
+function validFolder(path: unknown): path is string {
+  return (
+    typeof path === 'string' &&
+    path.length <= 512 &&
+    !/[\\:\u0000-\u001f\u2028\u2029]/.test(path) &&
+    path.split('/').every((part) => part.trim() === part && !['', '.', '..'].includes(part))
+  );
+}
+
+function folderMetadata(
+  snapshot: SourceProjectSnapshot,
+  folders: unknown,
+): Pick<WorkbenchProjectState, 'folders'> | undefined {
+  if (folders === undefined) return {};
+  if (
+    !Array.isArray(folders) ||
+    folders.length > sourceProjectLimits.files ||
+    !folders.every(validFolder)
+  )
+    return undefined;
+  const paths = [...new Set(folders)];
+  const files = new Set(snapshot.files.map(({ path }) => path));
+  for (const path of paths) {
+    const segments = path.split('/');
+    if (segments.some((_, index) => files.has(segments.slice(0, index + 1).join('/'))))
+      return undefined;
+  }
+  return paths.length === 0 ? {} : { folders: Object.freeze(paths) };
 }
 
 export interface WorkbenchProjectStorage {
@@ -64,12 +95,13 @@ function utf8ByteLength(value: string): number {
 export function serializeWorkbenchProjectDocument(
   project: WorkbenchProjectState,
 ): SerializedWorkbenchProjectDocumentResult {
-  const validated = createWorkbenchProject(project.snapshot, project.activeFile);
+  const validated = createWorkbenchProject(project.snapshot, project.activeFile, project.folders);
   if (!validated.ok) return validated;
   const text = JSON.stringify({
     format: WORKBENCH_PROJECT_DOCUMENT_FORMAT,
     snapshot: validated.project.snapshot,
     activeFile: validated.project.activeFile,
+    folders: validated.project.folders,
   });
   if (utf8ByteLength(text) > WORKBENCH_PROJECT_DOCUMENT_MAX_BYTES)
     return { ok: false, message: 'Project document exceeds the import/export size limit.' };
@@ -104,6 +136,7 @@ export function parseWorkbenchProjectDocument(text: string): WorkbenchProjectDoc
   return createWorkbenchProject(
     normalized.snapshot,
     (document.activeFile as string | undefined) ?? normalized.snapshot.circuitEntry,
+    document.folders,
   );
 }
 
@@ -116,7 +149,11 @@ export function commitWorkbenchProjectImport(
   writable: boolean,
 ): WorkbenchProjectImportCommit {
   if (current !== expectedCurrent) return { status: 'stale' };
-  const validated = createWorkbenchProject(candidate.snapshot, candidate.activeFile);
+  const validated = createWorkbenchProject(
+    candidate.snapshot,
+    candidate.activeFile,
+    candidate.folders,
+  );
   if (!validated.ok) return { status: 'invalid', message: validated.message };
   const saved = writable && saveWorkbenchProject(storage, validated.project);
   return { status: 'applied', project: validated.project, saved };
@@ -132,12 +169,16 @@ function normalizeState(value: unknown): WorkbenchProjectState | undefined {
     normalized.snapshot.files.some(({ path }) => path === record.activeFile)
       ? record.activeFile
       : normalized.snapshot.circuitEntry;
-  return Object.freeze({ snapshot: normalized.snapshot, activeFile });
+  const folders = folderMetadata(normalized.snapshot, record.folders);
+  return folders === undefined
+    ? undefined
+    : Object.freeze({ snapshot: normalized.snapshot, activeFile, ...folders });
 }
 
 export function createWorkbenchProject(
   snapshot: SourceProjectSnapshot,
   activeFile = snapshot.circuitEntry,
+  folders?: unknown,
 ): WorkbenchProjectUpdate {
   const normalized = normalizeSourceProjectSnapshot(snapshot);
   if (normalized.snapshot === undefined)
@@ -147,7 +188,13 @@ export function createWorkbenchProject(
       ok: false,
       message: `Active file ${JSON.stringify(activeFile)} is not in the project.`,
     };
-  return { ok: true, project: Object.freeze({ snapshot: normalized.snapshot, activeFile }) };
+  const metadata = folderMetadata(normalized.snapshot, folders);
+  return metadata === undefined
+    ? { ok: false, message: 'Folder paths are invalid or conflict with a project file.' }
+    : {
+        ok: true,
+        project: Object.freeze({ snapshot: normalized.snapshot, activeFile, ...metadata }),
+      };
 }
 
 export function setWorkbenchActiveFile(
@@ -170,10 +217,17 @@ function updateSnapshot(
   const nextActive = normalized.snapshot.files.some(({ path }) => path === activeFile)
     ? activeFile
     : normalized.snapshot.circuitEntry;
-  return {
-    ok: true,
-    project: Object.freeze({ snapshot: normalized.snapshot, activeFile: nextActive }),
-  };
+  const metadata = folderMetadata(normalized.snapshot, project.folders);
+  return metadata === undefined
+    ? { ok: false, message: 'A project file conflicts with a folder.' }
+    : {
+        ok: true,
+        project: Object.freeze({
+          snapshot: normalized.snapshot,
+          activeFile: nextActive,
+          ...metadata,
+        }),
+      };
 }
 
 export interface WorkbenchProjectImportRequest {
@@ -274,6 +328,7 @@ export function editWorkbenchProjectFile(
   return {
     ok: true,
     project: Object.freeze({
+      ...project,
       activeFile: project.activeFile,
       snapshot: Object.freeze({
         ...project.snapshot,
@@ -303,6 +358,23 @@ export function addWorkbenchProjectFile(
         ok: true,
         project: Object.freeze({ ...updated.project, activeFile: canonicalPath }),
       };
+}
+
+export function addWorkbenchProjectFolder(
+  project: WorkbenchProjectState,
+  path: string,
+): WorkbenchProjectUpdate {
+  if (!validFolder(path))
+    return { ok: false, message: 'Enter a valid project-relative folder path.' };
+  if (
+    project.folders?.some((folder) => folder === path || folder.startsWith(`${path}/`)) ||
+    project.snapshot.files.some((file) => file.path.startsWith(`${path}/`))
+  )
+    return { ok: false, message: `Folder ${JSON.stringify(path)} already exists.` };
+  const metadata = folderMetadata(project.snapshot, [...(project.folders ?? []), path]);
+  return metadata === undefined
+    ? { ok: false, message: 'Folder limit reached or the path conflicts with a project file.' }
+    : { ok: true, project: Object.freeze({ ...project, ...metadata }) };
 }
 
 function relativeSpecifier(importerPath: string, targetPath: string): string {
@@ -354,6 +426,7 @@ export function renameWorkbenchProjectFile(
   const proposed = createWorkbenchProject(
     proposedSnapshot.snapshot,
     project.activeFile === oldPath ? newPath : project.activeFile,
+    project.folders,
   );
   if (!proposed.ok) return proposed;
   const originalFiles = new Map(project.snapshot.files.map((file) => [file.path, file]));
@@ -409,6 +482,7 @@ export function renameWorkbenchProjectFile(
   const updated = createWorkbenchProject(
     { ...proposed.project.snapshot, files },
     proposed.project.activeFile,
+    project.folders,
   );
   return updated.ok
     ? { ...updated, ...(warnings.size > 0 ? { warnings: [...warnings] } : {}) }
@@ -546,7 +620,11 @@ export function saveWorkbenchProject(
     if (normalized.snapshot === undefined) return false;
     storage.setItem(
       WORKBENCH_PROJECT_KEY,
-      JSON.stringify({ snapshot: normalized.snapshot, activeFile: project.activeFile }),
+      JSON.stringify({
+        snapshot: normalized.snapshot,
+        activeFile: project.activeFile,
+        folders: project.folders,
+      }),
     );
     return true;
   } catch {

@@ -8,6 +8,7 @@ import type {
   SimulationNetworkPage,
   SimulationOverviewView,
   SimulationValuesView,
+  SimulationValuesMatrix,
 } from './simulation-worker-views.js';
 
 interface SimulationWorkerRequestBase {
@@ -85,7 +86,14 @@ export type SimulationWorkerViewQuery =
       readonly signalLimit: number;
     }
   | {
-      readonly kind: 'values' | 'schematic-values';
+      readonly kind: 'values';
+      readonly tick: number;
+      readonly networkId?: NetworkId;
+      readonly networkOffset: number;
+      readonly signalOffset: number;
+    }
+  | {
+      readonly kind: 'schematic-values';
       readonly tick: number;
       readonly networkId?: NetworkId;
       readonly filter: string;
@@ -112,7 +120,8 @@ export type SimulationWorkerView =
   | { readonly kind: 'networks'; readonly page: SimulationNetworkPage }
   | { readonly kind: 'overview'; readonly view: SimulationOverviewView }
   | { readonly kind: 'detail'; readonly view: SimulationDetailView }
-  | { readonly kind: 'values' | 'schematic-values'; readonly view: SimulationValuesView };
+  | { readonly kind: 'values'; readonly view: SimulationValuesMatrix }
+  | { readonly kind: 'schematic-values'; readonly view: SimulationValuesView };
 
 interface SimulationWorkerResponseBase {
   readonly generation: number;

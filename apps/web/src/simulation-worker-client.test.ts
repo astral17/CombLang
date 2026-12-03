@@ -95,16 +95,14 @@ describe('simulation Worker client transport', () => {
     const oldViewId = client.query({
       kind: 'values',
       tick: 0,
-      filter: '',
-      offset: 0,
-      limit: 50,
+      networkOffset: 0,
+      signalOffset: 0,
     })!;
     const latestViewId = client.query({
       kind: 'values',
       tick: 0,
-      filter: 'signal',
-      offset: 0,
-      limit: 50,
+      networkOffset: 0,
+      signalOffset: 32,
     })!;
     const oldView: SimulationWorkerResponse = {
       kind: 'view',

@@ -258,6 +258,13 @@ function mapDisplayNode(
     (node.name === 'arithmetic-combinator' ||
       node.name === 'decider-combinator' ||
       node.name === 'selector-combinator');
+  // A one-tile lane must leave the same display corridor beside any device.
+  const oneTileBody =
+    PHYSICAL_DISPLAY_GEOMETRY.directionalBodyThickness * PHYSICAL_DISPLAY_GEOMETRY.pitch;
+  const ordinaryBodySize = (tiles: number): number =>
+    tiles === 1
+      ? oneTileBody
+      : tiles * PHYSICAL_DISPLAY_GEOMETRY.bodyPitch - PHYSICAL_DISPLAY_GEOMETRY.gap;
   const displayFootprint = isDirectionalCombinator
     ? {
         width:
@@ -270,12 +277,8 @@ function mapDisplayNode(
             : PHYSICAL_DISPLAY_GEOMETRY.directionalBodyThickness) * PHYSICAL_DISPLAY_GEOMETRY.pitch,
       }
     : {
-        width:
-          node.footprint.width * PHYSICAL_DISPLAY_GEOMETRY.bodyPitch -
-          PHYSICAL_DISPLAY_GEOMETRY.gap,
-        height:
-          node.footprint.height * PHYSICAL_DISPLAY_GEOMETRY.bodyPitch -
-          PHYSICAL_DISPLAY_GEOMETRY.gap,
+        width: ordinaryBodySize(node.footprint.width),
+        height: ordinaryBodySize(node.footprint.height),
       };
   const displayRect = centerRect(displayPosition, {
     ...displayFootprint,

@@ -1,0 +1,741 @@
+.desktop-workbench-only,
+.desktop-explorer-title {
+  display: none;
+}
+
+.explorer-compile-status:empty {
+  display: none;
+}
+
+.project-document-strip {
+  display: flex;
+  grid-row: 1;
+  min-width: 0;
+}
+
+.project-document-strip:has(.project-editor-tabs[hidden]) {
+  display: none;
+}
+
+.project-document-strip > .project-editor-tabs {
+  flex: 1 1 0;
+}
+
+.project-file-tab {
+  display: flex;
+  flex: 0 0 auto;
+  min-width: 0;
+}
+
+.project-file-list {
+  max-height: min(50vh, 23rem);
+}
+
+.project-tree {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.project-tree .project-tree {
+  margin-inline-start: 9px;
+  padding-inline-start: 6px;
+  border-inline-start: 1px solid #39483e;
+}
+
+.project-tree summary,
+.project-tree-file,
+.project-explorer-actions > summary {
+  min-width: 0;
+  padding: 5px 7px;
+  overflow: hidden;
+  color: var(--control-foreground);
+  font-size: 13px;
+  line-height: 1.35;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.project-tree summary,
+.project-explorer-actions > summary {
+  cursor: pointer;
+}
+
+.project-tree summary::marker,
+.project-explorer-actions > summary::marker {
+  color: #99aea8;
+}
+
+.project-tree .project-file-row {
+  gap: 0;
+}
+
+.project-tree-file {
+  display: flex;
+  min-height: 28px;
+  align-items: center;
+  gap: 6px;
+  border: 0;
+  border-radius: 0;
+  background: transparent;
+  text-align: left;
+}
+
+.project-tree-file[aria-current='page'],
+.project-file-row:has(.project-tree-file[aria-current='page']) {
+  background: #29362c;
+}
+
+.project-tree-file[aria-current='page'] {
+  box-shadow: inset 2px 0 #d69a3c;
+}
+
+.project-tree-file:hover,
+.project-tree summary:hover,
+.project-explorer-actions > summary:hover {
+  background: var(--control-background-hover);
+}
+
+.project-tree summary[data-selected] {
+  box-shadow: inset 2px 0 #d69a3c;
+  background: #29362c;
+}
+
+.project-create-form:not([hidden]) {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto auto;
+  align-items: center;
+  gap: 2px;
+  padding: 2px 4px 2px 19px;
+}
+
+.project-file-row > .project-create-form {
+  grid-column: 1 / -1;
+}
+
+.project-file-row:has(> .project-create-form:not([hidden])) > :is(button, .project-file-actions) {
+  display: none;
+}
+
+.project-explorer .project-create-form input[type='text'],
+.project-explorer .project-create-form button {
+  min-width: 0;
+  min-height: 25px;
+  padding: 2px 4px;
+  font-size: inherit;
+}
+
+.project-explorer .project-create-form button {
+  border-color: transparent;
+  background: transparent;
+}
+
+.project-explorer .project-create-form button:hover {
+  background: var(--control-background-hover);
+}
+
+.project-explorer .project-create-form input:focus {
+  border-color: var(--control-focus);
+  outline: 0;
+}
+
+.project-create-form output {
+  grid-column: 1 / -1;
+  min-width: 0;
+  overflow-wrap: anywhere;
+  color: #edac89;
+  font-size: var(--ui-meta-font-size);
+}
+
+.project-create-form output:empty {
+  display: none;
+}
+
+.project-explorer [data-file-drop] {
+  outline: 1px solid var(--control-focus);
+  outline-offset: -1px;
+  background: #39483e;
+}
+
+.project-root-drop-zone {
+  display: none;
+}
+
+.project-explorer[data-file-drag='nested'] > .project-root-drop-zone {
+  display: grid;
+}
+
+@media (min-width: 861px) {
+  .project-explorer > .project-root-drop-zone {
+    display: grid;
+  }
+}
+
+.project-root-drop-zone {
+  min-height: 48px;
+  align-content: center;
+  margin: 0 6px 4px;
+  border: 1px dashed transparent;
+  border-radius: 3px;
+  color: transparent;
+  font-size: var(--ui-meta-font-size);
+  text-align: center;
+}
+
+.project-explorer[data-file-drag='nested'] > .project-root-drop-zone {
+  border-color: var(--control-border);
+  color: var(--control-muted);
+}
+
+.project-explorer > .project-root-drop-zone[data-file-drop] {
+  border-color: var(--control-focus);
+  color: var(--control-foreground);
+}
+
+.project-explorer[data-root-drop] > .project-files-heading {
+  background: #39483e;
+}
+
+.project-file-row[data-dragging] {
+  opacity: 0.6;
+}
+
+.project-tree-file-icon {
+  flex: 0 0 auto;
+  color: #90bce0;
+  font:
+    650 10px/1 ui-monospace,
+    monospace;
+}
+
+.project-tree-name {
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.project-tree-entry {
+  margin-inline-start: auto;
+  color: #b6c8c0;
+  font-size: 10px;
+}
+
+.project-tree-folder-icon {
+  display: inline-block;
+  width: 13px;
+  height: 9px;
+  margin-inline: 3px 6px;
+  border: 1px solid currentColor;
+  border-radius: 2px;
+  color: #b6a778;
+  vertical-align: baseline;
+}
+
+.project-explorer-actions {
+  margin-top: 6px;
+}
+
+.project-explorer-actions > summary {
+  color: #a7b9b6;
+}
+
+@media (min-width: 861px) and (hover: hover) {
+  .project-file-row:not(:hover, :focus-within) .project-file-actions {
+    opacity: 0;
+  }
+}
+
+@media (max-width: 860px) {
+  .project-tree summary,
+  .project-tree-file,
+  .project-tree .project-file-actions button {
+    min-height: 42px;
+  }
+
+  .project-explorer .project-create-form :is(input[type='text'], button) {
+    min-height: 42px;
+  }
+}
+
+@media (min-width: 861px) {
+  body:has(> .desktop-status-bar) {
+    --desktop-surface: #151d18;
+    --desktop-panel: #151d18;
+    --desktop-chrome: #18211b;
+    --desktop-edge: #34443a;
+    --desktop-muted: #aab8af;
+    --desktop-accent: #e0aa54;
+    --workspace-shell-padding: 0px;
+    --workspace-shell-gap: 2px;
+    --workspace-half-gap: 1px;
+    grid-template-columns: 44px minmax(0, 1fr);
+    grid-template-rows: minmax(0, 1fr) 28px;
+    background: var(--desktop-edge);
+  }
+
+  body > .workspace-header {
+    display: none;
+  }
+
+  body > .desktop-activity-rail {
+    display: flex;
+    grid-area: 1 / 1;
+    min-height: 0;
+    flex-direction: column;
+    align-items: center;
+    gap: 4px;
+    padding-block: 4px;
+    overflow-y: auto;
+    border-right: 1px solid var(--desktop-edge);
+    background: var(--desktop-chrome);
+  }
+
+  .desktop-activity-rail button {
+    display: grid;
+    width: 36px;
+    min-height: 36px;
+    flex: 0 0 auto;
+    place-items: center;
+    padding: 0;
+    border-color: transparent;
+    color: var(--desktop-muted);
+    background: transparent;
+  }
+
+  .desktop-activity-rail button:hover:not(:disabled),
+  .desktop-activity-rail button[aria-expanded='true'] {
+    color: var(--desktop-accent);
+    background: #29362c;
+  }
+
+  .desktop-activity-rail svg {
+    width: 19px;
+    height: 19px;
+    fill: none;
+    stroke: currentColor;
+    stroke-width: 1.5;
+    stroke-linejoin: round;
+    stroke-linecap: round;
+  }
+
+  .project-document-strip {
+    --project-tab-height: 38px;
+    min-height: var(--project-tab-height);
+    background: var(--desktop-chrome);
+    box-shadow: inset 0 -1px var(--desktop-edge);
+  }
+
+  .workbench-shell :is(.project-editor-tabs, .inspector-tabs, .live-view-tabs) button[role='tab'],
+  .project-document-strip #desktop-schematic-view {
+    font-size: var(--ui-font-size);
+  }
+
+  .workbench-shell .debug-workspace-header .live-view-tabs button[role='tab'] {
+    min-width: max-content;
+    flex-basis: auto;
+    padding-inline: 8px;
+  }
+
+  .project-document-strip > .project-editor-tabs {
+    gap: 0;
+    padding: 0;
+    border: 0;
+  }
+
+  .project-file-tab {
+    max-width: 15rem;
+    border-right: 1px solid var(--desktop-edge);
+  }
+
+  .project-document-strip .project-file-tab:has([aria-selected='true']),
+  .project-document-strip #desktop-schematic-view[aria-pressed='true'] {
+    color: var(--control-foreground);
+    background: var(--desktop-surface);
+    box-shadow: inset 0 2px var(--desktop-accent);
+  }
+
+  .project-document-strip .project-file-tab button,
+  .project-document-strip #desktop-schematic-view {
+    min-width: 0;
+    border: 0;
+    border-radius: 0;
+    background: transparent;
+    color: var(--desktop-muted);
+  }
+
+  .project-document-strip .project-file-tab button[role='tab'] {
+    overflow: hidden;
+    padding-inline: 10px 4px;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
+  .project-document-strip .project-file-tab button[aria-selected='true'] {
+    color: var(--control-foreground);
+  }
+
+  .project-document-strip .project-file-tab-close {
+    display: block;
+    align-self: center;
+    min-height: 22px;
+    padding: 0 6px;
+    border-radius: 3px;
+  }
+
+  .project-document-strip .project-file-tab-close:hover:not(:disabled),
+  .project-document-strip #desktop-schematic-view:hover {
+    background: var(--control-background-hover);
+  }
+
+  .project-document-strip #desktop-schematic-view {
+    display: inline-block;
+    flex: 0 0 auto;
+    border-left: 1px solid var(--desktop-edge);
+  }
+
+  .project-editor-pane > .pane-header {
+    min-height: 36px;
+    padding-block: 3px;
+  }
+
+  .project-editor-pane > .pane-header > span {
+    display: none;
+  }
+
+  .project-editor-pane .editor-meta {
+    width: 100%;
+    min-width: 0;
+    flex-wrap: nowrap;
+    gap: 4px;
+    overflow-x: auto;
+  }
+
+  .project-editor-pane .editor-meta > small {
+    min-width: 5ch;
+    margin-inline-end: auto;
+    overflow: hidden;
+    color: var(--desktop-muted);
+    font-family: var(--font-mono, monospace);
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
+  .project-editor-pane .editor-meta > button {
+    min-height: 24px;
+    padding: 2px 6px;
+    white-space: nowrap;
+  }
+
+  main.workbench-shell {
+    grid-area: 1 / 2;
+    padding: 0;
+  }
+
+  main.workbench-shell > :is(.explorer-panel, .editor-column, .inspector-panel, .debug-workspace) {
+    border: 0;
+    border-radius: 0;
+    box-shadow: none;
+    background: var(--desktop-panel);
+  }
+
+  main.workbench-shell > .editor-column {
+    background: var(--desktop-surface);
+  }
+
+  .explorer-panel .generated-views-shortcut {
+    display: none;
+  }
+
+  .explorer-panel .mobile-explorer-title,
+  .explorer-panel .explorer-blueprint-shortcuts {
+    display: none;
+  }
+
+  .explorer-panel .desktop-explorer-title,
+  .explorer-panel .desktop-workbench-only {
+    display: inline;
+  }
+
+  .explorer-panel .panel-heading {
+    min-height: 34px;
+    padding-inline: 14px;
+    border-bottom: 0;
+    background: transparent;
+  }
+
+  .explorer-panel .panel-heading h2 {
+    color: var(--desktop-muted);
+    font-size: 11px;
+    font-weight: 600;
+    letter-spacing: 0.06em;
+    text-transform: uppercase;
+  }
+
+  .explorer-panel .project-explorer {
+    position: relative;
+    padding: 0;
+  }
+
+  .project-explorer .project-files-heading {
+    height: 30px;
+    margin: 0;
+    padding: 0 34px 0 9px;
+    background: var(--desktop-chrome);
+    border-block: 1px solid var(--desktop-edge);
+  }
+
+  .project-explorer .project-files-heading h3,
+  .explorer-panel .test-explorer-section h3 {
+    padding: 0;
+    color: #d3dedb;
+    font:
+      600 11px/1.3 system-ui,
+      sans-serif;
+    letter-spacing: 0.04em;
+  }
+
+  .project-explorer #documents-heading {
+    flex: 1;
+  }
+
+  .project-explorer :is(#project-file-create, #project-folder-create),
+  .project-explorer-actions > summary {
+    display: grid;
+    width: 23px;
+    min-height: 22px;
+    place-items: center;
+    padding: 0;
+    background: transparent;
+    border: 1px solid transparent;
+    border-radius: 3px;
+    color: #c5d3d0;
+    font:
+      600 16px/1 system-ui,
+      sans-serif;
+  }
+
+  .project-explorer :is(#project-file-create, #project-folder-create):hover,
+  .project-explorer-actions > summary:hover,
+  .project-explorer-actions[open] > summary {
+    background: var(--control-background-hover);
+  }
+
+  #project-folder-create .project-tree-folder-icon {
+    display: inline-block;
+    margin: 0;
+  }
+
+  .project-explorer .project-file-list {
+    max-height: none;
+    overflow: visible;
+    padding-block: 3px;
+  }
+
+  .project-explorer .project-tree {
+    padding-inline-end: 0;
+  }
+
+  .project-explorer .project-tree > li > details > summary {
+    display: flex;
+    min-height: 28px;
+    align-items: center;
+    padding: 0 8px;
+    color: var(--control-foreground);
+    font-size: 14px;
+  }
+
+  .project-explorer .project-tree summary::before {
+    width: 5px;
+    height: 5px;
+    flex: 0 0 auto;
+    margin-inline: 1px 5px;
+    border-right: 1px solid #aebeb9;
+    border-bottom: 1px solid #aebeb9;
+    content: '';
+    transform: rotate(-45deg);
+  }
+
+  .project-explorer .project-tree details[open] > summary::before {
+    transform: rotate(45deg);
+  }
+
+  .project-explorer .project-tree-file {
+    min-height: 28px;
+    padding: 0 5px 0 20px;
+    font-size: 14px;
+  }
+
+  .project-explorer .project-file-actions {
+    gap: 0;
+    padding-inline-end: 4px;
+  }
+
+  .project-explorer .project-file-actions button {
+    min-width: 20px;
+    min-height: 25px;
+    padding: 0 2px;
+    background: transparent;
+    border-color: transparent;
+  }
+
+  .project-explorer .project-file-actions button:hover {
+    background: var(--control-background-hover);
+  }
+
+  .project-explorer .project-explorer-actions {
+    position: absolute;
+    top: 4px;
+    right: 6px;
+    z-index: 4;
+    margin-top: 0;
+  }
+
+  .project-explorer-menu {
+    position: absolute;
+    right: 0;
+    width: min(212px, calc(var(--workspace-explorer-width) - 12px));
+    padding: 5px;
+    border: 1px solid var(--desktop-edge);
+    background: var(--desktop-chrome);
+    box-shadow: 0 6px 16px #0006;
+  }
+
+  .project-explorer-menu
+    :is(
+      .project-file-roles,
+      .project-file-roles > div,
+      .project-transfer-actions,
+      .project-blueprint-actions
+    ) {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr);
+    gap: 0;
+    margin: 0;
+    padding: 0;
+    border: 0;
+  }
+
+  .project-explorer-menu button {
+    min-height: 25px;
+    padding: 2px 6px;
+    border-color: transparent;
+    border-radius: 2px;
+    background: transparent;
+    text-align: left;
+  }
+
+  .project-explorer-menu button:hover:not(:disabled) {
+    background: var(--control-background-hover);
+  }
+
+  .project-explorer-menu .project-file-roles > output {
+    padding: 3px 6px;
+  }
+
+  .explorer-panel .test-explorer-section {
+    margin-top: 2px;
+    padding: 6px 8px;
+    border-top: 1px solid var(--desktop-edge);
+  }
+
+  main.workbench-shell .panel-heading,
+  main.workbench-shell .inspector-header,
+  main.workbench-shell .debug-workspace-header {
+    background: var(--desktop-chrome);
+    border-color: var(--desktop-edge);
+  }
+
+  body > .desktop-status-bar {
+    display: flex;
+    grid-area: 2 / 1 / 3 / -1;
+    min-width: 0;
+    align-items: center;
+    gap: 16px;
+    padding: 0 10px;
+    border-top: 1px solid var(--desktop-edge);
+    background: var(--desktop-chrome);
+    color: var(--desktop-muted);
+    font-size: 12px;
+  }
+
+  .desktop-status-bar #desktop-copy-blueprint,
+  .desktop-status-bar .prototype-profile-load,
+  .desktop-status-bar .prototype-settings > summary {
+    min-height: 22px;
+    padding: 2px 6px;
+    border-radius: 3px;
+    font-size: 12px;
+    white-space: nowrap;
+  }
+
+  .desktop-status-bar #desktop-copy-blueprint {
+    color: var(--desktop-accent);
+  }
+
+  .desktop-status-bar #desktop-environment {
+    flex: 0 0 auto;
+  }
+
+  .desktop-status-bar .prototype-profile-identity {
+    display: flex;
+    align-items: center;
+    gap: 4px;
+  }
+
+  .desktop-status-bar .prototype-settings {
+    position: relative;
+    overflow: visible;
+    border: 0;
+  }
+
+  .desktop-status-bar .prototype-settings-panel {
+    top: auto;
+    bottom: 100%;
+  }
+
+  .desktop-status-bar > span {
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
+  .desktop-status-bar #desktop-circuit-entry {
+    color: #dce7e5;
+    font-family: var(--font-mono, monospace);
+  }
+
+  .desktop-status-bar output[data-state='valid'] {
+    color: #97d7b8;
+  }
+
+  .desktop-status-bar output[data-state='invalid'] {
+    color: #ffaba2;
+  }
+
+  .desktop-status-bar #desktop-compile-status {
+    max-width: 50%;
+    min-width: 0;
+    margin-inline-start: auto;
+  }
+
+  .desktop-status-bar .header-compile-status {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    margin: 0;
+    padding: 0;
+    border: 0;
+    background: transparent;
+  }
+
+  .desktop-status-bar .header-compile-status output {
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
+  .desktop-status-bar .header-compile-status button {
+    min-height: 20px;
+    padding: 0 5px;
+  }
+}

@@ -127,9 +127,13 @@ line wrapping is off unless the user changes the editor settings.
 
 The catalog retains exact Entity/Producer facet ownership and standalone Producer
 identities. Network participant lists are derived from the complete compiled
-artifact, not only the currently visible scene. Current Values distinguish
-observed empty buses from missing or unavailable ticks and Networks. Test
-snapshots never supply Live values.
+artifact, not only the currently visible scene. **Live → Values** shows one
+captured tick, with Signals down the rows and Networks across the columns,
+matching the Network columns in **History**.
+Each axis is paged independently. An absent Signal on a captured bus reads as
+zero. An unavailable tick or Network has no values to display. Use **Schematic
+Network details** for the selected schematic Network's signal search and
+metrics. Test snapshots never supply Live values.
 
 ## Shared provenance
 

@@ -120,6 +120,7 @@ import {
 import { ParameterPanel } from './parameter-panel.js';
 import {
   addWorkbenchProjectFile,
+  addWorkbenchProjectFolder,
   createWorkbenchProject,
   DEFAULT_CIRCUIT_PATH,
   DEFAULT_TEST_PATH,
@@ -136,9 +137,15 @@ import {
   setWorkbenchTestEntry,
   type WorkbenchProjectState,
   type WorkbenchProjectStorage,
+  type WorkbenchProjectUpdate,
   type WorkbenchProjectImportRequest,
   WorkbenchProjectImportRequestGate,
 } from './workbench-project.js';
+import {
+  buildProjectFileTree,
+  projectFileDropPath,
+  type ProjectFileFolder,
+} from './project-file-tree.js';
 import { TestTracePanel } from './test-trace-panel.js';
 import { nextEnabledTabIndex } from './tab-list-navigation.js';
 import type { ProjectFileReferenceResponse } from './project-file-reference.js';
@@ -177,7 +184,6 @@ import {
   type WorkbenchDocumentId,
   type WorkbenchBlueprintToolId,
   type WorkbenchCollapsiblePanel,
-  type WorkbenchMobilePanelId,
   type WorkbenchOutputPanelId,
   type WorkbenchTestRunSnapshot,
 } from './workbench-view-state.js';
@@ -204,12 +210,19 @@ import {
   SimulationStateEditController,
   runSimulationStateCallback,
 } from './simulation-state-edit.js';
-import type {
-  SimulationDetailView,
-  SimulationNetworkDescriptor,
-  SimulationNetworkPage,
-  SimulationOverviewView,
-  SimulationValuesView,
+import {
+  SimulationTransportController,
+  type SimulationBranchConfirmation,
+  type SimulationResetConfirmation,
+} from './simulation-transport.js';
+import {
+  SIMULATION_VIEW_MAX_NETWORKS,
+  SIMULATION_VIEW_MAX_SIGNALS,
+  type SimulationDetailView,
+  type SimulationNetworkDescriptor,
+  type SimulationNetworkPage,
+  type SimulationOverviewView,
+  type SimulationValuesMatrix,
 } from './simulation-worker-views.js';
 import type {
   CircuitSchematicLiveValuesRequest,
@@ -231,6 +244,7 @@ import type {
   CompilerWorkerRequest,
 } from './worker-protocol.js';
 import './styles.css';
+import './desktop-workbench.css';
 
 const sampleTests = `const SIGNAL_A = Signal("virtual", "signal-A");
 
@@ -333,7 +347,39 @@ function simulationNetworkSelectPort(select: HTMLSelectElement): SimulationNetwo
 
 const sourceHost = requiredElement<HTMLElement>('#source-editor');
 const projectFileList = requiredElement<HTMLElement>('#project-file-list');
+const mobileFileSearchToggle = requiredElement<HTMLButtonElement>('#mobile-file-search-toggle');
+const mobileFileDrawerClose = requiredElement<HTMLButtonElement>('#mobile-file-drawer-close');
+const mobileFileSearchField = requiredElement<HTMLLabelElement>('#mobile-file-search-field');
+const mobileFileSearch = requiredElement<HTMLInputElement>('#mobile-file-search');
 const projectFileCreate = requiredElement<HTMLButtonElement>('#project-file-create');
+const projectFolderCreate = requiredElement<HTMLButtonElement>('#project-folder-create');
+const projectCreateForm = requiredElement<HTMLFormElement>('#project-create-form');
+const projectCreatePath = requiredElement<HTMLInputElement>('#project-create-path');
+const projectCreateLabel = requiredElement<HTMLLabelElement>('#project-create-label');
+const projectCreateError = requiredElement<HTMLOutputElement>('#project-create-error');
+const projectCreateCancel = requiredElement<HTMLButtonElement>('#project-create-cancel');
+const projectCreateSubmit = requiredElement<HTMLButtonElement>('#project-create-submit');
+const projectDropSurface = requiredElement<HTMLElement>('.project-explorer');
+const projectRootDropZone = requiredElement<HTMLElement>('#project-root-drop-zone');
+let projectPathEdit:
+  | {
+      readonly kind: 'file' | 'folder' | 'rename';
+      readonly sourcePath?: string;
+      readonly folder: string;
+      readonly initiator: HTMLElement;
+      confirmation?: {
+        readonly project: WorkbenchProjectState;
+        readonly path: string;
+        readonly update: Extract<WorkbenchProjectUpdate, { readonly ok: true }>;
+      };
+    }
+  | undefined;
+let draggedProjectFile:
+  { readonly path: string; readonly project: WorkbenchProjectState } | undefined;
+let projectDragTarget: HTMLElement | undefined;
+let projectDragExpandTimer: number | undefined;
+const PROJECT_FILE_DRAG_TYPE = 'application/x-comblang-project-file';
+let selectedProjectFolder = '';
 const projectStorageStatus = requiredElement<HTMLOutputElement>('#project-storage-status');
 const projectExportButton = requiredElement<HTMLButtonElement>('#project-export');
 const projectImportButton = requiredElement<HTMLButtonElement>('#project-import');
@@ -344,13 +390,14 @@ const projectImportFiles = requiredElement<HTMLUListElement>('#project-import-fi
 const projectImportCancel = requiredElement<HTMLButtonElement>('#project-import-cancel');
 const projectImportApply = requiredElement<HTMLButtonElement>('#project-import-apply');
 const projectActiveFileLabel = requiredElement<HTMLOutputElement>('#project-active-file');
+const desktopCircuitEntry = requiredElement<HTMLOutputElement>('#desktop-circuit-entry');
 const projectSetCircuit = requiredElement<HTMLButtonElement>('#project-set-circuit');
 const projectSetTest = requiredElement<HTMLButtonElement>('#project-set-test');
 const projectClearTest = requiredElement<HTMLButtonElement>('#project-clear-test');
-const projectEditorTabLists = [
-  requiredElement<HTMLElement>('#project-editor-tabs-source'),
-  requiredElement<HTMLElement>('#project-editor-tabs-tests'),
-];
+const projectEditorTabs = requiredElement<HTMLElement>('#project-editor-tabs');
+const desktopSchematicView = requiredElement<HTMLButtonElement>('#desktop-schematic-view');
+const desktopOpenTests = requiredElement<HTMLButtonElement>('#desktop-open-tests');
+const desktopOpenFiles = new Set([workbenchProject.activeFile]);
 const sourceGoToDefinition = requiredElement<HTMLButtonElement>('#source-go-to-definition');
 const testGoToDefinition = requiredElement<HTMLButtonElement>('#test-go-to-definition');
 const sourceExplainOperator = requiredElement<HTMLButtonElement>('#source-explain-operator');
@@ -358,6 +405,11 @@ const testExplainOperator = requiredElement<HTMLButtonElement>('#test-explain-op
 const sourceOperatorExplanation = requiredElement<HTMLDivElement>('#source-operator-explanation');
 const testOperatorExplanation = requiredElement<HTMLDivElement>('#test-operator-explanation');
 const workbenchShell = requiredElement<HTMLElement>('#workbench-shell');
+const mobileWorkbenchShade = requiredElement<HTMLButtonElement>('#mobile-workbench-shade');
+const mobileRecordedContext = requiredElement<HTMLDivElement>('#mobile-recorded-context');
+const mobileRecordedStatus = requiredElement<HTMLOutputElement>('#mobile-recorded-status');
+const mobileContextLive = requiredElement<HTMLButtonElement>('#mobile-context-live');
+const testShowSchematic = requiredElement<HTMLButtonElement>('#test-show-schematic');
 const documentPanels: Readonly<Record<WorkbenchDocumentId, HTMLElement>> = {
   source: requiredElement<HTMLElement>('#source-document'),
   tests: requiredElement<HTMLElement>('#tests-document'),
@@ -392,7 +444,9 @@ const debugWorkspaceContext = requiredElement<HTMLElement>('.debug-workspace-con
 const debugWorkspaceOutputControls = requiredElement<HTMLElement>(
   '.debug-workspace-output-controls',
 );
+const mobileDebugStatus = requiredElement<HTMLOutputElement>('#mobile-debug-status');
 const testExplorerStatus = requiredElement<HTMLOutputElement>('#test-explorer-status');
+const desktopTestSummary = requiredElement<HTMLOutputElement>('#desktop-test-summary');
 const testExplorerEmpty = requiredElement<HTMLParagraphElement>('#test-explorer-empty');
 const testExplorerList = requiredElement<HTMLElement>('#test-explorer-list');
 const editorMode = requiredElement<HTMLButtonElement>('#editor-mode');
@@ -412,6 +466,19 @@ const editorInputDiagnosticsStatus = requiredElement<HTMLOutputElement>(
 const findInSchematic = requiredElement<HTMLButtonElement>('#find-in-schematic');
 const findInSchematicStatus = requiredElement<HTMLOutputElement>('#find-in-schematic-status');
 const status = requiredElement<HTMLOutputElement>('#status');
+const explorerCompileStatus = requiredElement<HTMLElement>('#explorer-compile-status');
+const desktopCompileStatus = requiredElement<HTMLElement>('#desktop-compile-status');
+const compileStatusGroup = requiredElement<HTMLElement>('.header-compile-status');
+const workspaceHeader = requiredElement<HTMLElement>('.workspace-header');
+const prototypeEnvironment = requiredElement<HTMLElement>('.prototype-environment');
+const desktopEnvironment = requiredElement<HTMLElement>('#desktop-environment');
+const desktopLayout = window.matchMedia('(min-width: 861px)');
+function placeWorkspaceStatus(): void {
+  const host = desktopLayout.matches ? desktopCompileStatus : explorerCompileStatus;
+  host.append(compileStatusGroup);
+  (desktopLayout.matches ? desktopEnvironment : workspaceHeader).append(prototypeEnvironment);
+}
+placeWorkspaceStatus();
 const proof = requiredElement<HTMLElement>('.proof');
 const proofTitle = requiredElement<HTMLHeadingElement>('#proof-title');
 const proofDescription = requiredElement<HTMLParagraphElement>('#proof-description');
@@ -428,23 +495,49 @@ const liveValuesTab = requiredElement<HTMLButtonElement>('#live-values-tab');
 const liveHistoryTab = requiredElement<HTMLButtonElement>('#live-history-tab');
 const liveValuesView = requiredElement<HTMLElement>('#live-values-view');
 const liveHistoryView = requiredElement<HTMLElement>('#live-history-view');
-const liveValuesSnapshotElement = requiredElement<HTMLElement>('#live-values-snapshot');
-const liveValuesStatus = requiredElement<HTMLOutputElement>('#live-values-status');
 const liveValuesTable = requiredElement<HTMLElement>('#live-values-table');
 const selectedNetworkEmpty = requiredElement<HTMLElement>('#selected-network-empty');
 const liveValuesPrevious = requiredElement<HTMLButtonElement>('#live-values-prev');
 const liveValuesNext = requiredElement<HTMLButtonElement>('#live-values-next');
 const liveValuesPageStatus = requiredElement<HTMLOutputElement>('#live-values-page');
+const liveValuesNetworkPaging = requiredElement<HTMLElement>('#live-values-paging');
+const liveValuesSignalPaging = requiredElement<HTMLElement>('#live-values-signal-paging');
+const liveValuesSignalPrevious = requiredElement<HTMLButtonElement>('#live-values-signals-prev');
+const liveValuesSignalNext = requiredElement<HTMLButtonElement>('#live-values-signals-next');
+const liveValuesSignalPage = requiredElement<HTMLOutputElement>('#live-values-signals-page');
+const schematicValuesDetails = requiredElement<HTMLDetailsElement>(
+  '#selected-network-values-details',
+);
 const simulationStatus = requiredElement<HTMLOutputElement>('#simulation-status');
 const simulationReset = requiredElement<HTMLButtonElement>('#simulation-reset');
 const simulationPlay = requiredElement<HTMLButtonElement>('#simulation-play');
+const simulationPlayLabel = requiredElement<HTMLSpanElement>('#simulation-play-label');
 const simulationStop = requiredElement<HTMLButtonElement>('#simulation-stop');
 const simulationStep = requiredElement<HTMLButtonElement>('#simulation-step');
 const simulationTick = requiredElement<HTMLInputElement>('#simulation-tick');
 const simulationSelectTick = requiredElement<HTMLButtonElement>('#simulation-select-tick');
 const simulationStepCount = requiredElement<HTMLInputElement>('#simulation-step-count');
 const simulationRun = requiredElement<HTMLButtonElement>('#simulation-run');
+const simulationLatest = requiredElement<HTMLButtonElement>('#simulation-latest');
+const simulationConfirmationDialog = requiredElement<HTMLDialogElement>('#simulation-confirmation');
+const simulationConfirmationTitle = requiredElement<HTMLElement>('#simulation-confirmation-title');
+const simulationConfirmationDetail = requiredElement<HTMLElement>(
+  '#simulation-confirmation-detail',
+);
+const simulationConfirmationAccept = requiredElement<HTMLButtonElement>(
+  '#simulation-confirmation-accept',
+);
+const simulationConfirmationCancel = requiredElement<HTMLButtonElement>(
+  '#simulation-confirmation-cancel',
+);
 const timelineWindow = requiredElement<HTMLInputElement>('#timeline-window');
+const mobileSimulationFooter = requiredElement<HTMLElement>('#mobile-simulation-footer');
+const mobileTransportActions = requiredElement<HTMLElement>('#mobile-transport-actions');
+const mobileTickMenu = requiredElement<HTMLDetailsElement>('#mobile-tick-menu');
+const mobileTickLabel = requiredElement<HTMLElement>('#mobile-tick-label');
+const mobileTickControls = requiredElement<HTMLElement>('#mobile-tick-controls');
+const mobileLiveViewTitle = requiredElement<HTMLElement>('#mobile-live-view-title');
+const mobileLiveTickStatus = requiredElement<HTMLOutputElement>('#mobile-live-tick-status');
 const networkOptionsPrevious = requiredElement<HTMLButtonElement>('#network-options-prev');
 const networkOptionsNext = requiredElement<HTMLButtonElement>('#network-options-next');
 const networkOptionsPageStatus = requiredElement<HTMLOutputElement>('#network-options-page');
@@ -480,7 +573,10 @@ const networkColors = requiredElement<HTMLElement>('#network-colors');
 const blueprintStatus = requiredElement<HTMLOutputElement>('#blueprint-status');
 const blueprintAdvisories = requiredElement<HTMLElement>('#blueprint-advisories');
 const blueprintResult = requiredElement<HTMLPreElement>('#blueprint-result');
-const copyBlueprint = requiredElement<HTMLButtonElement>('#copy-blueprint');
+const copyBlueprintButtons = [
+  requiredElement<HTMLButtonElement>('#copy-blueprint'),
+  requiredElement<HTMLButtonElement>('#desktop-copy-blueprint'),
+];
 const includeNumericParameters = requiredElement<HTMLInputElement>('#blueprint-parameters');
 const includeSourceComments = requiredElement<HTMLInputElement>('#blueprint-source-comments');
 const schematicSelectionPanel = requiredElement<HTMLElement>('#schematic-selection-details');
@@ -599,6 +695,9 @@ const testEditorLabel = requiredElement<HTMLElement>('#test-editor-label');
 const testStatus = requiredElement<HTMLOutputElement>('#test-status');
 const testResults = requiredElement<HTMLElement>('#test-results');
 let workbenchViewState = initialWorkbenchViewState;
+let mobileDebugOpen = false;
+let mobileFilesOpen = false;
+let lastEditableDocument: 'source' | 'tests' = 'source';
 let renderedPlacementInspectionContext = workbenchViewState.inspectionContext.kind;
 let selectedSchematicNode: SchematicNode | undefined;
 let recordedTestSchematicNotice: string | undefined;
@@ -686,12 +785,48 @@ const testTracePanel = new TestTracePanel(
   requiredElement<HTMLElement>('#test-trace'),
   (span) => revealCurrentSourceSpan(span),
   (index) => syncSelectedTestContext(index),
+  () => {
+    refreshMobileDebugSummary();
+    refreshMobileRecordedContext();
+  },
 );
 // Move the existing live and recorded inspectors into one wide workspace. Controllers and IDs
 // remain singletons; compact source/placement properties stay in the right sidebar.
 propertiesPanel.append(schematicSelectionPanel);
 debugWorkspaceContext.append(inspectorTabs);
 debugWorkspaceHeader.insertBefore(simulationToolbar, debugWorkspaceOutputControls);
+const mobileTraceRange = requiredElement<HTMLDetailsElement>('#mobile-trace-range');
+const mobileTraceRangeControls = requiredElement<HTMLElement>('#mobile-trace-range-controls');
+const mobileTestPaging = requiredElement<HTMLElement>('#mobile-test-paging');
+const mobileTransportControls = [
+  [requiredElement<HTMLElement>('.simulation-buttons'), mobileTransportActions],
+  [simulationSelectTick.parentElement!, mobileTickControls],
+  [simulationLatest, mobileTickControls],
+  [timelineWindow.parentElement!, mobileTickControls],
+  [simulationStop, mobileTickControls],
+  [requiredElement<HTMLElement>('#state-editor-details'), mobileTickControls],
+  [requiredElement<HTMLElement>('.live-circuit-details'), mobileTickControls],
+  [requiredElement<HTMLElement>('.parameter-panel-details'), mobileTickControls],
+  [requiredElement<HTMLInputElement>('#trace-start').parentElement!, mobileTraceRangeControls],
+  [requiredElement<HTMLInputElement>('#trace-window').parentElement!, mobileTraceRangeControls],
+  [requiredElement<HTMLElement>('#trace-previous'), mobileTestPaging],
+  [requiredElement<HTMLElement>('#trace-next'), mobileTestPaging],
+] as const;
+const mobileTransportPositions = mobileTransportControls.map(([control, destination]) => {
+  const originalPosition = document.createComment('Desktop simulation control');
+  control.before(originalPosition);
+  return { control, destination, originalPosition };
+});
+function placeSimulationControls(): void {
+  for (const { control, destination, originalPosition } of mobileTransportPositions) {
+    if (desktopLayout.matches) originalPosition.after(control);
+    else destination.append(control);
+  }
+  mobileTickMenu.open = false;
+  mobileTraceRange.open = false;
+}
+desktopLayout.addEventListener('change', placeSimulationControls);
+placeSimulationControls();
 outputDock.replaceChildren(...Object.values(outputPanels));
 blueprintToolHost.append(...Object.values(blueprintToolPanels));
 debugWorkspaceContent.append(inspectorViews.workspace, inspectorViews.test, outputDock);
@@ -806,16 +941,18 @@ let simulationNetworkPage: SimulationNetworkPage | undefined;
 let networkOptionsOffset = 0;
 let overviewNetworkOffset = 0;
 let detailSignalOffset = 0;
-let liveValuesOffset = 0;
+let liveValuesNetworkOffset = 0;
+let liveValuesSignalOffset = 0;
 let overviewView: SimulationOverviewView | undefined;
 let detailView: SimulationDetailView | undefined;
-let currentLiveValuesPage: SimulationValuesView | undefined;
+let currentLiveValuesPage: SimulationValuesMatrix | undefined;
 let selectedNetworkValuesResult: CircuitSchematicLiveValuesResult | undefined;
 let requestedTimelineViewKey = '';
 let requestedLiveValuesKey = '';
 let requestedLiveValuesContext = '';
 let pendingAfterTickSelection: (() => void) | undefined;
 let pendingTickSelectionRequestId: number | undefined;
+let pendingSelectedSimulationTick: number | undefined;
 let latestSimulationEditRequestId: number | undefined;
 const simulationWorkerClient = new SimulationWorkerClient({
   onResponse: handleSimulationWorkerResponse,
@@ -837,6 +974,31 @@ const simulationStateEdits = new SimulationStateEditController({
   },
   onError: reportStateEdit,
 });
+const simulationTransport = new SimulationTransportController({
+  snapshot: () => ({
+    generation: simulationWorkerClient.generation,
+    selectedTick: selectedSimulationTick,
+    latestTick: currentSimulationTick,
+    ready: simulationReady && pendingTickSelectionRequestId === undefined,
+    canRun:
+      simulationReady &&
+      simulationRunState === 'ready' &&
+      pendingTickSelectionRequestId === undefined,
+    running: simulationRunState === 'running' || simulationRunState === 'pausing',
+    hasSimulation: simulationInputs !== undefined,
+  }),
+  confirmBranch: confirmSimulationBranch,
+  confirmReset: confirmSimulationReset,
+  pause: (afterPaused) => pauseSimulation(afterPaused),
+  run: (tick, count) => startSimulationRun(count, tick),
+  reset: resetSimulationWorkerNow,
+  selectTick: (tick) => selectSimulationTick(tick),
+  onStaleConfirmation() {
+    stateStatus.textContent =
+      'The simulation changed while confirmation was open. Review the current tick and try again.';
+  },
+});
+let resolveSimulationConfirmation: ((accepted: boolean) => void) | undefined;
 let testWorker: Worker | undefined;
 let testRenderTimer: ReturnType<typeof setTimeout> | undefined;
 let testRevision = 0;
@@ -941,11 +1103,75 @@ function clearStaleSourceOriginQuery(): void {
     clearSourceOriginQuery(SOURCE_ORIGIN_STALE_MESSAGE);
 }
 
+function refreshMobileDebugSummary(): void {
+  mobileTickLabel.textContent = `Tick ${selectedSimulationTick}`;
+  mobileLiveTickStatus.textContent = !simulationReady
+    ? ''
+    : selectedSimulationTick < currentSimulationTick
+      ? `Viewing T${selectedSimulationTick} · latest T${currentSimulationTick}`
+      : `T${selectedSimulationTick}`;
+  const dockView = selectedWorkbenchDockView(workbenchViewState);
+  if (dockView === 'live') {
+    const state = simulationStatus.textContent.replace(/^T\d+ /, '');
+    mobileDebugStatus.textContent = state.charAt(0).toUpperCase() + state.slice(1);
+  } else if (dockView === 'test') {
+    const selected = workbenchViewState.selectedTest;
+    const trace = testTracePanel.recordedPosition();
+    const tick =
+      trace !== undefined && trace.caseIndex === selected?.resultIndex ? ` · T${trace.tick}` : '';
+    mobileDebugStatus.textContent =
+      selected === undefined
+        ? testExplorerStatus.textContent
+        : `Recorded${tick} · case ${selected.resultIndex + 1}`;
+  } else {
+    mobileDebugStatus.textContent = testStatus.textContent || 'Test output';
+  }
+}
+
+function refreshMobileRecordedContext(): void {
+  const selected = workbenchViewState.selectedTest;
+  const isCurrentTestContext =
+    workbenchViewState.inspectionContext.kind === 'test' &&
+    selected !== undefined &&
+    selected.runRevision === currentTestRunSnapshot?.runRevision &&
+    testRunSnapshotIsCurrent();
+  const trace = isCurrentTestContext ? testTracePanel.recordedPosition() : undefined;
+  const tick =
+    trace !== undefined && trace.caseIndex === selected?.resultIndex ? ` · T${trace.tick}` : '';
+  mobileRecordedStatus.textContent = isCurrentTestContext
+    ? `Recorded${tick} · case ${selected.resultIndex + 1}`
+    : '';
+  mobileRecordedContext.hidden = !isCurrentTestContext || mobileFilesOpen || mobileDebugOpen;
+  testShowSchematic.disabled = trace === undefined;
+  workbenchShell.dataset.mobileRecorded = String(!mobileRecordedContext.hidden);
+}
+
 function renderWorkbenchView(): void {
-  workbenchShell.dataset.mobilePanel = workbenchViewState.mobilePanel;
+  updateProjectFileTabSelection();
+  workbenchShell.dataset.mobilePage =
+    workbenchViewState.activeDocument === 'schematic' ? 'schematic' : 'editor';
+  workbenchShell.dataset.mobileFilesOpen = String(mobileFilesOpen);
+  workbenchShell.dataset.mobileDebugOpen = String(mobileDebugOpen);
   workbenchShell.dataset.explorerVisible = String(workbenchViewState.panels.explorer);
   workbenchShell.dataset.propertiesVisible = String(workbenchViewState.panels.properties);
   workbenchShell.dataset.debugVisible = String(workbenchViewState.panels.debug);
+  mobileWorkbenchShade.hidden = !mobileFilesOpen;
+  for (const button of document.querySelectorAll<HTMLButtonElement>('[data-mobile-action]')) {
+    const action = button.dataset.mobileAction;
+    const pressed =
+      action === 'files'
+        ? mobileFilesOpen
+        : action === 'editor'
+          ? !mobileFilesOpen &&
+            !mobileDebugOpen &&
+            workbenchViewState.activeDocument !== 'schematic'
+          : action === 'schematic'
+            ? !mobileFilesOpen &&
+              !mobileDebugOpen &&
+              workbenchViewState.activeDocument === 'schematic'
+            : action === 'debug' && mobileDebugOpen;
+    button.setAttribute('aria-pressed', String(pressed));
+  }
   for (const button of document.querySelectorAll<HTMLButtonElement>('[data-panel-toggle]')) {
     const panel = button.dataset.panelToggle as WorkbenchCollapsiblePanel;
     button.setAttribute('aria-expanded', String(workbenchViewState.panels[panel]));
@@ -990,12 +1216,6 @@ function renderWorkbenchView(): void {
       String(button.dataset.blueprintTool === workbenchViewState.activeBlueprintTool),
     );
   }
-  for (const button of document.querySelectorAll<HTMLButtonElement>('[data-mobile-panel]')) {
-    button.setAttribute(
-      'aria-pressed',
-      String(button.dataset.mobilePanel === workbenchViewState.mobilePanel),
-    );
-  }
   const inTestContext = workbenchViewState.inspectionContext.kind === 'test';
   const placementInspectionContext = inTestContext ? 'test' : 'workspace';
   if (placementInspectionContext !== renderedPlacementInspectionContext) {
@@ -1010,6 +1230,8 @@ function renderWorkbenchView(): void {
   }
   const showingOutput = workbenchViewState.bottomView === 'output';
   simulationToolbar.hidden = showingOutput || inTestContext;
+  mobileSimulationFooter.hidden = showingOutput || inTestContext;
+  if (mobileSimulationFooter.hidden || !mobileDebugOpen) mobileTickMenu.open = false;
   debugWorkspaceOutputControls.hidden = !showingOutput;
   outputDock.hidden = !showingOutput;
   testStopButton.hidden = !showingOutput || workbenchViewState.activeOutput !== 'tests';
@@ -1044,6 +1266,8 @@ function renderWorkbenchView(): void {
   clearStaleSourceOriginQuery();
   placementEditController?.refresh();
   renderSelectedNetworkValues();
+  refreshMobileDebugSummary();
+  refreshMobileRecordedContext();
 }
 
 function currentSchematicIdentity(): CircuitSchematicIdentity {
@@ -1235,12 +1459,19 @@ function renderSelectedNetworkValues(): void {
   const identity = circuitSchematic.currentIdentity();
   const fresh =
     identity !== undefined && isCircuitSchematicCurrent(identity, currentSchematicIdentity());
+  const canInspect =
+    fresh &&
+    simulationReady &&
+    workbenchViewState.inspectionContext.kind === 'workspace' &&
+    selectedSchematicNode?.kind === 'network';
+  schematicValuesDetails.hidden = !canInspect;
+  if (!canInspect) schematicValuesDetails.open = false;
   selectedNetworkLiveView.render({
     context: workbenchViewState.inspectionContext.kind,
     selectedNode: selectedSchematicNode,
     tick: selectedSimulationTick,
     sessionGeneration: simulationWorkerClient.generation,
-    current: fresh && simulationReady,
+    current: canInspect && schematicValuesDetails.open,
     graphMetrics: currentDemo?.graphMetrics,
     values: selectedNetworkValuesResult,
   });
@@ -1268,11 +1499,12 @@ function requestLiveValuesIfChanged(): void {
   const selectedNetworkId = waveformNetwork.value;
   const context = `${selectedSimulationTick}\u0000${selectedNetworkId}`;
   if (requestedLiveValuesContext !== '' && context !== requestedLiveValuesContext) {
-    liveValuesOffset = 0;
+    liveValuesNetworkOffset = 0;
+    liveValuesSignalOffset = 0;
     requestedLiveValuesKey = '';
   }
   requestedLiveValuesContext = context;
-  const key = `${selectedSimulationTick}\u0000${selectedNetworkId}\u0000${liveValuesOffset}`;
+  const key = `${context}\u0000${liveValuesNetworkOffset}\u0000${liveValuesSignalOffset}`;
   if (key === requestedLiveValuesKey) return;
   requestedLiveValuesKey = key;
   currentLiveValuesPage = undefined;
@@ -1280,17 +1512,14 @@ function requestLiveValuesIfChanged(): void {
     kind: 'values',
     tick: selectedSimulationTick,
     ...(selectedNetworkId === '' ? {} : { networkId: selectedNetworkId as NetworkId }),
-    filter: '',
-    offset: liveValuesOffset,
-    limit: 50,
+    networkOffset: liveValuesNetworkOffset,
+    signalOffset: liveValuesSignalOffset,
   });
 }
 
 function renderLiveValuesSnapshot(): void {
-  liveValuesSnapshotElement.hidden = !selectedNetworkPanel.hidden;
-  if (liveValuesSnapshotElement.hidden || liveValuesView.hidden) return;
+  if (liveValuesView.hidden || workbenchViewState.inspectionContext.kind !== 'workspace') return;
   requestLiveValuesIfChanged();
-  liveValuesStatus.textContent = simulationReady ? `T${selectedSimulationTick}` : '';
   const snapshot = currentLiveValuesPage;
   let emptyMessage = '';
   if (simulationReady && snapshot === undefined) emptyMessage = 'Loading Network values…';
@@ -1299,58 +1528,49 @@ function renderLiveValuesSnapshot(): void {
       snapshot.unavailableReason === 'tick'
         ? `No captured sample exists at T${selectedSimulationTick}.`
         : `The selected Network is not present at T${selectedSimulationTick}.`;
-  else if (snapshot?.state === 'empty' && snapshot.observedSignalTotal === 0)
+  else if (snapshot?.state === 'observed' && snapshot.signals.length === 0)
     emptyMessage = `No non-zero signals at T${selectedSimulationTick}. Any absent signal reads as 0.`;
-  else if (snapshot !== undefined && snapshot.rows.length === 0)
-    emptyMessage = 'No observed signals match this filter.';
   selectedNetworkEmpty.hidden = emptyMessage.length === 0;
   selectedNetworkEmpty.textContent = emptyMessage;
   liveValuesTable.replaceChildren();
-  if (snapshot === undefined || snapshot.state === 'unavailable' || snapshot.rows.length === 0) {
-    liveValuesPageStatus.textContent = snapshot === undefined ? '…' : '0 of 0';
-    liveValuesPrevious.disabled = true;
-    liveValuesNext.disabled = true;
+  liveValuesTable.hidden = true;
+  liveValuesNetworkPaging.hidden = true;
+  liveValuesSignalPaging.hidden = true;
+  if (snapshot === undefined || snapshot.state === 'unavailable' || snapshot.signals.length === 0) {
     return;
   }
 
-  const table = document.createElement('table');
-  table.className = 'live-values-table';
+  const table = timelineTable(['Signal', ...snapshot.networks.map(liveNetworkColumn)]);
   const caption = document.createElement('caption');
   caption.className = 'visually-hidden';
-  caption.textContent = `Network values at T${snapshot.tick ?? selectedSimulationTick}`;
-  table.append(caption);
-  const head = table.createTHead().insertRow();
-  if (waveformNetwork.value === '') {
-    const networkHeading = document.createElement('th');
-    networkHeading.scope = 'col';
-    networkHeading.textContent = 'Network';
-    head.append(networkHeading);
-  }
-  for (const label of ['Signal', 'Value']) {
-    const heading = document.createElement('th');
-    heading.scope = 'col';
-    heading.textContent = label;
-    head.append(heading);
-  }
-  const body = table.createTBody();
-  for (const row of snapshot.rows) {
+  caption.textContent = `Network values at T${snapshot.tick}`;
+  table.prepend(caption);
+  const body = table.tBodies[0]!;
+  for (const [signalIndex, signal] of snapshot.signals.entries()) {
     const line = body.insertRow();
-    if (waveformNetwork.value === '') {
-      const network = line.insertCell();
-      network.textContent = row.networkName;
+    const heading = document.createElement('th');
+    heading.scope = 'row';
+    heading.textContent = signalLabel(signal);
+    line.append(heading);
+    for (const networkValues of snapshot.values) {
+      const value = networkValues[signalIndex]!;
+      const cell = line.insertCell();
+      cell.textContent = String(value);
+      if (value === 0) cell.className = 'timeline-zero';
     }
-    const signalCell = line.insertCell();
-    signalCell.textContent = signalLabel(row.signal);
-    const valueCell = line.insertCell();
-    valueCell.textContent = String(row.value);
-    if (row.value === 0) valueCell.className = 'timeline-zero';
   }
+  liveValuesTable.hidden = false;
   liveValuesTable.replaceChildren(table);
-  const pageCount = Math.ceil(snapshot.total / snapshot.limit);
-  const page = Math.floor(snapshot.offset / snapshot.limit);
-  liveValuesPageStatus.textContent = pageCount === 0 ? '0 of 0' : `${page + 1} of ${pageCount}`;
-  liveValuesPrevious.disabled = page <= 0;
-  liveValuesNext.disabled = page + 1 >= pageCount;
+  liveValuesNetworkPaging.hidden = snapshot.networkTotal <= snapshot.networks.length;
+  liveValuesPageStatus.textContent = `${snapshot.networkOffset + 1}–${snapshot.networkOffset + snapshot.networks.length} of ${snapshot.networkTotal}`;
+  liveValuesPrevious.disabled = snapshot.networkOffset === 0;
+  liveValuesNext.disabled =
+    snapshot.networkOffset + snapshot.networks.length >= snapshot.networkTotal;
+  liveValuesSignalPaging.hidden = snapshot.signalTotal <= snapshot.signals.length;
+  liveValuesSignalPage.textContent = `${snapshot.signalOffset + 1}–${snapshot.signalOffset + snapshot.signals.length} of ${snapshot.signalTotal}`;
+  liveValuesSignalPrevious.disabled = snapshot.signalOffset === 0;
+  liveValuesSignalNext.disabled =
+    snapshot.signalOffset + snapshot.signals.length >= snapshot.signalTotal;
 }
 
 function renderSchematicSelection(): void {
@@ -1645,6 +1865,9 @@ function activateDocument(documentId: WorkbenchDocumentId): void {
   if (workbenchViewState.activeDocument !== documentId) clearPendingProjectOperatorQueries();
   if (documentId !== 'source') dismissOperatorExplanation(sourceOperatorExplanation);
   if (documentId !== 'tests') dismissOperatorExplanation(testOperatorExplanation);
+  mobileFilesOpen = false;
+  mobileDebugOpen = false;
+  if (documentId === 'source' || documentId === 'tests') lastEditableDocument = documentId;
   workbenchViewState = activateWorkbenchDocument(workbenchViewState, documentId);
   renderWorkbenchView();
   requestAnimationFrame(() => {
@@ -1654,24 +1877,22 @@ function activateDocument(documentId: WorkbenchDocumentId): void {
 }
 
 function activateOutput(output: WorkbenchOutputPanelId): void {
+  mobileFilesOpen = false;
+  mobileDebugOpen = true;
   workbenchViewState = activateWorkbenchOutput(workbenchViewState, output);
   renderWorkbenchView();
 }
 
 function activateBlueprintTool(tool: WorkbenchBlueprintToolId): void {
+  mobileFilesOpen = tool !== 'closed';
   workbenchViewState = activateWorkbenchBlueprintTool(workbenchViewState, tool);
   renderWorkbenchView();
 }
 
-function activateMobilePanel(panel: WorkbenchMobilePanelId): void {
-  const returningToEditor = panel === 'editor' && workbenchViewState.mobilePanel !== 'editor';
-  workbenchViewState = activateWorkbenchMobilePanel(workbenchViewState, panel);
-  renderWorkbenchView();
-  if (returningToEditor) requestAnimationFrame(requestActiveEditorMeasure);
-}
-
 function activateLiveInspection(): void {
   recordedTestSchematicNotice = undefined;
+  mobileFilesOpen = false;
+  mobileDebugOpen = true;
   workbenchViewState = activateWorkbenchMobilePanel(workbenchViewState, 'values');
   workbenchViewState = activateWorkspaceInspection(workbenchViewState);
   renderWorkbenchView();
@@ -1680,6 +1901,8 @@ function activateLiveInspection(): void {
 function activateTestInspection(): void {
   const run = currentTestRun;
   const runSnapshot = currentTestRunSnapshot;
+  mobileFilesOpen = false;
+  mobileDebugOpen = true;
   if (run === undefined || runSnapshot === undefined || !testRunSnapshotIsCurrent(runSnapshot)) {
     workbenchViewState = clearWorkbenchTestSelection(workbenchViewState);
     renderWorkbenchView();
@@ -1716,6 +1939,8 @@ function syncSelectedTestContext(index: number): boolean {
 }
 
 function selectTestResult(index: number): void {
+  mobileFilesOpen = false;
+  mobileDebugOpen = true;
   if (!syncSelectedTestContext(index)) return;
   testTracePanel.show(index, false);
 }
@@ -1932,6 +2157,13 @@ function explainOperatorAtCaret(
   );
 }
 
+function setTestSummary(text: string, state: 'pending' | 'valid' | 'invalid'): void {
+  for (const summary of [testExplorerStatus, desktopTestSummary]) {
+    summary.textContent = text;
+    summary.dataset.state = state;
+  }
+}
+
 function clearTestExplorer(message: string, state: 'pending' | 'invalid' = 'pending'): void {
   recordedTestSchematicNotice = undefined;
   currentTestRun = undefined;
@@ -1941,8 +2173,7 @@ function clearTestExplorer(message: string, state: 'pending' | 'invalid' = 'pend
   testExplorerList.replaceChildren();
   testExplorerEmpty.hidden = false;
   testExplorerEmpty.textContent = message;
-  testExplorerStatus.textContent = state === 'pending' ? 'Pending' : 'Unavailable';
-  testExplorerStatus.dataset.state = state;
+  setTestSummary(state === 'pending' ? 'Pending' : 'Unavailable', state);
   if (testResults.childElementCount > 0) testResults.dataset.state = 'stale';
   renderWorkbenchView();
 }
@@ -1952,8 +2183,10 @@ function renderTestExplorer(run: TestWorkerTestedResponse['run']): void {
   currentTestRun = run;
   testExplorerEmpty.hidden = run.results.length > 0;
   testExplorerEmpty.textContent = 'No test(...) blocks were registered in this run.';
-  testExplorerStatus.textContent = `${run.passed} passed · ${run.failed} failed`;
-  testExplorerStatus.dataset.state = run.failed === 0 ? 'valid' : 'invalid';
+  setTestSummary(
+    `${run.passed} passed · ${run.failed} failed`,
+    run.failed === 0 ? 'valid' : 'invalid',
+  );
   testExplorerList.replaceChildren(
     ...run.results.map((result, index) => {
       const statusValue = testCaseDisplayStatus(result.status);
@@ -2243,57 +2476,152 @@ function setCurrentProjectDiagnostics(
   applyCurrentProjectDiagnostics();
 }
 
-function renderProjectFileTabs(): void {
-  for (const tabList of projectEditorTabLists) {
-    const buttons = workbenchProject.snapshot.files.map((file, index) => {
-      const button = document.createElement('button');
-      button.type = 'button';
-      button.setAttribute('role', 'tab');
-      button.textContent = file.path;
-      button.dataset.projectFile = file.path;
-      button.setAttribute('aria-selected', String(file.path === workbenchProject.activeFile));
-      button.tabIndex = file.path === workbenchProject.activeFile ? 0 : -1;
-      button.title = `${file.path} · ${projectFileRole(file.path)}`;
-      button.addEventListener('click', () => openWorkbenchProjectFile(file.path));
-      button.addEventListener('keydown', (event) => {
-        const targetIndex = nextEnabledTabIndex(
-          buttons.map((candidate) => candidate.disabled),
-          index,
-          event.key,
-        );
-        if (targetIndex === undefined) return;
-        event.preventDefault();
-        buttons[targetIndex]?.focus();
-        buttons[targetIndex]?.click();
-      });
-      return button;
-    });
-    tabList.replaceChildren(...buttons);
+function updateProjectFileTabSelection(): void {
+  const documentId = workbenchViewState.activeDocument;
+  projectEditorTabs.hidden = documentId === 'schematic' && !desktopLayout.matches;
+  desktopSchematicView.setAttribute('aria-pressed', String(documentId === 'schematic'));
+  const activePath = documentId === 'tests' ? testEditorPath : sourceEditorPath;
+  for (const tab of projectEditorTabs.querySelectorAll<HTMLButtonElement>('[role="tab"]')) {
+    const selected = tab.dataset.projectFile === activePath && documentId !== 'schematic';
+    tab.setAttribute('aria-selected', String(selected));
+    tab.tabIndex = tab.dataset.projectFile === activePath ? 0 : -1;
   }
 }
 
+function closeDesktopFileTab(path: string): void {
+  const paths = [...desktopOpenFiles];
+  const index = paths.indexOf(path);
+  if (index < 0 || paths.length < 2) return;
+  desktopOpenFiles.delete(path);
+  const currentTab = [
+    ...projectEditorTabs.querySelectorAll<HTMLButtonElement>('[role="tab"]'),
+  ].find((tab) => tab.dataset.projectFile === path && tab.getAttribute('aria-selected') === 'true');
+  const nextPath = paths[index + 1] ?? paths[index - 1]!;
+  if (currentTab !== undefined) openWorkbenchProjectFile(nextPath);
+  else renderProjectFileTabs();
+  projectEditorTabs
+    .querySelector<HTMLButtonElement>(`[data-project-file="${CSS.escape(nextPath)}"]`)
+    ?.focus();
+}
+
+function renderProjectFileTabs(): void {
+  const existing = projectEditorTabs.querySelectorAll<HTMLButtonElement>('[role="tab"]');
+  const paths = workbenchProject.snapshot.files.map(({ path }) => path);
+  for (const path of desktopOpenFiles) {
+    if (!paths.includes(path)) desktopOpenFiles.delete(path);
+  }
+  if (workbenchViewState.activeDocument === 'source') desktopOpenFiles.add(sourceEditorPath);
+  if (workbenchViewState.activeDocument === 'tests' && testEditorPath !== undefined)
+    desktopOpenFiles.add(testEditorPath);
+  if (desktopOpenFiles.size === 0) desktopOpenFiles.add(workbenchProject.activeFile);
+  const visiblePaths = desktopLayout.matches ? [...desktopOpenFiles] : paths;
+  if (
+    existing.length !== visiblePaths.length ||
+    visiblePaths.some((path, index) => existing[index]?.dataset.projectFile !== path)
+  ) {
+    const tabs = visiblePaths.map((path) => {
+      const tab = document.createElement('span');
+      tab.className = 'project-file-tab';
+      const button = document.createElement('button');
+      button.type = 'button';
+      button.setAttribute('role', 'tab');
+      button.textContent = path.slice(path.lastIndexOf('/') + 1);
+      button.dataset.projectFile = path;
+      const close = document.createElement('button');
+      close.type = 'button';
+      close.className = 'desktop-workbench-only project-file-tab-close';
+      close.textContent = '×';
+      close.setAttribute('aria-label', `Close ${path}`);
+      close.disabled = visiblePaths.length === 1;
+      close.addEventListener('click', () => closeDesktopFileTab(path));
+      tab.append(button, close);
+      return tab;
+    });
+    projectEditorTabs.replaceChildren(...tabs);
+    bindTabList(projectEditorTabs, '[role="tab"]', (button) =>
+      openWorkbenchProjectFile(button.dataset.projectFile!),
+    );
+  }
+  for (const button of projectEditorTabs.querySelectorAll<HTMLButtonElement>('[role="tab"]')) {
+    const path = button.dataset.projectFile!;
+    button.title = `${path} · ${projectFileRole(path)}`;
+    button.setAttribute(
+      'aria-controls',
+      path === workbenchProject.snapshot.testEntry ? 'tests-document' : 'source-document',
+    );
+  }
+  updateProjectFileTabSelection();
+}
+
 function renderProjectFiles(): void {
-  const rows = workbenchProject.snapshot.files.map((file) => {
-    const row = document.createElement('div');
+  if (draggedProjectFile !== undefined && draggedProjectFile.project !== workbenchProject) {
+    draggedProjectFile = undefined;
+    delete projectDropSurface.dataset.fileDrag;
+    clearProjectDragTarget();
+  }
+  const active = workbenchProject.activeFile;
+  const testEntry = workbenchProject.snapshot.testEntry;
+  const previousActive =
+    projectFileList.querySelector<HTMLButtonElement>('[aria-current="page"]')?.dataset.filePath;
+  const folderStates = new Map(
+    Array.from(
+      projectFileList.querySelectorAll<HTMLDetailsElement>('details[data-folder]'),
+      (item) => [item.dataset.folder!, item.open],
+    ),
+  );
+  const focusedFile = projectFileList.contains(document.activeElement)
+    ? (document.activeElement as HTMLElement).dataset.filePath
+    : undefined;
+  let replacementFocus: HTMLButtonElement | undefined;
+  const scrollTop = projectFileList.scrollTop;
+
+  function renderFile(file: ProjectFileFolder['files'][number]): HTMLLIElement {
+    const row = document.createElement('li');
     row.className = 'project-file-row';
-    row.setAttribute('role', 'listitem');
+    row.dataset.filePath = file.path;
     const button = document.createElement('button');
-    button.className = 'explorer-item';
+    button.className = 'project-tree-file';
     button.type = 'button';
-    if (file.path === workbenchProject.activeFile) button.setAttribute('aria-current', 'page');
-    button.setAttribute('aria-label', `${file.path}, ${projectFileRole(file.path)}`);
+    button.dataset.filePath = file.path;
+    if (file.path === active) button.setAttribute('aria-current', 'page');
+    if (file.path === focusedFile) replacementFocus = button;
+    const role = projectFileRole(file.path);
+    button.setAttribute('aria-label', `${file.path}, ${role}`);
+    button.title = file.path;
     const glyph = document.createElement('span');
-    glyph.className = 'file-glyph';
+    glyph.className = 'project-tree-file-icon';
     glyph.setAttribute('aria-hidden', 'true');
     glyph.textContent = 'TS';
-    const label = document.createElement('span');
-    const name = document.createElement('strong');
-    name.textContent = file.path;
-    const role = document.createElement('small');
-    role.textContent = projectFileRole(file.path);
-    label.append(name, role);
-    button.append(glyph, label);
-    button.addEventListener('click', () => openWorkbenchProjectFile(file.path));
+    const name = document.createElement('span');
+    name.className = 'project-tree-name';
+    name.textContent = file.name;
+    button.append(glyph, name);
+    if (file.path === workbenchProject.snapshot.circuitEntry || file.path === testEntry) {
+      const badge = document.createElement('span');
+      badge.className = 'project-tree-entry';
+      badge.setAttribute('aria-hidden', 'true');
+      badge.textContent = role;
+      button.append(badge);
+    }
+    button.addEventListener('click', () => {
+      selectedProjectFolder = file.path.slice(0, file.path.lastIndexOf('/') + 1);
+      openWorkbenchProjectFile(file.path);
+    });
+    button.draggable = true;
+    button.addEventListener('dragstart', (event) => {
+      if (event.dataTransfer === null) return;
+      draggedProjectFile = { path: file.path, project: workbenchProject };
+      event.dataTransfer.effectAllowed = 'move';
+      event.dataTransfer.setData(PROJECT_FILE_DRAG_TYPE, file.path);
+      row.dataset.dragging = '';
+      projectDropSurface.dataset.fileDrag = file.path.includes('/') ? 'nested' : 'root';
+    });
+    button.addEventListener('dragend', () => {
+      draggedProjectFile = undefined;
+      delete row.dataset.dragging;
+      delete projectDropSurface.dataset.fileDrag;
+      clearProjectDragTarget();
+    });
     const actions = document.createElement('span');
     actions.className = 'project-file-actions';
     const rename = document.createElement('button');
@@ -2301,7 +2629,12 @@ function renderProjectFiles(): void {
     rename.textContent = '✎';
     rename.title = `Rename ${file.path}`;
     rename.setAttribute('aria-label', `Rename ${file.path}`);
-    rename.addEventListener('click', () => renameWorkbenchProjectFileFromList(file.path));
+    rename.addEventListener('click', () => showProjectPathEditor('rename', rename, file.path));
+    button.addEventListener('keydown', (event) => {
+      if (event.key !== 'F2') return;
+      event.preventDefault();
+      showProjectPathEditor('rename', button, file.path);
+    });
     const remove = document.createElement('button');
     remove.type = 'button';
     remove.textContent = '×';
@@ -2311,10 +2644,57 @@ function renderProjectFiles(): void {
     actions.append(rename, remove);
     row.append(button, actions);
     return row;
-  });
-  projectFileList.replaceChildren(...rows);
-  const active = workbenchProject.activeFile;
-  const testEntry = workbenchProject.snapshot.testEntry;
+  }
+
+  function renderFolder(folder: ProjectFileFolder, prefix: string): HTMLUListElement {
+    const list = document.createElement('ul');
+    list.className = 'project-tree';
+    for (const [name, child] of [...folder.folders].sort(([a], [b]) => a.localeCompare(b))) {
+      const path = `${prefix}${name}/`;
+      const item = document.createElement('li');
+      const details = document.createElement('details');
+      details.dataset.folder = path;
+      details.open =
+        active.startsWith(path) && active !== previousActive
+          ? true
+          : (folderStates.get(path) ?? false);
+      const summary = document.createElement('summary');
+      summary.title = path;
+      if (path === selectedProjectFolder) summary.dataset.selected = '';
+      summary.addEventListener('click', () => {
+        projectFileList.querySelector('[data-selected]')?.removeAttribute('data-selected');
+        selectedProjectFolder = path;
+        summary.dataset.selected = '';
+      });
+      const icon = document.createElement('span');
+      icon.className = 'project-tree-folder-icon';
+      icon.setAttribute('aria-hidden', 'true');
+      const label = document.createElement('span');
+      label.className = 'project-tree-name';
+      label.textContent = name;
+      summary.append(icon, label);
+      details.append(summary, renderFolder(child, path));
+      item.append(details);
+      list.append(item);
+    }
+    for (const file of folder.files) list.append(renderFile(file));
+    return list;
+  }
+
+  const tree = buildProjectFileTree(
+    workbenchProject.snapshot.files.map(({ path }) => path),
+    workbenchProject.folders,
+  );
+  const editHadFocus = projectCreateForm.contains(document.activeElement);
+  if (projectFileList.contains(projectCreateForm)) projectFileList.before(projectCreateForm);
+  projectFileList.replaceChildren(renderFolder(tree, ''));
+  if (projectPathEdit !== undefined) placeProjectPathEditor();
+  applyMobileFileSearch();
+  projectFileList.scrollTop = scrollTop;
+  if (editHadFocus) projectCreatePath.focus({ preventScroll: true });
+  else replacementFocus?.focus({ preventScroll: true });
+  desktopCircuitEntry.textContent = workbenchProject.snapshot.circuitEntry;
+  desktopCircuitEntry.title = workbenchProject.snapshot.circuitEntry;
   projectActiveFileLabel.textContent = `${active} · ${projectFileRole(active)}`;
   projectSetCircuit.disabled =
     active === workbenchProject.snapshot.circuitEntry || active === testEntry;
@@ -2325,6 +2705,7 @@ function renderProjectFiles(): void {
     '.document-tabs [data-workbench-document="tests"]',
   );
   if (testDocumentTab !== null) testDocumentTab.disabled = testEntry === undefined;
+  desktopOpenTests.disabled = testEntry === undefined;
   projectSetTest.title =
     active === workbenchProject.snapshot.circuitEntry
       ? 'Circuit and test entries must be separate files.'
@@ -2333,6 +2714,19 @@ function renderProjectFiles(): void {
   projectStorageStatus.textContent = workbenchProjectStorageMessage;
   projectStorageStatus.dataset.state =
     workbenchProjectStorageMessage.length === 0 ? 'saved' : 'warning';
+}
+
+function applyMobileFileSearch(): void {
+  const query = mobileFileSearch.value.trim().toLocaleLowerCase();
+  for (const row of projectFileList.querySelectorAll<HTMLElement>('.project-file-row'))
+    row.hidden = query !== '' && !row.dataset.filePath?.toLocaleLowerCase().includes(query);
+  for (const folder of projectFileList.querySelectorAll<HTMLDetailsElement>(
+    'details[data-folder]',
+  )) {
+    const hasMatch = folder.querySelector('.project-file-row:not([hidden])') !== null;
+    folder.hidden = query !== '' && !hasMatch;
+    if (query !== '' && hasMatch) folder.open = true;
+  }
 }
 
 function mountWorkbenchProjectFile(path: string): void {
@@ -2481,44 +2875,51 @@ function inspectWorkbenchProjectReferences(
   });
 }
 
-async function renameWorkbenchProjectFileFromList(path: string): Promise<void> {
-  const requestedPath = window.prompt('New project-relative TypeScript path', path);
-  if (requestedPath === null || requestedPath === path) return;
+async function submitProjectRename(path: string, requestedPath: string): Promise<void> {
+  const editor = projectPathEdit;
+  if (editor === undefined) return;
   const expectedProject = workbenchProject;
-  const preview = renameWorkbenchProjectFile(expectedProject, path, requestedPath);
-  if (!preview.ok) {
-    workbenchProjectStorageMessage = preview.message;
-    renderProjectFiles();
-    return;
+  const confirmed = editor.confirmation;
+  let update: WorkbenchProjectUpdate;
+  if (confirmed?.project === expectedProject && confirmed.path === requestedPath) {
+    update = confirmed.update;
+  } else {
+    update = renameWorkbenchProjectFile(expectedProject, path, requestedPath);
+    if (update.ok && update.project !== expectedProject) {
+      projectCreatePath.readOnly = true;
+      projectCreateSubmit.disabled = true;
+      const references = await inspectWorkbenchProjectReferences(expectedProject.snapshot);
+      if (projectPathEdit !== editor) return;
+      projectCreatePath.readOnly = false;
+      projectCreateSubmit.disabled = false;
+      update =
+        workbenchProject !== expectedProject
+          ? { ok: false, message: 'The project changed. Try the rename again.' }
+          : references === undefined
+            ? { ok: false, message: 'Project imports could not be checked. Try again.' }
+            : renameWorkbenchProjectFile(expectedProject, path, requestedPath, references);
+      if (update.ok && update.warnings?.length) {
+        editor.confirmation = { project: expectedProject, path: requestedPath, update };
+        projectCreateError.textContent = `Some imports cannot be updated automatically. Submit again to continue. ${update.warnings.join(' ')}`;
+        projectCreatePath.focus();
+        return;
+      }
+    }
   }
-  if (preview.project === expectedProject) return;
-  const references = await inspectWorkbenchProjectReferences(expectedProject.snapshot);
-  if (workbenchProject !== expectedProject) {
-    workbenchProjectStorageMessage =
-      'Rename canceled because the project changed during reference inspection.';
-    renderProjectFiles();
-    return;
-  }
-  if (references === undefined) {
-    workbenchProjectStorageMessage =
-      'Project references could not be inspected; rename was canceled.';
-    renderProjectFiles();
-    return;
-  }
-  const update = renameWorkbenchProjectFile(expectedProject, path, requestedPath, references);
   if (!update.ok) {
-    workbenchProjectStorageMessage = update.message;
-    renderProjectFiles();
+    projectCreateError.textContent = update.message;
+    projectCreatePath.focus();
     return;
   }
-  if (
-    update.warnings !== undefined &&
-    update.warnings.length > 0 &&
-    !window.confirm(
-      `Some imports could not be safely rewritten. They will remain unchanged and may need manual edits:\n\n${update.warnings.join('\n')}\n\nRename anyway?`,
-    )
-  )
-    return;
+  closeProjectCreation();
+  if (update.project === expectedProject) return;
+  const fileIndex = expectedProject.snapshot.files.findIndex((file) => file.path === path);
+  const renamedPath = update.project.snapshot.files[fileIndex]?.path;
+  if (renamedPath !== undefined && desktopOpenFiles.has(path)) {
+    const tabs = [...desktopOpenFiles].map((tab) => (tab === path ? renamedPath : tab));
+    desktopOpenFiles.clear();
+    for (const tab of tabs) desktopOpenFiles.add(tab);
+  }
   applyWorkbenchProjectFileMutation(update);
 }
 
@@ -2689,6 +3090,7 @@ function applyWorkbenchProjectImport(): void {
     return;
   }
   workbenchProject = result.project;
+  selectedProjectFolder = '';
   workbenchProjectStorageMessage = result.saved
     ? ''
     : 'Imported project is open in memory but was not saved. The previous saved project remains unchanged.';
@@ -2725,27 +3127,148 @@ function applyWorkbenchProjectUpdate(
   if (compile) scheduleRender(false);
 }
 
-function createWorkbenchHelperFile(): void {
-  let index = 1;
-  let path = 'helper.ts';
-  while (workbenchProject.snapshot.files.some((file) => file.path === path)) {
-    index += 1;
-    path = `helper-${index}.ts`;
+function placeProjectPathEditor(): void {
+  const editor = projectPathEdit;
+  if (editor === undefined) return;
+  if (editor.sourcePath !== undefined) {
+    const row = projectFileList.querySelector(
+      `li[data-file-path="${CSS.escape(editor.sourcePath)}"]`,
+    );
+    if (row !== null) {
+      row.append(projectCreateForm);
+      return;
+    }
+  } else if (editor.folder !== '') {
+    const folder = projectFileList.querySelector<HTMLDetailsElement>(
+      `details[data-folder="${CSS.escape(editor.folder)}"]`,
+    );
+    if (folder !== null) {
+      folder.open = true;
+      folder.querySelector('summary')?.after(projectCreateForm);
+      return;
+    }
   }
-  const requestedPath = window.prompt('Project-relative TypeScript file path', path);
-  if (requestedPath === null) return;
-  const update = addWorkbenchProjectFile(workbenchProject, requestedPath);
+  projectFileList.before(projectCreateForm);
+}
+
+function showProjectPathEditor(
+  kind: 'file' | 'folder' | 'rename',
+  initiator: HTMLElement,
+  sourcePath?: string,
+  requestedPath?: string,
+): void {
+  projectPathEdit = {
+    kind,
+    ...(sourcePath === undefined ? {} : { sourcePath }),
+    initiator,
+    folder: selectedProjectFolder,
+  };
+  projectCreateLabel.textContent =
+    kind === 'rename'
+      ? 'Rename or move file'
+      : kind === 'file'
+        ? 'New TypeScript file'
+        : 'New folder';
+  projectCreatePath.placeholder = kind === 'folder' ? 'lib' : 'file.ts';
+  projectCreatePath.value = requestedPath ?? sourcePath ?? selectedProjectFolder;
+  projectCreatePath.readOnly = false;
+  projectCreateSubmit.disabled = false;
+  projectCreateError.textContent = '';
+  projectCreateForm.hidden = false;
+  projectCreateForm.dataset.kind = kind;
+  placeProjectPathEditor();
+  projectCreatePath.focus();
+  const value = projectCreatePath.value;
+  projectCreatePath.setSelectionRange(
+    value.lastIndexOf('/') + 1,
+    kind === 'rename' && value.endsWith('.ts') ? value.length - 3 : value.length,
+  );
+}
+
+function closeProjectCreation(): void {
+  const initiator = projectPathEdit?.initiator;
+  projectPathEdit = undefined;
+  projectCreateForm.hidden = true;
+  projectFileList.before(projectCreateForm);
+  (initiator?.isConnected ? initiator : projectFileCreate).focus();
+}
+
+function submitProjectCreation(event: SubmitEvent): void {
+  event.preventDefault();
+  const editor = projectPathEdit;
+  if (editor === undefined || projectCreatePath.readOnly) return;
+  const path = projectCreatePath.value.trim();
+  const isFolder = editor.kind === 'folder';
+  if (path.length === 0 || path.endsWith('/')) {
+    projectCreateError.textContent = isFolder ? 'Enter a folder name.' : 'Enter a file name.';
+    projectCreatePath.focus();
+    return;
+  }
+  const filePath = path.endsWith('.ts') ? path : `${path}.ts`;
+  if (editor.sourcePath !== undefined) {
+    void submitProjectRename(editor.sourcePath, filePath);
+    return;
+  }
+  const update = isFolder
+    ? addWorkbenchProjectFolder(workbenchProject, path)
+    : addWorkbenchProjectFile(workbenchProject, filePath);
   if (!update.ok) {
-    workbenchProjectStorageMessage = update.message;
-    renderProjectFiles();
+    projectCreateError.textContent = update.message;
+    projectCreatePath.focus();
     return;
   }
   workbenchProject = update.project;
   persistWorkbenchProject();
+  closeProjectCreation();
+  if (isFolder) {
+    selectedProjectFolder = `${path}/`;
+    renderProjectFiles();
+    for (const folder of projectFileList.querySelectorAll<HTMLDetailsElement>(
+      'details[data-folder]',
+    ))
+      if (selectedProjectFolder.startsWith(folder.dataset.folder!)) folder.open = true;
+    projectFileList.querySelector<HTMLElement>('summary[data-selected]')?.focus();
+    return;
+  }
+  selectedProjectFolder = workbenchProject.activeFile.slice(
+    0,
+    workbenchProject.activeFile.lastIndexOf('/') + 1,
+  );
   sourceEditIdentity += 1;
   placementEditController?.sourceChanged();
   mountWorkbenchProjectFile(workbenchProject.activeFile);
   scheduleRender(false);
+}
+
+function clearProjectDragTarget(): void {
+  projectDragTarget?.removeAttribute('data-file-drop');
+  projectDragTarget = undefined;
+  delete projectDropSurface.dataset.rootDrop;
+  window.clearTimeout(projectDragExpandTimer);
+  projectDragExpandTimer = undefined;
+}
+
+function projectDropTarget(event: DragEvent) {
+  const drag = draggedProjectFile;
+  const element = event.target;
+  if (drag?.project !== workbenchProject || !(element instanceof Element)) return undefined;
+  const file = element.closest<HTMLElement>('li[data-file-path]');
+  const inTree = projectFileList.contains(element);
+  if (!inTree && !element.closest('.project-files-heading, #project-root-drop-zone'))
+    return undefined;
+  const folder = element.closest<HTMLDetailsElement>('details[data-folder]');
+  const path = file?.dataset.filePath;
+  const root = folder === null;
+  const destination = projectFileDropPath(
+    drag.path,
+    path !== undefined
+      ? { kind: 'file', path }
+      : root
+        ? { kind: 'root' }
+        : { kind: 'folder', path: folder.dataset.folder! },
+  );
+  const highlight = folder?.querySelector('summary') ?? projectRootDropZone;
+  return destination === undefined ? undefined : { drag, destination, highlight, folder };
 }
 
 function ensureWorkbenchTestEntry(): string | undefined {
@@ -2777,7 +3300,58 @@ function ensureWorkbenchTestEntry(): string | undefined {
   return path;
 }
 
-projectFileCreate.addEventListener('click', createWorkbenchHelperFile);
+projectDropSurface.addEventListener('dragover', (event) => {
+  if (!event.dataTransfer?.types.includes(PROJECT_FILE_DRAG_TYPE)) return;
+  const drop = projectDropTarget(event);
+  if (drop === undefined) {
+    clearProjectDragTarget();
+    return;
+  }
+  event.preventDefault();
+  event.dataTransfer.dropEffect = 'move';
+  if (projectDragTarget === drop.highlight) return;
+  clearProjectDragTarget();
+  projectDragTarget = drop.highlight;
+  drop.highlight.dataset.fileDrop = '';
+  if (drop.folder === null) projectDropSurface.dataset.rootDrop = '';
+  if (drop.folder?.open === false) {
+    const folder = drop.folder;
+    projectDragExpandTimer = window.setTimeout(() => {
+      if (folder.isConnected && projectDragTarget === drop.highlight) folder.open = true;
+    }, 500);
+  }
+});
+projectDropSurface.addEventListener('dragleave', (event) => {
+  if (!(event.relatedTarget instanceof Node) || !projectDropSurface.contains(event.relatedTarget))
+    clearProjectDragTarget();
+});
+projectDropSurface.addEventListener('drop', (event) => {
+  const drop = projectDropTarget(event);
+  clearProjectDragTarget();
+  if (drop === undefined || event.dataTransfer?.getData(PROJECT_FILE_DRAG_TYPE) !== drop.drag.path)
+    return;
+  event.preventDefault();
+  draggedProjectFile = undefined;
+  delete projectDropSurface.dataset.fileDrag;
+  if (drop.folder !== null) drop.folder.open = true;
+  showProjectPathEditor('rename', drop.highlight, drop.drag.path, drop.destination);
+  projectCreateForm.requestSubmit();
+});
+projectFileCreate.addEventListener('click', () => showProjectPathEditor('file', projectFileCreate));
+projectFolderCreate.addEventListener('click', () =>
+  showProjectPathEditor('folder', projectFolderCreate),
+);
+projectCreateForm.addEventListener('submit', submitProjectCreation);
+projectCreateCancel.addEventListener('click', closeProjectCreation);
+projectCreatePath.addEventListener('input', () => {
+  if (projectPathEdit !== undefined) delete projectPathEdit.confirmation;
+  projectCreateError.textContent = '';
+});
+projectCreateForm.addEventListener('keydown', (event) => {
+  if (event.key !== 'Escape') return;
+  event.preventDefault();
+  closeProjectCreation();
+});
 projectExportButton.addEventListener('click', exportWorkbenchProject);
 projectImportButton.addEventListener('click', () => projectImportInput.click());
 projectImportInput.addEventListener('change', () => {
@@ -2914,7 +3488,8 @@ editorInputDiagnosticsCopy.addEventListener('click', async () => {
 
 function updateEditorModeUi(): void {
   const native = sourceEditor.kind === 'native';
-  editorLabel.textContent = `${sourceEditorPath} · ${native ? 'native mobile editor' : 'CodeMirror 6'}`;
+  editorLabel.textContent = sourceEditorPath;
+  editorLabel.title = sourceEditorPath;
   editorMode.textContent = native ? 'CodeMirror' : 'Native editor';
   refreshEditorInputDiagnosticsStatus();
 }
@@ -2988,7 +3563,8 @@ schematicPlacementJump.addEventListener('click', () => {
 
 function updateTestEditorModeUi(): void {
   const native = testEditor.kind === 'native';
-  testEditorLabel.textContent = `${testEditorPath ?? 'No test entry'} · ${native ? 'native mobile editor' : 'CodeMirror 6'}`;
+  testEditorLabel.textContent = testEditorPath ?? 'No test entry';
+  testEditorLabel.title = testEditorPath ?? '';
   testEditorMode.textContent = native ? 'CodeMirror' : 'Native editor';
 }
 
@@ -3027,6 +3603,16 @@ testOperatorExplanation
   ?.addEventListener('click', () => dismissOperatorExplanation(testOperatorExplanation));
 updateTestEditorModeUi();
 
+desktopLayout.addEventListener('change', () => {
+  placeWorkspaceStatus();
+  renderProjectFileTabs();
+  requestAnimationFrame(requestActiveEditorMeasure);
+});
+desktopSchematicView.addEventListener('click', () => activateDocument('schematic'));
+desktopOpenTests.addEventListener('click', () => {
+  const path = workbenchProject.snapshot.testEntry;
+  if (path !== undefined) openWorkbenchProjectFile(path);
+});
 bindTabList(requiredElement<HTMLElement>('.document-tabs'), '[role="tab"]', (button) => {
   const documentId = button.dataset.workbenchDocument as WorkbenchDocumentId | undefined;
   if (documentId === 'source') openWorkbenchProjectFile(workbenchProject.snapshot.circuitEntry);
@@ -3047,6 +3633,11 @@ for (const button of document.querySelectorAll<HTMLButtonElement>(
 for (const button of document.querySelectorAll<HTMLButtonElement>('[data-blueprint-tool]')) {
   button.addEventListener('click', () => {
     const tool = button.dataset.blueprintTool as Exclude<WorkbenchBlueprintToolId, 'closed'>;
+    const menu = button.closest<HTMLDetailsElement>('.project-explorer-actions');
+    if (menu !== null) {
+      menu.open = false;
+      menu.querySelector('summary')?.focus();
+    }
     activateBlueprintTool(workbenchViewState.activeBlueprintTool === tool ? 'closed' : tool);
   });
 }
@@ -3067,14 +3658,68 @@ function activateDebugView(button: HTMLButtonElement): void {
   else if (button.dataset.debugView === 'output') activateOutput('tests');
 }
 bindTabList(inspectorTabs, '[data-debug-view]', activateDebugView);
-for (const button of document.querySelectorAll<HTMLButtonElement>(
-  '.mobile-panel-switcher [data-mobile-panel]',
-)) {
+for (const button of document.querySelectorAll<HTMLButtonElement>('[data-mobile-action]')) {
   button.addEventListener('click', () => {
-    const panel = button.dataset.mobilePanel as WorkbenchMobilePanelId | undefined;
-    if (panel !== undefined) activateMobilePanel(panel);
+    const action = button.dataset.mobileAction;
+    if (action === 'files') {
+      mobileFilesOpen = !mobileFilesOpen;
+      if (mobileFilesOpen) {
+        mobileDebugOpen = false;
+        workbenchViewState = activateWorkbenchMobilePanel(workbenchViewState, 'files');
+      }
+      renderWorkbenchView();
+    } else if (action === 'editor') {
+      mobileFilesOpen = false;
+      mobileDebugOpen = false;
+      activateDocument(
+        workbenchViewState.activeDocument === 'schematic'
+          ? lastEditableDocument
+          : workbenchViewState.activeDocument,
+      );
+    } else if (action === 'schematic') {
+      mobileFilesOpen = false;
+      mobileDebugOpen = false;
+      activateDocument('schematic');
+    } else if (action === 'debug') {
+      mobileFilesOpen = false;
+      mobileDebugOpen = true;
+      renderWorkbenchView();
+    }
   });
 }
+mobileWorkbenchShade.addEventListener('click', () => {
+  mobileFilesOpen = false;
+  mobileDebugOpen = false;
+  renderWorkbenchView();
+});
+mobileFileDrawerClose.addEventListener('click', () => {
+  mobileFilesOpen = false;
+  renderWorkbenchView();
+});
+mobileFileSearchToggle.addEventListener('click', () => {
+  const opening = mobileFileSearchField.hidden;
+  mobileFileSearchField.hidden = !opening;
+  mobileFileSearchToggle.setAttribute('aria-expanded', String(opening));
+  if (opening) {
+    mobileFileSearch.focus();
+  } else {
+    mobileFileSearch.value = '';
+    applyMobileFileSearch();
+  }
+});
+mobileFileSearch.addEventListener('input', applyMobileFileSearch);
+testShowSchematic.addEventListener('click', () => {
+  if (workbenchViewState.inspectionContext.kind !== 'test' || !testRunSnapshotIsCurrent()) return;
+  mobileFilesOpen = false;
+  mobileDebugOpen = false;
+  activateDocument('schematic');
+});
+mobileContextLive.addEventListener('click', () => {
+  workbenchViewState = activateWorkspaceInspection(workbenchViewState);
+  mobileFilesOpen = false;
+  mobileDebugOpen = false;
+  renderWorkbenchView();
+});
 renderWorkbenchView();
 openWorkbenchProjectFile(initialActiveFile);
 
@@ -3104,8 +3749,10 @@ addTest.addEventListener('click', () => {
 function resetCopyButton(): void {
   if (copyResetTimer !== undefined) clearTimeout(copyResetTimer);
   copyResetTimer = undefined;
-  copyBlueprint.textContent = 'Copy blueprint';
-  delete copyBlueprint.dataset.state;
+  for (const button of copyBlueprintButtons) {
+    button.textContent = 'Copy blueprint';
+    delete button.dataset.state;
+  }
 }
 
 async function copyText(text: string): Promise<void> {
@@ -3134,6 +3781,7 @@ function timelineTable(headers: readonly (string | HTMLElement)[]): HTMLTableEle
   const row = document.createElement('tr');
   for (const header of headers) {
     const cell = document.createElement('th');
+    cell.scope = 'col';
     if (typeof header === 'string') cell.textContent = header;
     else cell.append(header);
     row.append(cell);
@@ -3142,6 +3790,21 @@ function timelineTable(headers: readonly (string | HTMLElement)[]): HTMLTableEle
   head.append(row);
   table.append(head, document.createElement('tbody'));
   return table;
+}
+
+function liveNetworkColumn(network: SimulationNetworkDescriptor): HTMLButtonElement {
+  const button = document.createElement('button');
+  button.type = 'button';
+  button.dataset.color = network.color;
+  const displayName = displayNetworkName(network.displayName ?? network.name);
+  button.textContent = displayName;
+  button.title = `Show signals for ${displayName}`;
+  button.addEventListener('click', () => {
+    if (waveformNetwork.value === network.id) return;
+    waveformNetworkTargets.selectTarget({ id: network.id, label: displayName });
+    onLiveNetworkChanged();
+  });
+  return button;
 }
 
 function pauseSimulation(afterPaused?: () => void): void {
@@ -3164,6 +3827,49 @@ function pauseSimulation(afterPaused?: () => void): void {
   simulationRunState = 'pausing';
   simulationWorkerClient.pause(simulationRunId);
   refreshSimulationSummary();
+}
+
+function requestSimulationConfirmation(
+  title: string,
+  detail: string,
+  actionLabel: string,
+): Promise<boolean> {
+  if (resolveSimulationConfirmation !== undefined) completeSimulationConfirmation(false);
+  simulationConfirmationTitle.textContent = title;
+  simulationConfirmationDetail.textContent = detail;
+  simulationConfirmationAccept.textContent = actionLabel;
+  return new Promise((resolve) => {
+    resolveSimulationConfirmation = resolve;
+    simulationConfirmationDialog.showModal();
+    simulationConfirmationCancel.focus();
+  });
+}
+
+function completeSimulationConfirmation(accepted: boolean): void {
+  const resolve = resolveSimulationConfirmation;
+  resolveSimulationConfirmation = undefined;
+  if (simulationConfirmationDialog.open) simulationConfirmationDialog.close();
+  resolve?.(accepted);
+}
+
+function confirmSimulationBranch(request: SimulationBranchConfirmation): Promise<boolean> {
+  const tickRange = `T${request.startTick + 1}–T${request.latestTick}`;
+  if (request.action === 'run')
+    return requestSimulationConfirmation(
+      `Resume from T${request.startTick}?`,
+      `This discards the captured future from ${tickRange} and starts a new branch.`,
+      `Resume from T${request.startTick}`,
+    );
+  return requestSimulationConfirmation(
+    `Edit T${request.startTick}?`,
+    `This discards the captured future from ${tickRange} before changing the selected snapshot.`,
+    `Edit at T${request.startTick}`,
+  );
+}
+
+function confirmSimulationReset(request: SimulationResetConfirmation): Promise<boolean> {
+  const detail = `You are viewing T${request.selectedTick}. Reset to T0 stops playback and discards all captured history in this simulation.`;
+  return requestSimulationConfirmation('Reset simulation?', detail, 'Reset to T0');
 }
 
 function setSimulationEnabled(enabled: boolean): void {
@@ -3321,6 +4027,11 @@ requestAnimationFrame(updateWorkbenchResizerValues);
 function refreshSimulationSummary(): void {
   const hasArtifact = currentDemo !== undefined;
   simulationReset.disabled = !hasArtifact;
+  simulationLatest.hidden = !hasArtifact || selectedSimulationTick >= currentSimulationTick;
+  simulationLatest.disabled =
+    !simulationReady || simulationRunState === 'running' || simulationRunState === 'pausing';
+  if (!simulationLatest.hidden)
+    simulationLatest.setAttribute('aria-label', `Return to latest tick T${currentSimulationTick}`);
   const controlsReady =
     simulationReady && simulationRunState !== 'error' && simulationRunState !== 'terminated';
   setSimulationEnabled(controlsReady);
@@ -3335,11 +4046,22 @@ function refreshSimulationSummary(): void {
   simulationRun.disabled =
     !controlsReady || simulationRunState === 'running' || simulationRunState === 'pausing';
   simulationPlay.disabled = !controlsReady || simulationRunState === 'pausing';
-  simulationPlay.textContent =
+  simulationPlayLabel.textContent =
     simulationRunState === 'running' || simulationRunState === 'pausing' ? 'Pause' : 'Play';
+  simulationPlay.setAttribute(
+    'aria-label',
+    simulationRunState === 'running' || simulationRunState === 'pausing'
+      ? 'Pause simulation'
+      : 'Play simulation',
+  );
+  simulationRun.setAttribute(
+    'aria-label',
+    `Run ${boundedInputValue(simulationStepCount, 10, 10_000)} ticks`,
+  );
   if (!hasArtifact) {
     simulationStatus.textContent = '';
     proofTitle.textContent = 'Live circuit simulation';
+    refreshMobileDebugSummary();
     return;
   }
   simulationTick.max = String(currentSimulationTick);
@@ -3360,7 +4082,8 @@ function refreshSimulationSummary(): void {
   proofDescription.textContent =
     selectedSimulationTick === 0
       ? 'Simulation starts paused at T0 with every Network empty; every absent signal reads as zero. Edit this snapshot or advance time.'
-      : 'Select any captured row to inspect it. Editing or stepping from an older tick creates a new branch and discards its computed future.';
+      : 'Select any captured row to inspect it. A confirmed edit or run from an older tick starts a new branch and discards later ticks.';
+  refreshMobileDebugSummary();
 }
 
 function invalidateSimulationViews(): void {
@@ -3377,6 +4100,7 @@ function invalidateSimulationViews(): void {
   pendingAfterSimulationPause = undefined;
   pendingAfterTickSelection = undefined;
   pendingTickSelectionRequestId = undefined;
+  pendingSelectedSimulationTick = undefined;
   latestSimulationEditRequestId = undefined;
   simulationRunId = undefined;
 }
@@ -3416,7 +4140,8 @@ function startSimulationWorker(
   networkOptionsOffset = 0;
   overviewNetworkOffset = 0;
   detailSignalOffset = 0;
-  liveValuesOffset = 0;
+  liveValuesNetworkOffset = 0;
+  liveValuesSignalOffset = 0;
   invalidateSimulationViews();
   simulationWorkerClient.start(plan, resolvedCircuit);
   refreshSimulationSummary();
@@ -3500,24 +4225,34 @@ function renderSimulation(): void {
 }
 
 function selectSimulationTick(tick: number, afterSelected?: () => void): void {
+  if (pendingTickSelectionRequestId !== undefined && pendingSelectedSimulationTick === tick) {
+    pendingAfterTickSelection = afterSelected;
+    return;
+  }
+  if (
+    tick === selectedSimulationTick &&
+    pendingTickSelectionRequestId === undefined &&
+    simulationReady &&
+    simulationRunState !== 'running' &&
+    simulationRunState !== 'pausing'
+  ) {
+    afterSelected?.();
+    return;
+  }
+  simulationStateEdits.invalidate();
   pauseSimulation(() => {
     pendingAfterTickSelection = afterSelected;
     requestSelectedSimulationTick(tick);
   });
 }
 
-function startSimulationRun(count: number | 'continuous'): void {
-  if (!simulationReady || simulationRunState === 'running' || simulationRunState === 'pausing')
-    return;
-  const runId = simulationWorkerClient.run(selectedSimulationTick, count);
+function startSimulationRun(count: number | 'continuous', tick = selectedSimulationTick): void {
+  if (!simulationReady || simulationRunState !== 'ready' || tick > currentSimulationTick) return;
+  const runId = simulationWorkerClient.run(tick, count);
   if (runId === undefined) return;
   simulationRunId = runId;
   simulationRunState = 'running';
   refreshSimulationSummary();
-}
-
-function advanceSimulation(count: number): void {
-  pauseSimulation(() => startSimulationRun(count));
 }
 
 function stopSimulationWorker(): void {
@@ -3530,7 +4265,7 @@ function stopSimulationWorker(): void {
   renderSimulation();
 }
 
-function resetSimulationWorker(): void {
+function resetSimulationWorkerNow(): void {
   if (simulationInputs === undefined) return;
   selectedSimulationTick = 0;
   currentSimulationTick = 0;
@@ -3603,6 +4338,7 @@ function handleSimulationWorkerResponse(response: SimulationWorkerResponse): voi
     case 'selected':
       if (pendingTickSelectionRequestId !== response.requestId) return;
       pendingTickSelectionRequestId = undefined;
+      pendingSelectedSimulationTick = undefined;
       if (!response.accepted) {
         pendingAfterTickSelection = undefined;
         stateStatus.textContent = response.reason ?? `Tick T${response.tick} is unavailable.`;
@@ -3658,24 +4394,30 @@ function handleSimulationWorkerResponse(response: SimulationWorkerResponse): voi
 }
 
 function requestSelectedSimulationTick(tick: number): void {
-  if (!simulationReady) return;
+  if (!simulationReady) {
+    pendingAfterTickSelection = undefined;
+    return;
+  }
   const requestId = simulationWorkerClient.selectTick(tick);
-  if (requestId === undefined) return;
+  if (requestId === undefined) {
+    pendingAfterTickSelection = undefined;
+    return;
+  }
   pendingTickSelectionRequestId = requestId;
+  pendingSelectedSimulationTick = tick;
   stateStatus.textContent = `Selecting T${tick}…`;
 }
 
 function editSelectedSignal(value: number): void {
   if (!simulationReady) return;
-  simulationStateEdits.setSignal(
-    {
-      tick: selectedSimulationTick,
-      networkId: stateNetwork.value,
-      signalType: stateSignalType.value,
-      signalName: stateSignalName.value,
-      signalQuality: stateSignalQuality.value,
-    },
-    value,
+  const selection = {
+    networkId: stateNetwork.value,
+    signalType: stateSignalType.value,
+    signalName: stateSignalName.value,
+    signalQuality: stateSignalQuality.value,
+  };
+  void simulationTransport.editAtSelectedTick((tick) =>
+    simulationStateEdits.setSignal({ tick, ...selection }, value),
   );
 }
 
@@ -3707,6 +4449,20 @@ function openStateEditor(
     stateStatus.textContent = `Loaded ${signalLabel(entry.signal)} from T${tick}.`;
     stateSignalValue.focus();
     stateSignalValue.select();
+  });
+}
+
+function makeTimelineRowSelectable(element: HTMLTableRowElement, tick: number): void {
+  const select = (): void => selectSimulationTick(tick);
+  element.dataset.selected = String(tick === selectedSimulationTick);
+  element.title = `Select T${tick}`;
+  element.tabIndex = 0;
+  element.setAttribute('aria-label', `Inspect tick T${tick}`);
+  element.addEventListener('click', select);
+  element.addEventListener('keydown', (event) => {
+    if (event.key !== 'Enter' && event.key !== ' ') return;
+    event.preventDefault();
+    select();
   });
 }
 
@@ -3753,30 +4509,12 @@ function renderTimeline(): void {
     overviewNetworkPaging.hidden = model.networkTotal <= model.networks.length;
     overviewNetworkPrevious.disabled = model.networkOffset <= 0;
     overviewNetworkNext.disabled = overviewEnd >= model.networkTotal;
-    const headers: (string | HTMLElement)[] = ['Tick'];
-    for (const network of model.networks) {
-      const button = document.createElement('button');
-      button.type = 'button';
-      button.dataset.color = network.color;
-      const displayName = displayNetworkName(network.displayName ?? network.name);
-      button.textContent = displayName;
-      button.title = `Show signals for ${displayName}`;
-      button.addEventListener('click', () => {
-        waveformNetworkTargets.selectTarget({ id: network.id, label: displayName });
-        detailSignalOffset = 0;
-        requestedTimelineViewKey = '';
-        renderSimulation();
-      });
-      headers.push(button);
-    }
-    const table = timelineTable(headers);
+    const table = timelineTable(['Tick', ...model.networks.map(liveNetworkColumn)]);
     table.classList.add('timeline-overview');
     const body = table.tBodies[0]!;
     for (const row of model.ticks) {
       const element = document.createElement('tr');
-      element.dataset.selected = String(row.tick === selectedSimulationTick);
-      element.title = `Select T${row.tick}`;
-      element.addEventListener('click', () => selectSimulationTick(row.tick));
+      makeTimelineRowSelectable(element, row.tick);
       const tick = document.createElement('th');
       tick.scope = 'row';
       tick.textContent = `T${row.tick}`;
@@ -3863,9 +4601,7 @@ function renderTimeline(): void {
   const body = table.tBodies[0]!;
   for (const row of detail.ticks) {
     const element = document.createElement('tr');
-    element.dataset.selected = String(row.tick === selectedSimulationTick);
-    element.title = `Select T${row.tick}`;
-    element.addEventListener('click', () => selectSimulationTick(row.tick));
+    makeTimelineRowSelectable(element, row.tick);
     const tick = document.createElement('th');
     tick.scope = 'row';
     tick.textContent = `T${row.tick}`;
@@ -3900,6 +4636,7 @@ function renderTimeline(): void {
 
 function selectLiveInspectorView(view: 'values' | 'history'): void {
   const showValues = view === 'values';
+  mobileLiveViewTitle.textContent = showValues ? 'Signal values' : 'Signal history';
   liveValuesView.hidden = !showValues;
   liveHistoryView.hidden = showValues;
   liveValuesTab.setAttribute('aria-selected', String(showValues));
@@ -3908,13 +4645,13 @@ function selectLiveInspectorView(view: 'values' | 'history'): void {
   liveHistoryTab.tabIndex = showValues ? -1 : 0;
   if (showValues) {
     renderSelectedNetworkValues();
-    renderLiveValuesSnapshot();
   } else {
     renderTimeline();
   }
 }
 
 liveValuesTab.addEventListener('click', () => selectLiveInspectorView('values'));
+schematicValuesDetails.addEventListener('toggle', renderSelectedNetworkValues);
 liveHistoryTab.addEventListener('click', () => selectLiveInspectorView('history'));
 for (const tab of [liveValuesTab, liveHistoryTab])
   tab.addEventListener('keydown', (event) => {
@@ -3925,14 +4662,16 @@ for (const tab of [liveValuesTab, liveHistoryTab])
     next.focus();
   });
 
-waveformNetwork.addEventListener('change', () => {
+function onLiveNetworkChanged(): void {
   overviewNetworkOffset = 0;
   detailSignalOffset = 0;
-  liveValuesOffset = 0;
+  liveValuesNetworkOffset = 0;
+  liveValuesSignalOffset = 0;
   requestedTimelineViewKey = '';
   requestedLiveValuesKey = '';
   renderSimulation();
-});
+}
+waveformNetwork.addEventListener('change', onLiveNetworkChanged);
 timelineWindow.addEventListener('input', () => {
   overviewNetworkOffset = 0;
   detailSignalOffset = 0;
@@ -3966,26 +4705,42 @@ detailSignalNext.addEventListener('click', () => {
   renderTimeline();
 });
 liveValuesPrevious.addEventListener('click', () => {
-  liveValuesOffset = Math.max(0, liveValuesOffset - 50);
-  requestedLiveValuesKey = '';
+  if (currentLiveValuesPage === undefined) return;
+  liveValuesNetworkOffset = Math.max(
+    0,
+    currentLiveValuesPage.networkOffset - SIMULATION_VIEW_MAX_NETWORKS,
+  );
   renderLiveValuesSnapshot();
 });
 liveValuesNext.addEventListener('click', () => {
-  liveValuesOffset += 50;
-  requestedLiveValuesKey = '';
+  if (currentLiveValuesPage === undefined) return;
+  liveValuesNetworkOffset = currentLiveValuesPage.networkOffset + SIMULATION_VIEW_MAX_NETWORKS;
   renderLiveValuesSnapshot();
 });
-simulationReset.addEventListener('click', resetSimulationWorker);
+liveValuesSignalPrevious.addEventListener('click', () => {
+  if (currentLiveValuesPage === undefined) return;
+  liveValuesSignalOffset = Math.max(
+    0,
+    currentLiveValuesPage.signalOffset - SIMULATION_VIEW_MAX_SIGNALS,
+  );
+  renderLiveValuesSnapshot();
+});
+liveValuesSignalNext.addEventListener('click', () => {
+  if (currentLiveValuesPage === undefined) return;
+  liveValuesSignalOffset = currentLiveValuesPage.signalOffset + SIMULATION_VIEW_MAX_SIGNALS;
+  renderLiveValuesSnapshot();
+});
+simulationReset.addEventListener('click', () => void simulationTransport.reset());
 simulationStop.addEventListener('click', stopSimulationWorker);
 simulationPlay.addEventListener('click', () => {
   if (simulationRunState === 'running' || simulationRunState === 'pausing') {
     pauseSimulation();
     return;
   }
-  startSimulationRun('continuous');
+  void simulationTransport.run('continuous');
 });
 simulationStep.addEventListener('click', () => {
-  advanceSimulation(1);
+  void simulationTransport.run(1);
 });
 simulationSelectTick.addEventListener('click', () => {
   const tick = Number(simulationTick.value);
@@ -3996,7 +4751,20 @@ simulationSelectTick.addEventListener('click', () => {
   selectSimulationTick(tick);
 });
 simulationRun.addEventListener('click', () => {
-  advanceSimulation(boundedInputValue(simulationStepCount, 10, 10_000));
+  void simulationTransport.run(boundedInputValue(simulationStepCount, 10, 10_000));
+});
+simulationLatest.addEventListener('click', () => simulationTransport.latest());
+simulationStepCount.addEventListener('input', () => {
+  simulationRun.setAttribute(
+    'aria-label',
+    `Run ${boundedInputValue(simulationStepCount, 10, 10_000)} ticks`,
+  );
+});
+simulationConfirmationAccept.addEventListener('click', () => completeSimulationConfirmation(true));
+simulationConfirmationCancel.addEventListener('click', () => completeSimulationConfirmation(false));
+simulationConfirmationDialog.addEventListener('cancel', (event) => {
+  event.preventDefault();
+  completeSimulationConfirmation(false);
 });
 stateEditor.addEventListener('submit', (event) => {
   event.preventDefault();
@@ -4015,10 +4783,10 @@ stateRemoveSignal.addEventListener('click', () => {
 });
 stateClearNetwork.addEventListener('click', () => {
   if (!simulationReady) return;
-  simulationStateEdits.clearNetwork({
-    tick: selectedSimulationTick,
-    networkId: stateNetwork.value,
-  });
+  const networkId = stateNetwork.value;
+  void simulationTransport.editAtSelectedTick((tick) =>
+    simulationStateEdits.clearNetwork({ tick, networkId }),
+  );
 });
 
 function renderBlueprintPanel(view: BlueprintPanelView): void {
@@ -4029,7 +4797,7 @@ function renderBlueprintPanel(view: BlueprintPanelView): void {
   blueprintAdvisories.hidden = advisories.length === 0;
   blueprintResult.textContent = view.text;
   currentBlueprintJson = view.copyPayload;
-  copyBlueprint.disabled = view.copyPayload === undefined;
+  for (const button of copyBlueprintButtons) button.disabled = view.copyPayload === undefined;
   resetCopyButton();
 }
 
@@ -4352,7 +5120,7 @@ function renderSourceProof(
   return blueprint;
 }
 
-copyBlueprint.addEventListener('click', () => {
+function copyCurrentBlueprint(): void {
   if (currentBlueprintJson === undefined) return;
   const capturedOperation = operationCounter;
   const captured = {
@@ -4373,13 +5141,17 @@ copyBlueprint.addEventListener('click', () => {
   void copyText(captured.json)
     .then(() => {
       if (!isCurrentCopy()) return;
-      copyBlueprint.textContent = 'Copied';
-      copyBlueprint.dataset.state = 'copied';
+      for (const button of copyBlueprintButtons) {
+        button.textContent = 'Copied';
+        button.dataset.state = 'copied';
+      }
     })
     .catch(() => {
       if (!isCurrentCopy()) return;
-      copyBlueprint.textContent = 'Copy failed';
-      copyBlueprint.dataset.state = 'failed';
+      for (const button of copyBlueprintButtons) {
+        button.textContent = 'Copy failed';
+        button.dataset.state = 'failed';
+      }
     })
     .finally(() => {
       if (!isCurrentCopy()) return;
@@ -4387,7 +5159,9 @@ copyBlueprint.addEventListener('click', () => {
         if (isCurrentCopy()) resetCopyButton();
       }, 1800);
     });
-});
+}
+
+for (const button of copyBlueprintButtons) button.addEventListener('click', copyCurrentBlueprint);
 
 function setTestsWaiting(message: string): void {
   testTracePanel.clear(message);

@@ -155,11 +155,8 @@ describe('wide debugging workspace structure', () => {
       "prototypeProfileLoadMore.addEventListener('click', () => prototypeProfileFile.click())",
     );
     expect(css).toMatch(/\.prototype-profile-load\s*\{\s*display:\s*none;/);
-    expect(css).toMatch(
-      /\.prototype-settings-panel > \.prototype-profile-load-more\s*\{\s*display:\s*block;/,
-    );
-    expect(css).toContain('grid-template-columns: max-content minmax(0, 1fr)');
-    expect(css).toContain('max-width: min(42vw, 180px)');
+    expect(css).toContain('grid-template-columns: minmax(0, 1fr) 48px;');
+    expect(css).toContain('width: min(320px, calc(100vw - 16px));');
   });
 
   test('keeps the debug header grouped and the source chooser hidden until requested', () => {
@@ -241,16 +238,18 @@ describe('wide debugging workspace structure', () => {
     }
   });
 
-  test('keeps all document tabs in a dedicated scrollable mobile header row', () => {
-    expect(css).toContain('grid-template-rows: 72px 45px minmax(0, 1fr)');
-    expect(css).toContain('grid-template-rows: 34px 38px');
-    expect(css).toMatch(
-      /\.document-toolbar\s*\{[^}]*grid-column:\s*1\s*\/\s*-1;[^}]*grid-row:\s*2;/s,
+  test('keeps document tabs above a persistent mobile workbench navigation bar', () => {
+    const mobileCss = css.slice(css.lastIndexOf('/* Mobile workbench:'));
+    expect(mobileCss).toContain('grid-template-rows: 48px minmax(0, 1fr)');
+    expect(mobileCss).toContain('grid-row: 3;');
+    expect(mobileCss).toContain('grid-template-columns: repeat(4, minmax(0, 1fr));');
+    expect(mobileCss).toMatch(/\.document-toolbar \.document-tabs\s*\{[^}]*overflow-x:\s*auto;/s);
+    expect(mobileCss).toMatch(/\.mobile-panel-switcher button\s*\{[^}]*min-height:\s*48px;/s);
+    expect(html).toMatch(
+      /data-mobile-action="files"[\s\S]*data-mobile-action="editor"[\s\S]*data-mobile-action="schematic"[\s\S]*data-mobile-action="debug"/,
     );
-    expect(css).toMatch(/\.debug-workspace-context \.inspector-tabs\s*\{[^}]*overflow-x:\s*auto;/s);
-    expect(css).toContain('grid-template-columns: repeat(3, minmax(0, 1fr))');
-    expect(css).toMatch(/@media \(pointer: coarse\)\s*\{[^}]*min-height: 44px/s);
-    expect(css).not.toMatch(/\.document-tabs[^}]*display:\s*none/s);
+    expect(html).toContain('id="mobile-workbench-shade"');
+    expect(main).toContain('workbenchShell.dataset.mobilePage =');
   });
 
   test('shows live values from the Network filter and keeps port details in the Properties scroll area', () => {
@@ -277,13 +276,20 @@ describe('wide debugging workspace structure', () => {
       /\.debug-workspace-content\s*\{[^}]*display:\s*grid;[^}]*grid-template-rows:\s*minmax\(0,\s*1fr\);[^}]*overflow:\s*hidden;/s,
     );
     expect(css).toMatch(/\.debug-data-viewport\s*\{[^}]*min-height:\s*0;[^}]*overflow:\s*auto;/s);
+    expect(css).toMatch(/#live-data-viewport\s*\{[^}]*overflow:\s*auto;/s);
     expect(css).toMatch(
-      /#live-data-viewport\s*\{[^}]*overflow-x:\s*clip;[^}]*overflow-y:\s*auto;/s,
+      /#live-inspector \.waveform\s*\{[^}]*max-height:\s*none;[^}]*overflow:\s*visible;/s,
     );
     expect(css).toMatch(
-      /#live-inspector \.waveform\s*\{[^}]*overflow-x:\s*auto;[^}]*overflow-y:\s*hidden;[^}]*overscroll-behavior-x:\s*contain;/s,
+      /#live-inspector \.waveform\.debug-data-viewport\s*\{[^}]*overflow:\s*auto;/s,
     );
-    expect(css).toMatch(/#live-values-table\s*\{[^}]*max-width:\s*100%;[^}]*overflow-x:\s*auto;/s);
+    expect(html).toMatch(
+      /id="live-values-table"\s+class="waveform debug-data-viewport"\s+role="region"\s+aria-label="Current Network values"\s+tabindex="0"/,
+    );
+    expect(main).toContain(
+      "timelineTable(['Signal', ...snapshot.networks.map(liveNetworkColumn)])",
+    );
+    expect(main).toContain("timelineTable(['Tick', ...model.networks.map(liveNetworkColumn)])");
     expect(html).toMatch(
       /id="waveform"\s+class="waveform debug-data-viewport"\s+role="region"\s+aria-label="Current circuit timeline"\s+tabindex="0"/,
     );
@@ -321,9 +327,6 @@ describe('wide debugging workspace structure', () => {
       '.debug-workspace-header .simulation-transport-cell > output { align-self: center; }',
     );
     expect(normalizedCss).toContain('.debug-workspace-header .simulation-control-pair {');
-    expect(normalizedCss).toMatch(
-      /#live-inspector \.waveform \{[^}]*max-height: none;[^}]*overflow-x: auto;[^}]*overflow-y: hidden;/,
-    );
     expect(css).toMatch(
       /\.timeline-table th:first-child,\s*\.timeline-table td:first-child\s*\{[^}]*position:\s*sticky;[^}]*left:\s*0;/s,
     );
@@ -390,17 +393,15 @@ describe('wide debugging workspace structure', () => {
     );
     expect(normalizedCss.includes('.debug-workspace-header .simulation-buttons')).toBe(true);
     expect(normalizedCss.includes('.debug-workspace-header .waveform-head')).toBe(true);
-    expect(normalizedCss).toContain(
-      '.debug-workspace-header .simulation-buttons { display: contents; }',
+    const mobileCss = css.slice(css.lastIndexOf('/* Mobile workbench:')).replace(/\s+/g, ' ');
+    expect(mobileCss).toContain(
+      'grid-template-columns: repeat(3, minmax(0, 1fr)) minmax(0, 2fr) var(--debug-menu-width);',
     );
-    expect(normalizedCss).toContain(
-      '.debug-workspace-header .waveform-head { display: flex; flex: 1 1 auto; min-width: 0; align-items: center; gap: 3px; margin: 0; }',
+    expect(mobileCss).toContain(
+      '.debug-workspace-header .waveform-head { display: grid; grid-template-columns: minmax(0, 1fr) auto;',
     );
-    expect(normalizedCss).toContain(
-      '.debug-workspace-header .waveform-head label.waveform-network { min-width: 0; flex: 1 1 auto; }',
-    );
-    expect(normalizedCss).toContain(
-      '.debug-workspace-header .waveform-head select { width: 150px; max-width: 150px; flex: 0 0 auto; }',
+    expect(mobileCss).toContain(
+      '.debug-workspace-header .waveform-network select { width: 100%; max-width: 220px;',
     );
     expect(main).toContain('debugWorkspaceOutputControls.hidden = !showingOutput');
     expect(main).toContain('simulationToolbar.hidden = showingOutput || inTestContext');
@@ -428,7 +429,8 @@ describe('wide debugging workspace structure', () => {
     );
   });
 
-  test('keeps the collapsed state editor in the wide workspace and opens a full mobile Values panel', () => {
+  test('keeps the state editor collapsed and shows a compact selection card on mobile schematic', () => {
+    const mobileCss = css.slice(css.lastIndexOf('/* Mobile workbench:'));
     const stateEditor = html.match(
       /<details id="state-editor-details" class="state-editor-details">([\s\S]*?)<\/details>/,
     )?.[1];
@@ -437,26 +439,73 @@ describe('wide debugging workspace structure', () => {
     expect(css).toMatch(
       /\.debug-workspace\s*\{[^}]*grid-column:\s*2\s*\/\s*4;[^}]*grid-row:\s*2;/s,
     );
-    expect(css).toMatch(
-      /\.workbench-shell\[data-mobile-panel='values'\]\s*\{[^}]*grid-template-rows:\s*minmax\(0,[^;]+;[^}]*overflow:\s*hidden;/s,
-    );
-    expect(css).toMatch(
-      /\.workbench-shell\[data-mobile-panel='values'\]\s*>\s*\.debug-workspace\s*\{[^}]*grid-row:\s*2;[^}]*min-height:\s*0;/s,
-    );
+    expect(html).toContain('id="schematic-selection-details"');
     expect(main).toContain(
       "workbenchShell.dataset.schematicSelection = node === undefined ? 'none' : 'selected';",
     );
     expect(html).toContain('data-schematic-selection="none"');
-    expect(css).toMatch(
-      /\.workbench-shell\[data-mobile-panel='values'\]\[data-schematic-selection='none'\]\s*\{[^}]*grid-template-rows:\s*minmax\(0,\s*1fr\);/s,
+    expect(mobileCss).toContain(
+      ".workbench-shell[data-mobile-page='schematic'][data-schematic-selection='selected']",
     );
-    expect(css).toContain(
-      ".workbench-shell[data-mobile-panel='values'][data-schematic-selection='none'] > .inspector-panel",
+    expect(mobileCss).toContain('> .inspector-panel');
+    expect(mobileCss).toContain('#schematic-source-jump');
+    expect(mobileCss).toContain('#schematic-placement-jump');
+  });
+
+  test('uses the mobile workbench shell and keeps transport actions safe for historical ticks', () => {
+    const mobileCss = css.slice(css.lastIndexOf('/* Mobile workbench:'));
+    for (const id of [
+      'simulation-reset',
+      'simulation-play',
+      'simulation-step',
+      'simulation-run',
+      'simulation-step-count',
+      'simulation-latest',
+      'simulation-confirmation',
+      'live-history-tab',
+      'test-inspector',
+    ])
+      expect(html).toContain(`id="${id}"`);
+
+    expect(mobileCss).toContain(
+      ".workbench-shell[data-mobile-files-open='true'] > .explorer-panel",
     );
-    expect(css).toContain(
-      ".workbench-shell[data-mobile-panel='values'][data-schematic-selection='none'] > .debug-workspace",
+    expect(mobileCss).toContain(
+      ".workbench-shell[data-mobile-debug-open='true'] > .debug-workspace",
     );
-    expect(css).toContain(".workbench-shell[data-mobile-panel='output'] .editor-input-diagnostics");
+    expect(mobileCss).toContain("body > .workbench-shell[data-mobile-debug-open='true']");
+    expect(html).toMatch(
+      /id="debug-workspace-content"[^>]*><\/div>\s*<div\s+id="mobile-simulation-footer"/,
+    );
+    expect(main).toContain('[simulationLatest, mobileTickControls]');
+    expect(main).toContain('[simulationStop, mobileTickControls]');
+    expect(mobileCss).toContain("#live-values-tab[aria-selected='true']");
+    expect(mobileCss).toContain('min-height: 48px;');
+    expect(html).toContain('aria-label="Advance simulation by one tick"');
+    expect(main).toContain('void simulationTransport.run(1)');
+    expect(main).toContain(
+      'void simulationTransport.run(boundedInputValue(simulationStepCount, 10, 10_000))',
+    );
+    expect(main).toContain('void simulationTransport.editAtSelectedTick');
+    expect(main).toContain("simulationLatest.addEventListener('click'");
+  });
+
+  test('lets pointer and keyboard select captured history without replacing selection on tab changes', () => {
+    const rowSelection = main.slice(
+      main.indexOf('function makeTimelineRowSelectable('),
+      main.indexOf('function renderTimeline('),
+    );
+    const viewSelection = main.slice(
+      main.indexOf('function selectLiveInspectorView('),
+      main.indexOf("liveValuesTab.addEventListener('click'"),
+    );
+    expect(rowSelection).toContain('element.tabIndex = 0');
+    expect(rowSelection).toContain("element.addEventListener('click', select)");
+    expect(rowSelection).toContain("element.addEventListener('keydown'");
+    expect(rowSelection).toContain("event.key !== 'Enter' && event.key !== ' '");
+    expect(viewSelection).not.toContain('selectSimulationTick(');
+    expect(main).toContain('currentLiveValuesPage = response.view.view');
+    expect(main).toContain('simulationWorkerClient.selectTick(tick)');
   });
 });
 

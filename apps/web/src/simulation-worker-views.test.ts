@@ -8,6 +8,7 @@ import {
   simulationDetailView,
   simulationNetworkPage,
   simulationOverviewView,
+  simulationValuesMatrix,
   simulationValuesView,
 } from './simulation-worker-views.js';
 
@@ -34,6 +35,75 @@ function denseTimeline(ticks: number, signalCount: number): CircuitTimelineSampl
 }
 
 describe('simulation Worker view projections', () => {
+  test('pivots a tick by Network and qualified Signal with reliable zero values', () => {
+    const normal = signal('item', 'iron-plate', 'normal');
+    const rare = signal('item', 'iron-plate', 'rare');
+    const timeline: CircuitTimelineSample[] = [
+      {
+        tick: 7,
+        networks: [
+          {
+            id: networkId('red'),
+            name: 'same',
+            color: 'red',
+            signals: [{ signal: normal, value: 8 }],
+          },
+          {
+            id: networkId('green'),
+            name: 'same',
+            color: 'green',
+            signals: [{ signal: rare, value: -2 }],
+          },
+          { id: networkId('empty'), name: 'empty', color: 'red', signals: [] },
+        ],
+      },
+    ];
+    const matrix = simulationValuesMatrix(timeline, 7, undefined, 0, 0);
+    expect(matrix.signals).toEqual([normal, rare]);
+    expect(matrix.networks.map(({ id }) => id)).toEqual(['red', 'green', 'empty']);
+    expect(matrix.values).toEqual([
+      [8, 0],
+      [0, -2],
+      [0, 0],
+    ]);
+    expect(simulationValuesMatrix(timeline, 7, networkId('green'), 0, 0)).toMatchObject({
+      signals: [rare],
+      values: [[-2]],
+    });
+    expect(simulationValuesMatrix(timeline, 6, undefined, 0, 0)).toMatchObject({
+      state: 'unavailable',
+      unavailableReason: 'tick',
+      values: [],
+    });
+  });
+
+  test('pages both matrix axes independently without changing signal columns between row pages', () => {
+    const seed = denseTimeline(1, 80)[0]!;
+    const source = seed.networks[0]!;
+    const timeline = [
+      {
+        tick: seed.tick,
+        networks: Array.from({ length: 42 }, (_, index) => ({
+          ...source,
+          id: networkId(`network-${index}`),
+          signals: index === 0 ? [] : source.signals,
+        })),
+      },
+    ];
+    const first = simulationValuesMatrix(timeline, 0, undefined, 0, 32);
+    const last = simulationValuesMatrix(timeline, 0, undefined, 32, 32);
+    expect(first.values).toHaveLength(16);
+    expect(first.values[0]).toEqual(Array(32).fill(0));
+    expect(last).toMatchObject({
+      networkOffset: 32,
+      signalOffset: 32,
+      networkTotal: 42,
+      signalTotal: 80,
+    });
+    expect(last.values).toHaveLength(10);
+    expect(last.signals).toEqual(first.signals);
+  });
+
   test('bounds overview cells and previews for a dense history and many Networks', () => {
     const timeline = Array.from({ length: 512 }, (_, tick) => ({
       tick,

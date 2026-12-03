@@ -71,16 +71,15 @@ cell += cell + 1;`,
         kind: 'values',
         tick: 0,
         networkId: cell.id,
-        filter: '',
-        offset: 0,
-        limit: 50,
+        networkOffset: 0,
+        signalOffset: 0,
       },
     });
     expect(responses.at(-1)).toMatchObject({
       kind: 'view',
       view: {
         kind: 'values',
-        view: { state: 'observed', tick: 0, rows: [{ signal: signalA, value: 1 }] },
+        view: { state: 'observed', tick: 0, signals: [signalA], values: [[1]] },
       },
     });
 
@@ -91,7 +90,7 @@ cell += cell + 1;`,
       generation: 1,
       requestId: 6,
       query: {
-        kind: 'values',
+        kind: 'schematic-values',
         tick: 3,
         networkId: cell.id,
         filter: '',
@@ -102,7 +101,7 @@ cell += cell + 1;`,
     expect(responses.at(-1)).toMatchObject({
       kind: 'view',
       view: {
-        kind: 'values',
+        kind: 'schematic-values',
         view: { state: 'observed', tick: 3, rows: [{ signal: signalA, value: 4 }] },
       },
     });
@@ -129,12 +128,19 @@ cell += cell + 1;`,
         kind: 'query',
         generation: 1,
         requestId,
-        query: { kind: 'values', tick, networkId: cell.id, filter: '', offset: 0, limit: 50 },
+        query: {
+          kind: 'schematic-values',
+          tick,
+          networkId: cell.id,
+          filter: '',
+          offset: 0,
+          limit: 50,
+        },
       });
       expect(responses.at(-1)).toMatchObject({
         kind: 'view',
         view: {
-          kind: 'values',
+          kind: 'schematic-values',
           view: { state: 'observed', tick, rows: [{ signal: signalA, value }] },
         },
       });
@@ -163,7 +169,7 @@ cell += cell + 1;`,
       generation: 1,
       requestId: 3,
       query: {
-        kind: 'values',
+        kind: 'schematic-values',
         tick: 0,
         networkId: output.id,
         filter: '',
@@ -173,7 +179,7 @@ cell += cell + 1;`,
     });
     expect(responses.at(-1)).toMatchObject({
       kind: 'view',
-      view: { kind: 'values', view: { state: 'empty', tick: 0, rows: [] } },
+      view: { kind: 'schematic-values', view: { state: 'empty', tick: 0, rows: [] } },
     });
 
     const editedSignal = signal('virtual', 'signal-A', 'rare');
@@ -195,7 +201,7 @@ cell += cell + 1;`,
       generation: 1,
       requestId: 6,
       query: {
-        kind: 'values',
+        kind: 'schematic-values',
         tick: 1,
         networkId: output.id,
         filter: 'signal-A@rare',
@@ -207,7 +213,7 @@ cell += cell + 1;`,
     expect(values).toMatchObject({
       kind: 'view',
       view: {
-        kind: 'values',
+        kind: 'schematic-values',
         view: {
           state: 'observed',
           tick: 1,
@@ -234,7 +240,7 @@ cell += cell + 1;`,
       generation: 1,
       requestId: 10,
       query: {
-        kind: 'values',
+        kind: 'schematic-values',
         tick: 1,
         networkId: output.id,
         filter: '',
@@ -244,7 +250,7 @@ cell += cell + 1;`,
     });
     expect(responses.at(-1)).toMatchObject({
       kind: 'view',
-      view: { kind: 'values', view: { state: 'empty', tick: 1, rows: [] } },
+      view: { kind: 'schematic-values', view: { state: 'empty', tick: 1, rows: [] } },
     });
     send({ kind: 'select-tick', generation: 1, requestId: 11, tick: 3 });
     expect(responses.at(-1)).toMatchObject({ kind: 'selected', accepted: false, tick: 3 });
@@ -309,11 +315,18 @@ cell += cell + 1;`,
       kind: 'query',
       generation: 2,
       requestId: 5,
-      query: { kind: 'values', tick: 0, networkId: output.id, filter: '', offset: 0, limit: 50 },
+      query: {
+        kind: 'schematic-values',
+        tick: 0,
+        networkId: output.id,
+        filter: '',
+        offset: 0,
+        limit: 50,
+      },
     });
     expect(responses.at(-1)).toMatchObject({
       kind: 'view',
-      view: { kind: 'values', view: { state: 'empty', tick: 0, rows: [] } },
+      view: { kind: 'schematic-values', view: { state: 'empty', tick: 0, rows: [] } },
     });
   });
 

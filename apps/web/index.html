@@ -2,7 +2,7 @@
 <html lang="en">
   <head>
     <meta charset="UTF-8" />
-    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
     <meta
       name="description"
       content="CombLang browser-local compiler workbench for Factorio 2.1 circuit networks"
@@ -116,11 +116,67 @@
         </details>
       </div>
     </header>
-    <nav class="mobile-panel-switcher" aria-label="Workspace panels">
-      <button type="button" data-mobile-panel="files">Files</button>
-      <button type="button" data-mobile-panel="editor" aria-pressed="true">Code</button>
-      <button type="button" data-mobile-panel="values">Values</button>
-      <button type="button" data-mobile-panel="output">Output</button>
+    <nav class="desktop-workbench-only desktop-activity-rail" aria-label="Workspace panels">
+      <button
+        type="button"
+        data-panel-toggle="explorer"
+        aria-controls="explorer-panel"
+        aria-expanded="true"
+        aria-label="Files"
+        title="Files"
+      >
+        <svg viewBox="0 0 20 20" aria-hidden="true"><path d="M2.5 5.5h5l2 2h8v8h-15z" /></svg>
+      </button>
+      <button id="desktop-open-tests" type="button" aria-label="Open tests" title="Open tests">
+        <svg viewBox="0 0 20 20" aria-hidden="true"><path d="m4 10 4 4 8-8" /></svg>
+      </button>
+      <button
+        type="button"
+        data-panel-toggle="properties"
+        aria-controls="inspector-panel"
+        aria-expanded="true"
+        aria-label="Properties"
+        title="Properties"
+      >
+        <svg viewBox="0 0 20 20" aria-hidden="true"><path d="M3 4h14v12H3zm9 0v12" /></svg>
+      </button>
+      <button
+        type="button"
+        data-panel-toggle="debug"
+        aria-controls="debug-workspace"
+        aria-expanded="true"
+        aria-label="Debug"
+        title="Debug"
+      >
+        <svg viewBox="0 0 20 20" aria-hidden="true"><path d="M3 4h14v12H3zm0 8h14" /></svg>
+      </button>
+    </nav>
+    <nav class="mobile-panel-switcher" aria-label="Mobile workbench">
+      <button type="button" data-mobile-action="files" aria-label="Files" aria-pressed="false">
+        <svg viewBox="0 0 20 20" aria-hidden="true"><path d="M2 5h6l2 2h8v9H2z" /></svg>
+        <span>Files</span>
+      </button>
+      <button type="button" data-mobile-action="editor" aria-label="Editor" aria-pressed="true">
+        <svg viewBox="0 0 20 20" aria-hidden="true"><path d="M3 5h14M3 10h14M3 15h14" /></svg>
+        <span>Editor</span>
+      </button>
+      <button
+        type="button"
+        data-mobile-action="schematic"
+        aria-label="Schematic"
+        aria-pressed="false"
+      >
+        <svg viewBox="0 0 20 20" aria-hidden="true">
+          <path d="M4 3h5v5H4zm7 9h5v5h-5zM9 5h3v9h-1" />
+        </svg>
+        <span>Schematic</span>
+      </button>
+      <button type="button" data-mobile-action="debug" aria-label="Debug" aria-pressed="false">
+        <svg viewBox="0 0 20 20" aria-hidden="true">
+          <path d="M2 11h4l2-6 4 10 2-4h4" />
+        </svg>
+        <span>Debug</span>
+      </button>
     </nav>
 
     <main
@@ -129,39 +185,137 @@
       data-schematic-selection="none"
       aria-label="CombLang workbench"
     >
+      <button
+        id="mobile-workbench-shade"
+        class="mobile-workbench-shade"
+        type="button"
+        aria-label="Close mobile panel"
+        hidden
+      ></button>
+      <div id="mobile-recorded-context" class="mobile-recorded-context" hidden>
+        <output id="mobile-recorded-status" aria-live="polite"></output>
+        <button id="mobile-context-live" type="button">Live</button>
+      </div>
       <aside id="explorer-panel" class="explorer-panel" aria-label="Files and tests">
-        <div class="panel-heading"><h2>Files</h2></div>
-        <div class="header-compile-status">
-          <span class="status-light" aria-hidden="true"></span>
-          <output id="status" data-state="pending" aria-live="polite">Waiting for source…</output>
-          <button id="compiler-stop" type="button">Stop</button>
-        </div>
-        <section class="explorer-section" aria-labelledby="documents-heading">
-          <div class="explorer-section-heading project-files-heading">
-            <h3 id="documents-heading">Project files</h3>
-            <button id="project-file-create" type="button">New file</button>
+        <div class="panel-heading mobile-file-panel-heading">
+          <h2>
+            <span class="desktop-explorer-title">Explorer</span
+            ><span class="mobile-explorer-title">Files</span>
+          </h2>
+          <div class="mobile-file-actions">
+            <button
+              id="mobile-file-search-toggle"
+              type="button"
+              aria-label="Search project files"
+              aria-expanded="false"
+            >
+              ⌕
+            </button>
+            <button id="mobile-file-drawer-close" type="button" aria-label="Close Files">×</button>
           </div>
+          <label id="mobile-file-search-field" class="mobile-file-search" hidden>
+            <span class="visually-hidden">Filter project files</span>
+            <input id="mobile-file-search" type="search" autocomplete="off" />
+          </label>
+        </div>
+        <div id="explorer-compile-status" class="explorer-compile-status">
+          <div class="header-compile-status">
+            <span class="status-light" aria-hidden="true"></span>
+            <output id="status" data-state="pending" aria-live="polite">Waiting for source…</output>
+            <button id="compiler-stop" type="button">Stop</button>
+          </div>
+        </div>
+        <section class="explorer-section project-explorer" aria-labelledby="documents-heading">
+          <div class="explorer-section-heading project-files-heading">
+            <h3 id="documents-heading" title="Drop a file here to move it to the project root">
+              Project
+            </h3>
+            <button id="project-file-create" type="button" aria-label="New file" title="New file">
+              <span class="desktop-workbench-only project-new-file-icon" aria-hidden="true">+</span>
+              <span class="mobile-explorer-title">New file</span>
+            </button>
+            <button
+              id="project-folder-create"
+              type="button"
+              aria-label="New folder"
+              title="New folder"
+            >
+              <span
+                class="desktop-workbench-only project-tree-folder-icon"
+                aria-hidden="true"
+              ></span>
+              <span class="mobile-explorer-title">New folder</span>
+            </button>
+          </div>
+          <form id="project-create-form" class="project-create-form" hidden>
+            <label id="project-create-label" class="visually-hidden" for="project-create-path"
+              >New file</label
+            >
+            <input
+              id="project-create-path"
+              name="path"
+              type="text"
+              autocomplete="off"
+              spellcheck="false"
+              aria-describedby="project-create-error"
+              required
+            />
+            <button id="project-create-submit" type="submit" aria-label="Apply" title="Apply">
+              ✓
+            </button>
+            <button id="project-create-cancel" type="button" aria-label="Cancel" title="Cancel">
+              ×
+            </button>
+            <output id="project-create-error" aria-live="polite"></output>
+          </form>
           <output
             id="project-storage-status"
             class="project-storage-status"
             aria-live="polite"
           ></output>
-          <div id="project-file-list" class="explorer-items project-file-list" role="list"></div>
-          <div class="project-file-roles">
-            <output id="project-active-file" aria-live="polite"></output>
-            <div>
-              <button id="project-set-circuit" type="button">Set as circuit</button>
-              <button id="project-set-test" type="button">Set as tests</button>
-              <button id="project-clear-test" type="button">Clear tests</button>
+          <div id="project-file-list" class="project-file-list"></div>
+          <div id="project-root-drop-zone" class="project-root-drop-zone" aria-hidden="true">
+            Move to project root
+          </div>
+          <details class="project-explorer-actions">
+            <summary aria-label="Project actions" title="Project actions">
+              <span class="desktop-workbench-only" aria-hidden="true">···</span>
+              <span class="mobile-explorer-title">Project actions</span>
+            </summary>
+            <div class="project-explorer-menu">
+              <div class="project-file-roles">
+                <output id="project-active-file" aria-live="polite"></output>
+                <div>
+                  <button id="project-set-circuit" type="button">Set as circuit</button>
+                  <button id="project-set-test" type="button">Set as tests</button>
+                  <button id="project-clear-test" type="button">Clear tests</button>
+                </div>
+              </div>
+              <div class="project-transfer-actions">
+                <button id="project-export" type="button">Export project</button>
+                <button id="project-import" type="button">Import project</button>
+                <input
+                  id="project-import-file"
+                  type="file"
+                  accept=".json,application/json"
+                  hidden
+                />
+              </div>
+              <div class="desktop-workbench-only project-blueprint-actions">
+                <button type="button" data-blueprint-tool="import" aria-pressed="false">
+                  Import blueprint
+                </button>
+                <button type="button" data-blueprint-tool="export" aria-pressed="false">
+                  Export blueprint
+                </button>
+              </div>
             </div>
-          </div>
-          <div class="project-transfer-actions">
-            <button id="project-export" type="button">Export project</button>
-            <button id="project-import" type="button">Import project</button>
-            <input id="project-import-file" type="file" accept=".json,application/json" hidden />
-          </div>
+          </details>
         </section>
-        <section class="explorer-section" aria-labelledby="outputs-heading">
+        <section
+          class="explorer-section generated-views-shortcut"
+          aria-labelledby="outputs-heading"
+        >
           <h3 id="outputs-heading">Generated views</h3>
           <div class="explorer-items">
             <button class="explorer-item" type="button" data-workbench-document="schematic">
@@ -172,7 +326,10 @@
             </button>
           </div>
         </section>
-        <section class="explorer-section" aria-labelledby="blueprint-tools-heading">
+        <section
+          class="explorer-section explorer-blueprint-shortcuts"
+          aria-labelledby="blueprint-tools-heading"
+        >
           <h3 id="blueprint-tools-heading">Blueprint tools</h3>
           <div class="explorer-items">
             <button
@@ -238,6 +395,23 @@
       </dialog>
 
       <section id="editor-column" class="editor-column" aria-label="Editor and output">
+        <div class="project-document-strip">
+          <nav
+            id="project-editor-tabs"
+            class="project-editor-tabs"
+            role="tablist"
+            aria-label="Open project files"
+          ></nav>
+          <button
+            id="desktop-schematic-view"
+            class="desktop-workbench-only"
+            type="button"
+            aria-controls="schematic-document"
+            aria-pressed="false"
+          >
+            Schematic
+          </button>
+        </div>
         <section class="document-views" aria-label="Active document">
           <section
             id="source-document"
@@ -245,11 +419,11 @@
             role="tabpanel"
             aria-label="Source editor"
           >
-            <div class="pane editor-pane">
+            <div class="project-editor-pane">
               <div class="pane-header">
                 <span>Source</span>
                 <div class="editor-meta">
-                  <small id="editor-label">main.factorio.ts · CodeMirror 6</small>
+                  <small id="editor-label">main.factorio.ts</small>
                   <button id="find-in-schematic" type="button">Find in schematic</button>
                   <button id="source-go-to-definition" type="button">Go to definition</button>
                   <button id="source-explain-operator" type="button">Explain operator</button>
@@ -257,12 +431,6 @@
                   <button id="editor-mode" type="button">Native editor</button>
                 </div>
               </div>
-              <nav
-                id="project-editor-tabs-source"
-                class="project-editor-tabs"
-                role="tablist"
-                aria-label="Project files"
-              ></nav>
               <output id="find-in-schematic-status" aria-live="polite"></output>
               <output id="placement-edit-global-status" aria-live="polite"></output>
               <div id="source-editor" class="source-editor"></div>
@@ -286,45 +454,29 @@
             aria-label="Test editor"
             hidden
           >
-            <section class="test-panel test-editor-document" aria-labelledby="test-title">
-              <div class="test-panel-header">
-                <div>
-                  <p class="section-kicker">Browser-local test document</p>
-                  <h2 id="test-title">Circuit tests</h2>
-                </div>
-                <div class="test-actions">
+            <div class="project-editor-pane">
+              <div class="pane-header">
+                <span>Tests</span>
+                <div class="editor-meta">
+                  <small id="test-editor-label">circuit.test.ts</small>
                   <button id="add-test" type="button">Add test</button>
+                  <button id="test-go-to-definition" type="button">Go to definition</button>
+                  <button id="test-explain-operator" type="button">Explain operator</button>
+                  <button id="test-editor-mode" type="button">Native editor</button>
                 </div>
               </div>
-              <div class="pane test-editor-pane">
-                <div class="pane-header">
-                  <span>Tests</span>
-                  <div class="editor-meta">
-                    <small id="test-editor-label">circuit.test.js · CodeMirror 6</small>
-                    <button id="test-go-to-definition" type="button">Go to definition</button>
-                    <button id="test-explain-operator" type="button">Explain operator</button>
-                    <button id="test-editor-mode" type="button">Native editor</button>
-                  </div>
-                </div>
-                <nav
-                  id="project-editor-tabs-tests"
-                  class="project-editor-tabs"
-                  role="tablist"
-                  aria-label="Project files"
-                ></nav>
-                <div id="test-editor" class="source-editor test-editor"></div>
-                <div
-                  id="test-operator-explanation"
-                  class="operator-explanation"
-                  role="status"
-                  aria-live="polite"
-                  hidden
-                >
-                  <span data-operator-explanation-text></span>
-                  <button type="button" aria-label="Dismiss operator explanation">×</button>
-                </div>
+              <div id="test-editor" class="source-editor test-editor"></div>
+              <div
+                id="test-operator-explanation"
+                class="operator-explanation"
+                role="status"
+                aria-live="polite"
+                hidden
+              >
+                <span data-operator-explanation-text></span>
+                <button type="button" aria-label="Dismiss operator explanation">×</button>
               </div>
-            </section>
+            </div>
           </section>
 
           <section
@@ -608,22 +760,53 @@
                     <div class="simulation-transport-cell">
                       <output id="simulation-status">T0 paused</output>
                       <div class="simulation-transport-controls">
-                        <button id="simulation-reset" type="button">Reset</button>
-                        <button id="simulation-play" type="button">Play</button>
+                        <button id="simulation-reset" type="button" aria-label="Reset simulation">
+                          <span>Reset</span>
+                          <svg viewBox="0 0 20 20" aria-hidden="true">
+                            <path d="M4 8a6 6 0 1 1 1 7M4 3v5h5" />
+                          </svg>
+                        </button>
+                        <button id="simulation-play" type="button" aria-label="Play simulation">
+                          <span id="simulation-play-label">Play</span>
+                          <svg viewBox="0 0 20 20" aria-hidden="true">
+                            <path class="play-icon" d="M6 4l10 6-10 6z" />
+                            <path class="pause-icon" d="M7 4v12m6-12v12" />
+                          </svg>
+                        </button>
                         <button id="simulation-stop" type="button" disabled hidden>
                           Stop Worker
                         </button>
-                        <button id="simulation-step" type="button">Step</button>
+                        <button
+                          id="simulation-step"
+                          type="button"
+                          aria-label="Advance simulation by one tick"
+                        >
+                          <span>Step</span>
+                          <svg viewBox="0 0 20 20" aria-hidden="true">
+                            <path d="M4 4l8 6-8 6zM13 4v12m4-8 1-1v6" />
+                          </svg>
+                        </button>
                       </div>
                     </div>
                     <div class="simulation-control-pair">
                       <label
                         ><span>Tick</span
-                        ><input id="simulation-tick" type="number" min="0" value="0"
+                        ><input
+                          id="simulation-tick"
+                          type="number"
+                          min="0"
+                          value="0"
+                          aria-label="Tick to inspect"
                       /></label>
-                      <button id="simulation-select-tick" type="button">Go</button>
+                      <button
+                        id="simulation-select-tick"
+                        type="button"
+                        aria-label="Go to entered tick"
+                      >
+                        Go
+                      </button>
                     </div>
-                    <div class="simulation-control-pair">
+                    <div class="simulation-control-pair simulation-run-control">
                       <label
                         ><span>Steps</span
                         ><input
@@ -632,8 +815,14 @@
                           min="1"
                           max="10000"
                           value="10"
+                          aria-label="Number of ticks to run"
                       /></label>
-                      <button id="simulation-run" type="button">Run N</button>
+                      <button id="simulation-run" type="button" aria-label="Run N ticks">
+                        <span>Run N</span>
+                        <svg viewBox="0 0 20 20" aria-hidden="true">
+                          <path d="M3 5l6 5-6 5zM10 5v10m4-10-2 10m6-10-2 10m-3-7h6m-7 4h6" />
+                        </svg>
+                      </button>
                     </div>
                     <label class="simulation-rows-control"
                       ><span>Rows</span
@@ -655,6 +844,7 @@
                       <output id="network-options-page"></output>
                       <button id="network-options-next" type="button">Next Networks</button>
                     </div>
+                    <button id="simulation-latest" type="button" hidden>Latest</button>
                     <nav class="live-view-tabs" role="tablist" aria-label="Live values view">
                       <button
                         id="live-values-tab"
@@ -677,6 +867,10 @@
                       </button>
                     </nav>
                     <span id="waveform-view-label" class="visually-hidden">Networks overview</span>
+                    <div class="mobile-live-caption">
+                      <strong id="mobile-live-view-title">Signal history</strong>
+                      <output id="mobile-live-tick-status"></output>
+                    </div>
                   </div>
                 </div>
                 <div id="live-data-viewport" class="debug-data-viewport">
@@ -686,42 +880,60 @@
                     aria-labelledby="live-values-tab"
                     hidden
                   >
-                    <section id="selected-network-live" class="selected-network-live" hidden>
-                      <div class="schematic-inspector-heading">
-                        <div>
-                          <p class="section-kicker">Live workspace</p>
-                          <h3 id="selected-network-title">Selected network values</h3>
+                    <details id="selected-network-values-details" hidden>
+                      <summary>Schematic Network details</summary>
+                      <section id="selected-network-live" class="selected-network-live" hidden>
+                        <div class="schematic-inspector-heading">
+                          <div>
+                            <p class="section-kicker">Live workspace</p>
+                            <h3 id="selected-network-title">Selected network values</h3>
+                          </div>
+                          <button id="return-to-schematic" type="button">
+                            Return to schematic
+                          </button>
                         </div>
-                        <button id="return-to-schematic" type="button">Return to schematic</button>
-                      </div>
-                      <p id="selected-network-context"></p>
-                      <label class="selected-network-search">
-                        <span>Filter signals</span>
-                        <input
-                          id="selected-network-filter"
-                          type="search"
-                          autocomplete="off"
-                          aria-label="Filter selected network signals"
-                        />
-                      </label>
-                      <output id="selected-network-status" aria-live="polite"></output>
-                      <output id="selected-network-metrics"></output>
-                      <ul id="selected-network-signals" class="selected-network-signals"></ul>
-                      <div class="schematic-catalog-paging">
-                        <button id="selected-network-prev" type="button">Previous signals</button>
-                        <output id="selected-network-page"></output>
-                        <button id="selected-network-next" type="button">Next signals</button>
-                      </div>
-                    </section>
+                        <p id="selected-network-context"></p>
+                        <label class="selected-network-search">
+                          <span>Filter signals</span>
+                          <input
+                            id="selected-network-filter"
+                            type="search"
+                            autocomplete="off"
+                            aria-label="Filter selected network signals"
+                          />
+                        </label>
+                        <output id="selected-network-status" aria-live="polite"></output>
+                        <output id="selected-network-metrics"></output>
+                        <ul id="selected-network-signals" class="selected-network-signals"></ul>
+                        <div class="schematic-catalog-paging">
+                          <button id="selected-network-prev" type="button">Previous signals</button>
+                          <output id="selected-network-page"></output>
+                          <button id="selected-network-next" type="button">Next signals</button>
+                        </div>
+                      </section>
+                    </details>
                     <div id="live-values-snapshot" class="live-values-snapshot">
-                      <output id="live-values-status"></output>
-                      <p id="selected-network-empty" class="live-values-empty" hidden></p>
-                      <div id="live-values-table" aria-label="Current Network values"></div>
+                      <p id="selected-network-empty" class="proof-empty" hidden></p>
                       <div id="live-values-paging" class="simulation-page-controls">
-                        <button id="live-values-prev" type="button">Previous values</button>
+                        <button id="live-values-prev" type="button">Previous Networks</button>
                         <output id="live-values-page"></output>
-                        <button id="live-values-next" type="button">Next values</button>
+                        <button id="live-values-next" type="button">Next Networks</button>
                       </div>
+                      <div id="live-values-signal-paging" class="simulation-page-controls" hidden>
+                        <button id="live-values-signals-prev" type="button">
+                          Previous signals
+                        </button>
+                        <output id="live-values-signals-page"></output>
+                        <button id="live-values-signals-next" type="button">Next signals</button>
+                      </div>
+                      <div
+                        id="live-values-table"
+                        class="waveform debug-data-viewport"
+                        role="region"
+                        aria-label="Current Network values"
+                        tabindex="0"
+                        hidden
+                      ></div>
                     </div>
                   </section>
                   <section
@@ -922,6 +1134,14 @@
                 ></div>
                 <div id="test-debug" class="test-debug"></div>
               </div>
+              <div id="mobile-test-footer" class="mobile-debug-footer">
+                <div id="mobile-test-paging"></div>
+                <button id="test-show-schematic" type="button">Show in schematic</button>
+                <details id="mobile-trace-range" class="mobile-tick-menu">
+                  <summary>Range <span aria-hidden="true">⌄</span></summary>
+                  <div id="mobile-trace-range-controls" class="mobile-tick-controls"></div>
+                </details>
+              </div>
             </section>
           </section>
         </div>
@@ -931,6 +1151,9 @@
         <header id="debug-workspace-header" class="debug-workspace-header">
           <h2 class="visually-hidden">Debug workspace</h2>
           <div class="debug-workspace-context"></div>
+          <div class="mobile-debug-dock-controls">
+            <output id="mobile-debug-status" aria-live="polite"></output>
+          </div>
           <div class="debug-workspace-output-controls" hidden>
             <output id="test-status" data-state="pending" aria-live="polite">
               Waiting for compiler…
@@ -939,6 +1162,19 @@
           </div>
         </header>
         <div id="debug-workspace-content" class="debug-workspace-content"></div>
+        <div
+          id="mobile-simulation-footer"
+          class="mobile-debug-footer mobile-simulation-footer"
+          hidden
+        >
+          <div id="mobile-transport-actions"></div>
+          <details id="mobile-tick-menu" class="mobile-tick-menu">
+            <summary>
+              <span id="mobile-tick-label">Tick 0</span><span aria-hidden="true">⌄</span>
+            </summary>
+            <div id="mobile-tick-controls" class="mobile-tick-controls"></div>
+          </details>
+        </div>
       </section>
 
       <div
@@ -974,6 +1210,27 @@
         data-panel-resizer="debug"
       ></div>
     </main>
+    <dialog
+      id="simulation-confirmation"
+      aria-labelledby="simulation-confirmation-title"
+      aria-describedby="simulation-confirmation-detail"
+    >
+      <section class="simulation-confirmation-card">
+        <h2 id="simulation-confirmation-title">Confirm simulation change</h2>
+        <p id="simulation-confirmation-detail"></p>
+        <div class="simulation-confirmation-actions">
+          <button id="simulation-confirmation-cancel" type="button">Cancel</button>
+          <button id="simulation-confirmation-accept" type="button">Continue</button>
+        </div>
+      </section>
+    </dialog>
+    <footer class="desktop-workbench-only desktop-status-bar" aria-label="Workspace status">
+      <span>Tests <output id="desktop-test-summary">Pending</output></span>
+      <span>Entry <output id="desktop-circuit-entry"></output></span>
+      <div id="desktop-compile-status"></div>
+      <button id="desktop-copy-blueprint" type="button" disabled>Copy blueprint</button>
+      <div id="desktop-environment"></div>
+    </footer>
     <script type="module" src="/src/main.ts"></script>
   </body>
 </html>

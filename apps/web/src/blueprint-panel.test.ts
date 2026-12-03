@@ -757,7 +757,7 @@ describe('blueprint panel browser wiring contract', () => {
     expect(main).toContain('event.data.revision !== currentRevision');
     const preview = main.slice(
       main.indexOf('function renderSourceProof('),
-      main.indexOf("copyBlueprint.addEventListener('click'"),
+      main.indexOf('function copyCurrentBlueprint('),
     );
     expect(preview).not.toContain('annotateBlueprintSourceComments');
     const schedule = main.slice(
@@ -778,12 +778,14 @@ describe('blueprint panel browser wiring contract', () => {
     expect(main).toContain('diagnostic.span.fileId === sourceFileId(testEditorPath!)');
     expect(main).not.toContain('setDiagnostics(parsed.blueprintExport');
     const copy = main.slice(
-      main.indexOf("copyBlueprint.addEventListener('click'"),
+      main.indexOf('function copyCurrentBlueprint('),
       main.indexOf('function setTestsWaiting('),
     );
     expect(copy).toContain('blueprintCopyIsCurrent');
     expect(copy.match(/if \(!isCurrentCopy\(\)\) return;/g)).toHaveLength(3);
     expect(copy).toContain('copyText(captured.json)');
+    expect(main).toContain("requiredElement<HTMLButtonElement>('#desktop-copy-blueprint')");
+    expect(copy).toContain("button.addEventListener('click', copyCurrentBlueprint)");
   });
 });
 
