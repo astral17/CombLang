@@ -325,7 +325,7 @@
   }
 
   .workbench-shell :is(.project-editor-tabs, .inspector-tabs, .live-view-tabs) button[role='tab'],
-  .project-document-strip #desktop-schematic-view {
+  .project-document-strip :is(#desktop-schematic-open-beside, #desktop-schematic-view) {
     font-size: var(--ui-font-size);
   }
 
@@ -353,8 +353,14 @@
     box-shadow: inset 0 2px var(--desktop-accent);
   }
 
+  .project-document-strip #desktop-schematic-open-beside[aria-pressed='true'] {
+    color: var(--control-foreground);
+    background: var(--desktop-surface);
+    box-shadow: inset 0 2px var(--desktop-accent);
+  }
+
   .project-document-strip .project-file-tab button,
-  .project-document-strip #desktop-schematic-view {
+  .project-document-strip :is(#desktop-schematic-open-beside, #desktop-schematic-view) {
     min-width: 0;
     border: 0;
     border-radius: 0;
@@ -382,11 +388,11 @@
   }
 
   .project-document-strip .project-file-tab-close:hover:not(:disabled),
-  .project-document-strip #desktop-schematic-view:hover {
+  .project-document-strip :is(#desktop-schematic-open-beside, #desktop-schematic-view):hover {
     background: var(--control-background-hover);
   }
 
-  .project-document-strip #desktop-schematic-view {
+  .project-document-strip :is(#desktop-schematic-open-beside, #desktop-schematic-view) {
     display: inline-block;
     flex: 0 0 auto;
     border-left: 1px solid var(--desktop-edge);

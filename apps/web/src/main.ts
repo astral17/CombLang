@@ -395,7 +395,16 @@ const projectSetCircuit = requiredElement<HTMLButtonElement>('#project-set-circu
 const projectSetTest = requiredElement<HTMLButtonElement>('#project-set-test');
 const projectClearTest = requiredElement<HTMLButtonElement>('#project-clear-test');
 const projectEditorTabs = requiredElement<HTMLElement>('#project-editor-tabs');
+const desktopSchematicOpenBeside = requiredElement<HTMLButtonElement>(
+  '#desktop-schematic-open-beside',
+);
 const desktopSchematicView = requiredElement<HTMLButtonElement>('#desktop-schematic-view');
+const desktopSchematicClose = requiredElement<HTMLButtonElement>('#desktop-schematic-close');
+const documentViews = requiredElement<HTMLElement>('.document-views');
+const schematicSidecar = requiredElement<HTMLElement>('#schematic-sidecar');
+const schematicDocument = requiredElement<HTMLElement>('#schematic-document');
+const schematicDocumentPosition = document.createComment('Central schematic document');
+schematicDocument.before(schematicDocumentPosition);
 const desktopOpenTests = requiredElement<HTMLButtonElement>('#desktop-open-tests');
 const desktopOpenFiles = new Set([workbenchProject.activeFile]);
 const sourceGoToDefinition = requiredElement<HTMLButtonElement>('#source-go-to-definition');
@@ -413,7 +422,7 @@ const testShowSchematic = requiredElement<HTMLButtonElement>('#test-show-schemat
 const documentPanels: Readonly<Record<WorkbenchDocumentId, HTMLElement>> = {
   source: requiredElement<HTMLElement>('#source-document'),
   tests: requiredElement<HTMLElement>('#tests-document'),
-  schematic: requiredElement<HTMLElement>('#schematic-document'),
+  schematic: schematicDocument,
 };
 const outputPanels: Readonly<Record<WorkbenchOutputPanelId, HTMLElement>> = {
   tests: requiredElement<HTMLElement>('#test-output-view'),
@@ -697,9 +706,11 @@ const testResults = requiredElement<HTMLElement>('#test-results');
 let workbenchViewState = initialWorkbenchViewState;
 let mobileDebugOpen = false;
 let mobileFilesOpen = false;
+let desktopSchematicSplit = false;
 let lastEditableDocument: 'source' | 'tests' = 'source';
 let renderedPlacementInspectionContext = workbenchViewState.inspectionContext.kind;
 let selectedSchematicNode: SchematicNode | undefined;
+let mobilePropertiesDismissed = false;
 let recordedTestSchematicNotice: string | undefined;
 let selectedDeciderInspectorKey = '';
 let selectedDeciderInspectorState: NativeDeciderInspectorState = {
@@ -727,6 +738,7 @@ const circuitSchematic = createPhysicalBlueprintSchematicView(
       node !== undefined,
     );
     selectedSchematicNode = node;
+    if (node === undefined || reason === 'explicit') mobilePropertiesDismissed = false;
     if (node === undefined || reason === 'clear') {
       recordedTestSchematicNotice = undefined;
     } else if (reason === 'explicit') {
@@ -1146,7 +1158,23 @@ function refreshMobileRecordedContext(): void {
   workbenchShell.dataset.mobileRecorded = String(!mobileRecordedContext.hidden);
 }
 
+function renderDesktopSchematicSplit(): boolean {
+  const isOpen = desktopLayout.matches && desktopSchematicSplit;
+  if (isOpen) {
+    if (schematicDocument.parentElement !== schematicSidecar)
+      schematicSidecar.append(schematicDocument);
+  } else if (schematicDocument.parentElement !== schematicDocumentPosition.parentElement) {
+    schematicDocumentPosition.after(schematicDocument);
+  }
+  schematicSidecar.hidden = !isOpen;
+  documentViews.dataset.schematicSplit = String(isOpen);
+  workbenchShell.dataset.schematicSplit = String(isOpen);
+  desktopSchematicOpenBeside.setAttribute('aria-pressed', String(isOpen));
+  return isOpen;
+}
+
 function renderWorkbenchView(): void {
+  const schematicBesideEditor = renderDesktopSchematicSplit();
   updateProjectFileTabSelection();
   workbenchShell.dataset.mobilePage =
     workbenchViewState.activeDocument === 'schematic' ? 'schematic' : 'editor';
@@ -1180,7 +1208,8 @@ function renderWorkbenchView(): void {
     WorkbenchDocumentId,
     HTMLElement,
   ][]) {
-    panel.hidden = document !== workbenchViewState.activeDocument;
+    const remainsVisibleBesideEditor = document === 'schematic' && schematicBesideEditor;
+    panel.hidden = document !== workbenchViewState.activeDocument && !remainsVisibleBesideEditor;
   }
   for (const button of document.querySelectorAll<HTMLButtonElement>('[data-workbench-document]')) {
     const documentId = button.dataset.workbenchDocument as WorkbenchDocumentId | undefined;
@@ -1577,6 +1606,7 @@ function renderSchematicSelection(): void {
   placementEditController?.refresh();
   const node = selectedSchematicNode;
   workbenchShell.dataset.schematicSelection = node === undefined ? 'none' : 'selected';
+  workbenchShell.dataset.mobilePropertiesDismissed = String(mobilePropertiesDismissed);
   renderSchematicNetworkParticipants(node);
   schematicSelectionPanel.hidden = node === undefined;
   schematicSelectionFields.replaceChildren();
@@ -1862,6 +1892,10 @@ function requestActiveEditorMeasure(): void {
 }
 
 function activateDocument(documentId: WorkbenchDocumentId): void {
+  if (documentId === 'schematic' && desktopSchematicSplit && desktopLayout.matches) {
+    renderWorkbenchView();
+    return;
+  }
   if (workbenchViewState.activeDocument !== documentId) clearPendingProjectOperatorQueries();
   if (documentId !== 'source') dismissOperatorExplanation(sourceOperatorExplanation);
   if (documentId !== 'tests') dismissOperatorExplanation(testOperatorExplanation);
@@ -1874,6 +1908,16 @@ function activateDocument(documentId: WorkbenchDocumentId): void {
     if (documentId === 'source') sourceEditor.requestMeasure();
     if (documentId === 'tests') testEditor.requestMeasure();
   });
+}
+
+function setDesktopSchematicSplit(open: boolean): void {
+  if (open && !desktopLayout.matches) return;
+  if (workbenchViewState.activeDocument === 'schematic' && (open || desktopSchematicSplit)) {
+    workbenchViewState = activateWorkbenchDocument(workbenchViewState, lastEditableDocument);
+  }
+  desktopSchematicSplit = open;
+  renderWorkbenchView();
+  requestAnimationFrame(requestActiveEditorMeasure);
 }
 
 function activateOutput(output: WorkbenchOutputPanelId): void {
@@ -3514,6 +3558,13 @@ function replaceSourceEditor(kind: SourceEditorKind): void {
 
 editorMode.addEventListener('click', () => {
   replaceSourceEditor(sourceEditor.kind === 'native' ? 'codemirror' : 'native');
+  if (!desktopLayout.matches) {
+    const settings = editorMode.closest('details');
+    if (settings !== null) {
+      settings.open = false;
+      settings.querySelector('summary')?.focus();
+    }
+  }
 });
 sourceGoToDefinition.addEventListener('click', () =>
   requestProjectDefinition(sourceEditorPath, sourceEditor, sourceEditor.getSelection().head),
@@ -3604,11 +3655,45 @@ testOperatorExplanation
 updateTestEditorModeUi();
 
 desktopLayout.addEventListener('change', () => {
+  if (!desktopLayout.matches) desktopSchematicSplit = false;
   placeWorkspaceStatus();
+  placeMobileEditorChrome();
   renderProjectFileTabs();
+  renderWorkbenchView();
   requestAnimationFrame(requestActiveEditorMeasure);
 });
-desktopSchematicView.addEventListener('click', () => activateDocument('schematic'));
+const mobileDocumentSlot = requiredElement<HTMLElement>('#mobile-document-slot');
+const mobileEditorModeSlot = requiredElement<HTMLElement>('#mobile-editor-mode-slot');
+const desktopEditorModePosition = document.createComment('Desktop editor mode');
+editorMode.before(desktopEditorModePosition);
+function placeMobileEditorChrome(): void {
+  if (desktopLayout.matches) {
+    desktopSchematicView.before(projectEditorTabs);
+    desktopEditorModePosition.after(editorMode);
+  } else {
+    mobileDocumentSlot.prepend(projectEditorTabs);
+    mobileEditorModeSlot.append(editorMode);
+  }
+}
+placeMobileEditorChrome();
+
+requiredElement<HTMLButtonElement>('#mobile-schematic-properties-close').addEventListener(
+  'click',
+  () => {
+    if (desktopLayout.matches || selectedSchematicNode === undefined) return;
+    mobilePropertiesDismissed = true;
+    workbenchShell.dataset.mobilePropertiesDismissed = 'true';
+    document.querySelector<HTMLElement>('.physical-schematic-viewport')?.focus({
+      preventScroll: true,
+    });
+  },
+);
+desktopSchematicOpenBeside.addEventListener('click', () => setDesktopSchematicSplit(true));
+desktopSchematicView.addEventListener('click', () => {
+  setDesktopSchematicSplit(false);
+  activateDocument('schematic');
+});
+desktopSchematicClose.addEventListener('click', () => setDesktopSchematicSplit(false));
 desktopOpenTests.addEventListener('click', () => {
   const path = workbenchProject.snapshot.testEntry;
   if (path !== undefined) openWorkbenchProjectFile(path);

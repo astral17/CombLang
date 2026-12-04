@@ -71,6 +71,9 @@
           </button>
         </nav>
       </div>
+      <div id="mobile-document-slot" class="mobile-document-slot">
+        <span class="mobile-schematic-title">Schematic</span>
+      </div>
       <div class="prototype-environment" aria-label="Environment profile">
         <div class="prototype-profile-identity">
           <strong id="prototype-profile-title">Loading profile…</strong>
@@ -86,6 +89,7 @@
         <details class="prototype-settings">
           <summary aria-label="Environment settings">More</summary>
           <div class="prototype-settings-panel">
+            <div id="mobile-editor-mode-slot" class="mobile-editor-mode-slot"></div>
             <button id="prototype-profile-load-more" type="button">Load prototype JSON</button>
             <button id="prototype-profile-clear" type="button" disabled>Disable</button>
             <details class="technical-settings">
@@ -403,6 +407,16 @@
             aria-label="Open project files"
           ></nav>
           <button
+            id="desktop-schematic-open-beside"
+            class="desktop-workbench-only"
+            type="button"
+            aria-controls="schematic-document"
+            aria-pressed="false"
+            title="Open Schematic beside the current document"
+          >
+            Open beside
+          </button>
+          <button
             id="desktop-schematic-view"
             class="desktop-workbench-only"
             type="button"
@@ -424,9 +438,33 @@
                 <span>Source</span>
                 <div class="editor-meta">
                   <small id="editor-label">main.factorio.ts</small>
-                  <button id="find-in-schematic" type="button">Find in schematic</button>
-                  <button id="source-go-to-definition" type="button">Go to definition</button>
-                  <button id="source-explain-operator" type="button">Explain operator</button>
+                  <button
+                    id="find-in-schematic"
+                    type="button"
+                    aria-label="Find in schematic"
+                    title="Find in schematic"
+                  >
+                    <span class="editor-action-full">Find in schematic</span>
+                    <span class="editor-action-short" aria-hidden="true">Find on map</span>
+                  </button>
+                  <button
+                    id="source-go-to-definition"
+                    type="button"
+                    aria-label="Go to definition"
+                    title="Go to definition"
+                  >
+                    <span class="editor-action-full">Go to definition</span>
+                    <span class="editor-action-short" aria-hidden="true">Definition</span>
+                  </button>
+                  <button
+                    id="source-explain-operator"
+                    type="button"
+                    aria-label="Explain operator"
+                    title="Explain operator"
+                  >
+                    <span class="editor-action-full">Explain operator</span>
+                    <span class="editor-action-short" aria-hidden="true">Explain</span>
+                  </button>
                   <button id="placement-edit-undo" type="button" hidden>Undo placement edit</button>
                   <button id="editor-mode" type="button">Native editor</button>
                 </div>
@@ -561,6 +599,24 @@
               ></div>
               <pre id="blueprint-result" aria-live="polite">{}</pre>
             </section>
+          </section>
+          <section
+            id="schematic-sidecar"
+            class="schematic-sidecar"
+            aria-label="Schematic beside the editor"
+            hidden
+          >
+            <header class="schematic-sidecar-header">
+              <strong>Schematic</strong>
+              <button
+                id="desktop-schematic-close"
+                type="button"
+                aria-label="Close side-by-side Schematic"
+                title="Close Schematic"
+              >
+                ×
+              </button>
+            </header>
           </section>
         </section>
 
@@ -699,6 +755,14 @@
                 <button id="schematic-source-jump" type="button" disabled>Go to source</button>
                 <button id="schematic-placement-jump" type="button" disabled>
                   Go to placement
+                </button>
+                <button
+                  id="mobile-schematic-properties-close"
+                  type="button"
+                  aria-label="Close object properties"
+                  aria-controls="schematic-selection-details"
+                >
+                  ×
                 </button>
               </div>
               <dl id="schematic-selection-fields" class="schematic-selection-fields"></dl>

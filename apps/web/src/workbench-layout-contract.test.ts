@@ -13,6 +13,27 @@ const schematicView = readFileSync(
 );
 
 describe('wide debugging workspace structure', () => {
+  test('keeps one schematic instance beside editable documents and restores the central/mobile flow', () => {
+    expect(html).toContain('id="desktop-schematic-open-beside"');
+    expect(html).toContain('id="desktop-schematic-close"');
+    expect(html).toContain('class="document-views"');
+    expect(html).toContain('id="schematic-sidecar"');
+    expect(html.match(/id="schematic-document"/g)).toHaveLength(1);
+    const documentViewsStart = html.indexOf('<section class="document-views"');
+    const outputDockStart = html.indexOf('<section class="output-dock"');
+    expect(documentViewsStart).toBeGreaterThanOrEqual(0);
+    expect(outputDockStart).toBeGreaterThan(documentViewsStart);
+    expect(html.slice(documentViewsStart, outputDockStart)).toMatch(
+      /id="schematic-sidecar"[\s\S]*id="desktop-schematic-close"[\s\S]*<\/section>\s*<\/section>\s*$/,
+    );
+    expect(main).toContain('schematicSidecar.append(schematicDocument)');
+    expect(main).toContain('schematicDocumentPosition.after(schematicDocument)');
+    expect(main).toContain('const remainsVisibleBesideEditor =');
+    expect(main).toContain('if (!desktopLayout.matches) desktopSchematicSplit = false;');
+    expect(css).toContain(".document-views[data-schematic-split='true']");
+    expect(css).toContain('.schematic-sidecar-header');
+  });
+
   test('provides every required bootstrap ID exactly once before creating the editors', () => {
     const source = ts.createSourceFile('main.ts', main, ts.ScriptTarget.Latest, true);
     const ids = [...html.matchAll(/\bid="([^"]+)"/g)].map((match) => match[1]!);
@@ -243,7 +264,16 @@ describe('wide debugging workspace structure', () => {
     expect(mobileCss).toContain('grid-template-rows: 48px minmax(0, 1fr)');
     expect(mobileCss).toContain('grid-row: 3;');
     expect(mobileCss).toContain('grid-template-columns: repeat(4, minmax(0, 1fr));');
-    expect(mobileCss).toMatch(/\.document-toolbar \.document-tabs\s*\{[^}]*overflow-x:\s*auto;/s);
+    expect(mobileCss).toMatch(
+      /\.mobile-document-slot \.project-editor-tabs\s*\{[^}]*overflow-x:\s*auto;/s,
+    );
+    expect(mobileCss).toMatch(
+      /\.mobile-document-slot \.project-editor-tabs button\s*\{[^}]*font-size:\s*15px;/s,
+    );
+    expect(main).toContain('mobileDocumentSlot.prepend(projectEditorTabs)');
+    expect(main).toContain('desktopSchematicView.before(projectEditorTabs)');
+    expect(main).toContain('mobileEditorModeSlot.append(editorMode)');
+    expect(mobileCss).toMatch(/#source-document \.editor-meta\s*\{[^}]*flex-wrap:\s*nowrap;/s);
     expect(mobileCss).toMatch(/\.mobile-panel-switcher button\s*\{[^}]*min-height:\s*48px;/s);
     expect(html).toMatch(
       /data-mobile-action="files"[\s\S]*data-mobile-action="editor"[\s\S]*data-mobile-action="schematic"[\s\S]*data-mobile-action="debug"/,
@@ -450,6 +480,12 @@ describe('wide debugging workspace structure', () => {
     expect(mobileCss).toContain('> .inspector-panel');
     expect(mobileCss).toContain('#schematic-source-jump');
     expect(mobileCss).toContain('#schematic-placement-jump');
+    expect(html).toContain('aria-label="Close object properties"');
+    expect(mobileCss).toContain("[data-mobile-properties-dismissed='true']");
+    expect(main).toContain(
+      "if (node === undefined || reason === 'explicit') mobilePropertiesDismissed = false;",
+    );
+    expect(main).toContain("workbenchShell.dataset.mobilePropertiesDismissed = 'true'");
   });
 
   test('uses the mobile workbench shell and keeps transport actions safe for historical ticks', () => {

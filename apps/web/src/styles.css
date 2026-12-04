@@ -2518,10 +2518,62 @@ body[data-workbench-resizing] * {
 
 .document-views {
   grid-row: 2;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  grid-template-rows: minmax(0, 1fr);
   overflow: hidden;
   border: 1px solid #34443a;
   border-radius: 6px;
   background: #151d18;
+}
+
+.document-views[data-schematic-split='true'] {
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+  gap: 8px;
+}
+
+.document-views[data-schematic-split='true'] > .document-view:not([hidden]) {
+  grid-column: 1;
+  grid-row: 1;
+}
+
+.document-views[data-schematic-split='true'] > .schematic-sidecar:not([hidden]) {
+  grid-column: 2;
+  grid-row: 1;
+}
+
+.schematic-sidecar {
+  display: grid;
+  min-width: 0;
+  min-height: 0;
+  grid-template-rows: 36px minmax(0, 1fr);
+  overflow: hidden;
+  border: 1px solid #34443a;
+  border-radius: 6px;
+  background: #151d18;
+}
+
+.schematic-sidecar[hidden] {
+  display: none;
+}
+
+.schematic-sidecar-header {
+  display: flex;
+  min-width: 0;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 3px 8px 3px 12px;
+  border-bottom: 1px solid #34443a;
+  color: #aab8af;
+  font-size: 12px;
+}
+
+.schematic-sidecar-header button {
+  min-width: 30px;
+  min-height: 28px;
+  padding: 1px 6px;
+  font-size: 18px;
 }
 
 .document-view {
@@ -4717,6 +4769,14 @@ dialog#simulation-confirmation::backdrop {
   }
 }
 
+/* Mobile-only controls are not present in the desktop layout. */
+.mobile-document-slot,
+.mobile-editor-mode-slot,
+.editor-action-short,
+#mobile-schematic-properties-close {
+  display: none;
+}
+
 /* Mobile workbench: document and Debug screens share the bottom navigation. */
 @media (max-width: 860px) {
   :root {
@@ -4762,31 +4822,84 @@ dialog#simulation-confirmation::backdrop {
     display: none;
   }
 
-  .workspace-header .document-toolbar {
-    grid-column: 1;
-    grid-row: 1;
-    min-width: 0;
-    border-top: 0;
-  }
-
-  .document-toolbar .document-tabs {
-    min-width: 0;
-    gap: 2px;
-    padding: 0;
-    overflow-x: auto;
-    scrollbar-width: none;
-  }
-
-  .document-toolbar .document-tabs::-webkit-scrollbar {
+  .workspace-header .document-toolbar,
+  .workbench-shell .project-document-strip {
     display: none;
   }
 
-  .workspace-header .document-tabs button {
+  .mobile-document-slot {
+    display: flex;
+    grid-column: 1;
+    grid-row: 1;
+    min-width: 0;
+    align-items: stretch;
+  }
+
+  .mobile-document-slot .project-editor-tabs {
+    flex: 1 1 0;
+    align-items: stretch;
+    padding: 0;
+    border-bottom: 0;
+    overflow-x: auto;
+  }
+
+  .mobile-document-slot .project-editor-tabs button {
+    min-height: 44px;
+    font-size: 15px;
+    white-space: nowrap;
+  }
+
+  .mobile-schematic-title {
+    display: none;
+    align-items: center;
+    font-size: 15px;
+  }
+
+  body:has(.project-editor-tabs[hidden]) .mobile-schematic-title {
+    display: flex;
+  }
+
+  body:has(#source-document:not([hidden])) .mobile-editor-mode-slot {
+    display: block;
+  }
+
+  .mobile-editor-mode-slot > button {
+    width: 100%;
+    min-height: 44px;
+  }
+
+  #source-document .pane-header {
+    min-width: 0;
+    padding: 0 6px;
+  }
+
+  #source-document .pane-header > span,
+  #source-document .editor-meta > small,
+  #source-document .editor-action-full {
+    display: none;
+  }
+
+  #source-document .editor-meta {
+    display: flex;
+    min-width: 0;
+    width: 100%;
+    gap: 4px;
+    flex-wrap: nowrap;
+    overflow-x: auto;
+  }
+
+  #source-document .editor-meta > button {
     min-width: max-content;
     min-height: 44px;
-    padding: 5px 9px;
-    border-radius: 0;
-    font-size: var(--ui-font-size);
+    padding: 3px 6px;
+    border-color: transparent;
+    background: transparent;
+    font-size: 13px;
+    white-space: nowrap;
+  }
+
+  #source-document .editor-action-short {
+    display: inline;
   }
 
   .workspace-header .prototype-environment {
@@ -4855,7 +4968,7 @@ dialog#simulation-confirmation::backdrop {
     border-radius: 6px;
     color: #aab8af;
     background: transparent;
-    font-size: 11px;
+    font-size: 13px;
     line-height: 1.15;
   }
 
@@ -4950,10 +5063,17 @@ dialog#simulation-confirmation::backdrop {
   }
 
   .editor-column > .document-views {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr);
     min-width: 0;
     min-height: 0;
     border: 0;
     border-radius: 0;
+    overflow: hidden;
+  }
+
+  .schematic-sidecar {
+    display: none !important;
   }
 
   .document-view:not(.schematic-document) {
@@ -5002,7 +5122,9 @@ dialog#simulation-confirmation::backdrop {
     display: none;
   }
 
-  .workbench-shell[data-mobile-page='schematic'][data-schematic-selection='selected']
+  .workbench-shell[data-mobile-page='schematic'][data-schematic-selection='selected']:not(
+      [data-mobile-properties-dismissed='true']
+    )
     > .inspector-panel {
     position: absolute;
     z-index: 2;
@@ -5020,18 +5142,22 @@ dialog#simulation-confirmation::backdrop {
     box-shadow: 0 8px 24px #0009;
   }
 
-  .workbench-shell[data-mobile-page='schematic'][data-schematic-selection='selected']
+  .workbench-shell[data-mobile-page='schematic'][data-schematic-selection='selected']:not(
+      [data-mobile-properties-dismissed='true']
+    )
     > .inspector-panel
     > :not(.properties-panel) {
     display: none !important;
   }
 
-  .workbench-shell[data-mobile-page='schematic'][data-schematic-selection='selected']
+  .workbench-shell[data-mobile-page='schematic'][data-schematic-selection='selected']:not(
+      [data-mobile-properties-dismissed='true']
+    )
     > .inspector-panel
     > .properties-panel {
     display: block;
     max-height: 100%;
-    padding: 8px;
+    padding: 0 8px 8px;
     overflow: auto;
   }
 
@@ -5051,6 +5177,24 @@ dialog#simulation-confirmation::backdrop {
     justify-content: space-between;
     gap: 8px;
     margin: 0;
+  }
+
+  .properties-panel .schematic-inspector-heading {
+    position: sticky;
+    z-index: 1;
+    top: 0;
+    padding-block: 4px;
+    background: #17211d;
+  }
+
+  #mobile-schematic-properties-close {
+    display: grid;
+    place-items: center;
+    flex: 0 0 44px;
+    width: 44px;
+    min-height: 44px;
+    padding: 0;
+    font-size: 22px;
   }
 
   .schematic-inspector-heading h3 {
