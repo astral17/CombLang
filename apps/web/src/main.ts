@@ -95,6 +95,7 @@ import {
 } from './source-circuit-artifact.js';
 import { sampleSource } from './sample-source.js';
 import { sampleTests } from './sample-tests.js';
+import { LiveValuesPaging, revealHistoryRow } from './live-simulation-navigation.js';
 import { createPhysicalBlueprintSchematicView } from './physical-blueprint-schematic-view.js';
 import { createCircuitSchematicLiveView } from './circuit-schematic-live-view.js';
 import { createSourceSchematicChooserView } from './source-schematic-chooser-view.js';
@@ -936,15 +937,16 @@ let simulationNetworkPage: SimulationNetworkPage | undefined;
 let networkOptionsOffset = 0;
 let overviewNetworkOffset = 0;
 let detailSignalOffset = 0;
-let liveValuesNetworkOffset = 0;
-let liveValuesSignalOffset = 0;
+const liveValuesPaging = new LiveValuesPaging();
 let overviewView: SimulationOverviewView | undefined;
 let detailView: SimulationDetailView | undefined;
 let currentLiveValuesPage: SimulationValuesMatrix | undefined;
 let selectedNetworkValuesResult: CircuitSchematicLiveValuesResult | undefined;
 let requestedTimelineViewKey = '';
 let requestedLiveValuesKey = '';
-let requestedLiveValuesContext = '';
+let historyRequestId: number | undefined;
+let historyRevealTick: number | undefined;
+let historyScroll = { top: 0, left: 0 };
 let pendingAfterTickSelection: (() => void) | undefined;
 let pendingTickSelectionRequestId: number | undefined;
 let pendingSelectedSimulationTick: number | undefined;
@@ -987,7 +989,7 @@ const simulationTransport = new SimulationTransportController({
   pause: (afterPaused) => pauseSimulation(afterPaused),
   run: (tick, count) => startSimulationRun(count, tick),
   reset: resetSimulationWorkerNow,
-  selectTick: (tick) => selectSimulationTick(tick),
+  selectTick: selectHistoryTick,
   onStaleConfirmation() {
     stateStatus.textContent =
       'The simulation changed while confirmation was open. Review the current tick and try again.';
@@ -1250,6 +1252,12 @@ function renderWorkbenchView(): void {
   testStopButton.hidden = !showingOutput || workbenchViewState.activeOutput !== 'tests';
   inspectorViews.workspace.hidden = showingOutput || inTestContext;
   inspectorViews.test.hidden = showingOutput || !inTestContext;
+  if (
+    historyRevealTick !== undefined &&
+    !inspectorViews.workspace.hidden &&
+    waveform.clientHeight > 0
+  )
+    renderTimeline();
   inspectorTestTab.disabled =
     currentTestRun === undefined ||
     currentTestRun.results.length === 0 ||
@@ -1507,17 +1515,21 @@ function requestSelectedNetworkValues(request: CircuitSchematicLiveValuesRequest
   });
 }
 
+function liveValuesKey(offsets = liveValuesPaging.offsets): string {
+  return JSON.stringify([
+    simulationWorkerClient.generation,
+    selectedSimulationTick,
+    waveformNetwork.value,
+    offsets.networkOffset,
+    offsets.signalOffset,
+  ]);
+}
+
 function requestLiveValuesIfChanged(): void {
   if (!simulationReady) return;
   const selectedNetworkId = waveformNetwork.value;
-  const context = `${selectedSimulationTick}\u0000${selectedNetworkId}`;
-  if (requestedLiveValuesContext !== '' && context !== requestedLiveValuesContext) {
-    liveValuesNetworkOffset = 0;
-    liveValuesSignalOffset = 0;
-    requestedLiveValuesKey = '';
-  }
-  requestedLiveValuesContext = context;
-  const key = `${context}\u0000${liveValuesNetworkOffset}\u0000${liveValuesSignalOffset}`;
+  liveValuesPaging.selectScope(simulationWorkerClient.generation, selectedNetworkId);
+  const key = liveValuesKey();
   if (key === requestedLiveValuesKey) return;
   requestedLiveValuesKey = key;
   currentLiveValuesPage = undefined;
@@ -1525,8 +1537,7 @@ function requestLiveValuesIfChanged(): void {
     kind: 'values',
     tick: selectedSimulationTick,
     ...(selectedNetworkId === '' ? {} : { networkId: selectedNetworkId as NetworkId }),
-    networkOffset: liveValuesNetworkOffset,
-    signalOffset: liveValuesSignalOffset,
+    ...liveValuesPaging.offsets,
   });
 }
 
@@ -4167,7 +4178,9 @@ function invalidateSimulationViews(): void {
   pendingSchematicValuesRequest = undefined;
   requestedTimelineViewKey = '';
   requestedLiveValuesKey = '';
-  requestedLiveValuesContext = '';
+  liveValuesPaging.reset();
+  historyRequestId = undefined;
+  historyRevealTick = undefined;
   simulationStateEdits.invalidate();
   pendingAfterSimulationPause = undefined;
   pendingAfterTickSelection = undefined;
@@ -4185,7 +4198,8 @@ function invalidateSimulationProjectionCache(): void {
   pendingSchematicValuesRequest = undefined;
   requestedTimelineViewKey = '';
   requestedLiveValuesKey = '';
-  requestedLiveValuesContext = '';
+  historyRequestId = undefined;
+  historyRevealTick = undefined;
 }
 
 function invalidateSimulationWorker(): void {
@@ -4212,8 +4226,6 @@ function startSimulationWorker(
   networkOptionsOffset = 0;
   overviewNetworkOffset = 0;
   detailSignalOffset = 0;
-  liveValuesNetworkOffset = 0;
-  liveValuesSignalOffset = 0;
   invalidateSimulationViews();
   simulationWorkerClient.start(plan, resolvedCircuit);
   refreshSimulationSummary();
@@ -4268,7 +4280,8 @@ function requestTimelineViewIfChanged(): void {
   requestedTimelineViewKey = key;
   if (selectedNetworkId === '') {
     overviewView = undefined;
-    simulationWorkerClient.query({
+    simulationWorkerClient.invalidateViewRequest('detail');
+    historyRequestId = simulationWorkerClient.query({
       kind: 'overview',
       selectedTick: selectedSimulationTick,
       tickLimit,
@@ -4277,7 +4290,8 @@ function requestTimelineViewIfChanged(): void {
     });
   } else {
     detailView = undefined;
-    simulationWorkerClient.query({
+    simulationWorkerClient.invalidateViewRequest('overview');
+    historyRequestId = simulationWorkerClient.query({
       kind: 'detail',
       networkId: selectedNetworkId as NetworkId,
       selectedTick: selectedSimulationTick,
@@ -4297,6 +4311,7 @@ function renderSimulation(): void {
 }
 
 function selectSimulationTick(tick: number, afterSelected?: () => void): void {
+  historyRevealTick = undefined;
   if (pendingTickSelectionRequestId !== undefined && pendingSelectedSimulationTick === tick) {
     pendingAfterTickSelection = afterSelected;
     return;
@@ -4318,10 +4333,18 @@ function selectSimulationTick(tick: number, afterSelected?: () => void): void {
   });
 }
 
+function selectHistoryTick(tick: number): void {
+  selectSimulationTick(tick, () => {
+    historyRevealTick = tick;
+    renderTimeline();
+  });
+}
+
 function startSimulationRun(count: number | 'continuous', tick = selectedSimulationTick): void {
   if (!simulationReady || simulationRunState !== 'ready' || tick > currentSimulationTick) return;
   const runId = simulationWorkerClient.run(tick, count);
   if (runId === undefined) return;
+  historyRevealTick = undefined;
   simulationRunId = runId;
   simulationRunState = 'running';
   refreshSimulationSummary();
@@ -4441,15 +4464,23 @@ function handleSimulationWorkerResponse(response: SimulationWorkerResponse): voi
         networkOptionsOffset = response.view.page.offset;
         updateTimelineTargets(response.view.page);
       } else if (response.view.kind === 'overview') {
+        if (response.requestId !== historyRequestId) return;
         overviewView = response.view.view;
         overviewNetworkOffset = overviewView.networkOffset;
         renderTimeline();
       } else if (response.view.kind === 'detail') {
+        if (response.requestId !== historyRequestId) return;
         detailView = response.view.view;
         detailSignalOffset = detailView.signalOffset;
         renderTimeline();
       } else if (response.view.kind === 'values') {
+        if (requestedLiveValuesKey !== liveValuesKey()) return;
         currentLiveValuesPage = response.view.view;
+        if (currentLiveValuesPage.state === 'observed') {
+          const { networkOffset, signalOffset } = currentLiveValuesPage;
+          liveValuesPaging.offsets = { networkOffset, signalOffset };
+          requestedLiveValuesKey = liveValuesKey();
+        }
         renderLiveValuesSnapshot();
       } else {
         const request = pendingSchematicValuesRequest;
@@ -4538,8 +4569,28 @@ function makeTimelineRowSelectable(element: HTMLTableRowElement, tick: number): 
   });
 }
 
+function replaceHistoryContent(content: HTMLElement): void {
+  if (waveform.firstElementChild instanceof HTMLTableElement && waveform.clientHeight > 0) {
+    historyScroll = { top: waveform.scrollTop, left: waveform.scrollLeft };
+  }
+  waveform.replaceChildren(content);
+  if (!(content instanceof HTMLTableElement) || waveform.clientHeight === 0) return;
+  waveform.scrollTop = historyScroll.top;
+  waveform.scrollLeft = historyScroll.left;
+  if (historyRevealTick !== selectedSimulationTick) return;
+  const row = content.querySelector<HTMLTableRowElement>('tbody tr[data-selected="true"]');
+  if (row === null) return;
+  historyRevealTick = undefined;
+  const viewportTop = waveform.getBoundingClientRect().top + waveform.clientTop;
+  revealHistoryRow(waveform, row.getBoundingClientRect(), {
+    top: viewportTop + (content.tHead?.offsetHeight ?? 0),
+    bottom: viewportTop + waveform.clientHeight,
+  });
+}
+
 function renderTimeline(): void {
   requestTimelineViewIfChanged();
+  if (liveHistoryView.hidden) return;
   const demo = currentDemo;
   overviewNetworkPaging.hidden = true;
   detailSignalPaging.hidden = true;
@@ -4562,14 +4613,14 @@ function renderTimeline(): void {
           : simulationRunState === 'error'
             ? 'Worker failed. Reset to retry the simulation.'
             : 'Starting simulation Worker…';
-      waveform.replaceChildren(loading);
+      replaceHistoryContent(loading);
       return;
     }
     if (model.state === 'unavailable') {
       const empty = document.createElement('p');
       empty.className = 'proof-empty';
       empty.textContent = 'No captured Network sample is available.';
-      waveform.replaceChildren(empty);
+      replaceHistoryContent(empty);
       return;
     }
     const overviewStart = model.networkTotal === 0 ? 0 : model.networkOffset + 1;
@@ -4627,7 +4678,7 @@ function renderTimeline(): void {
       });
       body.append(element);
     }
-    waveform.replaceChildren(table);
+    replaceHistoryContent(table);
     return;
   }
 
@@ -4643,7 +4694,7 @@ function renderTimeline(): void {
         : simulationRunState === 'error'
           ? 'Worker failed. Reset to retry the simulation.'
           : 'Starting simulation Worker…';
-    waveform.replaceChildren(loading);
+    replaceHistoryContent(loading);
     return;
   }
   const signalStart = detail.signalTotal === 0 ? 0 : detail.signalOffset + 1;
@@ -4662,7 +4713,7 @@ function renderTimeline(): void {
       detail.unavailableReason === 'tick'
         ? `No captured sample exists at T${selectedSimulationTick}.`
         : 'This Network is unavailable in the selected tick window.';
-    waveform.replaceChildren(empty);
+    replaceHistoryContent(empty);
     return;
   }
   waveformViewLabel.textContent = displayNetworkName(
@@ -4701,9 +4752,9 @@ function renderTimeline(): void {
     empty.className = 'timeline-empty';
     empty.textContent = 'No non-zero signals in this window; every signal reads as 0.';
     row.append(empty);
-    body.replaceChildren(row);
+    body.append(row);
   }
-  waveform.replaceChildren(table);
+  replaceHistoryContent(table);
 }
 
 function selectLiveInspectorView(view: 'values' | 'history'): void {
@@ -4737,8 +4788,7 @@ for (const tab of [liveValuesTab, liveHistoryTab])
 function onLiveNetworkChanged(): void {
   overviewNetworkOffset = 0;
   detailSignalOffset = 0;
-  liveValuesNetworkOffset = 0;
-  liveValuesSignalOffset = 0;
+  liveValuesPaging.selectScope(simulationWorkerClient.generation, waveformNetwork.value);
   requestedTimelineViewKey = '';
   requestedLiveValuesKey = '';
   renderSimulation();
@@ -4778,28 +4828,34 @@ detailSignalNext.addEventListener('click', () => {
 });
 liveValuesPrevious.addEventListener('click', () => {
   if (currentLiveValuesPage === undefined) return;
-  liveValuesNetworkOffset = Math.max(
-    0,
-    currentLiveValuesPage.networkOffset - SIMULATION_VIEW_MAX_NETWORKS,
-  );
+  liveValuesPaging.offsets = {
+    ...liveValuesPaging.offsets,
+    networkOffset: Math.max(0, currentLiveValuesPage.networkOffset - SIMULATION_VIEW_MAX_NETWORKS),
+  };
   renderLiveValuesSnapshot();
 });
 liveValuesNext.addEventListener('click', () => {
   if (currentLiveValuesPage === undefined) return;
-  liveValuesNetworkOffset = currentLiveValuesPage.networkOffset + SIMULATION_VIEW_MAX_NETWORKS;
+  liveValuesPaging.offsets = {
+    ...liveValuesPaging.offsets,
+    networkOffset: currentLiveValuesPage.networkOffset + SIMULATION_VIEW_MAX_NETWORKS,
+  };
   renderLiveValuesSnapshot();
 });
 liveValuesSignalPrevious.addEventListener('click', () => {
   if (currentLiveValuesPage === undefined) return;
-  liveValuesSignalOffset = Math.max(
-    0,
-    currentLiveValuesPage.signalOffset - SIMULATION_VIEW_MAX_SIGNALS,
-  );
+  liveValuesPaging.offsets = {
+    ...liveValuesPaging.offsets,
+    signalOffset: Math.max(0, currentLiveValuesPage.signalOffset - SIMULATION_VIEW_MAX_SIGNALS),
+  };
   renderLiveValuesSnapshot();
 });
 liveValuesSignalNext.addEventListener('click', () => {
   if (currentLiveValuesPage === undefined) return;
-  liveValuesSignalOffset = currentLiveValuesPage.signalOffset + SIMULATION_VIEW_MAX_SIGNALS;
+  liveValuesPaging.offsets = {
+    ...liveValuesPaging.offsets,
+    signalOffset: currentLiveValuesPage.signalOffset + SIMULATION_VIEW_MAX_SIGNALS,
+  };
   renderLiveValuesSnapshot();
 });
 simulationReset.addEventListener('click', () => void simulationTransport.reset());
@@ -4820,7 +4876,7 @@ simulationSelectTick.addEventListener('click', () => {
     stateStatus.textContent = `Tick must be an integer from 0 to ${currentSimulationTick}.`;
     return;
   }
-  selectSimulationTick(tick);
+  selectHistoryTick(tick);
 });
 simulationRun.addEventListener('click', () => {
   void simulationTransport.run(boundedInputValue(simulationStepCount, 10, 10_000));

@@ -46,6 +46,11 @@ describe('simulation Worker reply freshness', () => {
     const latestOverviewId = gate.nextRequestId();
     gate.trackViewRequest('overview', latestOverviewId);
     expect(gate.accepts(oldOverview)).toBe(false);
+    expect(gate.accepts(values)).toBe(true);
+    const newValuesId = gate.nextRequestId();
+    gate.trackViewRequest('values', newValuesId);
+    expect(gate.accepts(values)).toBe(false);
+    expect(gate.accepts({ ...values, requestId: newValuesId })).toBe(true);
   });
 
   test('rejects late view replies and errors after their context is invalidated', () => {

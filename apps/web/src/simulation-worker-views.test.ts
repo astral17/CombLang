@@ -3,6 +3,7 @@ import type { NetworkId } from '@comblang/shared';
 import { describe, expect, test } from 'vitest';
 
 import type { CircuitTimelineSample } from './source-demo.js';
+import { LiveValuesPaging } from './live-simulation-navigation.js';
 import {
   SIMULATION_VIEW_CELL_BUDGET,
   simulationDetailView,
@@ -102,6 +103,39 @@ describe('simulation Worker view projections', () => {
     });
     expect(last.values).toHaveLength(10);
     expect(last.signals).toEqual(first.signals);
+  });
+
+  test('preserves both page offsets across ticks and adopts independent clamps on shrink', () => {
+    const seed = denseTimeline(1, 36)[0]!.networks[0]!;
+    const sample = (tick: number, networks: number, signals: number): CircuitTimelineSample => ({
+      tick,
+      networks: Array.from({ length: networks }, (_, index) => ({
+        ...seed,
+        id: networkId(`network-${index}`),
+        signals: seed.signals.slice(0, signals),
+      })),
+    });
+    const timeline = [sample(0, 21, 36), sample(1, 21, 36), sample(2, 21, 31), sample(3, 15, 36)];
+    const paging = new LiveValuesPaging();
+    paging.selectScope(1, '');
+    paging.offsets = { networkOffset: 16, signalOffset: 32 };
+    const read = (tick: number) => {
+      paging.selectScope(1, '');
+      const { networkOffset, signalOffset } = paging.offsets;
+      return simulationValuesMatrix(timeline, tick, undefined, networkOffset, signalOffset);
+    };
+    expect(read(0)).toMatchObject({ networkOffset: 16, signalOffset: 32 });
+    expect(read(1)).toMatchObject({ networkOffset: 16, signalOffset: 32 });
+    expect(read(3)).toMatchObject({ networkOffset: 0, signalOffset: 32 });
+    const { networkOffset, signalOffset } = read(2);
+    expect({ networkOffset, signalOffset }).toEqual({ networkOffset: 16, signalOffset: 0 });
+    paging.offsets = { networkOffset, signalOffset };
+    expect(read(1)).toMatchObject({ networkOffset: 16, signalOffset: 0 });
+    paging.selectScope(1, 'network-1');
+    expect(paging.offsets).toEqual({ networkOffset: 0, signalOffset: 0 });
+    paging.offsets = { networkOffset: 16, signalOffset: 32 };
+    paging.selectScope(2, 'network-1');
+    expect(paging.offsets).toEqual({ networkOffset: 0, signalOffset: 0 });
   });
 
   test('bounds overview cells and previews for a dense history and many Networks', () => {
