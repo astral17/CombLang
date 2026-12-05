@@ -258,7 +258,7 @@ describe('canonical blueprint full-source assembly', () => {
     expect(missingDirection.state).toBe('complete');
     if (missingDirection.state !== 'complete')
       throw new Error('Expected native direction default.');
-    expect(missingDirection.source.text).toContain('import_entity_1.at(9,0,0);');
+    expect(missingDirection.source.text).toContain('.at(9,0,0);');
 
     const inexact = generate({
       entities: [constantEntity(9, { position: { x: 0.1, y: 0 } })],
@@ -306,15 +306,15 @@ describe('canonical blueprint full-source assembly', () => {
     expect(result.state).toBe('complete');
     if (result.state !== 'complete') throw new Error('Expected source assembly to complete.');
     expect(result.source.text.match(/= Constant\(/g)).toHaveLength(2);
-    expect(result.source.text).toContain('const import_entity_1 = Constant(');
-    expect(result.source.text).toContain('const import_entity_2 = Constant(');
-    expect(result.source.text).toContain('import_entity_1.at(2,3,15);');
-    expect(result.source.text).toContain('import_entity_2.at(3,0,4);');
+    expect(result.source.text).toContain('const e1 = Constant(');
+    expect(result.source.text).toContain('const e2 = Constant(');
+    expect(result.source.text).toContain('.at(2,3,15);');
+    expect(result.source.text).toContain('.at(3,0,4);');
     expect(
       result.correspondence.entities.map(({ entityNumber, name }) => [entityNumber, name]),
     ).toEqual([
-      [99, 'import_entity_1'],
-      [3, 'import_entity_2'],
+      [99, 'e1'],
+      [3, 'e2'],
     ]);
 
     const empty = generate({ entities: [], wires: [] });
@@ -332,8 +332,8 @@ describe('canonical blueprint full-source assembly', () => {
 
     expect(result.source.text).not.toContain('new Network<');
     expect(result.correspondence.networks).toEqual([]);
-    expect(result.source.text).toContain('const import_entity_1 = Constant(');
-    expect(result.source.text).toContain('import_entity_1.at(42,0,4);');
+    expect(result.source.text).toContain('const e1 = Constant(');
+    expect(result.source.text).toContain('.at(42,0,4);');
     expect(result.correspondence.entities).toHaveLength(1);
   });
 
@@ -363,10 +363,10 @@ describe('canonical blueprint full-source assembly', () => {
 
     expect(result.correspondence.networks).toHaveLength(1);
     const [network] = result.correspondence.networks;
-    expect(network?.name).toBe('import_network_3');
-    expect(result.source.text).toContain('const import_network_3 = new Network<G>();');
-    expect(result.source.text).not.toContain('const import_network_1 =');
-    expect(result.source.text).not.toContain('const import_network_2 =');
+    expect(network?.name).toBe('net3');
+    expect(result.source.text).toContain('const net3 = new Network<G>();');
+    expect(result.source.text).not.toContain('const net1 =');
+    expect(result.source.text).not.toContain('const net2 =');
     const entity = result.correspondence.entities[0]!;
     expect(
       result.source.text.slice(entity.constructionSpan.start, entity.constructionSpan.end),
@@ -388,7 +388,7 @@ describe('canonical blueprint full-source assembly', () => {
       entity.constructionSpan.start,
       entity.constructionSpan.end,
     );
-    expect(expression).toMatch(/input: pair\(import_network_\d+,import_network_\d+\)/);
+    expect(expression).toMatch(/input: pair\(net\d+,net\d+\)/);
     for (const { name } of result.correspondence.networks) {
       expect(expression).toContain(name);
     }
@@ -490,7 +490,7 @@ describe('canonical blueprint full-source assembly', () => {
     const emittedBytes = new TextEncoder().encode(result.source.text).byteLength;
     expect(emittedBytes).toBeGreaterThan(constantConfigurationLimits.maxBytes);
     expect(result.correspondence.entities).toHaveLength(1);
-    expect(result.source.text.match(/const import_entity_1 = Constant\(/g)).toHaveLength(1);
+    expect(result.source.text.match(/const e1 = Constant\(/g)).toHaveLength(1);
     expect(() =>
       generateSource(
         input,
@@ -565,7 +565,8 @@ describe('canonical blueprint full-source assembly', () => {
       ).toMatch(expression);
       expect(
         result.source.text.slice(entity.placementSpan.start, entity.placementSpan.end),
-      ).toMatch(new RegExp(`^${entity.name}\\.at\\(`));
+      ).toMatch(/^\.at\(/);
+      expect(entity.placementSpan.start).toBe(entity.constructionSpan.end);
       expect(entity.attachmentSpans).toHaveLength(1);
       expect(
         result.source.text.slice(entity.attachmentSpans[0]!.start, entity.attachmentSpans[0]!.end),
@@ -616,11 +617,11 @@ describe('canonical blueprint full-source assembly', () => {
       result.source.text.slice(bindSpan.start, bindSpan.end),
     );
     expect(bindStatements).toEqual([
-      "import_entity_1.bind('circuit_red', import_entity_2.port('circuit_red'));",
-      "import_entity_1.bind('circuit_red', import_entity_3.port('circuit_red'));",
-      "import_entity_2.bind('circuit_red', import_entity_3.port('circuit_red'));",
-      "import_entity_4.bind('pole_copper', import_entity_5.port('power_switch_left_copper'));",
-      "import_entity_5.bind('power_switch_left_copper', import_entity_5.port('power_switch_right_copper'));",
+      "e1.bind('circuit_red', e2.port('circuit_red'));",
+      "e1.bind('circuit_red', e3.port('circuit_red'));",
+      "e2.bind('circuit_red', e3.port('circuit_red'));",
+      "e4.bind('pole_copper', e5.port('power_switch_left_copper'));",
+      "e5.bind('power_switch_left_copper', e5.port('power_switch_right_copper'));",
     ]);
     expect(result.correspondence.wires.map(({ domain, paths }) => [domain, paths])).toEqual([
       ['circuit', ['$.blueprint.wires[0]']],
@@ -725,10 +726,10 @@ describe('canonical blueprint full-source assembly', () => {
         entity.constructionSpan.end,
       );
       expect(construction.replace(/\s/g, '')).toMatch(
-        /^Arithmetic\(\{left:pair\(import_network_\d+,import_network_\d+\)\[Signal\("virtual","signal-[AB]"\)\],operation:"multiply",right:0,output:Signal\("virtual","signal-[BC]"\)\}\)$/,
+        /^Arithmetic\(\{left:pair\(net\d+,net\d+\)\[Signal\("virtual","signal-[AB]"\)\],operation:"multiply",right:0,output:Signal\("virtual","signal-[BC]"\)\}\)$/,
       );
       expect(result.source.text.slice(entity.placementSpan.start, entity.placementSpan.end)).toBe(
-        index === 0 ? `${entity.name}.at(3,1,4)` : `${entity.name}.at(6,1,8)`,
+        index === 0 ? `.at(3,1,4)` : `.at(6,1,8)`,
       );
       if (index === 0) expect(entity.attachmentSpans).toHaveLength(1);
       else expect(entity.attachmentSpans).toEqual([]);
@@ -792,24 +793,24 @@ describe('canonical blueprint full-source assembly', () => {
       select.constructionSpan.end,
     );
     expect(selectExpression.replace(/\s/g, '')).toMatch(
-      /^Selector\(\{input:pair\(import_network_\d+,import_network_\d+\),operation:"select",selectMax:true,index:Signal\("virtual","signal-🚀","rare"\)\}\)$/,
+      /^Selector\(\{input:pair\(net\d+,net\d+\),operation:"select",selectMax:true,index:Signal\("virtual","signal-🚀","rare"\)\}\)$/,
     );
     expect(result.source.text.slice(select.placementSpan.start, select.placementSpan.end)).toBe(
-      `${select.name}.at(2,3,4)`,
+      `.at(2,3,4)`,
     );
     expect(select.attachmentSpans).toHaveLength(1);
     expect(
       result.source.text.slice(select.attachmentSpans[0]!.start, select.attachmentSpans[0]!.end),
-    ).toMatch(/\+= import_entity_1;/);
+    ).toMatch(/\+= e1;/);
     const countExpression = result.source.text.slice(
       count.constructionSpan.start,
       count.constructionSpan.end,
     );
     expect(countExpression.replace(/\s/g, '')).toMatch(
-      /^Selector\(\{input:pair\(import_network_\d+,import_network_\d+\),operation:"count",output:Signal\("item","iron-plate","normal"\)\}\)$/,
+      /^Selector\(\{input:pair\(net\d+,net\d+\),operation:"count",output:Signal\("item","iron-plate","normal"\)\}\)$/,
     );
     expect(result.source.text.slice(count.placementSpan.start, count.placementSpan.end)).toBe(
-      `${count.name}.at(5,7,8)`,
+      `.at(5,7,8)`,
     );
     expect(count.attachmentSpans).toEqual([]);
     expect(result.source.text).not.toContain(`to(${count.name}`);
@@ -836,23 +837,23 @@ describe('canonical blueprint full-source assembly', () => {
     const expression = (entry: (typeof result.correspondence.entities)[number]) =>
       result.source.text.slice(entry.constructionSpan.start, entry.constructionSpan.end);
     expect(expression(maximum).replace(/\s/g, '')).toMatch(
-      /^Selector\(\{input:pair\(import_network_\d+,import_network_\d+\),operation:"select",selectMax:true,index:7\}\)$/,
+      /^Selector\(\{input:pair\(net\d+,net\d+\),operation:"select",selectMax:true,index:7\}\)$/,
     );
     expect(expression(minimum).replace(/\s/g, '')).toMatch(
-      /^Selector\(\{input:pair\(import_network_\d+,import_network_\d+\),operation:"select",selectMax:false,index:Signal\("item","signal-index"\)\}\)$/,
+      /^Selector\(\{input:pair\(net\d+,net\d+\),operation:"select",selectMax:false,index:Signal\("item","signal-index"\)\}\)$/,
     );
     expect(expression(defaulted).replace(/\s/g, '')).toMatch(
-      /^Selector\(\{input:pair\(import_network_\d+,import_network_\d+\),operation:"select",selectMax:true,index:0\}\)$/,
+      /^Selector\(\{input:pair\(net\d+,net\d+\),operation:"select",selectMax:true,index:0\}\)$/,
     );
     expect(result.source.text.slice(maximum.placementSpan.start, maximum.placementSpan.end)).toBe(
-      `${maximum.name}.at(2,3,4)`,
+      `.at(2,3,4)`,
     );
     expect(result.source.text.slice(minimum.placementSpan.start, minimum.placementSpan.end)).toBe(
-      `${minimum.name}.at(5,7,8)`,
+      `.at(5,7,8)`,
     );
     expect(
       result.source.text.slice(defaulted.placementSpan.start, defaulted.placementSpan.end),
-    ).toBe(`${defaulted.name}.at(9,1,0)`);
+    ).toBe(`.at(9,1,0)`);
     expect(maximum.attachmentSpans).toHaveLength(1);
     expect(minimum.attachmentSpans).toHaveLength(1);
     expect(defaulted.attachmentSpans).toEqual([]);
@@ -1134,12 +1135,10 @@ describe('canonical blueprint full-source assembly', () => {
       expect(text.slice(entity.constructionSpan.start, entity.constructionSpan.end)).toMatch(
         /^Constant\(/,
       );
-      expect(text.slice(entity.placementSpan.start, entity.placementSpan.end)).toMatch(
-        /^import_entity_1\.at\(/,
-      );
+      expect(text.slice(entity.placementSpan.start, entity.placementSpan.end)).toMatch(/^\.at\(/);
     }
     const placementStart = complete.correspondence.entities[0]!.placementSpan.start;
-    expect(placementStart).toBe(text.indexOf('import_entity_1.at('));
+    expect(placementStart).toBe(text.indexOf('.at('));
     expect(new TextEncoder().encode(text.slice(0, placementStart)).byteLength).toBeGreaterThan(
       placementStart,
     );
@@ -1295,7 +1294,7 @@ describe('canonical blueprint full-source assembly', () => {
 
     const wire = generated.correspondence.wires[0]!;
     const bind = generated.source.text.slice(wire.bindSpan.start, wire.bindSpan.end);
-    expect(bind).toBe("import_entity_1.bind('pole_copper', import_entity_2.port('pole_copper'));");
+    expect(bind).toBe("e1.bind('pole_copper', e2.port('pole_copper'));");
     expect(wire.bindSpan.start).toBe(generated.source.text.indexOf(bind));
     expect(
       new TextEncoder().encode(generated.source.text.slice(0, later!.constructionSpan.start))

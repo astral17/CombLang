@@ -39,6 +39,8 @@ type ProfileSelection = Parameters<typeof generateCanonicalBlueprintSource>[1][n
 
 export interface BlueprintSourceImportPath {
   readonly path: string;
+  readonly omitPlacement?: boolean;
+  readonly rerouteCircuitWires?: boolean;
 }
 
 /**
@@ -340,7 +342,7 @@ function projectHeaderFromDocument(
 /** Project-only import that keeps large Decider rows in digest-backed native assets. */
 export function importCanonicalBlueprintProjectSourceFromDocument(
   document: LosslessJsonValue,
-  source: BlueprintSourceImportPath,
+  source: Pick<BlueprintSourceImportPath, 'path'>,
   environment: SourceCompilationEnvironment,
 ): CanonicalBlueprintProjectSourceImportResult {
   validateSourcePath(source);
@@ -561,7 +563,14 @@ export function importCanonicalBlueprintSourceFromDocument(
     analysis,
     profileSelection.selections,
     context,
-    { path: source.path, configurationRepresentations },
+    {
+      path: source.path,
+      configurationRepresentations,
+      ...(source.omitPlacement === undefined ? {} : { omitPlacement: source.omitPlacement }),
+      ...(source.rerouteCircuitWires === undefined
+        ? {}
+        : { rerouteCircuitWires: source.rerouteCircuitWires }),
+    },
   );
   if (assembled.state === 'blocked') {
     return blocked([...assembled.retainedMetadata, ...assembled.diagnostics]);

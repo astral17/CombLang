@@ -1435,6 +1435,7 @@ function verifyNativeWireEdges(
   analysis: BlueprintImportAnalysis,
   originalByNativeEntityNumber: ReadonlyMap<number, number>,
   diagnostics: CanonicalBlueprintSourceVerificationDiagnostic[],
+  copperOnly = false,
 ): void {
   const expected = new Set(expectedWires.keys());
   const actual: string[] = [];
@@ -1462,7 +1463,9 @@ function verifyNativeWireEdges(
     const copperA = endpointA.connectorId === 5 || endpointA.connectorId === 6;
     const copperB = endpointB.connectorId === 5 || endpointB.connectorId === 6;
     const domain: PhysicalWireDomain = copperA || copperB ? 'copper' : 'circuit';
-    actual.push(physicalWireEdgeKey(domain, endpointA, endpointB));
+    if (!copperOnly || domain === 'copper') {
+      actual.push(physicalWireEdgeKey(domain, endpointA, endpointB));
+    }
   }
   verifyWireEdgeSet(
     expected,
@@ -1551,8 +1554,11 @@ export function verifyCanonicalBlueprintSourceRoundTrip(
     diagnostics,
   );
   const originalWires = expectedPhysicalWireEdges(assembled.analysis, bridge, diagnostics);
-  verifySourceWireCorrespondence(assembled, originalWires, diagnostics);
-  verifyResolvedWireEdges(originalWires, resolved.ir, matched.entities, diagnostics);
+  const requiredWires = assembled.rerouteCircuitWires
+    ? new Map([...originalWires].filter(([, wire]) => wire.domain === 'copper'))
+    : originalWires;
+  verifySourceWireCorrespondence(assembled, requiredWires, diagnostics);
+  verifyResolvedWireEdges(requiredWires, resolved.ir, matched.entities, diagnostics);
   if (diagnostics.some((diagnostic) => diagnostic.category === 'source-verification-mismatch')) {
     return result('blocked', diagnostics);
   }
@@ -1607,11 +1613,18 @@ export function verifyCanonicalBlueprintSourceRoundTrip(
         );
       }
       const exactPlacement = expectedPlacement(inventory);
-      if (exactPlacement === undefined || !samePlacement(physical.placement, exactPlacement)) {
+      const expectAutomatic = assembled.omitPlacement;
+      if (
+        expectAutomatic
+          ? physical.placement !== undefined
+          : exactPlacement === undefined || !samePlacement(physical.placement, exactPlacement)
+      ) {
         appendMismatch(
           diagnostics,
           `${inventory.path}.position`,
-          'Linked physical Entity placement/direction differs from the exact source placement.',
+          expectAutomatic
+            ? 'An automatically placed Entity has explicit source placement.'
+            : 'Linked physical Entity placement/direction differs from the exact source placement.',
           source,
           correspondence.entityNumber,
         );
@@ -1784,11 +1797,18 @@ export function verifyCanonicalBlueprintSourceRoundTrip(
       );
     }
     const exactPlacement = expectedPlacement(inventory);
-    if (exactPlacement === undefined || !samePlacement(physical.placement, exactPlacement)) {
+    const expectAutomatic = assembled.omitPlacement;
+    if (
+      expectAutomatic
+        ? physical.placement !== undefined
+        : exactPlacement === undefined || !samePlacement(physical.placement, exactPlacement)
+    ) {
       appendMismatch(
         diagnostics,
         `${inventory.path}.position`,
-        'Linked physical Entity placement/direction differs from the exact source placement.',
+        expectAutomatic
+          ? 'An automatically placed Entity has explicit source placement.'
+          : 'Linked physical Entity placement/direction differs from the exact source placement.',
         source,
         correspondence.entityNumber,
       );
@@ -1888,7 +1908,13 @@ export function verifyCanonicalBlueprintSourceRoundTrip(
     );
     return result('blocked', diagnostics);
   }
-  verifyNativeWireEdges(originalWires, reprojectedAnalysis, originalByNative, diagnostics);
+  verifyNativeWireEdges(
+    requiredWires,
+    reprojectedAnalysis,
+    originalByNative,
+    diagnostics,
+    assembled.rerouteCircuitWires,
+  );
 
   const reprojectedSelections: BlueprintImportProfileMappingEntry[] = [];
   for (const entity of finalEntities) {

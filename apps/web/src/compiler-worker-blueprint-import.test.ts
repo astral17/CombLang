@@ -941,9 +941,7 @@ describe('compiler Worker blueprint import endpoint', () => {
     expect(result.result.correspondence.entities).toHaveLength(39);
     expect(result.result.correspondence.networks).toHaveLength(24);
     expect(result.result.source.text.match(/\.at\(/g)).toHaveLength(39);
-    expect(
-      result.result.source.text.match(/import_network_\d+ \+= import_entity_\d+;/g),
-    ).toHaveLength(18);
+    expect(result.result.source.text.match(/net\d+ \+= e\d+;/g)).toHaveLength(18);
     expect(result.result.source.text).toContain('Signal("item","engine-unit","rare")');
     expect(result.result.source.text).toContain('Signal("item","engine-unit","normal")');
     expect(result.result.source.text).toContain('Signal("item","engine-unit","legendary")');
@@ -1005,9 +1003,7 @@ describe('compiler Worker blueprint import endpoint', () => {
       expect(result.verification).toMatchObject({ state: 'verified', entityCount: 16 });
       expect(result.correspondence.entities).toHaveLength(16);
       expect(result.source.text.match(/\.at\(/g)).toHaveLength(16);
-      expect(result.source.text.match(/import_network_\d+ \+= import_entity_\d+;/g)).toHaveLength(
-        7,
-      );
+      expect(result.source.text.match(/net\d+ \+= e\d+;/g)).toHaveLength(7);
       expect(result.source.text).toContain('Signal("item","engine-unit","rare")');
       expect(result.source.text).toContain('Signal("item","engine-unit","normal")');
       expect(result.source.text).toContain('Signal("item","engine-unit","legendary")');
@@ -1210,17 +1206,19 @@ describe('compiler Worker blueprint import endpoint', () => {
     if (json.result.state !== 'verified') {
       throw new Error('Expected verified native-derived Constant JSON import.');
     }
+    expect(json.result.source.text).not.toMatch(/isOn:|active:|multiplier:/);
+    expect(json.result.source.text).toContain('16 * Signal("virtual","signal-A","normal")');
     expect(json.result).toMatchObject({
       verification: { state: 'verified', entityCount: 1 },
       correspondence: { entities: [{ entityNumber: 73, family: 'constant' }] },
       source: {
-        text: expect.stringContaining('Constant({\n  isOn: true,\n  sections: ['),
+        text: expect.stringContaining('CC(Section('),
       },
     });
     expect(json.result.source.text).toContain('Signal("virtual","signal-A","normal")');
-    expect(json.result.source.text).toContain('value: 16');
+    expect(json.result.source.text).toContain('16 * Signal(');
     expect(json.result.source.text).toContain('Signal("virtual","signal-B","normal")');
-    expect(json.result.source.text).toContain('value: 2');
+    expect(json.result.source.text).toContain('2 * Signal(');
     expect(json.result.source.text).toContain('.at(0.5,0.5,4);');
 
     const encoded = await worker.handleImport({
@@ -1271,7 +1269,7 @@ describe('compiler Worker blueprint import endpoint', () => {
       correspondence: { entities: [{ entityNumber: 400 }, { entityNumber: 11 }] },
     });
     if (first.result.state !== 'verified') throw new Error('Expected default-provisioned import.');
-    expect(first.result.source.text).toContain('= Constant(');
+    expect(first.result.source.text).toContain('= CC(Section(');
     expect(first.result.source.text).toContain('= Arithmetic(');
     expect(first.result.source.path).toBe('main.factorio.ts');
     expect(first.prototypeEnvironment?.identity).toBeDefined();
@@ -1419,7 +1417,7 @@ describe('compiler Worker blueprint import endpoint', () => {
     expect(omittedDefaults.result).toMatchObject({
       state: 'verified',
       verification: { state: 'verified', entityCount: 1 },
-      source: { text: expect.stringContaining('import_entity_1.at(0,0,0);') },
+      source: { text: expect.stringContaining('.at(0,0,0);') },
     });
     expect(omittedDefaults.result).not.toHaveProperty('diagnosticContext');
     expect(JSON.stringify(omittedDefaults)).not.toContain('trustedEntityReplayContext');
@@ -1508,7 +1506,7 @@ describe('compiler Worker blueprint import endpoint', () => {
       correspondence: {
         entities: [
           { entityNumber: 10, family: 'constant' },
-          { entityNumber: 20, family: 'ordinary', name: 'import_entity_2' },
+          { entityNumber: 20, family: 'ordinary', name: 'e2' },
         ],
       },
     });
@@ -1517,7 +1515,7 @@ describe('compiler Worker blueprint import endpoint', () => {
       'Entity("small-lamp", {\n  ["control_behavior"]: {\n    ["color_mode"]: 2,',
     );
     expect(json.result.source.text).toContain('["inventory"]: 1');
-    expect(json.result.source.text).toContain('import_entity_2(import_network_1);');
+    expect(json.result.source.text).toContain('e2(net1);');
     expect(json.result.source.text).not.toContain('raw: {');
     const compilation = compile.mock.results[0]?.value as ReturnType<
       typeof sourceCompilation.compileSourceProgram
@@ -1745,9 +1743,7 @@ describe('compiler Worker blueprint import endpoint', () => {
       unwiredCount.constructionSpan.start,
       unwiredCount.constructionSpan.end,
     );
-    const inputPair = countSource.match(
-      /input:\s*pair\((import_network_\d+),(import_network_\d+)\)/,
-    );
+    const inputPair = countSource.match(/input:\s*pair\((net\d+),(net\d+)\)/);
     if (inputPair === null) throw new Error('Expected both reconstructed Count input lanes.');
     const inputLaneColors = inputPair.slice(1).map((networkName) => {
       const row = verifiedJson.correspondence.networks.find(({ name }) => name === networkName);

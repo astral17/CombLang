@@ -18,11 +18,13 @@ import { BlueprintCliError, readBoundedUtf8File, writeExclusiveText } from './bl
 import type { CliCompilationEnvironment } from './main.js';
 
 export const sourceBlueprintImportUsage = `Usage:
-  factorio-dsl blueprint import [--json] [--output <source.factorio.ts> | --output-project <new-directory>] [--prototypes <database.json>] [--prototype-identity <id>] <blueprint-file>`;
+  factorio-dsl blueprint import [--json] [--omit-placement] [--reroute-circuit-wires] [--output <source.factorio.ts> | --output-project <new-directory>] [--prototypes <database.json>] [--prototype-identity <id>] <blueprint-file>`;
 
 export interface SourceBlueprintImportOptions {
   readonly inputPath: string;
   readonly json: boolean;
+  readonly omitPlacement?: true;
+  readonly rerouteCircuitWires?: true;
   readonly output?: string;
   readonly outputProject?: string;
   readonly prototypePath?: string;
@@ -71,6 +73,7 @@ export function parseSourceBlueprintImportOptions(
   args: readonly string[],
 ): SourceBlueprintImportOptions {
   let json = false;
+  const layoutFlags = new Set<string>();
   const values = new Map<string, string>();
   const positional: string[] = [];
   for (let index = 0; index < args.length; index += 1) {
@@ -78,6 +81,13 @@ export function parseSourceBlueprintImportOptions(
     if (argument === '--') {
       positional.push(...args.slice(index + 1));
       break;
+    }
+    if (argument === '--omit-placement' || argument === '--reroute-circuit-wires') {
+      if (layoutFlags.has(argument)) {
+        throw new BlueprintCliError('CLIBP1001', `Duplicate option: ${argument}.`);
+      }
+      layoutFlags.add(argument);
+      continue;
     }
     if (argument === '--json') {
       if (json) throw new BlueprintCliError('CLIBP1001', 'Duplicate option: --json.');
@@ -118,6 +128,12 @@ export function parseSourceBlueprintImportOptions(
   const output = values.get('--output');
   const outputProject = values.get('--output-project');
   const prototypePath = values.get('--prototypes');
+  if (outputProject !== undefined && layoutFlags.size > 0) {
+    throw new BlueprintCliError(
+      'CLIBP1001',
+      'Layout and circuit rerouting options currently require single-file source import.',
+    );
+  }
   if (outputProject !== undefined && prototypePath === undefined) {
     throw new BlueprintCliError(
       'CLIBP1001',
@@ -142,6 +158,8 @@ export function parseSourceBlueprintImportOptions(
   return {
     inputPath,
     json,
+    ...(layoutFlags.has('--omit-placement') ? { omitPlacement: true as const } : {}),
+    ...(layoutFlags.has('--reroute-circuit-wires') ? { rerouteCircuitWires: true as const } : {}),
     ...(output === undefined ? {} : { output }),
     ...(outputProject === undefined ? {} : { outputProject }),
     ...(prototypePath === undefined ? {} : { prototypePath }),
@@ -287,7 +305,11 @@ export async function runSourceBlueprintImport(
       DEFAULT_BLUEPRINT_CODEC_LIMITS.maxDecompressedBytes,
     );
     const sourcePath = resolve(options.output ?? `${inputPath}.factorio.ts`);
-    const source = { path: sourcePath };
+    const layout = {
+      ...(options.omitPlacement ? { omitPlacement: true as const } : {}),
+      ...(options.rerouteCircuitWires ? { rerouteCircuitWires: true as const } : {}),
+    };
+    const source = { path: sourcePath, ...layout };
     const result = inputText.trimStart().startsWith(BLUEPRINT_EXCHANGE_MARKER)
       ? importCanonicalBlueprintSourceFromDocument(
           await decodeBlueprintExchange(inputText),
@@ -319,6 +341,7 @@ export async function runSourceBlueprintImport(
       source: result.source,
       correspondence: result.correspondence,
       verification: result.verification,
+      ...(Object.keys(layout).length === 0 ? {} : { layout }),
       ...(diagnostics.length === 0 ? {} : { diagnostics }),
       ...(destination === undefined ? {} : { output: destination }),
     };

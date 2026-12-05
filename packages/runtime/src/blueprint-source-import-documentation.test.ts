@@ -214,7 +214,7 @@ test('the documented Constant example imports and matches its generated source f
   ]);
   expect(result.source.text.trimEnd()).toBe(documentedSource);
   expect(result.source.text).toContain('signal-A');
-  expect(result.source.text).toContain('value: 5');
+  expect(result.source.text).toContain('5 * Signal(');
   expect(result.source.text).toContain('.at(0,0,0)');
 });
 
@@ -245,7 +245,7 @@ test('the documented mixed Lamp example imports and matches its generated source
   expect(result.source.text.trimEnd()).toBe(documentedSource);
   expect(result.source.text).toContain('Entity("small-lamp",');
   expect(result.source.text).not.toContain('raw: {');
-  expect(result.source.text).toContain('import_entity_2(import_network_1);');
+  expect(result.source.text).toContain('e2(net1);');
 });
 
 test('the documented circuit and copper example imports and matches its generated source fence', async () => {
@@ -274,4 +274,58 @@ test('the documented circuit and copper example imports and matches its generate
   expect(result.source.text.trimEnd()).toBe(documentedSource);
   expect(result.source.text).toContain("bind('pole_copper'");
   expect(result.source.text).toContain("'power_switch_right_copper'");
+});
+
+test('retains copper endpoints and colors when every position can be regenerated', async () => {
+  const guide = readFileSync(guidePath, 'utf8');
+  const nativeJson = fencedExample(guide, '## Mixed circuit and copper connection example', 'json');
+  const env = await trustedExampleEnvironment();
+  for (const [omitPlacement, rerouteCircuitWires] of [
+    [false, false],
+    [true, false],
+    [false, true],
+    [true, true],
+  ] as const) {
+    const result = importCanonicalBlueprintSource(
+      nativeJson,
+      { path: 'guide/compact.factorio.ts', omitPlacement, rerouteCircuitWires },
+      env,
+    );
+    expect(result.state, JSON.stringify(result.diagnostics)).toBe('verified');
+    if (result.state !== 'verified') throw new Error('Expected reconstructed source to verify.');
+    expect(result.verification).toEqual({ state: 'verified', entityCount: 5, networkCount: 2 });
+    expect(result.source.text).toContain('new Network<R>()');
+    expect(result.source.text).toContain(
+      "e4.bind('power_switch_right_copper', e5.port('pole_copper'))",
+    );
+    expect(result.correspondence.wires.map((x) => x.domain)).toEqual(
+      rerouteCircuitWires ? ['copper', 'copper'] : ['circuit', 'copper', 'copper'],
+    );
+    expect(result.source.text.match(/\.at\(/g) ?? []).toHaveLength(omitPlacement ? 0 : 5);
+    expect(result.source.text.includes('Entity("power-switch").at(6,0,0)')).toBe(!omitPlacement);
+    expect(result.source.text.includes("e1.bind('circuit_red'")).toBe(!rerouteCircuitWires);
+  }
+});
+
+test('allows rebuilding a redundant circuit route without changing its three participants', async () => {
+  const guide = readFileSync(guidePath, 'utf8');
+  const nativeJson = fencedExample(guide, '## Mixed circuit and copper connection example', 'json');
+  const data = JSON.parse(nativeJson);
+  const oldLamp = data.blueprint.entities.find((e: { name: string }) => e.name === 'small-lamp');
+  const constant = data.blueprint.entities.find(
+    (e: { name: string }) => e.name === 'constant-combinator',
+  );
+  data.blueprint.entities.push({ ...oldLamp, entity_number: 99, position: { x: 4, y: 1 } });
+  data.blueprint.wires.push([constant.entity_number, 1, 99, 1], [oldLamp.entity_number, 1, 99, 1]);
+  const env = await trustedExampleEnvironment();
+  const result = importCanonicalBlueprintSource(
+    JSON.stringify(data),
+    { path: 'guide/compact-triangle.factorio.ts', rerouteCircuitWires: true },
+    env,
+  );
+  expect(result.state, JSON.stringify(result.diagnostics)).toBe('verified');
+  if (result.state !== 'verified') throw new Error('Expected the same circuit component.');
+  expect(result.verification).toEqual({ state: 'verified', entityCount: 6, networkCount: 2 });
+  expect(result.correspondence.wires.map((x) => x.domain)).toEqual(['copper', 'copper']);
+  expect(result.source.text).toContain('new Network<R>()');
 });

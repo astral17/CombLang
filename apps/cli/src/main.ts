@@ -98,7 +98,7 @@ Usage:
   factorio-dsl prototypes evidence [--json] <database.json> <evidence.json>
   factorio-dsl blueprint decode [--json] [--input-file <exchange.txt> | <exchange-string>] [--output <document.json>]
   factorio-dsl blueprint encode [--json] [--output <exchange.txt>] <document.json>
-  factorio-dsl blueprint import [--json] [--output <source.factorio.ts> | --output-project <new-directory>] [--prototypes <database.json>] [--prototype-identity <id>] <blueprint-file>
+  factorio-dsl blueprint import [--json] [--omit-placement] [--reroute-circuit-wires] [--output <source.factorio.ts> | --output-project <new-directory>] [--prototypes <database.json>] [--prototype-identity <id>] <blueprint-file>
   factorio-dsl blueprint export [--json] [--modeled-wire-reach] [--modeled-circuit-relays] [--parameters | --overrides <values.json>] [--label <text>] [--output <document.json>] [--prototypes <database.json>] [--prototype-identity <id>] <source.factorio.ts>
   factorio-dsl blueprint export [--json] [--modeled-wire-reach] [--modeled-circuit-relays] [--parameters | --overrides <values.json>] [--label <text>] [--output <document.json>] --project <comblang.json> [--prototype-identity <id>] [source.factorio.ts]
   factorio-dsl blueprint export [--json] --exchange [--modeled-wire-reach] [--label <text>] --output <exchange.txt> --project <comblang.json> [--prototype-identity <id>] [source.factorio.ts]

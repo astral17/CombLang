@@ -600,7 +600,7 @@ describe('host-neutral canonical blueprint source import', () => {
     expect(lampResult.source.text).not.toContain('raw: {');
     expect(lampResult.source.text).toContain('["color_mode"]: 2');
     expect(lampResult.source.text).toContain('["rgb_signal"]');
-    expect(lampResult.source.text).toContain('import_entity_2(import_network_1);');
+    expect(lampResult.source.text).toContain('e2(net1);');
     expect(lampResult.verification).toMatchObject({ state: 'verified', entityCount: 2 });
 
     const machineResult = importCanonicalBlueprintSource(
@@ -784,7 +784,7 @@ describe('host-neutral canonical blueprint source import', () => {
         { entity_number: 20, name: 'small-lamp', position: { x: 2, y: 0 } },
       ],
       wires: [[10, 2, 20, 2]],
-      expectedCall: /import_entity_2\(import_network_\d+\);/,
+      expectedCall: /e2\(net\d+\);/,
       lampCount: 1,
     },
     {
@@ -798,7 +798,7 @@ describe('host-neutral canonical blueprint source import', () => {
         [10, 1, 20, 1],
         [11, 2, 20, 2],
       ],
-      expectedCall: /import_entity_3\(import_network_\d+,import_network_\d+\);/,
+      expectedCall: /e3\(net\d+,net\d+\);/,
       lampCount: 1,
     },
     {
@@ -812,7 +812,7 @@ describe('host-neutral canonical blueprint source import', () => {
         [10, 1, 20, 1],
         [10, 1, 30, 1],
       ],
-      expectedCall: /import_entity_3\(import_network_\d+\);/,
+      expectedCall: /e3\(net\d+\);/,
       lampCount: 2,
     },
     {
@@ -911,11 +911,11 @@ describe('host-neutral canonical blueprint source import', () => {
     if (result.state !== 'verified') throw new Error('Expected verified native Constant source.');
     expect(compile).toHaveBeenCalledOnce();
     expect(compile.mock.calls[0]?.[0]).toEqual(result.source);
-    expect(result.source.text).toContain('Constant({\n  isOn: true,\n  sections: [');
+    expect(result.source.text).toContain('CC(Section(');
     expect(result.source.text).toContain('Signal("virtual","signal-A","normal")');
-    expect(result.source.text).toContain('value: 16');
+    expect(result.source.text).toContain('16 * Signal(');
     expect(result.source.text).toContain('Signal("virtual","signal-B","normal")');
-    expect(result.source.text).toContain('value: 2');
+    expect(result.source.text).toContain('2 * Signal(');
     expect(result.source.text).toContain('.at(2.5,-1.5,4);');
     expect(result.source.text).not.toContain('new Network<');
     expect(result.correspondence.networks).toEqual([]);
@@ -1151,9 +1151,7 @@ describe('host-neutral canonical blueprint source import', () => {
       unwiredCount.constructionSpan.start,
       unwiredCount.constructionSpan.end,
     );
-    const inputPair = countSource.match(
-      /input:\s*pair\((import_network_\d+),(import_network_\d+)\)/,
-    );
+    const inputPair = countSource.match(/input:\s*pair\((net\d+),(net\d+)\)/);
     if (inputPair === null) throw new Error('Expected both reconstructed Count input lanes.');
     const inputLaneColors = inputPair.slice(1).map((networkName) => {
       const row = result.correspondence.networks.find(({ name }) => name === networkName);

@@ -82,7 +82,7 @@ test('imports two native empty Constant sections wired to an Each-to-Each Decide
     { entityNumber: 2, family: 'constant' },
     { entityNumber: 3, family: 'decider' },
   ]);
-  expect(result.source.text.match(/filters: \[\]/g)).toHaveLength(2);
+  expect(result.source.text.match(/sections: \[\s*\{\}\s*\]/g)).toHaveLength(2);
 });
 
 test('imports omitted Constant envelopes as explicit zero-section configurations', async () => {
@@ -94,23 +94,22 @@ test('imports omitted Constant envelopes as explicit zero-section configurations
   }[] = [
     {
       label: 'omitted control_behavior',
-      expectedSource: 'Constant({\n  isOn: true,\n  sections: []\n})',
+      expectedSource: 'Constant({})',
     },
     {
       label: 'omitted sections array',
       controlBehavior: { sections: {} },
-      expectedSource: 'Constant({\n  isOn: true,\n  sections: []\n})',
+      expectedSource: 'Constant({})',
     },
     {
       label: 'explicit empty sections array',
       controlBehavior: { sections: { sections: [] } },
-      expectedSource: 'Constant({\n  isOn: true,\n  sections: []\n})',
+      expectedSource: 'Constant({})',
     },
     {
       label: 'one empty indexed section',
       controlBehavior: { sections: { sections: [{ index: 1 }] } },
-      expectedSource:
-        'Constant({\n  isOn: true,\n  sections: [\n    {\n      active: true,\n      multiplier: 1,\n      filters: []\n    }\n  ]\n})',
+      expectedSource: 'Constant({\n  sections: [\n    {}\n  ]\n})',
     },
   ];
 
@@ -135,7 +134,7 @@ test('imports omitted Constant envelopes as explicit zero-section configurations
       { entityNumber: 1, family: 'constant' },
     ]);
     expect(result.source.text, label).toContain(expectedSource);
-    expect(result.source.text, label).toContain('import_entity_1.at(57.5,64.5,4);');
+    expect(result.source.text, label).toContain('.at(57.5,64.5,4);');
   }
 });
 
@@ -185,9 +184,9 @@ test('imports an omitted-envelope Constant wired to a configured Arithmetic devi
   ]);
   expect(result.correspondence.entities[0]?.attachmentSpans).toHaveLength(1);
   expect(result.correspondence.entities[1]?.attachmentSpans).toEqual([]);
-  expect(result.source.text).toContain('Constant({\n  isOn: true,\n  sections: []\n})');
-  expect(result.source.text).toContain('import_entity_1.at(8,-1,15);');
-  expect(result.source.text).toContain('import_entity_2.at(-2,3,0);');
+  expect(result.source.text).toContain('Constant({})');
+  expect(result.source.text).toContain('.at(8,-1,15);');
+  expect(result.source.text).toContain('.at(-2,3,0);');
 });
 
 test('keeps malformed Constant envelopes blocked through bundled source import', async () => {

@@ -475,6 +475,7 @@ function assertNativeWireTopology(
   originalWires: readonly (readonly [number, number, number, number])[],
   correspondence: BlueprintSourceCorrespondence,
   ir: NativeCircuitIr,
+  rerouted = false,
 ): void {
   const projection = generateBlueprintJsonProjection(ir, { label: 'CLI wire import test' });
   const nativeNumberByOriginal = new Map<number, number>();
@@ -494,7 +495,7 @@ function assertNativeWireTopology(
     if (native === undefined) throw new Error(`Missing native Entity ${row.entityNumber}.`);
     nativeNumberByOriginal.set(row.entityNumber, native.entityNumber);
   }
-  const edgeKey = (wire: readonly [number, number, number, number], remap: boolean) => {
+  const normalize = (wire: readonly [number, number, number, number], remap: boolean) => {
     const [rawA, connectorA, rawB, connectorB] = wire;
     const entityA = remap ? nativeNumberByOriginal.get(rawA) : rawA;
     const entityB = remap ? nativeNumberByOriginal.get(rawB) : rawB;
@@ -502,15 +503,40 @@ function assertNativeWireTopology(
     const domain = [connectorA, connectorB].some((connector) => connector === 5 || connector === 6)
       ? 'copper'
       : 'circuit';
-    const endpoints = [
-      [entityA, connectorA],
-      [entityB, connectorB],
-    ].sort((left, right) => left[0]! - right[0]! || left[1]! - right[1]!);
-    return `${domain}|${JSON.stringify(endpoints)}`;
+    return { domain, endpoints: [`${entityA}:${connectorA}`, `${entityB}:${connectorB}`].sort() };
   };
-  const expected = originalWires.map((wire) => edgeKey(wire, true)).sort();
-  const actual = projection.blueprint.blueprint.wires.map((wire) => edgeKey(wire, false)).sort();
-  expect(actual).toEqual(expected);
+  const expected = originalWires.map((wire) => normalize(wire, true));
+  const actual = projection.blueprint.blueprint.wires.map((wire) => normalize(wire, false));
+  const edgeKeys = (edges: typeof expected) =>
+    edges.map(({ domain, endpoints }) => `${domain}|${endpoints.join('|')}`).sort();
+  if (!rerouted) {
+    expect(edgeKeys(actual)).toEqual(edgeKeys(expected));
+    return;
+  }
+
+  const copper = (edges: typeof expected) => edges.filter(({ domain }) => domain === 'copper');
+  expect(edgeKeys(copper(actual))).toEqual(edgeKeys(copper(expected)));
+  const circuitPartitions = (edges: typeof expected) => {
+    const componentByTerminal = new Map<string, Set<string>>();
+    for (const { domain, endpoints } of edges) {
+      if (domain === 'copper') continue;
+      const left = endpoints[0]!;
+      const right = endpoints[1]!;
+      const component = new Set([
+        ...(componentByTerminal.get(left) ?? [left]),
+        ...(componentByTerminal.get(right) ?? [right]),
+      ]);
+      for (const terminal of component) componentByTerminal.set(terminal, component);
+    }
+    return [...new Set(componentByTerminal.values())]
+      .map((component) => [...component].sort().join('|'))
+      .sort();
+  };
+  expect(circuitPartitions(actual)).toEqual(circuitPartitions(expected));
+  // The fixture includes a redundant circuit edge that the normal router can remove.
+  expect(actual.length - copper(actual).length).toBeLessThan(
+    expected.length - copper(expected).length,
+  );
 }
 
 function syntheticCombinatorProfile(
@@ -737,6 +763,8 @@ describe('blueprint source import CLI', () => {
       ['--project', 'project.json', 'input.json'],
       ['--input-file', 'input.json'],
       ['--unknown', 'input.json'],
+      ['--reroute-circuit-wires', '--reroute-circuit-wires', 'input.json'],
+      ['--omit-placement', '--output-project', 'out', '--prototypes', 'db.json', 'input.json'],
       ['bad\0path.json'],
       ['--output', 'bad\0path.ts', 'input.json'],
     ]) {
@@ -748,6 +776,64 @@ describe('blueprint source import CLI', () => {
       'import requires exactly one blueprint file path.',
     );
   });
+
+  test.each([
+    { omitPlacement: false, rerouteCircuitWires: false },
+    { omitPlacement: true, rerouteCircuitWires: false },
+    { omitPlacement: false, rerouteCircuitWires: true },
+    { omitPlacement: true, rerouteCircuitWires: true },
+  ])(
+    'imports mixed wires with layout options %j',
+    async ({ omitPlacement, rerouteCircuitWires }) => {
+      const pinned = await pinnedCanonicalHost();
+      const provider = await temporaryFile('space-age-2.1.24.json', pinned.providerSource);
+      const { blueprint } = physicalWireMatrixDocument();
+      const wires = [...blueprint.wires, [10, 1, 60, 1] as const];
+      const input = await temporaryFile(
+        'mixed-wires.json',
+        JSON.stringify({ blueprint: { ...blueprint, wires } }),
+      );
+      const flags = [
+        ...(omitPlacement ? ['--omit-placement'] : []),
+        ...(rerouteCircuitWires ? ['--reroute-circuit-wires'] : []),
+      ];
+      const compile = vi.spyOn(sourceApi, 'compileSourceProgram');
+      const { log } = capture();
+      expect(
+        await run(['blueprint', 'import', '--json', '--prototypes', provider, ...flags, input]),
+      ).toBe(0);
+      const report = reportAt(log);
+      expect(report).toMatchObject({
+        ok: true,
+        verification: { state: 'verified', entityCount: blueprint.entities.length },
+      });
+      expect(report.layout).toEqual(
+        flags.length === 0
+          ? undefined
+          : {
+              ...(omitPlacement ? { omitPlacement: true } : {}),
+              ...(rerouteCircuitWires ? { rerouteCircuitWires: true } : {}),
+            },
+      );
+      expect(report.source.text.match(/\.at\(/g) ?? []).toHaveLength(
+        omitPlacement ? 0 : blueprint.entities.length,
+      );
+      const correspondence = report.correspondence as BlueprintSourceCorrespondence;
+      expect(correspondence.wires).toHaveLength(rerouteCircuitWires ? 3 : wires.length);
+      const compilation = compile.mock.results.at(-1)?.value as ReturnType<
+        typeof sourceApi.compileSourceProgram
+      >;
+      if (compilation.resolvedCircuit === undefined) {
+        throw new Error('Expected the CLI import to compile a resolved circuit.');
+      }
+      assertNativeWireTopology(
+        wires,
+        correspondence,
+        compilation.resolvedCircuit.ir,
+        rerouteCircuitWires,
+      );
+    },
+  );
 
   test('claims a new project directory without replacing a late empty competitor', async () => {
     const directory = await mkdtemp(join(tmpdir(), 'comblang-project-publication-'));
@@ -897,7 +983,7 @@ describe('blueprint source import CLI', () => {
     });
     const sourcePath = join(target, 'main.factorio.ts');
     const generatedSource = await readFile(sourcePath, 'utf8');
-    expect(generatedSource).toContain('Decider.fromAsset("blueprint-decider-10",import_network_');
+    expect(generatedSource).toContain('Decider.fromAsset("blueprint-decider-10",net');
     const savedAsset = JSON.parse(
       await readFile(join(target, manifest.dataAssets[0].path), 'utf8'),
     ) as Record<string, any>;
@@ -1464,7 +1550,7 @@ invalidTestGraph += 5;`;
       correspondence: {
         entities: [
           { entityNumber: 10, family: 'constant' },
-          { entityNumber: 20, family: 'ordinary', name: 'import_entity_2' },
+          { entityNumber: 20, family: 'ordinary', name: 'e2' },
         ],
       },
     });
@@ -1472,7 +1558,7 @@ invalidTestGraph += 5;`;
     expect(jsonReport.source.text).toContain(
       'Entity("small-lamp", {\n  ["control_behavior"]: {\n    ["color_mode"]: 2,',
     );
-    expect(jsonReport.source.text).toContain('import_entity_2(import_network_1);');
+    expect(jsonReport.source.text).toContain('e2(net1);');
     expect(jsonReport.source.text).toContain('["inventory"]: 1');
     expect(jsonReport.source.text).not.toContain('raw: {');
     expect(await readFile(input, 'utf8')).toBe(documentText);
@@ -1713,11 +1799,11 @@ invalidTestGraph += 5;`;
     });
     expect(report.correspondence.entities).toHaveLength(39);
     expect(report.correspondence.networks).toHaveLength(24);
-    expect(
-      report.source.text.match(/const import_network_\d+ = new Network<[RG]>\(\);/g),
-    ).toHaveLength(report.correspondence.networks.length);
+    expect(report.source.text.match(/const net\d+ = new Network<[RG]>\(\);/g)).toHaveLength(
+      report.correspondence.networks.length,
+    );
     expect(report.source.text.match(/\.at\(/g)).toHaveLength(39);
-    expect(report.source.text.match(/import_network_\d+ \+= import_entity_\d+;/g)).toHaveLength(18);
+    expect(report.source.text.match(/net\d+ \+= e\d+;/g)).toHaveLength(18);
     for (const x of [-16.5, -12.5, -4.5, 7.5, 17.5, -13, -1, 11]) {
       expect(report.source.text).toMatch(new RegExp(`\\.at\\(${x},`));
     }
@@ -1915,9 +2001,7 @@ invalidTestGraph += 5;`;
       });
       expect(report.correspondence.entities).toHaveLength(16);
       expect(report.source.text.match(/\.at\(/g)).toHaveLength(16);
-      expect(report.source.text.match(/import_network_\d+ \+= import_entity_\d+;/g)).toHaveLength(
-        7,
-      );
+      expect(report.source.text.match(/net\d+ \+= e\d+;/g)).toHaveLength(7);
       expect(report.source.text).toContain('Signal("item","engine-unit","rare")');
       expect(report.source.text).toContain('Signal("item","engine-unit","normal")');
       expect(report.source.text).toContain('Signal("item","engine-unit","legendary")');
@@ -2301,15 +2385,15 @@ invalidTestGraph += 5;`;
         output: resolve(output),
         source: {
           path: resolve(output),
-          text: expect.stringContaining('Constant({\n  isOn: true,\n  sections: ['),
+          text: expect.stringContaining('CC(Section('),
         },
         verification: { state: 'verified', entityCount: 1 },
         correspondence: { entities: [{ entityNumber: 73, family: 'constant' }] },
       });
       expect(report.source.text).toContain('Signal("virtual","signal-A","normal")');
-      expect(report.source.text).toContain('value: 16');
+      expect(report.source.text).toContain('16 * Signal(');
       expect(report.source.text).toContain('Signal("virtual","signal-B","normal")');
-      expect(report.source.text).toContain('value: 2');
+      expect(report.source.text).toContain('2 * Signal(');
       expect(report.source.text).toContain('.at(0.5,0.5,4);');
       expect(await readFile(output, 'utf8')).toBe(report.source.text);
     }
@@ -2651,7 +2735,7 @@ invalidTestGraph += 5;`;
     ).toBe(0);
     expect(reportAt(log)).toMatchObject({
       ok: true,
-      source: { text: expect.stringContaining('import_entity_1.at(0,0,0);') },
+      source: { text: expect.stringContaining('.at(0,0,0);') },
       verification: { state: 'verified', entityCount: 1 },
     });
     expect(compile).toHaveBeenCalledOnce();
@@ -2913,7 +2997,7 @@ invalidTestGraph += 5;`;
     expect(await run(['blueprint', 'import', input], host.environment)).toBe(0);
     expect(log).toHaveBeenCalledTimes(1);
     const generated = String(log.mock.calls[0]?.[0]);
-    expect(generated).toContain('Constant(');
+    expect(generated).toContain('CC(Section(');
     expect(generated).toContain('left: Each(pair(');
     expect(generated).toContain('output: EACH');
     expect(generated).not.toContain('ok":true');
@@ -2926,7 +3010,7 @@ invalidTestGraph += 5;`;
     expect(await run(['blueprint', 'import', '--output', output, input], host.environment)).toBe(0);
     expect(log.mock.calls[0]?.[0]).toBe(`Wrote ${resolve(output)}`);
     expect(error.mock.calls.some(([line]) => String(line).includes('CL2001'))).toBe(true);
-    expect(await readFile(output, 'utf8')).toContain('const import_entity_1');
+    expect(await readFile(output, 'utf8')).toContain('const e1');
   });
 
   test('requires trusted context even for an empty blueprint and does not use a fallback', async () => {
@@ -3236,8 +3320,33 @@ invalidTestGraph += 5;`;
       ]),
     });
     await expect(stat(verificationOutput)).rejects.toMatchObject({ code: 'ENOENT' });
+    expect(reportAt(log)).not.toHaveProperty('source');
     expect(JSON.stringify(reportAt(log))).not.toContain('severity":"error"');
     expect(JSON.stringify(reportAt(log))).not.toContain('diagnosticContext');
+
+    log.mockClear();
+    expect(
+      await run(
+        [
+          'blueprint',
+          'import',
+          '--json',
+          '--reroute-circuit-wires',
+          '--output',
+          verificationOutput,
+          negativeZeroInput,
+        ],
+        host.environment,
+      ),
+    ).toBe(2);
+    expect(reportAt(log)).toMatchObject({
+      error: {
+        code: 'CLIBP1006',
+        message: expect.stringContaining('Reprojected native configuration'),
+      },
+    });
+    expect(reportAt(log)).not.toHaveProperty('source');
+    await expect(stat(verificationOutput)).rejects.toMatchObject({ code: 'ENOENT' });
 
     const { error } = capture();
     expect(await run(['blueprint', 'import', negativeZeroInput], host.environment)).toBe(2);

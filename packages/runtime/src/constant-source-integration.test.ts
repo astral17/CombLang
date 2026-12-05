@@ -168,19 +168,21 @@ describe('public Constant and CC physical unification', () => {
       if (assembled.state !== 'complete') {
         throw new Error(assembled.diagnostics.map(({ message }) => message).join('\n'));
       }
-      return assembled.source.text;
+      const entity = assembled.correspondence.entities[0];
+      if (entity === undefined) throw new Error('Expected the imported Constant correspondence.');
+      return { text: assembled.source.text, entityName: entity.name };
     };
 
     const importSource = sourceForDocument(
       parseLosslessJson(inputJson),
       'large-import.factorio.ts',
     );
-    const sourceBytes = new TextEncoder().encode(importSource).byteLength;
+    const sourceBytes = new TextEncoder().encode(importSource.text).byteLength;
     expect(sourceBytes).toBeGreaterThan(262144);
     const compilation = compileSourceProgram(
       {
         path: 'large-import.factorio.ts',
-        text: `${importSource}\nconst output = new Network();\noutput += import_entity_1;`,
+        text: `${importSource.text}\nconst output = new Network();\noutput += ${importSource.entityName};`,
       },
       {
         prototypes,
@@ -261,7 +263,7 @@ describe('public Constant and CC physical unification', () => {
     const replay = compileSourceProgram(
       {
         path: 'large-replay.factorio.ts',
-        text: `${replaySource}\nconst replay_output = new Network();\nreplay_output += import_entity_1;`,
+        text: `${replaySource.text}\nconst replay_output = new Network();\nreplay_output += ${replaySource.entityName};`,
       },
       {
         prototypes,

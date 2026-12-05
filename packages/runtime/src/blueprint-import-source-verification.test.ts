@@ -576,7 +576,7 @@ describe('ordinary runtime compilation of assembled blueprints through round-tri
     };
     delete document.blueprint.entities[0]!.direction;
     const fixture = compileFixture(JSON.stringify(document));
-    expect(fixture.assembled.source.text).toContain('import_entity_1.at(0,4,0);');
+    expect(fixture.assembled.source.text).toContain('.at(0,4,0);');
     expect(verify(fixture)).toMatchObject({ state: 'verified' });
   });
 
@@ -662,9 +662,9 @@ describe('ordinary runtime compilation of assembled blueprints through round-tri
     ).length;
     expect(compiledNetworkCount).toBe(fixture.assembled.correspondence.networks.length);
     expect(result.networks.length).toBeGreaterThan(compiledNetworkCount);
-    expect(
-      resolved.ir.networks.filter(({ name }) => name?.startsWith('import_network_')),
-    ).toHaveLength(compiledNetworkCount);
+    expect(resolved.ir.networks.filter(({ name }) => name?.startsWith('net'))).toHaveLength(
+      compiledNetworkCount,
+    );
     const negativeZeroPlacement = resolved.ir.entities.find(
       ({ provenance }) =>
         provenance.source?.start ===

@@ -211,8 +211,8 @@ describe('assembled blueprint source through ordinary runtime compilation', () =
       path,
     );
 
-    expect(assembled.source.text.indexOf('const import_entity_1')).toBeLessThan(
-      assembled.source.text.indexOf('const import_entity_2'),
+    expect(assembled.source.text.indexOf('const e1')).toBeLessThan(
+      assembled.source.text.indexOf('const e2'),
     );
     expect(ir.producers.map(({ kind }) => kind)).toEqual(['arithmetic', 'constant', 'arithmetic']);
     expect(ir.entities).toHaveLength(3);
@@ -221,7 +221,7 @@ describe('assembled blueprint source through ordinary runtime compilation', () =
         network.declarationSpan.start,
         network.declarationSpan.end,
       );
-      expect(declaration).toMatch(/^const import_network_\d+ = new Network<[RG]>\(\);$/);
+      expect(declaration).toMatch(/^const net\d+ = new Network<[RG]>\(\);$/);
       const expectedColor = declaration.includes('<R>') ? 'red' : 'green';
       const compiled = ir.networks.find(({ name }) => name === network.name);
       expect(compiled, `declared network ${network.name} must resolve`).toBeDefined();
@@ -296,11 +296,9 @@ describe('assembled blueprint source through ordinary runtime compilation', () =
       path,
     );
 
-    expect(assembled.source.text).toContain('const import_network_1 = new Network<R>();');
-    expect(assembled.source.text).toContain('const import_network_2 = new Network<G>();');
-    expect(assembled.source.text).toContain(
-      'to(import_network_1,import_network_2) += import_entity_1;',
-    );
+    expect(assembled.source.text).toContain('const net1 = new Network<R>();');
+    expect(assembled.source.text).toContain('const net2 = new Network<G>();');
+    expect(assembled.source.text).toContain('to(net1,net2) += e1;');
     expect(ir.networks.map(({ fixedColor }) => fixedColor)).toEqual(['red', 'green']);
     const producer = ir.producers[0]!;
     expect(producer.kind).toBe('arithmetic');
@@ -326,7 +324,7 @@ describe('assembled blueprint source through ordinary runtime compilation', () =
         correspondence.attachmentSpans[0]!.start,
         correspondence.attachmentSpans[0]!.end,
       ),
-    ).toBe('to(import_network_1,import_network_2) += import_entity_1;');
+    ).toBe('to(net1,net2) += e1;');
     assertPhysicalCorrespondence(correspondence, ir, { x: 1.5, y: -3, direction: 8 });
   });
 });

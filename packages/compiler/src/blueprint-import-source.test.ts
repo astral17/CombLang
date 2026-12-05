@@ -148,6 +148,15 @@ describe('blueprint import source expressions', () => {
     );
   });
 
+  test('concise Constant preserves non-default settings and ordered filter rows', () => {
+    const configuration = decodeConstant(
+      '{"is_on":false,"sections":{"sections":[{"index":1,"active":false,"group":"","multiplier":-0,"filters":[{"index":1,"name":"iron-chest","quality":"normal","comparator":"=","count":0,"import_from":"nauvis"},{"index":2,"name":"iron-chest","quality":"normal","comparator":"=","count":-2}]},{"index":2,"filters":[]}]}}',
+    );
+    expect(printBlueprintConstantExpression(configuration, { conciseConstant: true })).toBe(
+      'Constant({isOn: false,sections:[{active: false,group:"",multiplier:-0,filters:[{ signal: Signal("item","iron-chest","normal"), value: 0, importFrom: "nauvis" },{ signal: Signal("item","iron-chest","normal"), value: -2 }]},{}]})',
+    );
+  });
+
   test('prints concrete Constant importFrom metadata in the exact filter row', () => {
     const configuration = decodeConstant(
       String.raw`{"sections":{"sections":[{"index":1,"filters":[{"index":1,"name":"iron-chest","quality":"normal","comparator":"=","count":1,"import_from":"nauvis"}]}]}}`,

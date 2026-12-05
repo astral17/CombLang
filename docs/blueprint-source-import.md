@@ -55,7 +55,7 @@ The CLI accepts exactly one UTF-8 file containing a blueprint JSON document or
 a Factorio exchange string:
 
 ```sh
-node apps/cli/dist/main.js blueprint import [--json] [--output <source.factorio.ts> | --output-project <new-directory>] [--prototypes <database.json>] [--prototype-identity <id>] <blueprint-file>
+node apps/cli/dist/main.js blueprint import [--json] [--omit-placement] [--reroute-circuit-wires] [--output <source.factorio.ts> | --output-project <new-directory>] [--prototypes <database.json>] [--prototype-identity <id>] <blueprint-file>
 ```
 
 For example, import an existing JSON file or a file containing the exchange
@@ -68,6 +68,20 @@ node apps/cli/dist/main.js check --prototypes database.json imported.factorio.ts
 node apps/cli/dist/main.js blueprint import --prototypes database.json --output imported-exchange.factorio.ts blueprint.exchange
 node apps/cli/dist/main.js check --prototypes database.json imported-exchange.factorio.ts
 ```
+
+The default preserves exact positions, directions, and wire edges. Single-file
+CLI import accepts two independent options:
+
+- `--omit-placement` leaves positions and directions to automatic placement.
+  The source still binds the original wire edges.
+- `--reroute-circuit-wires` lets the exporter choose red and green wire edges.
+  Import verifies the same devices, configurations, and connected groups of
+  terminal connectors for each color. Copper edges remain exact.
+
+The options can be combined. If verification fails, the importer returns no
+source. Verification of rerouted wires is structural and does not establish
+native wire reach in Factorio. The browser uses the default fidelity mode, and
+the CLI rejects both options with `--output-project`.
 
 For a complete source project, use `--output-project` with a directory that does
 not already exist. This mode requires an explicit `--prototypes` provider and
@@ -168,8 +182,8 @@ physical Entity and zero producers.
 
 Root `blueprint.parameters`, legacy per-entity connection shapes, unsupported
 native fields, and endpoints without an exact profile mapping remain unsupported.
-Supported top-level wire tuples retain their complete normalized undirected edge
-set, including redundant circuit edges and copper connections. A refusal does
+By default, supported top-level wire tuples retain their complete normalized
+undirected edge set, including redundant circuit edges and copper connections. A refusal does
 not publish partial source. Verification is a source-compiler and structural
 native JSON round trip; it does not establish Factorio runtime acceptance or
 electrical behavior.
@@ -318,23 +332,12 @@ This is the exact generated CombLang source for the Constant-only document:
 
 <!-- prettier-ignore -->
 ```ts
-const import_entity_1 = Constant({
-  isOn: true,
-  sections: [
-    {
-      active: true,
-      multiplier: 1,
-      filters: [
-        {
-          signal: Signal("virtual","signal-A","normal"),
-          value: 5
-        }
-      ]
-    }
-  ]
-});
-import_entity_1.at(0,0,0);
+const e1 = CC(Section(5 * Signal("virtual","signal-A","normal"))).at(0,0,0);
 ```
+
+For one nonempty default Constant section the generator can use weighted rows
+in CC(Section(...)). Other configurations use Constant with default fields
+omitted. Section order, filter order and non-default settings remain intact.
 
 The example is structurally checked by the runtime's ordinary import pipeline
 using a synthetic trusted Constant profile. It demonstrates source
@@ -395,12 +398,9 @@ Factorio JSON:
 
 <!-- prettier-ignore -->
 ```ts
-const import_network_1 = new Network<R>();
-const import_entity_1 = Constant({
-  isOn: true,
-  sections: []
-});
-const import_entity_2 = Entity("small-lamp", {
+const net1 = new Network<R>();
+const e1 = Constant({}).at(0,0,0);
+const e2 = Entity("small-lamp", {
   ["control_behavior"]: {
     ["color_mode"]: 2,
     ["use_colors"]: true,
@@ -417,12 +417,10 @@ const import_entity_2 = Entity("small-lamp", {
       ["constant"]: 0
     }
   }
-});
-import_entity_1.at(0,0,0);
-import_entity_2.at(2,1,4);
-import_network_1 += import_entity_1;
-import_entity_2(import_network_1);
-import_entity_1.bind('circuit_red', import_entity_2.port('circuit_red'));
+}).at(2,1,4);
+net1 += e1;
+e2(net1);
+e1.bind('circuit_red', e2.port('circuit_red'));
 ```
 
 The example is structurally checked by the runtime's ordinary import pipeline
@@ -500,12 +498,9 @@ the JSON above.
 
 <!-- prettier-ignore -->
 ```ts
-const import_network_1 = new Network<R>();
-const import_entity_1 = Constant({
-  isOn: true,
-  sections: []
-});
-const import_entity_2 = Entity("small-lamp", {
+const net1 = new Network<R>();
+const e1 = Constant({}).at(0,0,0);
+const e2 = Entity("small-lamp", {
   ["control_behavior"]: {
     ["color_mode"]: 2,
     ["use_colors"]: true,
@@ -522,20 +517,15 @@ const import_entity_2 = Entity("small-lamp", {
       ["constant"]: 0
     }
   }
-});
-const import_entity_3 = Entity("small-electric-pole");
-const import_entity_4 = Entity("power-switch");
-const import_entity_5 = Entity("small-electric-pole");
-import_entity_1.at(0,0,0);
-import_entity_2.at(2,1,4);
-import_entity_3.at(4,0,0);
-import_entity_4.at(6,0,0);
-import_entity_5.at(8,0,0);
-import_network_1 += import_entity_1;
-import_entity_2(import_network_1);
-import_entity_1.bind('circuit_red', import_entity_2.port('circuit_red'));
-import_entity_3.bind('pole_copper', import_entity_4.port('power_switch_left_copper'));
-import_entity_4.bind('power_switch_right_copper', import_entity_5.port('pole_copper'));
+}).at(2,1,4);
+const e3 = Entity("small-electric-pole").at(4,0,0);
+const e4 = Entity("power-switch").at(6,0,0);
+const e5 = Entity("small-electric-pole").at(8,0,0);
+net1 += e1;
+e2(net1);
+e1.bind('circuit_red', e2.port('circuit_red'));
+e3.bind('pole_copper', e4.port('power_switch_left_copper'));
+e4.bind('power_switch_right_copper', e5.port('pole_copper'));
 ```
 
 ## When a supported root is refused

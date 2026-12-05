@@ -42,6 +42,10 @@ import type { EntityLaneEndpoint, EntityProfile } from './entity.js';
 
 export interface GenerateCanonicalBlueprintSourceOptions {
   readonly path: string;
+  /** Leave all entities to automatic placement (including default direction). */
+  readonly omitPlacement?: boolean;
+  /** Rebuild circuit routes, retaining original network partitions and exact copper edges. */
+  readonly rerouteCircuitWires?: boolean;
   readonly signal?: AbortSignal;
   readonly maxEndpoints?: number;
   readonly maxSourceBytes?: number;
@@ -90,6 +94,7 @@ export interface BlueprintSourceEntityCorrespondence {
   readonly configurationRepresentation?: BlueprintSourceConfigurationRepresentation;
   readonly configurationSpan?: SourceSpan;
   readonly constructionSpan: SourceSpan;
+  /** Empty span immediately after construction when placement was intentionally omitted. */
   readonly placementSpan: SourceSpan;
   readonly attachmentSpans: readonly SourceSpan[];
 }
@@ -120,6 +125,8 @@ export type CanonicalBlueprintSourceDiagnostic =
 
 export interface CompleteCanonicalBlueprintSource {
   readonly state: 'complete';
+  readonly omitPlacement?: true;
+  readonly rerouteCircuitWires?: true;
   readonly analysis: BlueprintImportAnalysis;
   readonly source: Readonly<{ path: string; text: string }>;
   readonly correspondence: BlueprintSourceCorrespondence;
@@ -142,6 +149,8 @@ export type CanonicalBlueprintSourceResult =
 
 interface ResolvedOptions {
   readonly path: string;
+  readonly omitPlacement: boolean;
+  readonly rerouteCircuitWires: boolean;
   readonly signal: AbortSignal | undefined;
   readonly maxEndpoints: number | undefined;
   readonly maxSourceBytes: number;
@@ -180,6 +189,8 @@ interface MutablePreparedWireBinding {
 
 const allowedOptionNames = new Set([
   'path',
+  'omitPlacement',
+  'rerouteCircuitWires',
   'signal',
   'maxEndpoints',
   'maxSourceBytes',
@@ -236,6 +247,8 @@ function resolveOptions(options: GenerateCanonicalBlueprintSourceOptions): Resol
   }
 
   let path: string | undefined;
+  let omitPlacement = false;
+  let rerouteCircuitWires = false;
   let signal: AbortSignal | undefined;
   let maxEndpoints: number | undefined;
   let maxSourceBytes = DEFAULT_BLUEPRINT_CODEC_LIMITS.maxEmittedBytes;
@@ -259,6 +272,10 @@ function resolveOptions(options: GenerateCanonicalBlueprintSourceOptions): Resol
         throw new TypeError('path must be a nonempty string without NUL.');
       }
       path = descriptor.value;
+    } else if (key === 'omitPlacement' || key === 'rerouteCircuitWires') {
+      if (typeof descriptor.value !== 'boolean') throw new TypeError(`${key} must be a boolean.`);
+      if (key === 'omitPlacement') omitPlacement = descriptor.value;
+      else rerouteCircuitWires = descriptor.value;
     } else if (key === 'maxEndpoints') {
       if (descriptor.value !== undefined && !positiveSafeInteger(descriptor.value)) {
         throw new RangeError('maxEndpoints must be a positive safe integer.');
@@ -378,6 +395,8 @@ function resolveOptions(options: GenerateCanonicalBlueprintSourceOptions): Resol
   if (path === undefined) throw new TypeError('path is required.');
   return {
     path,
+    omitPlacement,
+    rerouteCircuitWires,
     signal,
     maxEndpoints,
     maxSourceBytes,
@@ -946,7 +965,10 @@ function constructorExpression(
     throw new Error('Ordinary Entity construction must use its lossless native configuration.');
   }
   if (entity.family === 'constant') {
-    return printBlueprintConstantExpression(entity.configuration, printOptions);
+    return printBlueprintConstantExpression(entity.configuration, {
+      ...printOptions,
+      conciseConstant: true,
+    });
   }
   if (entity.family === 'arithmetic') {
     if (arithmeticPrinter === undefined) {
@@ -1372,7 +1394,7 @@ export function generateCanonicalBlueprintSource(
   );
 
   const sourceNetworkNames = new Map(
-    bridge.networks.map(({ network }, index) => [network, `import_network_${index + 1}`] as const),
+    bridge.networks.map(({ network }, index) => [network, `net${index + 1}`] as const),
   );
   const representabilityDiagnostics: BlueprintSourceAssemblyDiagnostic[] = [];
   const ordinaryAttachments = new Map<number, string | undefined>();
@@ -1383,7 +1405,7 @@ export function generateCanonicalBlueprintSource(
       const attachment = ordinaryAttachmentStatement(
         entity,
         profile,
-        `import_entity_${index + 1}`,
+        `e${index + 1}`,
         sourceNetworkNames,
       );
       ordinaryAttachments.set(entity.entityNumber, attachment.statement);
@@ -1465,6 +1487,7 @@ export function generateCanonicalBlueprintSource(
   }
   const printOptions: BlueprintImportSourcePrintOptions = {
     layout: 'multiline',
+    shortNetworkNames: true,
     ...(resolved.signal === undefined ? {} : { signal: resolved.signal }),
   };
   const arithmeticPrinter = hasArithmetic
@@ -1485,7 +1508,7 @@ export function generateCanonicalBlueprintSource(
     if (ordinal === undefined) {
       throw new Error('Required source Network is absent from the canonical inventory.');
     }
-    const name = `import_network_${ordinal}`;
+    const name = `net${ordinal}`;
     const start = builder.offset;
     builder.append(`const ${name} = new Network<${sourceForNetworkColor(component.color)}>();`);
     const declarationSpan = builder.span(fileId, start);
@@ -1500,11 +1523,14 @@ export function generateCanonicalBlueprintSource(
     );
   }
 
+  const placementsByNumber = new Map(
+    coverage.placements.map((placement) => [placement.entityNumber, placement] as const),
+  );
   const entityNames = new Map<number, string>();
   for (let index = 0; index < bridge.entities.length; index += 1) {
     checkAborted(resolved.signal);
     const entity = bridge.entities[index]!;
-    const name = `import_entity_${index + 1}`;
+    const name = `e${index + 1}`;
     entityNames.set(entity.entityNumber, name);
     builder.append(`const ${name} = `);
     const constructionStart = builder.offset;
@@ -1567,6 +1593,14 @@ export function generateCanonicalBlueprintSource(
       builder.append(expression);
     }
     const constructionSpan = builder.span(fileId, constructionStart);
+    const placement = placementsByNumber.get(entity.entityNumber)!;
+    const placementStart = builder.offset;
+    if (!resolved.omitPlacement) {
+      builder.append(
+        `.at(${numericLiteral(placement.x)},${numericLiteral(placement.y)},${placement.direction})`,
+      );
+    }
+    const placementSpan = builder.span(fileId, placementStart);
     builder.append(';\n');
     entityRows.push({
       entityNumber: entity.entityNumber,
@@ -1580,26 +1614,9 @@ export function generateCanonicalBlueprintSource(
           }
         : {}),
       constructionSpan,
-      placementSpan: sourceSpan(fileId, 0, 0),
+      placementSpan,
       attachmentSpans: Object.freeze([]),
     });
-  }
-
-  const placementsByNumber = new Map(
-    coverage.placements.map((placement) => [placement.entityNumber, placement] as const),
-  );
-  for (let index = 0; index < bridge.entities.length; index += 1) {
-    checkAborted(resolved.signal);
-    const entity = bridge.entities[index]!;
-    const name = entityNames.get(entity.entityNumber)!;
-    const placement = placementsByNumber.get(entity.entityNumber)!;
-    const statement = `${name}.at(${numericLiteral(placement.x)},${numericLiteral(placement.y)},${placement.direction})`;
-    const start = builder.offset;
-    builder.append(statement);
-    const span = builder.span(fileId, start);
-    builder.append(';\n');
-    const existing = entityRows[index]!;
-    entityRows[index] = Object.freeze({ ...existing, placementSpan: span });
   }
 
   for (let index = 0; index < bridge.entities.length; index += 1) {
@@ -1650,6 +1667,7 @@ export function generateCanonicalBlueprintSource(
 
   for (const binding of wirePreparation.bindings) {
     checkAborted(resolved.signal);
+    if (binding.domain === 'circuit' && resolved.rerouteCircuitWires) continue;
     const entityAName = entityNames.get(binding.endpointA.entityNumber);
     const entityBName = entityNames.get(binding.endpointB.entityNumber);
     if (entityAName === undefined || entityBName === undefined) {
@@ -1688,6 +1706,8 @@ export function generateCanonicalBlueprintSource(
   const diagnostics: readonly [] = Object.freeze([]);
   return Object.freeze({
     state: 'complete',
+    ...(resolved.omitPlacement ? { omitPlacement: true as const } : {}),
+    ...(resolved.rerouteCircuitWires ? { rerouteCircuitWires: true as const } : {}),
     analysis,
     source: Object.freeze({ path: resolved.path, text: sourceText }),
     correspondence,
