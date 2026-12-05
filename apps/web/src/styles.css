@@ -2256,6 +2256,7 @@ body[data-workbench-resizing] * {
   display: flex;
   grid-row: 1;
   min-width: 0;
+  align-items: center;
   gap: 3px;
   overflow-x: auto;
   padding: 3px 5px;
@@ -2274,13 +2275,52 @@ body[data-workbench-resizing] * {
   border-color: transparent;
   background: transparent;
   color: #aab8ad;
-  font-size: var(--ui-meta-font-size);
+  font-size: 14px;
 }
 
 .project-editor-tabs button[aria-selected='true'] {
   border-color: #4a4939;
   background: #252b22;
   color: #f0e4c4;
+}
+
+.project-editor-tabs[data-focused='true'] {
+  border-bottom-color: var(--control-focus);
+}
+
+.project-file-tab {
+  display: inline-flex;
+  min-width: max-content;
+  align-items: stretch;
+  overflow: hidden;
+  border: 1px solid #34443a;
+  border-radius: 4px;
+}
+
+.project-file-tab > [role='tab'] {
+  border: 0;
+  border-radius: 0;
+}
+
+.project-file-tab-actions {
+  display: inline-flex;
+  align-items: stretch;
+}
+
+.project-file-tab-actions button {
+  min-width: 24px;
+  min-height: 28px;
+  padding: 2px 5px;
+  border: 0;
+  border-left: 1px solid #34443a;
+  border-radius: 0;
+  background: #18201b;
+  color: #aab8ad;
+  font-size: 13px;
+}
+
+.project-file-tab-actions button:disabled {
+  opacity: 0.4;
 }
 
 .explorer-items {
@@ -2577,6 +2617,21 @@ body[data-workbench-resizing] * {
   font-size: 12px;
 }
 
+.schematic-sidecar-header .secondary-project-editor-tabs {
+  flex: 1 1 0;
+  align-self: stretch;
+  border: 0;
+  padding: 0;
+}
+
+.schematic-sidecar-header .secondary-project-editor-tabs .project-file-tab {
+  max-width: 100%;
+}
+
+.schematic-sidecar-header .secondary-project-editor-tabs[data-focused='true'] .project-file-tab {
+  border-color: var(--control-focus);
+}
+
 .schematic-sidecar-header > strong {
   min-width: 0;
   overflow: hidden;
@@ -2616,6 +2671,68 @@ body[data-workbench-resizing] * {
   min-height: 28px;
   padding: 1px 6px;
   font-size: 18px;
+}
+
+@media (min-width: 861px) and (max-width: 1100px) {
+  .schematic-sidecar:has(.secondary-project-editor-tabs:not([hidden])) {
+    grid-template-rows: 62px minmax(0, 1fr);
+  }
+
+  .schematic-sidecar-header:has(.secondary-project-editor-tabs:not([hidden])) {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) max-content max-content;
+    grid-template-rows: 28px 28px;
+    gap: 2px 6px;
+    padding: 3px 8px;
+  }
+
+  .schematic-sidecar-header > strong {
+    grid-column: 1;
+    grid-row: 1;
+  }
+
+  .schematic-sidecar-header #schematic-sidecar-go-to-definition {
+    grid-column: 2;
+    grid-row: 1;
+  }
+
+  .schematic-sidecar-header #desktop-schematic-close {
+    grid-column: 3;
+    grid-row: 1;
+  }
+
+  .schematic-sidecar-header .secondary-project-editor-tabs {
+    grid-column: 1 / -1;
+    grid-row: 2;
+    width: 100%;
+    min-width: 0;
+    overflow-x: auto;
+    scrollbar-width: none;
+  }
+
+  .schematic-sidecar-header .secondary-project-editor-tabs .project-file-tab {
+    min-width: 92px;
+    flex: 1 0 92px;
+    max-width: none;
+  }
+
+  .schematic-sidecar-header .secondary-project-editor-tabs .project-file-tab > [role='tab'] {
+    min-width: 0;
+    flex: 1 1 0;
+    overflow: hidden;
+    padding-inline: 4px;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
+  .schematic-sidecar-header .secondary-project-editor-tabs .project-file-tab-actions {
+    flex: 0 0 auto;
+  }
+
+  .schematic-sidecar-header .secondary-project-editor-tabs .project-file-tab-actions button {
+    min-width: 22px;
+    padding-inline: 2px;
+  }
 }
 
 .document-view {
@@ -4889,6 +5006,10 @@ dialog#simulation-confirmation::backdrop {
     min-height: 44px;
     font-size: 15px;
     white-space: nowrap;
+  }
+
+  .mobile-document-slot .project-file-tab-actions {
+    display: none;
   }
 
   .mobile-schematic-title {

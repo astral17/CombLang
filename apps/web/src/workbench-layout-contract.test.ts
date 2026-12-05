@@ -13,6 +13,36 @@ const schematicView = readFileSync(
 );
 
 describe('wide debugging workspace structure', () => {
+  test('renders independent, keyboard-scoped file tab strips for both editor groups', () => {
+    expect(html).toContain('id="project-editor-tabs"');
+    expect(html).toContain('id="secondary-project-editor-tabs"');
+    expect(html).toContain('aria-label="Open project files"');
+    expect(html).toContain('aria-label="Sidecar editor files"');
+    expect(main).toMatch(/renderTabStrip\(\s*projectEditorTabs,\s*'primary'/);
+    expect(main).toMatch(/renderTabStrip\(\s*secondaryProjectEditorTabs,\s*'secondary'/);
+    expect(main).toMatch(/bindTabList\(\s*strip,\s*'\[role="tab"\]'/);
+    expect(main).toContain("tab.setAttribute('aria-selected', String(selected))");
+    expect(main).toContain(
+      "projectEditorTabs.dataset.focused = String(workbenchEditorGroups.focusedGroup === 'primary')",
+    );
+    expect(main).toContain('secondaryProjectEditorTabs.dataset.focused = String(');
+    expect(main).toContain('moveWorkbenchProjectFile(path, targetGroup)');
+    expect(main).toContain("actions.className = 'project-file-tab-actions'");
+    expect(main).toContain('restoreKeyboardFocus = false');
+    expect(main).toContain('if (next.isConnected) next.focus();');
+    expect(css).toContain('.project-file-tab');
+    expect(css).toContain(".project-editor-tabs button[aria-selected='true']");
+    expect(css).toContain('.secondary-project-editor-tabs[data-focused=');
+    expect(css).toContain('.mobile-document-slot .project-file-tab-actions');
+    expect(css).toContain('@media (min-width: 861px) and (max-width: 1100px)');
+    expect(css).toContain(
+      ".schematic-sidecar-header .secondary-project-editor-tabs .project-file-tab > [role='tab']",
+    );
+    expect(css).toMatch(
+      /\.schematic-sidecar-header \.secondary-project-editor-tabs \.project-file-tab > \[role='tab'\] \{[^}]*white-space: nowrap;/,
+    );
+  });
+
   test('keeps one schematic instance beside editable documents and restores the central/mobile flow', () => {
     expect(html).toContain('id="desktop-schematic-open-beside"');
     expect(html).toContain('id="desktop-schematic-close"');
@@ -626,5 +656,64 @@ describe('multi-file workbench write ownership', () => {
     expect(placementEdit).toContain(
       'sameProjectSnapshot(current.projectSnapshot, captured.projectSnapshot)',
     );
+  });
+});
+
+describe('selection-bound editor activation', () => {
+  test('uses the application mount transition from Files, source jumps, and both tab strips', () => {
+    const activateSecondary = main.slice(
+      main.indexOf('function activateSecondaryWorkbenchProjectFile('),
+      main.indexOf('function openWorkbenchProjectFile('),
+    );
+    const openPrimary = main.slice(
+      main.indexOf('function openWorkbenchProjectFile('),
+      main.indexOf('function openWorkbenchProjectFileBeside('),
+    );
+    const openBeside = main.slice(
+      main.indexOf('function openWorkbenchProjectFileBeside('),
+      main.indexOf('function moveWorkbenchProjectFile('),
+    );
+    const move = main.slice(
+      main.indexOf('function moveWorkbenchProjectFile('),
+      main.indexOf('function closeDesktopSidecar('),
+    );
+    expect(activateSecondary).toContain('selectWorkbenchEditorApplicationFile(');
+    expect(activateSecondary).toContain('refreshSecondaryEditorForCurrentPath()');
+    expect(activateSecondary).toContain('syncWorkbenchEditorMountDraft(mount.path, mount)');
+    expect(openPrimary).toContain("activateSecondaryWorkbenchProjectFile(path, 'primary')");
+    expect(openBeside).toContain("activateSecondaryWorkbenchProjectFile(path, 'secondary')");
+    expect(main).toContain('openWorkbenchProjectFile(file.path)');
+    expect(main).toContain('openWorkbenchProjectFileBeside(file.path)');
+    expect(main).toContain("if (group === 'primary') openWorkbenchProjectFile(path)");
+    expect(main).toContain('else openWorkbenchProjectFileBeside(path)');
+    expect(move).toContain("desktopSidecarKind = 'editor'");
+  });
+
+  test('folds right tabs when Schematic takes the sidecar and rejects stale async editor replies', () => {
+    const activate = main.slice(
+      main.indexOf('function activateDocument('),
+      main.indexOf('function activateOutput('),
+    );
+    const visibility = main.slice(
+      main.indexOf('function updateWorkbenchEditorVisibilityRevision('),
+      main.indexOf('function focusWorkbenchEditor('),
+    );
+    const responses = main.slice(
+      main.indexOf('function handleWorkerMessage('),
+      main.indexOf("if (event.data.kind === 'ready')"),
+    );
+    const schematicNavigation = main.slice(
+      main.indexOf("desktopSchematicView.addEventListener('click'"),
+      main.indexOf("desktopSchematicView.addEventListener('click'") + 300,
+    );
+    expect(activate).toContain('foldSecondaryEditorTabsIntoPrimary()');
+    expect(schematicNavigation).toMatch(
+      /desktopSidecarKind === 'editor'[\s\S]*activateDocument\('schematic'\);[\s\S]*return;[\s\S]*setDesktopSchematicSplit\(false\)/,
+    );
+    expect(visibility).toContain('visibleWorkbenchEditorIdentity(');
+    expect(visibility).toContain('clearPendingProjectOperatorQueries()');
+    expect(responses).toContain('sameWorkbenchEditorVisibilityIdentity(');
+    expect(responses).toContain('editor === pending.editor');
+    expect(responses).toContain('if (matches) {');
   });
 });

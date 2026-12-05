@@ -1,7 +1,9 @@
 export type WorkbenchEditorGroupId = 'primary' | 'secondary';
 
 export interface WorkbenchEditorGroupsState {
+  readonly primaryTabs: readonly string[];
   readonly primaryFile: string;
+  readonly secondaryTabs: readonly string[];
   readonly secondaryFile: string | undefined;
   readonly focusedGroup: WorkbenchEditorGroupId;
 }
@@ -11,13 +13,33 @@ export interface WorkbenchEditorBinding {
   readonly generation: number;
 }
 
+function unique(paths: readonly string[]): string[] {
+  return [...new Set(paths)];
+}
+
+function selectionAfterRemoval(
+  previousTabs: readonly string[],
+  previousSelection: string | undefined,
+  remainingTabs: readonly string[],
+): string | undefined {
+  if (remainingTabs.length === 0) return undefined;
+  if (previousSelection !== undefined && remainingTabs.includes(previousSelection))
+    return previousSelection;
+  const index = previousTabs.indexOf(previousSelection ?? '');
+  return remainingTabs[index] ?? remainingTabs[index - 1] ?? remainingTabs[0];
+}
+
 export function workbenchEditorGroupForPath(
   state: WorkbenchEditorGroupsState,
   path: string,
 ): WorkbenchEditorGroupId | undefined {
-  if (state.primaryFile === path) return 'primary';
-  if (state.secondaryFile === path) return 'secondary';
+  if (state.primaryTabs.includes(path)) return 'primary';
+  if (state.secondaryTabs.includes(path)) return 'secondary';
   return undefined;
+}
+
+export function workbenchEditorGroupFiles(state: WorkbenchEditorGroupsState): readonly string[] {
+  return [...state.primaryTabs, ...state.secondaryTabs];
 }
 
 export function workbenchEditorBindingMatches(
@@ -39,8 +61,25 @@ export function workbenchEditorBindingOwnsFile(
   );
 }
 
-export function createWorkbenchEditorGroups(primaryFile: string): WorkbenchEditorGroupsState {
-  return { primaryFile, secondaryFile: undefined, focusedGroup: 'primary' };
+export function createWorkbenchEditorGroups(
+  primaryFile: string,
+  openFiles: readonly string[] = [primaryFile],
+): WorkbenchEditorGroupsState {
+  const primaryTabs = unique([...openFiles, primaryFile]);
+  return {
+    primaryTabs,
+    primaryFile,
+    secondaryTabs: [],
+    secondaryFile: undefined,
+    focusedGroup: 'primary',
+  };
+}
+
+export function restoreWorkbenchEditorGroups(
+  state: WorkbenchEditorGroupsState,
+  openFiles: readonly string[],
+): WorkbenchEditorGroupsState {
+  return createWorkbenchEditorGroups(state.primaryFile, openFiles);
 }
 
 export function requestWorkbenchEditorFile(
@@ -48,13 +87,32 @@ export function requestWorkbenchEditorFile(
   path: string,
   requestedGroup: WorkbenchEditorGroupId,
 ): WorkbenchEditorGroupsState {
-  if (path === state.primaryFile)
-    return state.focusedGroup === 'primary' ? state : { ...state, focusedGroup: 'primary' };
-  if (path === state.secondaryFile)
-    return state.focusedGroup === 'secondary' ? state : { ...state, focusedGroup: 'secondary' };
+  const owner = workbenchEditorGroupForPath(state, path);
+  if (owner === 'primary')
+    return {
+      ...state,
+      primaryFile: path,
+      focusedGroup: 'primary',
+    };
+  if (owner === 'secondary')
+    return {
+      ...state,
+      secondaryFile: path,
+      focusedGroup: 'secondary',
+    };
   return requestedGroup === 'secondary'
-    ? { ...state, secondaryFile: path, focusedGroup: 'secondary' }
-    : { ...state, primaryFile: path, focusedGroup: 'primary' };
+    ? {
+        ...state,
+        secondaryTabs: [...state.secondaryTabs, path],
+        secondaryFile: path,
+        focusedGroup: 'secondary',
+      }
+    : {
+        ...state,
+        primaryTabs: [...state.primaryTabs, path],
+        primaryFile: path,
+        focusedGroup: 'primary',
+      };
 }
 
 export function focusWorkbenchEditorGroup(
@@ -62,16 +120,117 @@ export function focusWorkbenchEditorGroup(
   group: WorkbenchEditorGroupId,
 ): WorkbenchEditorGroupsState {
   const focusedGroup =
-    group === 'secondary' && state.secondaryFile === undefined ? 'primary' : group;
+    group === 'secondary' && state.secondaryTabs.length === 0 ? 'primary' : group;
   return focusedGroup === state.focusedGroup ? state : { ...state, focusedGroup };
 }
 
 export function closeWorkbenchSecondaryEditor(
   state: WorkbenchEditorGroupsState,
 ): WorkbenchEditorGroupsState {
-  return state.secondaryFile === undefined && state.focusedGroup === 'primary'
+  return state.secondaryTabs.length === 0 && state.focusedGroup === 'primary'
     ? state
-    : { ...state, secondaryFile: undefined, focusedGroup: 'primary' };
+    : { ...state, secondaryTabs: [], secondaryFile: undefined, focusedGroup: 'primary' };
+}
+
+export function foldWorkbenchEditorSecondaryTabsToPrimary(
+  state: WorkbenchEditorGroupsState,
+): WorkbenchEditorGroupsState {
+  if (state.secondaryTabs.length === 0) return state;
+  return {
+    ...state,
+    primaryTabs: unique([...state.primaryTabs, ...state.secondaryTabs]),
+    secondaryTabs: [],
+    secondaryFile: undefined,
+    focusedGroup: 'primary',
+  };
+}
+
+export function closeWorkbenchEditorFile(
+  state: WorkbenchEditorGroupsState,
+  path: string,
+): WorkbenchEditorGroupsState {
+  const owner = workbenchEditorGroupForPath(state, path);
+  if (owner === undefined) return state;
+  if (owner === 'secondary') {
+    const secondaryTabs = state.secondaryTabs.filter((candidate) => candidate !== path);
+    if (secondaryTabs.length === 0)
+      return { ...state, secondaryTabs, secondaryFile: undefined, focusedGroup: 'primary' };
+    return {
+      ...state,
+      secondaryTabs,
+      secondaryFile: selectionAfterRemoval(state.secondaryTabs, state.secondaryFile, secondaryTabs),
+      focusedGroup: 'secondary',
+    };
+  }
+
+  const primaryTabs = state.primaryTabs.filter((candidate) => candidate !== path);
+  if (primaryTabs.length > 0) {
+    return {
+      ...state,
+      primaryTabs,
+      primaryFile: selectionAfterRemoval(state.primaryTabs, state.primaryFile, primaryTabs)!,
+      focusedGroup: 'primary',
+    };
+  }
+  if (state.secondaryFile === undefined) return state;
+
+  const promotedFile = state.secondaryFile;
+  const secondaryTabs = state.secondaryTabs.filter((candidate) => candidate !== promotedFile);
+  return {
+    primaryTabs: [promotedFile],
+    primaryFile: promotedFile,
+    secondaryTabs,
+    secondaryFile: selectionAfterRemoval(state.secondaryTabs, promotedFile, secondaryTabs),
+    focusedGroup: 'primary',
+  };
+}
+
+export function moveWorkbenchEditorFileToGroup(
+  state: WorkbenchEditorGroupsState,
+  path: string,
+  targetGroup: WorkbenchEditorGroupId,
+): WorkbenchEditorGroupsState {
+  const owner = workbenchEditorGroupForPath(state, path);
+  if (owner === undefined) return state;
+  if (owner === targetGroup) return requestWorkbenchEditorFile(state, path, targetGroup);
+
+  if (targetGroup === 'secondary') {
+    if (state.primaryTabs.length === 1 && state.secondaryTabs.length === 0) return state;
+    if (state.primaryTabs.length > 1) {
+      const primaryTabs = state.primaryTabs.filter((candidate) => candidate !== path);
+      return {
+        ...state,
+        primaryTabs,
+        primaryFile: selectionAfterRemoval(state.primaryTabs, state.primaryFile, primaryTabs)!,
+        secondaryTabs: [...state.secondaryTabs, path],
+        secondaryFile: path,
+        focusedGroup: 'secondary',
+      };
+    }
+
+    const promotedFile = state.secondaryFile!;
+    const secondaryTabs = [
+      ...state.secondaryTabs.filter((candidate) => candidate !== promotedFile),
+      path,
+    ];
+    return {
+      primaryTabs: [promotedFile],
+      primaryFile: promotedFile,
+      secondaryTabs,
+      secondaryFile: path,
+      focusedGroup: 'secondary',
+    };
+  }
+
+  const secondaryTabs = state.secondaryTabs.filter((candidate) => candidate !== path);
+  return {
+    ...state,
+    primaryTabs: [...state.primaryTabs, path],
+    primaryFile: path,
+    secondaryTabs,
+    secondaryFile: selectionAfterRemoval(state.secondaryTabs, state.secondaryFile, secondaryTabs),
+    focusedGroup: 'primary',
+  };
 }
 
 export function renameWorkbenchEditorGroupFile(
@@ -79,11 +238,16 @@ export function renameWorkbenchEditorGroupFile(
   oldPath: string,
   newPath: string,
 ): WorkbenchEditorGroupsState {
+  const primaryTabs = state.primaryTabs.map((path) => (path === oldPath ? newPath : path));
+  const secondaryTabs = state.secondaryTabs.map((path) => (path === oldPath ? newPath : path));
   const primaryFile = state.primaryFile === oldPath ? newPath : state.primaryFile;
   const secondaryFile = state.secondaryFile === oldPath ? newPath : state.secondaryFile;
-  return primaryFile === state.primaryFile && secondaryFile === state.secondaryFile
+  return primaryFile === state.primaryFile &&
+    secondaryFile === state.secondaryFile &&
+    primaryTabs.every((path, index) => path === state.primaryTabs[index]) &&
+    secondaryTabs.every((path, index) => path === state.secondaryTabs[index])
     ? state
-    : { ...state, primaryFile, secondaryFile };
+    : { ...state, primaryTabs, primaryFile, secondaryTabs, secondaryFile };
 }
 
 export function reconcileWorkbenchEditorGroups(
@@ -92,19 +256,38 @@ export function reconcileWorkbenchEditorGroups(
   projectActiveFile: string,
 ): WorkbenchEditorGroupsState {
   const known = new Set(projectFiles);
-  const primaryFile = known.has(state.primaryFile) ? state.primaryFile : projectActiveFile;
-  const secondaryFile =
-    state.secondaryFile !== undefined &&
-    state.secondaryFile !== primaryFile &&
-    known.has(state.secondaryFile)
-      ? state.secondaryFile
-      : undefined;
+  const primaryTabs = unique(state.primaryTabs.filter((path) => known.has(path)));
+  let secondaryTabs = unique(
+    state.secondaryTabs.filter((path) => known.has(path) && !primaryTabs.includes(path)),
+  );
+
+  if (known.has(projectActiveFile) && !primaryTabs.includes(projectActiveFile)) {
+    const secondaryIndex = secondaryTabs.indexOf(projectActiveFile);
+    if (secondaryIndex >= 0) secondaryTabs.splice(secondaryIndex, 1);
+    primaryTabs.push(projectActiveFile);
+  }
+  if (primaryTabs.length === 0) primaryTabs.push(projectActiveFile);
+
+  const primaryFile = primaryTabs.includes(projectActiveFile)
+    ? projectActiveFile
+    : (selectionAfterRemoval(state.primaryTabs, state.primaryFile, primaryTabs) ?? primaryTabs[0]!);
+  const secondaryFile = selectionAfterRemoval(
+    state.secondaryTabs,
+    state.secondaryFile,
+    secondaryTabs,
+  );
   const focusedGroup = secondaryFile === undefined ? 'primary' : state.focusedGroup;
-  return primaryFile === state.primaryFile &&
+  if (
+    primaryFile === state.primaryFile &&
     secondaryFile === state.secondaryFile &&
-    focusedGroup === state.focusedGroup
-    ? state
-    : { primaryFile, secondaryFile, focusedGroup };
+    focusedGroup === state.focusedGroup &&
+    primaryTabs.length === state.primaryTabs.length &&
+    primaryTabs.every((path, index) => path === state.primaryTabs[index]) &&
+    secondaryTabs.length === state.secondaryTabs.length &&
+    secondaryTabs.every((path, index) => path === state.secondaryTabs[index])
+  )
+    return state;
+  return { primaryTabs, primaryFile, secondaryTabs, secondaryFile, focusedGroup };
 }
 
 export function collapseWorkbenchEditorGroupsToFile(state: WorkbenchEditorGroupsState): {
@@ -115,5 +298,6 @@ export function collapseWorkbenchEditorGroupsToFile(state: WorkbenchEditorGroups
     state.focusedGroup === 'secondary' && state.secondaryFile !== undefined
       ? state.secondaryFile
       : state.primaryFile;
-  return { state: createWorkbenchEditorGroups(activeFile), activeFile };
+  const openFiles = unique([...state.primaryTabs, ...state.secondaryTabs]);
+  return { state: createWorkbenchEditorGroups(activeFile, openFiles), activeFile };
 }

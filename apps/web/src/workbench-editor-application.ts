@@ -1,11 +1,14 @@
 import {
+  setWorkbenchActiveFile,
   addWorkbenchProjectFile,
   editWorkbenchProjectFile,
   serializeWorkbenchProjectDocument,
   type WorkbenchProjectState,
 } from './workbench-project.js';
 import {
+  moveWorkbenchEditorFileToGroup,
   requestWorkbenchEditorFile,
+  type WorkbenchEditorGroupId,
   type WorkbenchEditorGroupsState,
 } from './workbench-editor-groups.js';
 
@@ -122,6 +125,56 @@ export function createWorkbenchEditorApplicationFile(
     ok: true,
     state: { project: update.project, groups, mounts },
     owner: mounts.find((mount) => mount.path === update.project.activeFile),
+  };
+}
+
+export function moveWorkbenchEditorApplicationFile(
+  state: WorkbenchEditorApplicationState,
+  path: string,
+  targetGroup: WorkbenchEditorGroupId,
+): WorkbenchEditorApplicationResult {
+  const materialized = materializeWorkbenchEditorApplication(state);
+  if (!materialized.ok) return materialized;
+
+  const groups = moveWorkbenchEditorFileToGroup(state.groups, path, targetGroup);
+  const activeUpdate =
+    groups.primaryFile === materialized.project.activeFile
+      ? undefined
+      : setWorkbenchActiveFile(materialized.project, groups.primaryFile);
+  if (activeUpdate !== undefined && !activeUpdate.ok) return activeUpdate;
+  const project = activeUpdate?.ok ? activeUpdate.project : materialized.project;
+  const mounts = rebindMountsFromSnapshot(project, groups, state.mounts);
+  if (mounts === undefined)
+    return { ok: false, message: 'A project file has more than one mounted editor owner.' };
+  return {
+    ok: true,
+    state: { project, groups, mounts },
+    owner: mounts.find((mount) => mount.path === path),
+  };
+}
+
+export function selectWorkbenchEditorApplicationFile(
+  state: WorkbenchEditorApplicationState,
+  path: string,
+  requestedGroup: WorkbenchEditorGroupId,
+): WorkbenchEditorApplicationResult {
+  const materialized = materializeWorkbenchEditorApplication(state);
+  if (!materialized.ok) return materialized;
+
+  const groups = requestWorkbenchEditorFile(state.groups, path, requestedGroup);
+  const activeUpdate =
+    groups.primaryFile === materialized.project.activeFile
+      ? undefined
+      : setWorkbenchActiveFile(materialized.project, groups.primaryFile);
+  if (activeUpdate !== undefined && !activeUpdate.ok) return activeUpdate;
+  const project = activeUpdate?.ok ? activeUpdate.project : materialized.project;
+  const mounts = rebindMountsFromSnapshot(project, groups, state.mounts);
+  if (mounts === undefined)
+    return { ok: false, message: 'A project file has more than one mounted editor owner.' };
+  return {
+    ok: true,
+    state: { project, groups, mounts },
+    owner: mounts.find((mount) => mount.path === path),
   };
 }
 

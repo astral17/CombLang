@@ -2,9 +2,13 @@ import { describe, expect, test } from 'vitest';
 
 import {
   closeWorkbenchSecondaryEditor,
+  closeWorkbenchEditorFile,
   collapseWorkbenchEditorGroupsToFile,
   createWorkbenchEditorGroups,
   focusWorkbenchEditorGroup,
+  foldWorkbenchEditorSecondaryTabsToPrimary,
+  moveWorkbenchEditorFileToGroup,
+  restoreWorkbenchEditorGroups,
   reconcileWorkbenchEditorGroups,
   renameWorkbenchEditorGroupFile,
   requestWorkbenchEditorFile,
@@ -15,19 +19,21 @@ import {
 import { createWorkbenchProject, editWorkbenchProjectFile } from './workbench-project.js';
 
 describe('workbench editor groups', () => {
-  test('opens one secondary file without changing the primary selection', () => {
+  test('keeps an ordered tab list and a separate selected file in each group', () => {
     const primary = createWorkbenchEditorGroups('main.ts');
-    const opened = requestWorkbenchEditorFile(primary, 'tests/circuit.test.ts', 'secondary');
+    const first = requestWorkbenchEditorFile(primary, 'tests/circuit.test.ts', 'secondary');
+    const opened = requestWorkbenchEditorFile(first, 'lib/helper.ts', 'secondary');
 
     expect(opened).toEqual({
+      primaryTabs: ['main.ts'],
       primaryFile: 'main.ts',
-      secondaryFile: 'tests/circuit.test.ts',
-      focusedGroup: 'secondary',
-    });
-    expect(requestWorkbenchEditorFile(opened, 'lib/helper.ts', 'secondary')).toEqual({
-      primaryFile: 'main.ts',
+      secondaryTabs: ['tests/circuit.test.ts', 'lib/helper.ts'],
       secondaryFile: 'lib/helper.ts',
       focusedGroup: 'secondary',
+    });
+    expect(requestWorkbenchEditorFile(opened, 'tests/circuit.test.ts', 'secondary')).toMatchObject({
+      secondaryTabs: ['tests/circuit.test.ts', 'lib/helper.ts'],
+      secondaryFile: 'tests/circuit.test.ts',
     });
   });
 
@@ -41,6 +47,7 @@ describe('workbench editor groups', () => {
     expect(requestWorkbenchEditorFile(opened, 'tests/circuit.test.ts', 'primary')).toEqual(opened);
     expect(requestWorkbenchEditorFile(opened, 'main.ts', 'secondary')).toEqual({
       ...opened,
+      primaryFile: 'main.ts',
       focusedGroup: 'primary',
     });
     expect(focusWorkbenchEditorGroup(opened, 'secondary')).toEqual(opened);
@@ -98,6 +105,105 @@ describe('workbench editor groups', () => {
     expect(closeWorkbenchSecondaryEditor(opened)).toEqual(createWorkbenchEditorGroups('main.ts'));
   });
 
+  test('folds secondary tabs into primary in order while preserving primary selection', () => {
+    const opened = requestWorkbenchEditorFile(
+      requestWorkbenchEditorFile(
+        requestWorkbenchEditorFile(
+          createWorkbenchEditorGroups('main.ts', ['main.ts', 'helper.ts']),
+          'right-a.ts',
+          'secondary',
+        ),
+        'right-b.ts',
+        'secondary',
+      ),
+      'right-a.ts',
+      'secondary',
+    );
+
+    expect(foldWorkbenchEditorSecondaryTabsToPrimary(opened)).toEqual({
+      primaryTabs: ['main.ts', 'helper.ts', 'right-a.ts', 'right-b.ts'],
+      primaryFile: 'main.ts',
+      secondaryTabs: [],
+      secondaryFile: undefined,
+      focusedGroup: 'primary',
+    });
+  });
+
+  test('moves tabs in both directions without duplication and keeps a primary tab available', () => {
+    const twoRightTabs = requestWorkbenchEditorFile(
+      requestWorkbenchEditorFile(createWorkbenchEditorGroups('main.ts'), 'right-a.ts', 'secondary'),
+      'right-b.ts',
+      'secondary',
+    );
+    const toPrimary = moveWorkbenchEditorFileToGroup(twoRightTabs, 'right-a.ts', 'primary');
+    expect(toPrimary).toEqual({
+      primaryTabs: ['main.ts', 'right-a.ts'],
+      primaryFile: 'right-a.ts',
+      secondaryTabs: ['right-b.ts'],
+      secondaryFile: 'right-b.ts',
+      focusedGroup: 'primary',
+    });
+    const backToSecondary = moveWorkbenchEditorFileToGroup(toPrimary, 'right-a.ts', 'secondary');
+    expect(backToSecondary).toEqual({
+      primaryTabs: ['main.ts'],
+      primaryFile: 'main.ts',
+      secondaryTabs: ['right-b.ts', 'right-a.ts'],
+      secondaryFile: 'right-a.ts',
+      focusedGroup: 'secondary',
+    });
+
+    const lastPrimary = moveWorkbenchEditorFileToGroup(
+      { ...twoRightTabs, primaryTabs: ['main.ts'], primaryFile: 'main.ts' },
+      'main.ts',
+      'secondary',
+    );
+    expect(lastPrimary).toMatchObject({
+      primaryTabs: ['right-b.ts'],
+      primaryFile: 'right-b.ts',
+      secondaryTabs: ['right-a.ts', 'main.ts'],
+      secondaryFile: 'main.ts',
+    });
+    expect(
+      moveWorkbenchEditorFileToGroup(
+        createWorkbenchEditorGroups('only.ts'),
+        'only.ts',
+        'secondary',
+      ),
+    ).toEqual(createWorkbenchEditorGroups('only.ts'));
+  });
+
+  test('closing chooses the next tab then the previous one and closes an empty right group', () => {
+    const opened = requestWorkbenchEditorFile(
+      requestWorkbenchEditorFile(
+        requestWorkbenchEditorFile(
+          createWorkbenchEditorGroups('main.ts'),
+          'right-a.ts',
+          'secondary',
+        ),
+        'right-b.ts',
+        'secondary',
+      ),
+      'right-c.ts',
+      'secondary',
+    );
+    const selectMiddle = requestWorkbenchEditorFile(opened, 'right-b.ts', 'secondary');
+    const closeMiddle = closeWorkbenchEditorFile(selectMiddle, 'right-b.ts');
+    expect(closeMiddle.secondaryFile).toBe('right-c.ts');
+    const closeLast = closeWorkbenchEditorFile(closeMiddle, 'right-c.ts');
+    expect(closeLast.secondaryFile).toBe('right-a.ts');
+    const closeLastRight = closeWorkbenchEditorFile(closeLast, 'right-a.ts');
+    expect(closeLastRight.secondaryTabs).toEqual([]);
+    expect(closeLastRight.secondaryFile).toBeUndefined();
+    expect(closeLastRight.focusedGroup).toBe('primary');
+
+    const promote = closeWorkbenchEditorFile(
+      requestWorkbenchEditorFile(createWorkbenchEditorGroups('main.ts'), 'right.ts', 'secondary'),
+      'main.ts',
+    );
+    expect(promote.primaryTabs).toEqual(['right.ts']);
+    expect(promote.secondaryTabs).toEqual([]);
+  });
+
   test('follows a renamed file and releases a deleted secondary file', () => {
     const opened = requestWorkbenchEditorFile(
       createWorkbenchEditorGroups('main.ts'),
@@ -106,6 +212,7 @@ describe('workbench editor groups', () => {
     );
     const renamed = renameWorkbenchEditorGroupFile(opened, 'lib/helper.ts', 'src/helper.ts');
     expect(renamed.secondaryFile).toBe('src/helper.ts');
+    expect(renamed.secondaryTabs).toEqual(['src/helper.ts']);
     expect(
       reconcileWorkbenchEditorGroups(renamed, ['main.ts', 'circuit.test.ts'], 'main.ts'),
     ).toEqual(createWorkbenchEditorGroups('main.ts'));
@@ -118,26 +225,45 @@ describe('workbench editor groups', () => {
       'secondary',
     );
 
-    expect(
-      reconcileWorkbenchEditorGroups(
-        { ...opened, primaryFile: 'tests/circuit.test.ts' },
-        ['main.ts', 'tests/circuit.test.ts'],
-        'tests/circuit.test.ts',
-      ),
-    ).toEqual(createWorkbenchEditorGroups('tests/circuit.test.ts'));
+    const reconciled = reconcileWorkbenchEditorGroups(
+      { ...opened, primaryFile: 'tests/circuit.test.ts' },
+      ['main.ts', 'tests/circuit.test.ts'],
+      'tests/circuit.test.ts',
+    );
+    expect(reconciled.primaryTabs).toEqual(['main.ts', 'tests/circuit.test.ts']);
+    expect(reconciled.secondaryTabs).toEqual([]);
+    expect(reconciled.primaryFile).toBe('tests/circuit.test.ts');
   });
 
-  test('collapses to the focused file so responsive layout keeps its latest project draft visible', () => {
+  test('flattens the tab order on mobile collapse and folded tabs are available after reload', () => {
     const opened = requestWorkbenchEditorFile(
-      createWorkbenchEditorGroups('main.ts'),
-      'lib/helper.ts',
+      requestWorkbenchEditorFile(
+        createWorkbenchEditorGroups('main.ts', ['main.ts', 'first.ts']),
+        'lib/helper.ts',
+        'secondary',
+      ),
+      'test.ts',
       'secondary',
     );
 
-    expect(collapseWorkbenchEditorGroupsToFile(opened)).toEqual({
-      state: createWorkbenchEditorGroups('lib/helper.ts'),
-      activeFile: 'lib/helper.ts',
+    const collapsed = collapseWorkbenchEditorGroupsToFile(opened);
+    expect(collapsed).toEqual({
+      state: createWorkbenchEditorGroups('test.ts', [
+        'main.ts',
+        'first.ts',
+        'lib/helper.ts',
+        'test.ts',
+      ]),
+      activeFile: 'test.ts',
     });
+    expect(
+      restoreWorkbenchEditorGroups(collapsed.state, [
+        'main.ts',
+        'first.ts',
+        'lib/helper.ts',
+        'test.ts',
+      ]).primaryTabs,
+    ).toEqual(['main.ts', 'first.ts', 'lib/helper.ts', 'test.ts']);
   });
 
   test('rejects callbacks captured by a previous editor binding', () => {
@@ -167,7 +293,9 @@ describe('workbench editor groups', () => {
     if (!replacement.ok) return;
 
     expect(createWorkbenchEditorGroups('main.ts')).toEqual({
+      primaryTabs: ['main.ts'],
       primaryFile: 'main.ts',
+      secondaryTabs: [],
       secondaryFile: undefined,
       focusedGroup: 'primary',
     });

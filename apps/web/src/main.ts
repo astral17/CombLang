@@ -144,7 +144,6 @@ import {
   WorkbenchProjectImportRequestGate,
 } from './workbench-project.js';
 import {
-  closeWorkbenchOpenFileTab,
   loadWorkbenchOpenFiles,
   persistWorkbenchOpenFilesForSavedProject,
   renameWorkbenchOpenFileTab,
@@ -244,15 +243,19 @@ import {
 } from './workbench-panel-resize.js';
 import {
   closeWorkbenchSecondaryEditor,
+  closeWorkbenchEditorFile,
   collapseWorkbenchEditorGroupsToFile,
   createWorkbenchEditorGroups,
+  foldWorkbenchEditorSecondaryTabsToPrimary,
   focusWorkbenchEditorGroup,
   reconcileWorkbenchEditorGroups,
   renameWorkbenchEditorGroupFile,
+  restoreWorkbenchEditorGroups,
   requestWorkbenchEditorFile,
   workbenchEditorBindingMatches,
   workbenchEditorBindingOwnsFile,
   workbenchEditorGroupForPath,
+  workbenchEditorGroupFiles,
   type WorkbenchEditorBinding,
   type WorkbenchEditorGroupId,
   type WorkbenchEditorGroupsState,
@@ -260,10 +263,19 @@ import {
 import {
   createWorkbenchEditorApplicationFile,
   materializeWorkbenchEditorApplication,
+  moveWorkbenchEditorApplicationFile,
   replaceWorkbenchEditorApplicationFile,
+  selectWorkbenchEditorApplicationFile,
   type WorkbenchEditorApplicationState,
   type WorkbenchEditorMountDraft,
 } from './workbench-editor-application.js';
+import {
+  sameWorkbenchEditorVisibilityIdentity,
+  visibleWorkbenchEditorIdentity,
+  workbenchEditorVisibilityKey,
+  type WorkbenchEditorVisibilityIdentity,
+  type WorkbenchEditorVisibilityState,
+} from './workbench-editor-visibility.js';
 import type {
   BrowserPrototypeProfile,
   CompilerWorkerBlueprintExportResponse,
@@ -419,6 +431,7 @@ const projectSetCircuit = requiredElement<HTMLButtonElement>('#project-set-circu
 const projectSetTest = requiredElement<HTMLButtonElement>('#project-set-test');
 const projectClearTest = requiredElement<HTMLButtonElement>('#project-clear-test');
 const projectEditorTabs = requiredElement<HTMLElement>('#project-editor-tabs');
+const secondaryProjectEditorTabs = requiredElement<HTMLElement>('#secondary-project-editor-tabs');
 const desktopSchematicOpenBeside = requiredElement<HTMLButtonElement>(
   '#desktop-schematic-open-beside',
 );
@@ -449,6 +462,7 @@ const desktopOpenTests = requiredElement<HTMLButtonElement>('#desktop-open-tests
 const desktopOpenFiles = new Set(
   loadWorkbenchOpenFiles(workbenchProjectSaved ? workbenchStorage : undefined, workbenchProject),
 );
+workbenchEditorGroups = restoreWorkbenchEditorGroups(workbenchEditorGroups, [...desktopOpenFiles]);
 const sourceGoToDefinition = requiredElement<HTMLButtonElement>('#source-go-to-definition');
 const testGoToDefinition = requiredElement<HTMLButtonElement>('#test-go-to-definition');
 const sourceExplainOperator = requiredElement<HTMLButtonElement>('#source-explain-operator');
@@ -917,10 +931,19 @@ let operationCounter = 0;
 let currentRevision = 0;
 let sourceEditIdentity = 0;
 let projectDefinitionRequestId = 0;
-let activeProjectDefinitionQuery: ProjectDefinitionQueryIdentity | undefined;
+interface PendingProjectDefinitionQuery {
+  readonly identity: ProjectDefinitionQueryIdentity;
+  readonly editor: SourceEditor;
+  readonly visibility: WorkbenchEditorVisibilityIdentity;
+}
+let activeProjectDefinitionQuery: PendingProjectDefinitionQuery | undefined;
+let lastWorkbenchEditorVisibilityKey: string | undefined;
+let workbenchEditorVisibilityRevision = 0;
 type OperatorQueryIntent = 'hover' | 'caret';
 interface PendingProjectOperatorQuery {
   readonly identity: ProjectOperatorQueryIdentity;
+  readonly editor: SourceEditor;
+  readonly visibility: WorkbenchEditorVisibilityIdentity;
   readonly intents: Set<OperatorQueryIntent>;
   readonly promise: Promise<SourceProjectOperatorExplanation | undefined>;
   readonly resolve: (value: SourceProjectOperatorExplanation | undefined) => void;
@@ -1241,6 +1264,7 @@ function renderDesktopSidecar(): boolean {
     desktopSidecarKind === 'schematic'
       ? 'Schematic'
       : (workbenchEditorGroups.secondaryFile ?? 'Secondary file');
+  schematicSidecarTitle.hidden = desktopSidecarKind === 'editor';
   schematicSidecarDefinition.hidden = desktopSidecarKind !== 'editor';
   documentViews.dataset.schematicSplit = String(isOpen);
   workbenchShell.dataset.schematicSplit = String(isOpen);
@@ -1252,6 +1276,7 @@ function renderDesktopSidecar(): boolean {
 }
 
 function renderWorkbenchView(): void {
+  updateWorkbenchEditorVisibilityRevision();
   const schematicBesideEditor = renderDesktopSidecar();
   updateProjectFileTabSelection();
   workbenchShell.dataset.mobilePage =
@@ -1997,8 +2022,9 @@ function requestActiveEditorMeasure(): void {
 function activateDocument(documentId: WorkbenchDocumentId): void {
   if (documentId === 'schematic' && desktopLayout.matches && desktopSidecarKind !== undefined) {
     if (desktopSidecarKind === 'editor') {
-      clearSecondaryEditorState();
+      foldSecondaryEditorTabsIntoPrimary();
       desktopSidecarKind = 'schematic';
+      renderProjectFileTabs();
     }
     renderWorkbenchView();
     return;
@@ -2023,7 +2049,7 @@ function setDesktopSchematicSplit(open: boolean): void {
     if (workbenchViewState.activeDocument === 'schematic') {
       workbenchViewState = activateWorkbenchDocument(workbenchViewState, lastEditableDocument);
     }
-    clearSecondaryEditorState();
+    foldSecondaryEditorTabsIntoPrimary();
     desktopSidecarKind = 'schematic';
   } else {
     if (desktopSidecarKind === 'editor') clearSecondaryEditorState();
@@ -2032,6 +2058,7 @@ function setDesktopSchematicSplit(open: boolean): void {
     }
     desktopSidecarKind = undefined;
   }
+  renderProjectFileTabs();
   renderWorkbenchView();
   requestAnimationFrame(requestActiveEditorMeasure);
 }
@@ -2120,8 +2147,9 @@ function revealWorkbenchSourceSpan(span: Parameters<typeof sourceNavigationRange
 }
 
 function requestProjectDefinition(filePath: string, editor: SourceEditor, offset: number): void {
+  const visibility = workbenchEditorVisibilityIdentity(filePath, editor);
   if (
-    !isWorkbenchEditorVisible(filePath, editor) ||
+    visibility === undefined ||
     !Number.isSafeInteger(offset) ||
     offset < 0 ||
     offset > editor.getValue().length
@@ -2134,7 +2162,7 @@ function requestProjectDefinition(filePath: string, editor: SourceEditor, offset
     filePath,
     offset,
   };
-  activeProjectDefinitionQuery = query;
+  activeProjectDefinitionQuery = { identity: query, editor, visibility };
   const request: ProjectDefinitionRequest = {
     kind: 'resolve-project-definition',
     ...query,
@@ -2157,9 +2185,10 @@ function requestProjectOperatorExplanation(
     }
     return Promise.resolve(undefined);
   }
+  const visibility = workbenchEditorVisibilityIdentity(filePath, editor);
   if (
     offset === undefined ||
-    !isWorkbenchEditorVisible(filePath, editor) ||
+    visibility === undefined ||
     (role === 'test') !== (filePath === workbenchProject.snapshot.testEntry) ||
     !Number.isSafeInteger(offset) ||
     offset < 0 ||
@@ -2198,6 +2227,8 @@ function requestProjectOperatorExplanation(
   });
   const pending: PendingProjectOperatorQuery = {
     identity,
+    editor,
+    visibility,
     intents: new Set([intent]),
     promise,
     resolve,
@@ -2370,6 +2401,7 @@ function bindTabList(
   tabList: HTMLElement,
   selector: string,
   activate: (button: HTMLButtonElement) => void,
+  restoreKeyboardFocus = false,
 ): void {
   const tabs = [...tabList.querySelectorAll<HTMLButtonElement>(selector)];
   for (const [index, tab] of tabs.entries()) {
@@ -2386,6 +2418,10 @@ function bindTabList(
       if (next === undefined) return;
       next.focus();
       activate(next);
+      if (restoreKeyboardFocus)
+        requestAnimationFrame(() => {
+          if (next.isConnected) next.focus();
+        });
     });
   }
 }
@@ -2456,6 +2492,15 @@ function onSecondaryEditorChanged(
 function clearSecondaryEditorState(): void {
   workbenchEditorGroups = closeWorkbenchSecondaryEditor(workbenchEditorGroups);
   disposeSecondaryEditor();
+}
+
+function foldSecondaryEditorTabsIntoPrimary(): void {
+  const folded = foldWorkbenchEditorSecondaryTabsToPrimary(workbenchEditorGroups);
+  if (folded === workbenchEditorGroups) return;
+  workbenchEditorGroups = folded;
+  disposeSecondaryEditor();
+  syncDesktopOpenFilesFromGroups();
+  persistWorkbenchOpenFiles();
 }
 
 function findCurrentSourceSelectionInSchematic(): void {
@@ -2580,21 +2625,61 @@ function syncWorkbenchEditorMountDraft(path: string, draft: WorkbenchEditorMount
   editor.setSelection(draft.selection.anchor, draft.selection.head);
 }
 
-function isWorkbenchEditorVisible(path: string, editor: SourceEditor): boolean {
-  if (projectEditorForPath(path) !== editor) return false;
-  const group = workbenchEditorGroupForPath(workbenchEditorGroups, path);
-  if (group === 'primary') {
-    return (
-      workbenchViewState.activeDocument ===
-      (path === workbenchProject.snapshot.testEntry ? 'tests' : 'source')
-    );
+function readWorkbenchEditorVisibilityState(): WorkbenchEditorVisibilityState {
+  return {
+    desktop: desktopLayout.matches,
+    activeDocument: workbenchViewState.activeDocument,
+    sidecarKind: desktopSidecarKind,
+    primaryFile: workbenchEditorGroups.primaryFile,
+    secondaryFile: workbenchEditorGroups.secondaryFile,
+    revision: workbenchEditorVisibilityRevision,
+    source: {
+      path: sourceEditorPath,
+      editor: sourceEditor,
+      generation: sourceEditorBinding.generation,
+    },
+    tests: {
+      path: testEditorPath,
+      editor: testEditor,
+      generation: testEditorBinding.generation,
+    },
+    secondary: {
+      path: secondaryEditorPath,
+      editor: secondaryEditor,
+      generation: secondaryEditorBinding.generation,
+    },
+  };
+}
+
+function updateWorkbenchEditorVisibilityRevision(): WorkbenchEditorVisibilityState {
+  let state = readWorkbenchEditorVisibilityState();
+  let key = workbenchEditorVisibilityKey(state);
+  if (key !== lastWorkbenchEditorVisibilityKey) {
+    if (lastWorkbenchEditorVisibilityKey !== undefined) {
+      workbenchEditorVisibilityRevision += 1;
+      activeProjectDefinitionQuery = undefined;
+      clearPendingProjectOperatorQueries();
+      state = readWorkbenchEditorVisibilityState();
+      key = workbenchEditorVisibilityKey(state);
+    } else {
+      workbenchEditorVisibilityRevision = 1;
+      state = readWorkbenchEditorVisibilityState();
+      key = workbenchEditorVisibilityKey(state);
+    }
+    lastWorkbenchEditorVisibilityKey = key;
   }
-  return (
-    group === 'secondary' &&
-    desktopLayout.matches &&
-    desktopSidecarKind === 'editor' &&
-    secondaryDocumentForPath(path) !== undefined
-  );
+  return state;
+}
+
+function workbenchEditorVisibilityIdentity(
+  path: string,
+  editor: SourceEditor,
+): WorkbenchEditorVisibilityIdentity | undefined {
+  return visibleWorkbenchEditorIdentity(path, editor, updateWorkbenchEditorVisibilityRevision());
+}
+
+function isWorkbenchEditorVisible(path: string, editor: SourceEditor): boolean {
+  return workbenchEditorVisibilityIdentity(path, editor) !== undefined;
 }
 
 function focusWorkbenchEditor(group: WorkbenchEditorGroupId): void {
@@ -2937,137 +3022,174 @@ function setCurrentProjectDiagnostics(
 function updateProjectFileTabSelection(): void {
   const documentId = workbenchViewState.activeDocument;
   projectEditorTabs.hidden = documentId === 'schematic' && !desktopLayout.matches;
+  secondaryProjectEditorTabs.hidden =
+    !desktopLayout.matches ||
+    desktopSidecarKind !== 'editor' ||
+    workbenchEditorGroups.secondaryTabs.length === 0;
+  projectEditorTabs.dataset.focused = String(workbenchEditorGroups.focusedGroup === 'primary');
+  secondaryProjectEditorTabs.dataset.focused = String(
+    workbenchEditorGroups.focusedGroup === 'secondary',
+  );
   desktopSchematicView.setAttribute('aria-pressed', String(documentId === 'schematic'));
-  const activePath =
-    workbenchEditorGroups.focusedGroup === 'secondary'
-      ? workbenchEditorGroups.secondaryFile
-      : workbenchEditorGroups.primaryFile;
-  for (const tab of projectEditorTabs.querySelectorAll<HTMLButtonElement>('[role="tab"]')) {
-    const selected = tab.dataset.projectFile === activePath && documentId !== 'schematic';
-    tab.setAttribute('aria-selected', String(selected));
-    tab.tabIndex = tab.dataset.projectFile === activePath ? 0 : -1;
+
+  for (const [strip, selectedPath] of [
+    [projectEditorTabs, workbenchEditorGroups.primaryFile],
+    [secondaryProjectEditorTabs, workbenchEditorGroups.secondaryFile],
+  ] as const) {
+    for (const tab of strip.querySelectorAll<HTMLButtonElement>('[role="tab"]')) {
+      const selected = tab.dataset.projectFile === selectedPath;
+      tab.setAttribute('aria-selected', String(selected));
+      tab.tabIndex = selected ? 0 : -1;
+    }
   }
+}
+
+function syncDesktopOpenFilesFromGroups(): void {
+  desktopOpenFiles.clear();
+  for (const path of workbenchEditorGroupFiles(workbenchEditorGroups)) desktopOpenFiles.add(path);
 }
 
 function closeDesktopFileTab(path: string): void {
-  const paths = [...desktopOpenFiles];
-  const closed = closeWorkbenchOpenFileTab(paths, path, workbenchProject.activeFile);
-  if (closed.openFiles.length === paths.length) return;
-  desktopOpenFiles.clear();
-  for (const openPath of closed.openFiles) desktopOpenFiles.add(openPath);
-  if (workbenchEditorGroups.secondaryFile === path) {
-    clearSecondaryEditorState();
-    if (desktopSidecarKind === 'editor') desktopSidecarKind = undefined;
-    persistWorkbenchOpenFiles();
-    renderProjectFileTabs();
-    renderWorkbenchView();
-    requestAnimationFrame(() => focusProjectEditorPath(workbenchEditorGroups.primaryFile));
-  } else if (workbenchProject.activeFile === path) {
-    const closedIndex = paths.indexOf(path);
-    const secondaryPath = workbenchEditorGroups.secondaryFile;
-    const previousPrimary = paths
-      .slice(0, closedIndex)
-      .reverse()
-      .find((candidate) => candidate !== secondaryPath && closed.openFiles.includes(candidate));
-    const nextPrimary =
-      closed.activeFile === secondaryPath
-        ? (previousPrimary ??
-          closed.openFiles.find((candidate) => candidate !== secondaryPath) ??
-          secondaryPath)
-        : closed.activeFile;
-    if (nextPrimary !== undefined && nextPrimary === secondaryPath) {
-      workbenchEditorGroups = collapseWorkbenchEditorGroupsToFile({
-        ...workbenchEditorGroups,
-        focusedGroup: 'secondary',
-      }).state;
-      desktopSidecarKind = undefined;
-      disposeSecondaryEditor();
-    } else if (nextPrimary !== undefined) {
-      workbenchEditorGroups = reconcileWorkbenchEditorGroups(
-        { ...workbenchEditorGroups, primaryFile: nextPrimary, focusedGroup: 'primary' },
-        workbenchProject.snapshot.files.map(({ path: filePath }) => filePath),
-        nextPrimary,
+  const previous = workbenchEditorGroups;
+  const next = closeWorkbenchEditorFile(previous, path);
+  if (next === previous) return;
+  workbenchEditorGroups = next;
+
+  const primaryChanged = next.primaryFile !== previous.primaryFile;
+  if (primaryChanged) {
+    const update = setWorkbenchActiveFile(workbenchProject, next.primaryFile);
+    if (!update.ok) {
+      workbenchEditorGroups = previous;
+      workbenchProjectStorageMessage = update.message;
+      renderProjectFiles();
+      return;
+    }
+    workbenchProject = update.project;
+    persistWorkbenchProject();
+    if (workbenchViewState.activeDocument === 'schematic') {
+      const transition = transitionWorkbenchProjectActiveFile(
+        workbenchViewState,
+        next.primaryFile,
+        workbenchProject.snapshot.testEntry,
+        true,
       );
-    }
-    if (nextPrimary !== undefined) {
-      const update = setWorkbenchActiveFile(workbenchProject, nextPrimary);
-      if (update.ok) {
-        workbenchProject = update.project;
-        persistWorkbenchProject();
-        if (workbenchViewState.activeDocument === 'schematic') {
-          const transition = transitionWorkbenchProjectActiveFile(
-            workbenchViewState,
-            nextPrimary,
-            workbenchProject.snapshot.testEntry,
-            true,
-          );
-          workbenchViewState = transition.viewState;
-          lastEditableDocument = transition.editableDocument;
-          mountWorkbenchProjectFile(nextPrimary, false);
-        } else mountWorkbenchProjectFile(nextPrimary);
-      }
-    }
-    persistWorkbenchOpenFiles();
-    renderProjectFileTabs();
-    renderWorkbenchView();
-    requestAnimationFrame(() => focusProjectEditorPath(workbenchEditorGroups.primaryFile));
-  } else {
-    renderProjectFileTabs();
-    persistWorkbenchOpenFiles();
+      workbenchViewState = transition.viewState;
+      lastEditableDocument = transition.editableDocument;
+      mountWorkbenchProjectFile(next.primaryFile, false);
+    } else mountWorkbenchProjectFile(next.primaryFile);
   }
+
+  if (next.secondaryFile === undefined) {
+    disposeSecondaryEditor();
+    if (desktopSidecarKind === 'editor') desktopSidecarKind = undefined;
+  } else if (next.secondaryFile !== previous.secondaryFile) {
+    refreshSecondaryEditorForCurrentPath();
+  }
+  syncDesktopOpenFilesFromGroups();
+  persistWorkbenchOpenFiles();
+  renderProjectFileTabs();
+  renderWorkbenchView();
+  const focusedPath = next.focusedGroup === 'secondary' ? next.secondaryFile : next.primaryFile;
+  requestAnimationFrame(() => {
+    if (focusedPath !== undefined) focusProjectEditorPath(focusedPath);
+  });
 }
 
 function renderProjectFileTabs(): void {
-  const existing = projectEditorTabs.querySelectorAll<HTMLButtonElement>('[role="tab"]');
   const paths = workbenchProject.snapshot.files.map(({ path }) => path);
-  for (const path of desktopOpenFiles) {
-    if (!paths.includes(path)) desktopOpenFiles.delete(path);
-  }
-  if (workbenchViewState.activeDocument === 'source') desktopOpenFiles.add(sourceEditorPath);
-  if (workbenchViewState.activeDocument === 'tests' && testEditorPath !== undefined)
-    desktopOpenFiles.add(testEditorPath);
-  if (desktopOpenFiles.size === 0) desktopOpenFiles.add(workbenchProject.activeFile);
-  const visiblePaths = desktopLayout.matches ? [...desktopOpenFiles] : paths;
-  if (
-    existing.length !== visiblePaths.length ||
-    visiblePaths.some((path, index) => existing[index]?.dataset.projectFile !== path)
-  ) {
-    const tabs = visiblePaths.map((path) => {
-      const tab = document.createElement('span');
-      tab.className = 'project-file-tab';
-      const button = document.createElement('button');
-      button.type = 'button';
-      button.setAttribute('role', 'tab');
-      button.textContent = path.slice(path.lastIndexOf('/') + 1);
-      button.dataset.projectFile = path;
-      const close = document.createElement('button');
-      close.type = 'button';
-      close.className = 'desktop-workbench-only project-file-tab-close';
-      close.textContent = '×';
-      close.setAttribute('aria-label', `Close ${path}`);
-      close.disabled = visiblePaths.length === 1;
-      close.addEventListener('click', () => closeDesktopFileTab(path));
-      tab.append(button, close);
-      return tab;
-    });
-    projectEditorTabs.replaceChildren(...tabs);
-    bindTabList(projectEditorTabs, '[role="tab"]', (button) =>
-      openWorkbenchProjectFile(button.dataset.projectFile!),
-    );
-  }
-  for (const button of projectEditorTabs.querySelectorAll<HTMLButtonElement>('[role="tab"]')) {
-    const path = button.dataset.projectFile!;
-    button.title = `${path} · ${projectFileRole(path)}`;
-    button.setAttribute(
-      'aria-controls',
-      path === workbenchProject.snapshot.testEntry
-        ? 'tests-document'
-        : path === workbenchEditorGroups.secondaryFile &&
-            secondaryDocumentForPath(path) === secondaryEditorDocument
-          ? 'secondary-editor-document'
-          : 'source-document',
-    );
-  }
+  workbenchEditorGroups = reconcileWorkbenchEditorGroups(
+    workbenchEditorGroups,
+    paths,
+    workbenchProject.activeFile,
+  );
+  syncDesktopOpenFilesFromGroups();
+
+  const renderTabStrip = (
+    strip: HTMLElement,
+    group: WorkbenchEditorGroupId,
+    visiblePaths: readonly string[],
+  ): void => {
+    const existing = strip.querySelectorAll<HTMLButtonElement>('[role="tab"]');
+    if (
+      existing.length !== visiblePaths.length ||
+      visiblePaths.some((path, index) => existing[index]?.dataset.projectFile !== path)
+    ) {
+      const tabs = visiblePaths.map((path) => {
+        const tab = document.createElement('span');
+        tab.className = 'project-file-tab';
+        const button = document.createElement('button');
+        button.type = 'button';
+        button.setAttribute('role', 'tab');
+        button.textContent = path.slice(path.lastIndexOf('/') + 1);
+        button.dataset.projectFile = path;
+
+        const actions = document.createElement('span');
+        actions.className = 'project-file-tab-actions';
+        const move = document.createElement('button');
+        move.type = 'button';
+        move.className = 'project-file-tab-move';
+        move.textContent = '↔';
+        const targetGroup = group === 'primary' ? 'secondary' : 'primary';
+        move.setAttribute('aria-label', `Move ${path} to ${targetGroup} editor group`);
+        move.title = `Move to ${targetGroup} editor group`;
+        move.addEventListener('click', () => moveWorkbenchProjectFile(path, targetGroup));
+
+        const close = document.createElement('button');
+        close.type = 'button';
+        close.className = 'project-file-tab-close';
+        close.textContent = '×';
+        close.setAttribute('aria-label', `Close ${path}`);
+        close.title = `Close ${path}`;
+        close.addEventListener('click', () => closeDesktopFileTab(path));
+        actions.append(move, close);
+        tab.append(button, actions);
+        return tab;
+      });
+      strip.replaceChildren(...tabs);
+      bindTabList(
+        strip,
+        '[role="tab"]',
+        (button) => {
+          const path = button.dataset.projectFile!;
+          if (group === 'primary') openWorkbenchProjectFile(path);
+          else openWorkbenchProjectFileBeside(path);
+        },
+        true,
+      );
+    }
+
+    const groupPaths =
+      group === 'primary' ? workbenchEditorGroups.primaryTabs : workbenchEditorGroups.secondaryTabs;
+    for (const tab of strip.querySelectorAll<HTMLButtonElement>('[role="tab"]')) {
+      const path = tab.dataset.projectFile!;
+      const container = tab.parentElement;
+      const move = container?.querySelector<HTMLButtonElement>('.project-file-tab-move');
+      const close = container?.querySelector<HTMLButtonElement>('.project-file-tab-close');
+      tab.title = `${path} · ${projectFileRole(path)}`;
+      tab.setAttribute(
+        'aria-controls',
+        path === workbenchProject.snapshot.testEntry
+          ? 'tests-document'
+          : group === 'secondary' && path !== sourceEditorPath
+            ? 'secondary-editor-document'
+            : 'source-document',
+      );
+      if (move !== null && move !== undefined)
+        move.disabled =
+          group === 'primary' &&
+          groupPaths.length === 1 &&
+          workbenchEditorGroups.secondaryTabs.length === 0;
+      if (close !== null && close !== undefined)
+        close.disabled = workbenchEditorGroupFiles(workbenchEditorGroups).length <= 1;
+    }
+  };
+
+  renderTabStrip(
+    projectEditorTabs,
+    'primary',
+    desktopLayout.matches ? workbenchEditorGroups.primaryTabs : paths,
+  );
+  renderTabStrip(secondaryProjectEditorTabs, 'secondary', workbenchEditorGroups.secondaryTabs);
   updateProjectFileTabSelection();
 }
 
@@ -3630,34 +3752,69 @@ function applyWorkbenchProjectImport(): void {
   scheduleRender(false);
 }
 
-function openWorkbenchProjectFile(path: string): void {
-  const requested = requestWorkbenchEditorFile(workbenchEditorGroups, path, 'primary');
-  workbenchEditorGroups = requested;
-  if (requested.focusedGroup === 'secondary') {
-    renderProjectFileTabs();
-    renderWorkbenchView();
-    requestAnimationFrame(() => focusProjectEditorPath(path));
+function activateSecondaryWorkbenchProjectFile(
+  path: string,
+  requestedGroup: WorkbenchEditorGroupId,
+): void {
+  const previousProject = workbenchProject;
+  const transition = selectWorkbenchEditorApplicationFile(
+    currentWorkbenchEditorApplicationState(),
+    path,
+    requestedGroup,
+  );
+  if (!transition.ok) {
+    workbenchProjectStorageMessage = transition.message;
+    renderProjectFiles();
     return;
   }
+  if (transition.state.groups.focusedGroup !== 'secondary') return;
+
+  workbenchProject = transition.state.project;
+  workbenchEditorGroups = transition.state.groups;
+  if (desktopLayout.matches) desktopSidecarKind = 'editor';
+  if (workbenchViewState.activeDocument === 'schematic') {
+    workbenchViewState = activateWorkbenchDocument(workbenchViewState, lastEditableDocument);
+  }
+  refreshSecondaryEditorForCurrentPath();
+  for (const mount of transition.state.mounts) syncWorkbenchEditorMountDraft(mount.path, mount);
+  if (workbenchProject !== previousProject) persistWorkbenchProject();
+  syncDesktopOpenFilesFromGroups();
+  persistWorkbenchOpenFiles();
+  renderProjectFileTabs();
+  renderWorkbenchView();
+  requestAnimationFrame(() => focusProjectEditorPath(path));
+}
+
+function openWorkbenchProjectFile(path: string): void {
+  const previous = workbenchEditorGroups;
+  const requested = requestWorkbenchEditorFile(workbenchEditorGroups, path, 'primary');
+  if (requested.focusedGroup === 'secondary') {
+    activateSecondaryWorkbenchProjectFile(path, 'primary');
+    return;
+  }
+  workbenchEditorGroups = requested;
   if (workbenchProject.activeFile === path) {
     const expectedDocument = path === workbenchProject.snapshot.testEntry ? 'tests' : 'source';
     const mountedPath = expectedDocument === 'tests' ? testEditorPath : sourceEditorPath;
     if (mountedPath !== path) {
       mountWorkbenchProjectFile(path);
-      refreshSecondaryEditorForCurrentPath(true);
+      refreshSecondaryEditorForCurrentPath();
+      syncDesktopOpenFilesFromGroups();
       persistWorkbenchOpenFiles();
     } else {
       if (workbenchViewState.activeDocument !== expectedDocument)
         activateDocument(expectedDocument);
       renderProjectFileTabs();
       renderWorkbenchView();
+      syncDesktopOpenFilesFromGroups();
+      persistWorkbenchOpenFiles();
       requestAnimationFrame(() => focusProjectEditorPath(path));
     }
     return;
   }
   const update = setWorkbenchActiveFile(workbenchProject, path);
   if (!update.ok) {
-    workbenchEditorGroups = { ...workbenchEditorGroups, primaryFile: workbenchProject.activeFile };
+    workbenchEditorGroups = previous;
     workbenchProjectStorageMessage = update.message;
     renderProjectFiles();
     return;
@@ -3665,36 +3822,80 @@ function openWorkbenchProjectFile(path: string): void {
   workbenchProject = update.project;
   persistWorkbenchProject();
   mountWorkbenchProjectFile(path);
-  refreshSecondaryEditorForCurrentPath(true);
+  refreshSecondaryEditorForCurrentPath();
+  syncDesktopOpenFilesFromGroups();
   persistWorkbenchOpenFiles();
 }
 
 function openWorkbenchProjectFileBeside(path: string): void {
   if (!desktopLayout.matches) return;
-  const alreadySecondary = workbenchEditorGroups.secondaryFile === path;
   const requested = requestWorkbenchEditorFile(workbenchEditorGroups, path, 'secondary');
-  workbenchEditorGroups = requested;
   if (requested.focusedGroup === 'primary') {
-    renderProjectFileTabs();
-    renderWorkbenchView();
-    requestAnimationFrame(() => focusProjectEditorPath(path));
+    openWorkbenchProjectFile(path);
     return;
   }
-  if (workbenchViewState.activeDocument === 'schematic') {
-    workbenchViewState = activateWorkbenchDocument(workbenchViewState, lastEditableDocument);
+  activateSecondaryWorkbenchProjectFile(path, 'secondary');
+}
+
+function moveWorkbenchProjectFile(path: string, targetGroup: WorkbenchEditorGroupId): void {
+  if (!desktopLayout.matches) return;
+  const previous = workbenchEditorGroups;
+  const transition = moveWorkbenchEditorApplicationFile(
+    currentWorkbenchEditorApplicationState(),
+    path,
+    targetGroup,
+  );
+  if (!transition.ok) {
+    workbenchProjectStorageMessage = transition.message;
+    renderProjectFiles();
+    return;
   }
-  desktopSidecarKind = 'editor';
-  desktopOpenFiles.add(path);
-  refreshSecondaryEditorForCurrentPath(!alreadySecondary);
+  if (transition.state.groups === previous) return;
+
+  workbenchProject = transition.state.project;
+  workbenchEditorGroups = transition.state.groups;
+  sourceEditIdentity += 1;
+  placementEditController?.sourceChanged();
+
+  if (workbenchEditorGroups.secondaryTabs.length > 0) {
+    desktopSidecarKind = 'editor';
+  } else if (desktopSidecarKind === 'editor') {
+    desktopSidecarKind = undefined;
+  }
+
+  const preserveSchematic = workbenchViewState.activeDocument === 'schematic';
+  if (workbenchProject.activeFile !== previous.primaryFile) {
+    const activeTransition = transitionWorkbenchProjectActiveFile(
+      workbenchViewState,
+      workbenchProject.activeFile,
+      workbenchProject.snapshot.testEntry,
+      preserveSchematic,
+    );
+    workbenchViewState = activeTransition.viewState;
+    lastEditableDocument = activeTransition.editableDocument;
+    mountWorkbenchProjectFile(workbenchProject.activeFile, !preserveSchematic);
+  }
+  refreshSecondaryEditorForCurrentPath();
+  for (const mount of transition.state.mounts) syncWorkbenchEditorMountDraft(mount.path, mount);
+  persistWorkbenchProject();
+  syncDesktopOpenFilesFromGroups();
   persistWorkbenchOpenFiles();
   renderProjectFileTabs();
   renderWorkbenchView();
-  requestAnimationFrame(() => focusProjectEditorPath(path));
+  const focusedPath =
+    workbenchEditorGroups.focusedGroup === 'secondary'
+      ? workbenchEditorGroups.secondaryFile
+      : workbenchEditorGroups.primaryFile;
+  requestAnimationFrame(() => {
+    if (focusedPath !== undefined) focusProjectEditorPath(focusedPath);
+  });
 }
 
 function closeDesktopSidecar(): void {
   if (desktopSidecarKind === 'editor') clearSecondaryEditorState();
   desktopSidecarKind = undefined;
+  syncDesktopOpenFilesFromGroups();
+  persistWorkbenchOpenFiles();
   if (workbenchViewState.activeDocument === 'schematic') {
     workbenchViewState = activateWorkbenchDocument(workbenchViewState, lastEditableDocument);
   }
@@ -4223,6 +4424,8 @@ desktopLayout.addEventListener('change', () => {
       persistWorkbenchProject();
       mountWorkbenchProjectState();
     }
+    syncDesktopOpenFilesFromGroups();
+    persistWorkbenchOpenFiles();
   }
   placeWorkspaceStatus();
   placeMobileEditorChrome();
@@ -4258,6 +4461,10 @@ requiredElement<HTMLButtonElement>('#mobile-schematic-properties-close').addEven
 );
 desktopSchematicOpenBeside.addEventListener('click', () => setDesktopSchematicSplit(true));
 desktopSchematicView.addEventListener('click', () => {
+  if (desktopLayout.matches && desktopSidecarKind === 'editor') {
+    activateDocument('schematic');
+    return;
+  }
   setDesktopSchematicSplit(false);
   activateDocument('schematic');
 });
@@ -6495,8 +6702,8 @@ function applyBlueprintImport(): void {
   workbenchProject = transition.state.project;
   workbenchEditorGroups = transition.state.groups;
   persistWorkbenchProject();
-  openWorkbenchProjectFile(circuitPath);
   if (transition.owner !== undefined) syncWorkbenchEditorMountDraft(circuitPath, transition.owner);
+  openWorkbenchProjectFile(circuitPath);
   blueprintImportProfileWarnings = [];
   refreshBlueprintImportPanel();
   sourceEditIdentity += 1;
@@ -6606,17 +6813,24 @@ function handleWorkerMessage(
   if (event.data.kind === 'project-definition') {
     const pending = activeProjectDefinitionQuery;
     const editor = projectEditorForPath(event.data.filePath);
+    const visibility =
+      pending !== undefined && editor === pending.editor
+        ? workbenchEditorVisibilityIdentity(event.data.filePath, pending.editor)
+        : undefined;
     const offset =
-      editor !== undefined && isWorkbenchEditorVisible(event.data.filePath, editor)
-        ? editor.getSelection().head
-        : -1;
+      visibility !== undefined && pending !== undefined ? pending.editor.getSelection().head : -1;
     const current = {
       sourceRevision: currentRevision,
       filePath: event.data.filePath,
       offset,
     };
-    const matches = projectDefinitionResponseMatches(event.data, pending, current);
-    if (pending?.requestId === event.data.requestId) activeProjectDefinitionQuery = undefined;
+    const matches =
+      pending !== undefined &&
+      visibility !== undefined &&
+      sameWorkbenchEditorVisibilityIdentity(pending.visibility, visibility) &&
+      projectDefinitionResponseMatches(event.data, pending.identity, current);
+    if (pending?.identity.requestId === event.data.requestId)
+      activeProjectDefinitionQuery = undefined;
     if (!matches || event.data.target === undefined) return;
     revealWorkbenchSourceSpan(event.data.target.declaration);
     return;
@@ -6626,16 +6840,21 @@ function handleWorkerMessage(
     if (pending === undefined) return;
     let matches = false;
     const editor = projectEditorForPath(pending.identity.filePath);
+    const visibility =
+      editor === pending.editor
+        ? workbenchEditorVisibilityIdentity(pending.identity.filePath, pending.editor)
+        : undefined;
     for (const intent of pending.intents) {
       const active = intent === 'hover' ? activeHoverOperatorQuery : activeCaretOperatorQuery;
       if (
         active?.requestId !== pending.identity.requestId ||
-        editor === undefined ||
-        !isWorkbenchEditorVisible(pending.identity.filePath, editor)
+        visibility === undefined ||
+        !sameWorkbenchEditorVisibilityIdentity(pending.visibility, visibility)
       ) {
         continue;
       }
-      const offset = intent === 'hover' ? pending.identity.offset : editor.getSelection().head;
+      const offset =
+        intent === 'hover' ? pending.identity.offset : pending.editor.getSelection().head;
       const current = {
         sourceRevision: currentRevision,
         filePath: pending.identity.filePath,
@@ -6665,14 +6884,16 @@ function handleWorkerMessage(
       pending.identity.offset,
       pending.identity.bias,
     );
-    completedProjectOperatorQueries.delete(key);
-    completedProjectOperatorQueries.set(key, {
-      identity: pending.identity,
-      explanation: event.data.explanation,
-    });
-    if (completedProjectOperatorQueries.size > 128) {
-      const oldest = completedProjectOperatorQueries.keys().next().value as string | undefined;
-      if (oldest !== undefined) completedProjectOperatorQueries.delete(oldest);
+    if (matches) {
+      completedProjectOperatorQueries.delete(key);
+      completedProjectOperatorQueries.set(key, {
+        identity: pending.identity,
+        explanation: event.data.explanation,
+      });
+      if (completedProjectOperatorQueries.size > 128) {
+        const oldest = completedProjectOperatorQueries.keys().next().value as string | undefined;
+        if (oldest !== undefined) completedProjectOperatorQueries.delete(oldest);
+      }
     }
     pending.resolve(matches ? event.data.explanation : undefined);
     return;

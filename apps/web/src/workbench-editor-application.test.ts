@@ -7,14 +7,18 @@ import {
 import { createWorkbenchProject, type WorkbenchProjectState } from './workbench-project.js';
 import {
   createWorkbenchEditorApplicationFile,
+  moveWorkbenchEditorApplicationFile,
   replaceWorkbenchEditorApplicationFile,
+  selectWorkbenchEditorApplicationFile,
   serializeWorkbenchEditorApplication,
   type WorkbenchEditorApplicationState,
   type WorkbenchEditorMountDraft,
 } from './workbench-editor-application.js';
+import { visibleWorkbenchEditorIdentity } from './workbench-editor-visibility.js';
 
 const circuitPath = 'src/main.ts';
 const helperPath = 'src/helper.ts';
+const otherPath = 'src/other.ts';
 const testPath = 'tests/circuit.test.ts';
 const generatedCircuit = 'const generated = true;\nexport { generated };';
 
@@ -24,6 +28,7 @@ function makeProject(activeFile = circuitPath): WorkbenchProjectState {
       files: [
         { path: circuitPath, text: 'const circuit = 1;' },
         { path: helperPath, text: 'export const helper = 1;' },
+        { path: otherPath, text: 'export const other = 1;' },
         { path: testPath, text: 'test("kept", () => {});' },
       ],
       circuitEntry: circuitPath,
@@ -88,6 +93,170 @@ function exportedFiles(state: WorkbenchEditorApplicationState): Record<string, s
 }
 
 describe('workbench editor application transitions', () => {
+  test('moves an edited file between groups with its text and caret and keeps one exported snapshot', () => {
+    let state = makeState(helperPath, circuitPath, {
+      [helperPath]: { text: 'export const helperDraft = 2;', anchor: 8, head: 13 },
+      [circuitPath]: { text: 'const circuitDraft = 3;', anchor: 6, head: 10 },
+      [testPath]: { text: 'test("preserved", () => {});', anchor: 5, head: 12 },
+    });
+    state = {
+      ...state,
+      groups: requestWorkbenchEditorFile(state.groups, otherPath, 'secondary'),
+    };
+
+    const toPrimary = moveWorkbenchEditorApplicationFile(state, circuitPath, 'primary');
+    expect(toPrimary.ok).toBe(true);
+    if (!toPrimary.ok) return;
+    expect(toPrimary.state.project.activeFile).toBe(circuitPath);
+    expect(toPrimary.state.groups).toMatchObject({
+      primaryTabs: [helperPath, circuitPath],
+      primaryFile: circuitPath,
+      secondaryTabs: [otherPath],
+      secondaryFile: otherPath,
+    });
+    expect(toPrimary.state.mounts).toMatchObject([
+      {
+        kind: 'source',
+        path: circuitPath,
+        text: 'const circuitDraft = 3;',
+        selection: { anchor: 6, head: 10 },
+      },
+      {
+        kind: 'tests',
+        path: testPath,
+        text: 'test("preserved", () => {});',
+        selection: { anchor: 5, head: 12 },
+      },
+      { kind: 'secondary', path: otherPath },
+    ]);
+
+    const toSecondary = moveWorkbenchEditorApplicationFile(
+      toPrimary.state,
+      circuitPath,
+      'secondary',
+    );
+    expect(toSecondary.ok).toBe(true);
+    if (!toSecondary.ok) return;
+    expect(toSecondary.state.project.activeFile).toBe(helperPath);
+    expect(toSecondary.state.groups).toMatchObject({
+      primaryFile: helperPath,
+      secondaryTabs: [otherPath, circuitPath],
+      secondaryFile: circuitPath,
+    });
+    expect(toSecondary.state.mounts).toMatchObject([
+      {
+        kind: 'source',
+        path: helperPath,
+        text: 'export const helperDraft = 2;',
+      },
+      {
+        kind: 'tests',
+        path: testPath,
+        text: 'test("preserved", () => {});',
+        selection: { anchor: 5, head: 12 },
+      },
+      {
+        kind: 'secondary',
+        path: circuitPath,
+        text: 'const circuitDraft = 3;',
+        selection: { anchor: 6, head: 10 },
+      },
+    ]);
+    expect(fileText(toSecondary.state.project, circuitPath)).toBe('const circuitDraft = 3;');
+    expect(fileText(toSecondary.state.project, helperPath)).toBe('export const helperDraft = 2;');
+    expect(exportedFiles(toSecondary.state)).toMatchObject({
+      [circuitPath]: 'const circuitDraft = 3;',
+      [helperPath]: 'export const helperDraft = 2;',
+      [testPath]: 'test("preserved", () => {});',
+    });
+
+    const applied = replaceWorkbenchEditorApplicationFile(
+      toSecondary.state,
+      circuitPath,
+      generatedCircuit,
+    );
+    expect(applied.ok).toBe(true);
+    if (!applied.ok) return;
+    expect(applied.owner).toMatchObject({
+      kind: 'secondary',
+      path: circuitPath,
+      text: generatedCircuit,
+      selection: { anchor: 6, head: 10 },
+    });
+    expect(exportedFiles(applied.state)[circuitPath]).toBe(generatedCircuit);
+  });
+
+  test('selects a background secondary through the application transition and applies blueprint to that owner', () => {
+    let state = makeState(helperPath, otherPath, {
+      [helperPath]: { text: 'const primaryDraft = 2;', anchor: 4, head: 12 },
+      [otherPath]: { text: 'const rightB = 3;', anchor: 5, head: 12 },
+      [testPath]: { text: 'test("preserved", () => {});', anchor: 3, head: 9 },
+    });
+    state = {
+      ...state,
+      groups: requestWorkbenchEditorFile(state.groups, circuitPath, 'secondary'),
+    };
+    state = {
+      ...state,
+      groups: requestWorkbenchEditorFile(state.groups, otherPath, 'secondary'),
+    };
+
+    const selected = selectWorkbenchEditorApplicationFile(state, circuitPath, 'primary');
+    expect(selected.ok).toBe(true);
+    if (!selected.ok) return;
+    expect(selected.state.groups).toMatchObject({
+      primaryFile: helperPath,
+      secondaryTabs: [otherPath, circuitPath],
+      secondaryFile: circuitPath,
+      focusedGroup: 'secondary',
+    });
+    expect(selected.state.mounts).toMatchObject([
+      {
+        kind: 'source',
+        path: helperPath,
+        text: 'const primaryDraft = 2;',
+        selection: { anchor: 4, head: 12 },
+      },
+      {
+        kind: 'tests',
+        path: testPath,
+        text: 'test("preserved", () => {});',
+        selection: { anchor: 3, head: 9 },
+      },
+      { kind: 'secondary', path: circuitPath, text: 'const circuit = 1;' },
+    ]);
+
+    const applied = replaceWorkbenchEditorApplicationFile(
+      selected.state,
+      circuitPath,
+      generatedCircuit,
+    );
+    expect(applied.ok).toBe(true);
+    if (!applied.ok) return;
+    expect(applied.owner).toMatchObject({
+      kind: 'secondary',
+      path: circuitPath,
+      text: generatedCircuit,
+    });
+    const mountedEditor = {};
+    expect(
+      visibleWorkbenchEditorIdentity(circuitPath, mountedEditor, {
+        desktop: true,
+        activeDocument: 'source',
+        sidecarKind: 'editor',
+        primaryFile: helperPath,
+        secondaryFile: circuitPath,
+        revision: 1,
+        source: { path: helperPath, editor: {}, generation: 3 },
+        tests: { path: testPath, editor: {}, generation: 2 },
+        secondary: { path: circuitPath, editor: mountedEditor, generation: 4 },
+      }),
+    ).toMatchObject({ group: 'secondary', pane: 'secondary', path: circuitPath });
+    expect(applied.owner?.text).toBe(generatedCircuit);
+    expect(exportedFiles(applied.state)[circuitPath]).toBe(generatedCircuit);
+    expect(exportedFiles(applied.state)[helperPath]).toBe('const primaryDraft = 2;');
+  });
+
   test('blueprint replacement updates a circuit file in the primary source editor and export', () => {
     const state = makeState(circuitPath, testPath, {
       [circuitPath]: { text: 'const oldDraft = true;', anchor: 5, head: 8 },
