@@ -421,7 +421,7 @@ function summarizeCircuitWireReachModels(
   return models.values().next().value ?? 'unavailable';
 }
 
-function connector(
+export function nativeProducerCircuitConnector(
   producer: CircuitProducerNode,
   side: 'input' | 'output',
   color: CircuitColor,
@@ -1062,7 +1062,11 @@ export function buildNativeBlueprintProjectionWithDeciderConditionRowLimits(
   for (const { producer, inputNetworks } of lowered.combinators) {
     const entityNumber = numbers.get(producer.id)!;
     for (const network of inputNetworks) {
-      const nativeConnector = connector(producer, 'input', lowered.networkColors.get(network)!);
+      const nativeConnector = nativeProducerCircuitConnector(
+        producer,
+        'input',
+        lowered.networkColors.get(network)!,
+      );
       const linked = linkedEntities.get(producer.id);
       const position = producerPosition(producer);
       const prototypeName = linked?.prototypeName ?? producerPrototypeName(producer);
@@ -1090,7 +1094,11 @@ export function buildNativeBlueprintProjectionWithDeciderConditionRowLimits(
       );
     }
     for (const network of producer.destinations) {
-      const nativeConnector = connector(producer, 'output', lowered.networkColors.get(network)!);
+      const nativeConnector = nativeProducerCircuitConnector(
+        producer,
+        'output',
+        lowered.networkColors.get(network)!,
+      );
       const linked = linkedEntities.get(producer.id);
       const position = producerPosition(producer);
       const prototypeName = linked?.prototypeName ?? producerPrototypeName(producer);

@@ -22,6 +22,10 @@ import {
 } from './blueprint-import-canonical-families.js';
 import { requiredBlueprintSourceNetworks } from './blueprint-import-required-networks.js';
 import {
+  blueprintOutputAliasStatement,
+  planBlueprintOutputNetworks,
+} from './blueprint-import-output-networks.js';
+import {
   createBlueprintArithmeticExpressionPrinter,
   createBlueprintDeciderExpressionPrinter,
   createBlueprintSelectorExpressionPrinter,
@@ -46,6 +50,8 @@ export interface GenerateCanonicalBlueprintSourceOptions {
   readonly omitPlacement?: boolean;
   /** Rebuild circuit routes, retaining original network partitions and exact copper edges. */
   readonly rerouteCircuitWires?: boolean;
+  /** Single-file importer can reuse unambiguous acyclic producer outputs. */
+  readonly producerOwnedNetworks?: boolean;
   readonly signal?: AbortSignal;
   readonly maxEndpoints?: number;
   readonly maxSourceBytes?: number;
@@ -83,6 +89,7 @@ export interface BlueprintSourceNetworkCorrespondence {
   readonly network: NetworkId;
   readonly name: string;
   readonly declarationSpan: SourceSpan;
+  readonly producerOutput?: Readonly<{ entityNumber: number; color: 'red' | 'green' }>;
 }
 
 export interface BlueprintSourceEntityCorrespondence {
@@ -151,6 +158,7 @@ interface ResolvedOptions {
   readonly path: string;
   readonly omitPlacement: boolean;
   readonly rerouteCircuitWires: boolean;
+  readonly producerOwnedNetworks: boolean;
   readonly signal: AbortSignal | undefined;
   readonly maxEndpoints: number | undefined;
   readonly maxSourceBytes: number;
@@ -191,6 +199,7 @@ const allowedOptionNames = new Set([
   'path',
   'omitPlacement',
   'rerouteCircuitWires',
+  'producerOwnedNetworks',
   'signal',
   'maxEndpoints',
   'maxSourceBytes',
@@ -249,6 +258,7 @@ function resolveOptions(options: GenerateCanonicalBlueprintSourceOptions): Resol
   let path: string | undefined;
   let omitPlacement = false;
   let rerouteCircuitWires = false;
+  let producerOwnedNetworks = false;
   let signal: AbortSignal | undefined;
   let maxEndpoints: number | undefined;
   let maxSourceBytes = DEFAULT_BLUEPRINT_CODEC_LIMITS.maxEmittedBytes;
@@ -272,10 +282,15 @@ function resolveOptions(options: GenerateCanonicalBlueprintSourceOptions): Resol
         throw new TypeError('path must be a nonempty string without NUL.');
       }
       path = descriptor.value;
-    } else if (key === 'omitPlacement' || key === 'rerouteCircuitWires') {
+    } else if (
+      key === 'omitPlacement' ||
+      key === 'rerouteCircuitWires' ||
+      key === 'producerOwnedNetworks'
+    ) {
       if (typeof descriptor.value !== 'boolean') throw new TypeError(`${key} must be a boolean.`);
       if (key === 'omitPlacement') omitPlacement = descriptor.value;
-      else rerouteCircuitWires = descriptor.value;
+      else if (key === 'rerouteCircuitWires') rerouteCircuitWires = descriptor.value;
+      else producerOwnedNetworks = descriptor.value;
     } else if (key === 'maxEndpoints') {
       if (descriptor.value !== undefined && !positiveSafeInteger(descriptor.value)) {
         throw new RangeError('maxEndpoints must be a positive safe integer.');
@@ -397,6 +412,7 @@ function resolveOptions(options: GenerateCanonicalBlueprintSourceOptions): Resol
     path,
     omitPlacement,
     rerouteCircuitWires,
+    producerOwnedNetworks,
     signal,
     maxEndpoints,
     maxSourceBytes,
@@ -1501,6 +1517,17 @@ export function generateCanonicalBlueprintSource(
     : undefined;
 
   const builder = new BoundedSourceBuilder(resolved.maxSourceBytes);
+  const outputPlan =
+    resolved.producerOwnedNetworks && resolved.deciderAssetIds === undefined
+      ? planBlueprintOutputNetworks(bridge.entities, bridge.networks, () =>
+          checkAborted(resolved.signal),
+        )
+      : undefined;
+  const aliasNetworks = new Set(
+    [...(outputPlan?.outputs.values() ?? [])].flatMap((ports) =>
+      ports.map(({ network }) => network),
+    ),
+  );
   const networkNames = new Map<NetworkId, string>();
   for (const { network, component } of requiredNetworks) {
     checkAborted(resolved.signal);
@@ -1509,11 +1536,12 @@ export function generateCanonicalBlueprintSource(
       throw new Error('Required source Network is absent from the canonical inventory.');
     }
     const name = `net${ordinal}`;
+    networkNames.set(network, name);
+    if (aliasNetworks.has(network)) continue;
     const start = builder.offset;
     builder.append(`const ${name} = new Network<${sourceForNetworkColor(component.color)}>();`);
     const declarationSpan = builder.span(fileId, start);
     builder.append('\n');
-    networkNames.set(network, name);
     networkRows.push(
       Object.freeze({
         network,
@@ -1527,7 +1555,7 @@ export function generateCanonicalBlueprintSource(
     coverage.placements.map((placement) => [placement.entityNumber, placement] as const),
   );
   const entityNames = new Map<number, string>();
-  for (let index = 0; index < bridge.entities.length; index += 1) {
+  for (const index of outputPlan?.order ?? bridge.entities.keys()) {
     checkAborted(resolved.signal);
     const entity = bridge.entities[index]!;
     const name = `e${index + 1}`;
@@ -1602,7 +1630,7 @@ export function generateCanonicalBlueprintSource(
     }
     const placementSpan = builder.span(fileId, placementStart);
     builder.append(';\n');
-    entityRows.push({
+    entityRows[index] = {
       entityNumber: entity.entityNumber,
       path: entity.path,
       name,
@@ -1616,7 +1644,25 @@ export function generateCanonicalBlueprintSource(
       constructionSpan,
       placementSpan,
       attachmentSpans: Object.freeze([]),
-    });
+    };
+    const outputs = outputPlan?.outputs.get(index);
+    if (outputs !== undefined) {
+      const ports = outputs.map((port) => ({ ...port, name: networkNames.get(port.network)! }));
+      const start = builder.offset;
+      builder.append(blueprintOutputAliasStatement(name, ports));
+      const declarationSpan = builder.span(fileId, start);
+      builder.append('\n');
+      for (const { network, name: networkName, color } of ports) {
+        networkRows.push(
+          Object.freeze({
+            network,
+            name: networkName,
+            declarationSpan,
+            producerOutput: Object.freeze({ entityNumber: entity.entityNumber, color }),
+          }),
+        );
+      }
+    }
   }
 
   for (let index = 0; index < bridge.entities.length; index += 1) {
@@ -1640,6 +1686,10 @@ export function generateCanonicalBlueprintSource(
       continue;
     }
     const outputs = entity.outputNetworks;
+    if (outputPlan?.outputs.has(index)) {
+      entityRows[index] = Object.freeze(entityRows[index]!);
+      continue;
+    }
     const redName = outputs.red === undefined ? undefined : networkNames.get(outputs.red);
     const greenName = outputs.green === undefined ? undefined : networkNames.get(outputs.green);
     const statements: string[] = [];
@@ -1698,6 +1748,9 @@ export function generateCanonicalBlueprintSource(
   }
 
   const sourceText = builder.finish();
+  networkRows.sort(
+    (left, right) => networkOrdinals.get(left.network)! - networkOrdinals.get(right.network)!,
+  );
   const correspondence: BlueprintSourceCorrespondence = Object.freeze({
     networks: Object.freeze(networkRows),
     entities: Object.freeze(entityRows),

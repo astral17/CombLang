@@ -14,9 +14,18 @@ import {
 } from '@comblang/blueprint/document';
 import { BlueprintJsonError } from './blueprint-native-config.js';
 import { emitNativeBlueprintJson } from './native-blueprint-emitter.js';
-import { buildNativeBlueprintFcir } from './native-blueprint-projector.js';
+import {
+  buildNativeBlueprintFcir,
+  nativeProducerCircuitConnector,
+} from './native-blueprint-projector.js';
 import { sameSignal, type ConstantConfiguration, type SignalId } from '@comblang/factorio';
-import type { Diagnostic, NetworkId, ProducerId, SourceSpan } from '@comblang/shared';
+import {
+  sourceFileId,
+  type Diagnostic,
+  type NetworkId,
+  type ProducerId,
+  type SourceSpan,
+} from '@comblang/shared';
 
 import {
   analyzeCanonicalBlueprintImport,
@@ -34,6 +43,7 @@ import type {
   BlueprintSourceWireCorrespondence,
 } from './blueprint-import-source-assembly.js';
 import { requiredBlueprintSourceNetworks } from './blueprint-import-required-networks.js';
+import { blueprintOutputAliasStatement } from './blueprint-import-output-networks.js';
 import {
   resolveEntityReplayProfile,
   type TrustedEntityReplayContext,
@@ -793,6 +803,7 @@ function verifyEntityAndNetworkCorrespondence(
   bridgeEntities: readonly CanonicalBlueprintImportEntity[],
   bridgeNetworks: readonly CanonicalBlueprintImportNetwork[],
   ir: NativeCircuitIr,
+  plan: DirectElaborationPlan,
   diagnostics: CanonicalBlueprintSourceVerificationDiagnostic[],
 ): {
   readonly entities: readonly MatchedEntity[];
@@ -894,6 +905,19 @@ function verifyEntityAndNetworkCorrespondence(
   const networkRowsByName = indexBy(ir.networks, (network) => network.name ?? '');
   const compiledByImportedNetwork = new Map<NetworkId, NetworkId>();
   const importedByCompiledNetwork = new Map<NetworkId, NetworkId>();
+  const recordNetwork = (row: BlueprintSourceNetworkCorrespondence, id: NetworkId) => {
+    if (importedByCompiledNetwork.has(id) || compiledByImportedNetwork.has(row.network)) {
+      appendMismatch(
+        diagnostics,
+        row.name,
+        'Distinct imported components must map to distinct compiled Networks.',
+        row.declarationSpan,
+      );
+      return;
+    }
+    compiledByImportedNetwork.set(row.network, id);
+    importedByCompiledNetwork.set(id, row.network);
+  };
   const seenNetworkNames = new Set<string>();
   for (const expected of requiredNetworks) {
     const row = networkRowsById.get(expected.network);
@@ -908,6 +932,7 @@ function verifyEntityAndNetworkCorrespondence(
       continue;
     }
     seenNetworkNames.add(row.name);
+    if (row.producerOutput !== undefined) continue;
     const expectedDeclaration = `const ${row.name} = new Network<${expected.component.color === 'red' ? 'R' : 'G'}>();`;
     if (
       assembled.source.text.slice(row.declarationSpan.start, row.declarationSpan.end) !==
@@ -950,20 +975,7 @@ function verifyEntityAndNetworkCorrespondence(
       );
       continue;
     }
-    if (
-      importedByCompiledNetwork.has(candidate.id) ||
-      compiledByImportedNetwork.has(expected.network)
-    ) {
-      appendMismatch(
-        diagnostics,
-        row.name,
-        'Distinct imported components must map to distinct compiled Networks.',
-        row.declarationSpan,
-      );
-      continue;
-    }
-    compiledByImportedNetwork.set(expected.network, candidate.id);
-    importedByCompiledNetwork.set(candidate.id, expected.network);
+    recordNetwork(row, candidate.id);
   }
 
   const producersBySource = indexBy(
@@ -1103,6 +1115,97 @@ function verifyEntityAndNetworkCorrespondence(
       '$.resolvedCircuit.ir',
       'Every semantic producer and physical Entity must belong to exactly one imported source site.',
     );
+  }
+
+  const matchedByNumber = new Map(
+    matchedEntities.map((entity) => [entity.correspondence.entityNumber, entity]),
+  );
+  const aliasesByName = indexBy(plan.networkAliases ?? [], (alias) => alias.name);
+  for (const expected of requiredNetworks) {
+    const row = networkRowsById.get(expected.network);
+    const output = row?.producerOutput;
+    if (row === undefined || output === undefined) continue;
+    const owner = matchedByNumber.get(output.entityNumber);
+    const { declarationSpan } = row;
+    const color = expected.component.color;
+    const reject = (message: string) =>
+      appendMismatch(diagnostics, row.name, message, declarationSpan, output.entityNumber);
+    if (
+      owner?.producer === undefined ||
+      owner.imported.family === 'ordinary' ||
+      owner.imported.family === 'decider-asset' ||
+      owner.imported.family === 'selector' ||
+      color !== output.color ||
+      owner.imported.outputNetworks[color] !== row.network
+    ) {
+      reject('Recorded Network alias does not identify its imported producer output port.');
+      continue;
+    }
+    const ports = [];
+    for (const lane of ['red', 'green'] as const) {
+      const network = owner.imported.outputNetworks[lane];
+      if (network === undefined) continue;
+      const port = networkRowsById.get(network);
+      if (
+        port?.producerOutput?.entityNumber === output.entityNumber &&
+        port.producerOutput.color === lane &&
+        sameSpan(port.declarationSpan, declarationSpan)
+      ) {
+        ports.push({ name: port.name, color: lane });
+      }
+    }
+    const portCount = Object.values(owner.imported.outputNetworks).filter(
+      (network) => network !== undefined,
+    ).length;
+    if (
+      ports.length !== portCount ||
+      declarationSpan.fileId !== sourceFileId(assembled.source.path) ||
+      declarationSpan.start <= owner.correspondence.constructionSpan.end ||
+      assembled.source.text.slice(declarationSpan.start, declarationSpan.end) !==
+        blueprintOutputAliasStatement(owner.correspondence.name, ports)
+    ) {
+      reject(
+        'Recorded Network alias span does not contain the expected producer output declaration.',
+      );
+      continue;
+    }
+    const aliases = (aliasesByName.get(row.name) ?? []).filter(
+      (alias) =>
+        !alias.moved &&
+        rootInstance(alias.instancePath) &&
+        spanWithin(alias.source, declarationSpan),
+    );
+    const alias = aliases.length === 1 ? aliases[0] : undefined;
+    const producer = owner.producer;
+    const connector = nativeProducerCircuitConnector(producer, 'output', color);
+    if (
+      !expected.component.endpoints.some(
+        ({ entityNumber, connectorId }) =>
+          entityNumber === output.entityNumber && connectorId === connector,
+      )
+    ) {
+      reject('Recorded Network alias does not identify a terminal on the native output connector.');
+      continue;
+    }
+    const candidates =
+      alias === undefined
+        ? []
+        : (networkRowsByName.get(alias.network) ?? []).filter(
+            (network) =>
+              network.color === color &&
+              network.fixedColor === color &&
+              rootInstance(network.provenance.instancePath) &&
+              (spanWithin(network.provenance.source, owner.correspondence.constructionSpan) ||
+                spanWithin(network.provenance.source, declarationSpan)) &&
+              producer.destinations.includes(network.id),
+          );
+    if (candidates.length !== 1) {
+      reject(
+        'No unique compiled producer destination matches the Network alias provenance and native output connector.',
+      );
+      continue;
+    }
+    recordNetwork(row, candidates[0]!.id);
   }
 
   return { entities: matchedEntities, networkMap: compiledByImportedNetwork };
@@ -1551,6 +1654,7 @@ export function verifyCanonicalBlueprintSourceRoundTrip(
     bridge.entities,
     bridge.networks,
     resolved.ir,
+    compiled.plan,
     diagnostics,
   );
   const originalWires = expectedPhysicalWireEdges(assembled.analysis, bridge, diagnostics);

@@ -941,7 +941,7 @@ describe('compiler Worker blueprint import endpoint', () => {
     expect(result.result.correspondence.entities).toHaveLength(39);
     expect(result.result.correspondence.networks).toHaveLength(24);
     expect(result.result.source.text.match(/\.at\(/g)).toHaveLength(39);
-    expect(result.result.source.text.match(/net\d+ \+= e\d+;/g)).toHaveLength(18);
+    expect(result.result.source.text.match(/: Network<[RG]> = e\d+;/g)).toHaveLength(18);
     expect(result.result.source.text).toContain('Signal("item","engine-unit","rare")');
     expect(result.result.source.text).toContain('Signal("item","engine-unit","normal")');
     expect(result.result.source.text).toContain('Signal("item","engine-unit","legendary")');
@@ -1003,7 +1003,7 @@ describe('compiler Worker blueprint import endpoint', () => {
       expect(result.verification).toMatchObject({ state: 'verified', entityCount: 16 });
       expect(result.correspondence.entities).toHaveLength(16);
       expect(result.source.text.match(/\.at\(/g)).toHaveLength(16);
-      expect(result.source.text.match(/net\d+ \+= e\d+;/g)).toHaveLength(7);
+      expect(result.source.text.match(/: Network<[RG]> = e\d+;/g)).toHaveLength(7);
       expect(result.source.text).toContain('Signal("item","engine-unit","rare")');
       expect(result.source.text).toContain('Signal("item","engine-unit","normal")');
       expect(result.source.text).toContain('Signal("item","engine-unit","legendary")');

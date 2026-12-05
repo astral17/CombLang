@@ -210,6 +210,7 @@ function compileFixture(
     readonly entityNumber: number;
     readonly representation: 'checked' | 'raw';
   }[],
+  producerOwnedNetworks = false,
 ) {
   const analysis = analyzeBlueprintImport(
     classifyBlueprintDocument(parseLosslessJson(documentText)),
@@ -224,6 +225,7 @@ function compileFixture(
     host.trustedEntityReplayContext,
     {
       path: 'verified-round-trip.factorio.ts',
+      producerOwnedNetworks,
       ...(configurationRepresentations === undefined ? {} : { configurationRepresentations }),
     },
   );
@@ -742,6 +744,53 @@ describe('ordinary runtime compilation of assembled blueprints through round-tri
       expect.objectContaining({
         category: 'source-verification-mismatch',
         path: '$.correspondence.networks',
+      }),
+    );
+  });
+
+  test('rejects producer-owned alias correspondence swapped between same-color outputs', () => {
+    const blueprint = JSON.parse(sourceDocument).blueprint;
+    blueprint.entities[3] = { ...blueprint.entities[1], entity_number: 13 };
+    blueprint.wires = [
+      [400, 1, 11, 1],
+      [13, 1, 12, 1],
+    ];
+    const fixture = compileFixture(JSON.stringify({ blueprint }), undefined, true);
+    const verified = verify(fixture);
+    expect(verified.state, JSON.stringify(verified.diagnostics)).toBe('verified');
+    const aliases = fixture.assembled.correspondence.networks.filter(
+      ({ producerOutput }) => producerOutput,
+    );
+    expect(aliases).toHaveLength(2);
+    const [first, second] = aliases;
+    const withFirstAlias = (row: (typeof aliases)[number]) => ({
+      ...fixture,
+      assembled: {
+        ...fixture.assembled,
+        correspondence: {
+          ...fixture.assembled.correspondence,
+          networks: fixture.assembled.correspondence.networks.map((existing) =>
+            existing === first ? row : existing,
+          ),
+        },
+      },
+    });
+    const wrongProducer = verify(
+      withFirstAlias({ ...first!, producerOutput: second!.producerOutput! }),
+    );
+    expect(wrongProducer.state).toBe('blocked');
+    expect(wrongProducer.diagnostics).toContainEqual(
+      expect.objectContaining({
+        message: expect.stringContaining('imported producer output port'),
+      }),
+    );
+    const wrongSpan = verify(
+      withFirstAlias({ ...first!, declarationSpan: second!.declarationSpan }),
+    );
+    expect(wrongSpan.state).toBe('blocked');
+    expect(wrongSpan.diagnostics).toContainEqual(
+      expect.objectContaining({
+        message: expect.stringContaining('alias span'),
       }),
     );
   });

@@ -53,6 +53,23 @@ export const initialWorkbenchViewState: WorkbenchViewState = {
   panels: { explorer: true, properties: true, debug: true },
 };
 
+export function transitionWorkbenchProjectActiveFile(
+  state: WorkbenchViewState,
+  activeFile: string,
+  testEntry: string | undefined,
+  preserveSchematic = false,
+): { readonly viewState: WorkbenchViewState; readonly editableDocument: 'source' | 'tests' } {
+  const editableDocument: 'source' | 'tests' =
+    testEntry !== undefined && activeFile === testEntry ? 'tests' : 'source';
+  return {
+    viewState:
+      preserveSchematic && state.activeDocument === 'schematic'
+        ? state
+        : activateWorkbenchDocument(state, editableDocument),
+    editableDocument,
+  };
+}
+
 export function selectedWorkbenchDockView(state: WorkbenchViewState): WorkbenchDockView {
   if (state.bottomView === 'output') return 'output';
   return state.inspectionContext.kind === 'test' ? 'test' : 'live';

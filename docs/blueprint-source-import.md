@@ -44,7 +44,15 @@ and copper wire edges against the resolved source topology and native JSON
 re-export.
 
 Generated `Network` declarations cover the configured semantic inputs and
-physically participating circuit destinations. Verification checks every
+physically participating circuit destinations. Single-file CLI and web imports
+can reuse a device's output as a typed Network, for example
+`const net1: Network<R> = e1;`. They can also declare a red/green tuple when
+both outputs qualify independently. The device is declared before its output
+Networks and their readers. Feedback, shared writers, and components with
+ambiguous endpoints retain explicit Network constructions. Portable project
+import also retains explicit Network constructions.
+
+Verification checks every
 physical entity and supported circuit and copper edge. The reported
 `networkCount` counts circuit components; copper connections do not create
 Networks.

@@ -9,6 +9,7 @@ import {
   activateWorkspaceInspection,
   applyWorkbenchSchematicSelection,
   initialWorkbenchViewState,
+  transitionWorkbenchProjectActiveFile,
   isEditableDocumentSnapshotCurrent,
   isWorkbenchTestRunSnapshotCurrent,
   reconcileWorkbenchTestRun,
@@ -19,6 +20,58 @@ import {
 } from './workbench-view-state.js';
 
 describe('workbench view state', () => {
+  test('switches editor role for either active-file transition while preserving Test context', () => {
+    const testContext = {
+      ...initialWorkbenchViewState,
+      inspectionContext: { kind: 'test' } as const,
+      selectedTest: { runRevision: 7, resultIndex: 2 },
+    };
+    const sourceToTests = transitionWorkbenchProjectActiveFile(
+      testContext,
+      'tests/circuit.test.ts',
+      'tests/circuit.test.ts',
+    );
+    expect(sourceToTests).toMatchObject({
+      editableDocument: 'tests',
+      viewState: { activeDocument: 'tests', inspectionContext: testContext.inspectionContext },
+    });
+
+    const testsToSource = transitionWorkbenchProjectActiveFile(
+      sourceToTests.viewState,
+      'main.ts',
+      'tests/circuit.test.ts',
+    );
+    expect(testsToSource).toMatchObject({
+      editableDocument: 'source',
+      viewState: { activeDocument: 'source', inspectionContext: testContext.inspectionContext },
+    });
+    expect(testsToSource.viewState.selectedTest).toEqual({ runRevision: 7, resultIndex: 2 });
+  });
+
+  test('reconciles the editor target when returning from Schematic after closing its active file', () => {
+    const testContext = {
+      ...initialWorkbenchViewState,
+      inspectionContext: { kind: 'test' } as const,
+      selectedTest: { runRevision: 7, resultIndex: 2 },
+    };
+    const schematic = { ...testContext, activeDocument: 'schematic' as const };
+    const closed = transitionWorkbenchProjectActiveFile(
+      schematic,
+      'src/neighbor.ts',
+      'tests/circuit.test.ts',
+      true,
+    );
+    expect(closed.viewState).toBe(schematic);
+    expect(closed.editableDocument).toBe('source');
+
+    const returned = activateWorkbenchDocument(closed.viewState, closed.editableDocument);
+    expect(returned).toMatchObject({
+      activeDocument: 'source',
+      inspectionContext: { kind: 'test' },
+      selectedTest: { runRevision: 7, resultIndex: 2 },
+    });
+  });
+
   test('derives the shared dock tab from bottom view and inspection context', () => {
     expect(selectedWorkbenchDockView(initialWorkbenchViewState)).toBe('live');
 

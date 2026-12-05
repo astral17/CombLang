@@ -471,6 +471,91 @@ function physicalWireMatrixDocument() {
   };
 }
 
+function outputNetworkFixture(kind: string) {
+  const constant = (entity_number: number) => ({
+    entity_number,
+    name: 'constant-combinator',
+    position: { x: entity_number * 3, y: 0 },
+    direction: 4,
+    control_behavior: constantBehavior(),
+  });
+  const arithmetic = (entity_number: number, red = true, green = false) => ({
+    entity_number,
+    name: 'arithmetic-combinator',
+    position: { x: entity_number * 3, y: 0 },
+    direction: 4,
+    control_behavior: arithmeticBehavior('signal-A', { red, green }, 'signal-A'),
+  });
+  type Wire = readonly [number, number, number, number];
+  if (kind === 'chain') {
+    const entities = [constant(1), ...Array.from({ length: 11 }, (_, i) => arithmetic(i + 2))];
+    const wires: Wire[] = Array.from({ length: 11 }, (_, i) => [i + 1, i === 0 ? 1 : 3, i + 2, 1]);
+    return { blueprint: { entities: entities.reverse(), wires } };
+  }
+  if (kind === 'fan-out') {
+    const wires: Wire[] = [
+      [1, 1, 2, 1],
+      [1, 2, 2, 2],
+      [1, 2, 3, 2],
+    ];
+    return {
+      blueprint: {
+        entities: [arithmetic(2, true, true), arithmetic(3, false, true), constant(1)],
+        wires,
+      },
+    };
+  }
+  if (kind === 'decider fan-out') {
+    const decider = {
+      entity_number: 2,
+      name: 'decider-combinator',
+      position: { x: 6, y: 0 },
+      direction: 12,
+      control_behavior: {
+        decider_conditions: {
+          conditions: [
+            {
+              first_signal: { type: 'virtual', name: 'signal-A' },
+              first_signal_networks: { red: true, green: false },
+              comparator: '>',
+              constant: 0,
+            },
+          ],
+          outputs: [{ signal: { type: 'virtual', name: 'signal-A' }, copy_count_from_input: true }],
+        },
+      },
+    };
+    const wires: Wire[] = [
+      [1, 1, 2, 1],
+      [2, 3, 3, 1],
+      [2, 4, 4, 2],
+    ];
+    return {
+      blueprint: {
+        entities: [arithmetic(4, false, true), arithmetic(3), decider, constant(1)],
+        wires,
+      },
+    };
+  }
+  if (kind === 'green-only') {
+    const wires: Wire[] = [[1, 2, 2, 2]];
+    return { blueprint: { entities: [arithmetic(2, false, true), constant(1)], wires } };
+  }
+  if (kind === 'feedback') {
+    const wires: Wire[] = [
+      [1, 3, 1, 1],
+      [2, 3, 3, 1],
+      [3, 3, 2, 1],
+    ];
+    return { blueprint: { entities: [arithmetic(1), arithmetic(2), arithmetic(3)], wires } };
+  }
+  const wires: Wire[] = [
+    [1, 1, 2, 1],
+    [1, 1, 3, 1],
+  ];
+  return { blueprint: { entities: [arithmetic(3), constant(2), constant(1)], wires } };
+}
+
 function assertNativeWireTopology(
   originalWires: readonly (readonly [number, number, number, number])[],
   correspondence: BlueprintSourceCorrespondence,
@@ -726,6 +811,53 @@ afterEach(async () => {
 });
 
 describe('blueprint source import CLI', () => {
+  test.each([
+    ['chain', 11],
+    ['fan-out', 2],
+    ['decider fan-out', 3],
+    ['green-only', 1],
+    ['feedback', 0],
+    ['shared writers', 0],
+  ] as const)(
+    'verifies output Network eligibility and exact round trip for %s',
+    async (kind, aliasCount) => {
+      const pinned = await pinnedCanonicalHost();
+      const provider = await temporaryFile('space-age-2.1.24.json', pinned.providerSource);
+      const { blueprint } = outputNetworkFixture(kind);
+      const input = await temporaryFile('output-networks.json', JSON.stringify({ blueprint }));
+      const compile = vi.spyOn(sourceApi, 'compileSourceProgram');
+      const { log } = capture();
+      const args = ['blueprint', 'import', '--json', '--prototypes', provider, input];
+      const exit = await run(args);
+      const report = reportAt(log);
+      expect(exit, JSON.stringify(report.error)).toBe(0);
+      expect(report.verification).toMatchObject({
+        state: 'verified',
+        entityCount: blueprint.entities.length,
+      });
+      const correspondence = report.correspondence as BlueprintSourceCorrespondence;
+      expect(
+        correspondence.networks.filter(({ producerOutput }) => producerOutput !== undefined),
+      ).toHaveLength(aliasCount);
+      expect(report.source.text.match(/new Network</g) ?? []).toHaveLength(
+        correspondence.networks.length - aliasCount,
+      );
+      if (kind === 'chain') expect(Buffer.byteLength(report.source.text)).toBeLessThan(2887);
+      const compilation = compile.mock.results.at(-1)?.value as ReturnType<
+        typeof sourceApi.compileSourceProgram
+      >;
+      if (compilation.resolvedCircuit === undefined)
+        throw new Error('Expected the verified circuit.');
+      assertNativeWireTopology(blueprint.wires, correspondence, compilation.resolvedCircuit.ir);
+      if (kind === 'chain') {
+        expect(report.source.text).toMatch(/^const e12 = CC\(/);
+        expect(report.source.text).not.toContain(' += ');
+        log.mockClear();
+        expect(await run(args)).toBe(0);
+        expect(reportAt(log).source.text).toBe(report.source.text);
+      }
+    },
+  );
   test('parses the narrow option set, option terminator, and exactly one document', () => {
     expect(
       parseSourceBlueprintImportOptions([
@@ -984,6 +1116,8 @@ describe('blueprint source import CLI', () => {
     const sourcePath = join(target, 'main.factorio.ts');
     const generatedSource = await readFile(sourcePath, 'utf8');
     expect(generatedSource).toContain('Decider.fromAsset("blueprint-decider-10",net');
+    expect(generatedSource).toMatch(/const net\d+ = new Network<[RG]>\(\);/);
+    expect(generatedSource).not.toMatch(/: Network<[RG]> = e\d+;/);
     const savedAsset = JSON.parse(
       await readFile(join(target, manifest.dataAssets[0].path), 'utf8'),
     ) as Record<string, any>;
@@ -1799,11 +1933,9 @@ invalidTestGraph += 5;`;
     });
     expect(report.correspondence.entities).toHaveLength(39);
     expect(report.correspondence.networks).toHaveLength(24);
-    expect(report.source.text.match(/const net\d+ = new Network<[RG]>\(\);/g)).toHaveLength(
-      report.correspondence.networks.length,
-    );
+    expect(report.source.text.match(/const net\d+ = new Network<[RG]>\(\);/g)).toHaveLength(6);
+    expect(report.source.text.match(/: Network<[RG]> = e\d+;/g)).toHaveLength(18);
     expect(report.source.text.match(/\.at\(/g)).toHaveLength(39);
-    expect(report.source.text.match(/net\d+ \+= e\d+;/g)).toHaveLength(18);
     for (const x of [-16.5, -12.5, -4.5, 7.5, 17.5, -13, -1, 11]) {
       expect(report.source.text).toMatch(new RegExp(`\\.at\\(${x},`));
     }
@@ -2001,7 +2133,7 @@ invalidTestGraph += 5;`;
       });
       expect(report.correspondence.entities).toHaveLength(16);
       expect(report.source.text.match(/\.at\(/g)).toHaveLength(16);
-      expect(report.source.text.match(/net\d+ \+= e\d+;/g)).toHaveLength(7);
+      expect(report.source.text.match(/: Network<[RG]> = e\d+;/g)).toHaveLength(7);
       expect(report.source.text).toContain('Signal("item","engine-unit","rare")');
       expect(report.source.text).toContain('Signal("item","engine-unit","normal")');
       expect(report.source.text).toContain('Signal("item","engine-unit","legendary")');

@@ -566,6 +566,7 @@ export function importCanonicalBlueprintSourceFromDocument(
     {
       path: source.path,
       configurationRepresentations,
+      producerOwnedNetworks: true,
       ...(source.omitPlacement === undefined ? {} : { omitPlacement: source.omitPlacement }),
       ...(source.rerouteCircuitWires === undefined
         ? {}

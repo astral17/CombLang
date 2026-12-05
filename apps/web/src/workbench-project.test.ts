@@ -393,6 +393,81 @@ describe('multi-file workbench project state', () => {
     expect(mainSource).toContain('event.data.revision !== currentRevision');
   });
 
+  it('restores desktop tabs at startup and persists them only at navigation boundaries', () => {
+    const renderTabs = mainSource.slice(
+      mainSource.indexOf('function renderProjectFileTabs('),
+      mainSource.indexOf('function renderProjectFiles('),
+    );
+    const openFile = mainSource.slice(
+      mainSource.indexOf('function openWorkbenchProjectFile('),
+      mainSource.indexOf('function applyWorkbenchProjectUpdate('),
+    );
+    const sourceChange = mainSource.slice(
+      mainSource.indexOf('function onSourceChanged('),
+      mainSource.indexOf('function onTestChanged('),
+    );
+    const apply = mainSource.slice(
+      mainSource.indexOf('function applyWorkbenchProjectImport('),
+      mainSource.indexOf('function openWorkbenchProjectFile('),
+    );
+    const saveProject = mainSource.slice(
+      mainSource.indexOf('function persistWorkbenchProject('),
+      mainSource.indexOf('function persistWorkbenchOpenFiles('),
+    );
+    const persistTabs = mainSource.slice(
+      mainSource.indexOf('function persistWorkbenchOpenFiles('),
+      mainSource.indexOf('function projectFileRole('),
+    );
+    const closeTab = mainSource.slice(
+      mainSource.indexOf('function closeDesktopFileTab('),
+      mainSource.indexOf('function renderProjectFileTabs('),
+    );
+    const mountProject = mainSource.slice(
+      mainSource.indexOf('function mountWorkbenchProjectState('),
+      mainSource.indexOf('function applyWorkbenchProjectFileMutation('),
+    );
+    const documentSelection = mainSource.slice(
+      mainSource.indexOf("bindTabList(requiredElement<HTMLElement>('.document-tabs')"),
+      mainSource.indexOf(
+        "for (const button of document.querySelectorAll<HTMLButtonElement>(\n  '.explorer-panel",
+      ),
+    );
+
+    expect(mainSource).toContain(
+      'loadWorkbenchOpenFiles(workbenchProjectSaved ? workbenchStorage : undefined, workbenchProject)',
+    );
+    expect(mainSource).toContain('transitionWorkbenchProjectActiveFile(');
+    expect(mainSource).toContain(
+      "let lastEditableDocument: 'source' | 'tests' = initialWorkbenchDocument",
+    );
+    expect(renderTabs).not.toContain('persistWorkbenchOpenFiles');
+    expect(sourceChange).not.toContain('persistWorkbenchOpenFiles');
+    expect(openFile).toContain('persistWorkbenchOpenFiles();');
+    expect(documentSelection).toContain(
+      'openWorkbenchProjectFile(workbenchProject.snapshot.circuitEntry)',
+    );
+    expect(documentSelection).toContain(
+      'openWorkbenchProjectFile(workbenchProject.snapshot.testEntry)',
+    );
+    expect(apply).toContain('resetWorkbenchOpenFiles(workbenchStorage, workbenchProject)');
+    expect(apply.indexOf('resetWorkbenchOpenFiles')).toBeLessThan(
+      apply.indexOf('mountWorkbenchProjectState();'),
+    );
+    expect(apply).toContain('workbenchProjectSaved = result.saved;');
+    expect(mountProject.indexOf('transitionWorkbenchProjectActiveFile(')).toBeLessThan(
+      mountProject.indexOf('renderProjectFiles();'),
+    );
+    expect(saveProject).toContain('workbenchProjectSaved = saveWorkbenchProject(');
+    expect(saveProject).toContain(
+      'if (!wasSaved && workbenchProjectSaved) persistWorkbenchOpenFiles();',
+    );
+    expect(persistTabs).toContain('persistWorkbenchOpenFilesForSavedProject(');
+    expect(persistTabs).toContain('workbenchProjectSaved,');
+    expect(closeTab).toContain("workbenchViewState.activeDocument === 'schematic'");
+    expect(closeTab).toContain('transitionWorkbenchProjectActiveFile(');
+    expect(closeTab).toContain('mountWorkbenchProjectFile(closed.activeFile, false);');
+  });
+
   it('ignores an older delayed import after the newer selection resolves first', async () => {
     const current = createWorkbenchProject({
       files: [{ path: 'current.ts', text: 'current' }],

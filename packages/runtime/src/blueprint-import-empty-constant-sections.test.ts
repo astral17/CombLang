@@ -182,7 +182,10 @@ test('imports an omitted-envelope Constant wired to a configured Arithmetic devi
     { entityNumber: 1, family: 'constant' },
     { entityNumber: 2, family: 'arithmetic' },
   ]);
-  expect(result.correspondence.entities[0]?.attachmentSpans).toHaveLength(1);
+  expect(result.correspondence.entities[0]?.attachmentSpans).toEqual([]);
+  expect(result.correspondence.networks).toContainEqual(
+    expect.objectContaining({ producerOutput: { entityNumber: 1, color: 'red' } }),
+  );
   expect(result.correspondence.entities[1]?.attachmentSpans).toEqual([]);
   expect(result.source.text).toContain('Constant({})');
   expect(result.source.text).toContain('.at(8,-1,15);');

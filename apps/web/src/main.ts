@@ -144,6 +144,13 @@ import {
   WorkbenchProjectImportRequestGate,
 } from './workbench-project.js';
 import {
+  closeWorkbenchOpenFileTab,
+  loadWorkbenchOpenFiles,
+  persistWorkbenchOpenFilesForSavedProject,
+  renameWorkbenchOpenFileTab,
+  resetWorkbenchOpenFiles,
+} from './workbench-open-file-tabs.js';
+import {
   buildProjectFileTree,
   projectFileDropPath,
   type ProjectFileFolder,
@@ -180,6 +187,7 @@ import {
   selectedWorkbenchDockView,
   selectWorkbenchTest,
   testCaseDisplayStatus,
+  transitionWorkbenchProjectActiveFile,
   toggleWorkbenchPanel,
   type EditableDocumentSnapshot,
   type WorkbenchDocumentId,
@@ -274,6 +282,8 @@ const loadedWorkbenchProject = loadWorkbenchProject(
 let workbenchProject: WorkbenchProjectState = loadedWorkbenchProject.project;
 let workbenchProjectWritable = loadedWorkbenchProject.writable;
 let workbenchProjectStorageMessage = loadedWorkbenchProject.saveMessage ?? '';
+let workbenchProjectSaved =
+  loadedWorkbenchProject.writable && loadedWorkbenchProject.saveMessage === undefined;
 let pendingWorkbenchImport:
   | {
       readonly project: WorkbenchProjectState;
@@ -287,6 +297,12 @@ function projectFileText(path: string | undefined): string {
   return workbenchProject.snapshot.files.find((file) => file.path === path)?.text ?? '';
 }
 const initialActiveFile = workbenchProject.activeFile;
+const initialWorkbenchTransition = transitionWorkbenchProjectActiveFile(
+  initialWorkbenchViewState,
+  initialActiveFile,
+  workbenchProject.snapshot.testEntry,
+);
+const initialWorkbenchDocument = initialWorkbenchTransition.editableDocument;
 const initialSource = projectFileText(
   initialActiveFile === workbenchProject.snapshot.testEntry
     ? workbenchProject.snapshot.circuitEntry
@@ -390,7 +406,9 @@ const schematicDocument = requiredElement<HTMLElement>('#schematic-document');
 const schematicDocumentPosition = document.createComment('Central schematic document');
 schematicDocument.before(schematicDocumentPosition);
 const desktopOpenTests = requiredElement<HTMLButtonElement>('#desktop-open-tests');
-const desktopOpenFiles = new Set([workbenchProject.activeFile]);
+const desktopOpenFiles = new Set(
+  loadWorkbenchOpenFiles(workbenchProjectSaved ? workbenchStorage : undefined, workbenchProject),
+);
 const sourceGoToDefinition = requiredElement<HTMLButtonElement>('#source-go-to-definition');
 const testGoToDefinition = requiredElement<HTMLButtonElement>('#test-go-to-definition');
 const sourceExplainOperator = requiredElement<HTMLButtonElement>('#source-explain-operator');
@@ -687,11 +705,11 @@ const testEditorMode = requiredElement<HTMLButtonElement>('#test-editor-mode');
 const testEditorLabel = requiredElement<HTMLElement>('#test-editor-label');
 const testStatus = requiredElement<HTMLOutputElement>('#test-status');
 const testResults = requiredElement<HTMLElement>('#test-results');
-let workbenchViewState = initialWorkbenchViewState;
+let workbenchViewState = initialWorkbenchTransition.viewState;
 let mobileDebugOpen = false;
 let mobileFilesOpen = false;
 let desktopSchematicSplit = false;
-let lastEditableDocument: 'source' | 'tests' = 'source';
+let lastEditableDocument: 'source' | 'tests' = initialWorkbenchDocument;
 let renderedPlacementInspectionContext = workbenchViewState.inspectionContext.kind;
 let selectedSchematicNode: SchematicNode | undefined;
 let mobilePropertiesDismissed = false;
@@ -2444,11 +2462,17 @@ let currentProjectDiagnostics: readonly Diagnostic[] = [];
 let currentTestFailureDiagnostics: readonly Diagnostic[] = [];
 
 function persistWorkbenchProject(): void {
-  if (workbenchProjectWritable && !saveWorkbenchProject(workbenchStorage, workbenchProject)) {
-    workbenchProjectStorageMessage =
-      'Project save failed; editor contents remain available in this page.';
-  } else if (workbenchProjectWritable) {
-    workbenchProjectStorageMessage = '';
+  const wasSaved = workbenchProjectSaved;
+  if (workbenchProjectWritable) {
+    workbenchProjectSaved = saveWorkbenchProject(workbenchStorage, workbenchProject);
+    if (!workbenchProjectSaved) {
+      workbenchProjectStorageMessage =
+        'Project save failed; editor contents remain available in this page.';
+    } else {
+      workbenchProjectStorageMessage = '';
+    }
+  } else {
+    workbenchProjectSaved = false;
   }
   if (!workbenchProjectWritable && workbenchProjectStorageMessage.length === 0) {
     workbenchProjectStorageMessage = 'Saved project was left untouched; edits remain in this page.';
@@ -2456,6 +2480,16 @@ function persistWorkbenchProject(): void {
   projectStorageStatus.textContent = workbenchProjectStorageMessage;
   projectStorageStatus.dataset.state =
     workbenchProjectStorageMessage.length === 0 ? 'saved' : 'warning';
+  if (!wasSaved && workbenchProjectSaved) persistWorkbenchOpenFiles();
+}
+
+function persistWorkbenchOpenFiles(): void {
+  persistWorkbenchOpenFilesForSavedProject(
+    workbenchStorage,
+    workbenchProject,
+    [...desktopOpenFiles],
+    workbenchProjectSaved,
+  );
 }
 
 function projectFileRole(path: string): string {
@@ -2532,17 +2566,37 @@ function updateProjectFileTabSelection(): void {
 
 function closeDesktopFileTab(path: string): void {
   const paths = [...desktopOpenFiles];
-  const index = paths.indexOf(path);
-  if (index < 0 || paths.length < 2) return;
-  desktopOpenFiles.delete(path);
+  const closed = closeWorkbenchOpenFileTab(paths, path, workbenchProject.activeFile);
+  if (closed.openFiles.length === paths.length) return;
+  desktopOpenFiles.clear();
+  for (const openPath of closed.openFiles) desktopOpenFiles.add(openPath);
   const currentTab = [
     ...projectEditorTabs.querySelectorAll<HTMLButtonElement>('[role="tab"]'),
   ].find((tab) => tab.dataset.projectFile === path && tab.getAttribute('aria-selected') === 'true');
-  const nextPath = paths[index + 1] ?? paths[index - 1]!;
-  if (currentTab !== undefined) openWorkbenchProjectFile(nextPath);
-  else renderProjectFileTabs();
+  if (currentTab !== undefined) openWorkbenchProjectFile(closed.activeFile);
+  else {
+    if (workbenchProject.activeFile === path) {
+      const update = setWorkbenchActiveFile(workbenchProject, closed.activeFile);
+      if (update.ok) {
+        workbenchProject = update.project;
+        persistWorkbenchProject();
+        if (workbenchViewState.activeDocument === 'schematic') {
+          const transition = transitionWorkbenchProjectActiveFile(
+            workbenchViewState,
+            closed.activeFile,
+            workbenchProject.snapshot.testEntry,
+            true,
+          );
+          workbenchViewState = transition.viewState;
+          lastEditableDocument = transition.editableDocument;
+          mountWorkbenchProjectFile(closed.activeFile, false);
+        } else renderProjectFiles();
+      }
+    } else renderProjectFileTabs();
+    persistWorkbenchOpenFiles();
+  }
   projectEditorTabs
-    .querySelector<HTMLButtonElement>(`[data-project-file="${CSS.escape(nextPath)}"]`)
+    .querySelector<HTMLButtonElement>(`[data-project-file="${CSS.escape(closed.activeFile)}"]`)
     ?.focus();
 }
 
@@ -2771,7 +2825,7 @@ function applyMobileFileSearch(): void {
   }
 }
 
-function mountWorkbenchProjectFile(path: string): void {
+function mountWorkbenchProjectFile(path: string, activate = true): void {
   const text = projectFileText(path);
   if (path === workbenchProject.snapshot.testEntry) {
     testEditorPath = path;
@@ -2790,7 +2844,7 @@ function mountWorkbenchProjectFile(path: string): void {
     );
     updateTestEditorModeUi();
     applyCurrentProjectDiagnostics();
-    activateDocument('tests');
+    if (activate) activateDocument('tests');
   } else {
     sourceEditorPath = path;
     const kind = sourceEditor.kind;
@@ -2808,7 +2862,7 @@ function mountWorkbenchProjectFile(path: string): void {
     );
     updateEditorModeUi();
     applyCurrentProjectDiagnostics();
-    activateDocument('source');
+    if (activate) activateDocument('source');
   }
   renderProjectFiles();
   requestAnimationFrame(requestActiveEditorMeasure);
@@ -2819,6 +2873,13 @@ function mountWorkbenchProjectState(): void {
   sourceEditIdentity += 1;
   const testEntry = workbenchProject.snapshot.testEntry;
   const activeIsTest = workbenchProject.activeFile === testEntry;
+  const transition = transitionWorkbenchProjectActiveFile(
+    workbenchViewState,
+    workbenchProject.activeFile,
+    testEntry,
+  );
+  workbenchViewState = transition.viewState;
+  lastEditableDocument = transition.editableDocument;
   sourceEditorPath = activeIsTest
     ? workbenchProject.snapshot.circuitEntry
     : workbenchProject.activeFile;
@@ -2872,6 +2933,7 @@ function applyWorkbenchProjectFileMutation(
   workbenchProject = update.project;
   persistWorkbenchProject();
   mountWorkbenchProjectState();
+  persistWorkbenchOpenFiles();
   scheduleRender(false);
 }
 
@@ -2958,7 +3020,7 @@ async function submitProjectRename(path: string, requestedPath: string): Promise
   const fileIndex = expectedProject.snapshot.files.findIndex((file) => file.path === path);
   const renamedPath = update.project.snapshot.files[fileIndex]?.path;
   if (renamedPath !== undefined && desktopOpenFiles.has(path)) {
-    const tabs = [...desktopOpenFiles].map((tab) => (tab === path ? renamedPath : tab));
+    const tabs = renameWorkbenchOpenFileTab([...desktopOpenFiles], path, renamedPath);
     desktopOpenFiles.clear();
     for (const tab of tabs) desktopOpenFiles.add(tab);
   }
@@ -3132,11 +3194,18 @@ function applyWorkbenchProjectImport(): void {
     return;
   }
   workbenchProject = result.project;
+  workbenchProjectSaved = result.saved;
+  desktopOpenFiles.clear();
+  const replacementOpenFiles = result.saved
+    ? resetWorkbenchOpenFiles(workbenchStorage, workbenchProject)
+    : [workbenchProject.activeFile];
+  for (const path of replacementOpenFiles) desktopOpenFiles.add(path);
   selectedProjectFolder = '';
   workbenchProjectStorageMessage = result.saved
     ? ''
     : 'Imported project is open in memory but was not saved. The previous saved project remains unchanged.';
   mountWorkbenchProjectState();
+  if (result.saved) persistWorkbenchOpenFiles();
   scheduleRender(false);
 }
 
@@ -3150,6 +3219,7 @@ function openWorkbenchProjectFile(path: string): void {
   workbenchProject = update.project;
   persistWorkbenchProject();
   mountWorkbenchProjectFile(path);
+  persistWorkbenchOpenFiles();
 }
 
 function applyWorkbenchProjectUpdate(
@@ -3166,6 +3236,7 @@ function applyWorkbenchProjectUpdate(
   sourceEditIdentity += 1;
   placementEditController?.sourceChanged();
   mountWorkbenchProjectFile(workbenchProject.activeFile);
+  persistWorkbenchOpenFiles();
   if (compile) scheduleRender(false);
 }
 
@@ -3279,6 +3350,7 @@ function submitProjectCreation(event: SubmitEvent): void {
   sourceEditIdentity += 1;
   placementEditController?.sourceChanged();
   mountWorkbenchProjectFile(workbenchProject.activeFile);
+  persistWorkbenchOpenFiles();
   scheduleRender(false);
 }
 
