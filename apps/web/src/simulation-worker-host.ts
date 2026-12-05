@@ -15,6 +15,7 @@ import {
   simulationValuesView,
   simulationValuesMatrix,
 } from './simulation-worker-views.js';
+import { timelineIndexOfTick } from './simulation-timeline-index.js';
 
 type SimulationControllerFactory = (
   plan: DirectElaborationPlan,
@@ -275,7 +276,7 @@ export class SimulationWorkerHost {
 
   #selectTick(request: Extract<SimulationWorkerRequest, { kind: 'select-tick' }>): void {
     const controller = this.#requireController();
-    const accepted = controller.timeline.some(({ tick }) => tick === request.tick);
+    const accepted = timelineIndexOfTick(controller.timeline, request.tick) >= 0;
     this.#post({
       kind: 'selected',
       generation: request.generation,

@@ -2,6 +2,7 @@ import { signalKey, type SignalId } from '@comblang/factorio';
 import type { NetworkId } from '@comblang/shared';
 
 import type { CircuitTimelineSample, NetworkTimelineSample } from './source-demo.js';
+import { timelineIndexOfTick, timelineSampleAtTick } from './simulation-timeline-index.js';
 
 export const SIMULATION_VIEW_CELL_BUDGET = 4096;
 export const SIMULATION_VIEW_MAX_TICKS = 512;
@@ -129,10 +130,7 @@ export function simulationTickWindow(
   const size = boundedInteger(requestedSize, 32, SIMULATION_VIEW_MAX_TICKS);
   const count = Math.min(size, timeline.length);
   if (count === 0) return { rows: [], offset: 0, total: timeline.length };
-  const selectedIndex = Math.max(
-    0,
-    timeline.findIndex(({ tick }) => tick === selectedTick),
-  );
+  const selectedIndex = Math.max(0, timelineIndexOfTick(timeline, selectedTick));
   const start = Math.min(
     Math.max(0, selectedIndex - Math.floor((count - 1) / 2)),
     timeline.length - count,
@@ -320,7 +318,7 @@ export function simulationValuesMatrix(
   networkOffset: number,
   signalOffset: number,
 ): SimulationValuesMatrix {
-  const sample = timeline.find((entry) => entry.tick === tick);
+  const sample = timelineSampleAtTick(timeline, tick);
   const networks =
     sample?.networks.filter((entry) => networkId === undefined || entry.id === networkId) ?? [];
   const unavailableReason =
@@ -370,7 +368,7 @@ export function simulationValuesView(
 ): SimulationValuesView {
   const safeOffset = Math.max(0, Number.isSafeInteger(offset) ? offset : 0);
   const limit = boundedInteger(requestedLimit, SIMULATION_VIEW_MAX_VALUE_ROWS, 50);
-  const sample = timeline.find((candidate) => candidate.tick === tick);
+  const sample = timelineSampleAtTick(timeline, tick);
   if (sample === undefined)
     return {
       state: 'unavailable',

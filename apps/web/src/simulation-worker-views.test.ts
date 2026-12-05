@@ -9,6 +9,7 @@ import {
   simulationDetailView,
   simulationNetworkPage,
   simulationOverviewView,
+  simulationTickWindow,
   simulationValuesMatrix,
   simulationValuesView,
 } from './simulation-worker-views.js';
@@ -215,6 +216,37 @@ describe('simulation Worker view projections', () => {
     expect(simulationValuesView(timeline, 0, networkId('missing'), '', 0, 50)).toMatchObject({
       state: 'unavailable',
       unavailableReason: 'network',
+    });
+  });
+
+  test('uses ordered tick lookup for sparse histories and preserves missing-tick centering', () => {
+    const ticks = [2, 17, 99, 104];
+    const timeline = denseTimeline(ticks.length, 1).map((sample, index) => ({
+      ...sample,
+      tick: ticks[index]!,
+    }));
+
+    expect(simulationTickWindow(timeline, 99, 3)).toMatchObject({
+      offset: 1,
+      total: 4,
+      rows: [{ tick: 17 }, { tick: 99 }, { tick: 104 }],
+    });
+    expect(simulationTickWindow(timeline, 50, 2)).toMatchObject({
+      offset: 0,
+      rows: [{ tick: 2 }, { tick: 17 }],
+    });
+    expect(simulationValuesMatrix(timeline, 99, networkId('memory'), 0, 0)).toMatchObject({
+      state: 'observed',
+      tick: 99,
+      values: [[1]],
+    });
+    expect(simulationValuesMatrix(timeline, 50, undefined, 0, 0)).toMatchObject({
+      state: 'unavailable',
+      unavailableReason: 'tick',
+    });
+    expect(simulationValuesView(timeline, 50, undefined, '', 0, 50)).toMatchObject({
+      state: 'unavailable',
+      unavailableReason: 'tick',
     });
   });
 

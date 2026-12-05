@@ -16,6 +16,7 @@ import {
   sourceFacingNetworkAliases,
   sourceFacingNetworkNames,
 } from './source-facing-network-names.js';
+import { timelineIndexOfTick } from './simulation-timeline-index.js';
 
 export interface NetworkTimelineSample {
   readonly id: NetworkId;
@@ -174,7 +175,8 @@ export class SourceSimulationController {
   }
 
   #sample(tick: number): CircuitTimelineSample {
-    const sample = this.#timeline.find((candidate) => candidate.tick === tick);
+    const index = timelineIndexOfTick(this.#timeline, tick);
+    const sample = index < 0 ? undefined : this.#timeline[index];
     if (sample === undefined) throw new RangeError(`Tick ${tick} is not present in the timeline.`);
     return sample;
   }
@@ -184,7 +186,9 @@ export class SourceSimulationController {
     edit?: (buses: Map<string, SparseBus>, networkName: string) => void,
     editedNetworkId?: NetworkId,
   ): void {
-    const sample = this.#sample(tick);
+    const sampleIndex = timelineIndexOfTick(this.#timeline, tick);
+    const sample = sampleIndex < 0 ? undefined : this.#timeline[sampleIndex];
+    if (sample === undefined) throw new RangeError(`Tick ${tick} is not present in the timeline.`);
     const buses = new Map(
       sample.networks.map(
         (network) =>
@@ -210,7 +214,7 @@ export class SourceSimulationController {
     });
     this.#simulation = this.#execution.circuit.createSimulation(initial);
     this.#tickOffset = tick;
-    const retained = this.#timeline.filter((candidate) => candidate.tick < tick);
+    const retained = this.#timeline.slice(0, sampleIndex);
     this.#timeline = [
       ...retained,
       captureTimeline(

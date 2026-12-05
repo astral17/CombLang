@@ -256,6 +256,131 @@ cell += cell + 1;`,
     expect(responses.at(-1)).toMatchObject({ kind: 'selected', accepted: false, tick: 3 });
   });
 
+  test('selects old/latest ticks, bounds value views, and reports the branch boundary and reset', () => {
+    const { responses, send } = makeHost();
+    send({
+      kind: 'query',
+      generation: 1,
+      requestId: 2,
+      query: { kind: 'networks', offset: 0, limit: 50 },
+    });
+    const networkPage = responses.at(-1);
+    if (networkPage?.kind !== 'view' || networkPage.view.kind !== 'networks')
+      throw new Error('Expected the bounded Network page.');
+    const input = networkPage.view.page.networks.find(({ displayName }) => displayName === 'input');
+    const output = networkPage.view.page.networks.find(
+      ({ displayName }) => displayName === 'output',
+    );
+    if (input === undefined || output === undefined) throw new Error('Expected source Networks.');
+
+    const A = signal('virtual', 'signal-A');
+    send({
+      kind: 'set-signal',
+      generation: 1,
+      requestId: 3,
+      tick: 0,
+      networkId: input.id,
+      signal: A,
+      value: 4,
+    });
+    send({ kind: 'run', generation: 1, requestId: 4, mode: 'finite', tick: 0, count: 4 });
+    expect(responses.at(-1)).toMatchObject({ kind: 'run-complete', currentTick: 4, completed: 4 });
+
+    send({ kind: 'select-tick', generation: 1, requestId: 5, tick: 0 });
+    expect(responses.at(-1)).toMatchObject({ kind: 'selected', accepted: true, tick: 0 });
+    send({
+      kind: 'query',
+      generation: 1,
+      requestId: 6,
+      query: {
+        kind: 'values',
+        tick: 0,
+        networkId: input.id,
+        networkOffset: 0,
+        signalOffset: 0,
+      },
+    });
+    expect(responses.at(-1)).toMatchObject({
+      kind: 'view',
+      view: { kind: 'values', view: { state: 'observed', tick: 0, values: [[4]] } },
+    });
+    send({ kind: 'select-tick', generation: 1, requestId: 7, tick: 4 });
+    expect(responses.at(-1)).toMatchObject({ kind: 'selected', accepted: true, tick: 4 });
+    send({
+      kind: 'query',
+      generation: 1,
+      requestId: 8,
+      query: {
+        kind: 'values',
+        tick: 4,
+        networkId: output.id,
+        networkOffset: 0,
+        signalOffset: 0,
+      },
+    });
+    const latestValues = responses.at(-1);
+    expect(latestValues).toMatchObject({
+      kind: 'view',
+      view: { kind: 'values', view: { tick: 4 } },
+    });
+    if (latestValues?.kind !== 'view' || latestValues.view.kind !== 'values')
+      throw new Error('Expected the latest Values matrix.');
+    expect(latestValues.view.view.values.length).toBeLessThanOrEqual(16);
+    expect(latestValues.view.view.signals.length).toBeLessThanOrEqual(32);
+
+    send({
+      kind: 'set-signal',
+      generation: 1,
+      requestId: 9,
+      tick: 1,
+      networkId: input.id,
+      signal: A,
+      value: 7,
+    });
+    send({ kind: 'select-tick', generation: 1, requestId: 10, tick: 2 });
+    expect(responses.at(-1)).toMatchObject({ kind: 'selected', accepted: false, tick: 2 });
+    send({
+      kind: 'query',
+      generation: 1,
+      requestId: 11,
+      query: {
+        kind: 'values',
+        tick: 2,
+        networkId: output.id,
+        networkOffset: 0,
+        signalOffset: 0,
+      },
+    });
+    expect(responses.at(-1)).toMatchObject({
+      kind: 'view',
+      view: { kind: 'values', view: { state: 'unavailable', unavailableReason: 'tick' } },
+    });
+
+    send({ kind: 'run', generation: 1, requestId: 12, mode: 'finite', tick: 1, count: 1 });
+    expect(responses.at(-1)).toMatchObject({ kind: 'run-complete', currentTick: 2, completed: 1 });
+    send({ kind: 'select-tick', generation: 1, requestId: 13, tick: 2 });
+    expect(responses.at(-1)).toMatchObject({ kind: 'selected', accepted: true, tick: 2 });
+
+    send({ kind: 'reset', generation: 2, requestId: 14 });
+    send({
+      kind: 'query',
+      generation: 2,
+      requestId: 15,
+      query: {
+        kind: 'values',
+        tick: 0,
+        networkId: input.id,
+        networkOffset: 0,
+        signalOffset: 0,
+      },
+    });
+    expect(responses.at(-1)).toMatchObject({
+      kind: 'view',
+      view: { kind: 'values', view: { state: 'observed', tick: 0, values: [[]] } },
+    });
+    expect(responses).toHaveLength(19);
+  });
+
   test('yields between bounded run chunks so Pause acknowledges a completed tick boundary', async () => {
     const yields: (() => void)[] = [];
     const { responses, send } = makeHost(
