@@ -12,9 +12,12 @@ import {
   runTestsWithExecution,
   runTestsWithExecutionRegistrar,
   snapshotTestParameterOverrides,
+  type DirectPlanTestApi,
   type DirectPlanTestRun,
+  type DirectPlanTestSourceLocation,
   type DirectPlanTestSuiteExecutor,
   type DirectPlanTestRunnerOptions,
+  type DirectPlanTestSourceLocationResolver,
 } from './test-runner.js';
 
 export interface SourceCompilationTestRunnerOptions extends DirectPlanTestRunnerOptions {
@@ -39,23 +42,50 @@ export function runSourceCompilationProjectTests(
   graph: LinkedSourceModuleGraph,
   options: SourceCompilationTestRunnerOptions = {},
 ): DirectPlanTestRun {
+  const suite = createSourceProjectTestSuite(graph);
   return runSourceCompilationTestsInternal(compilation, options, (getExecution, runnerOptions) =>
-    runTestsWithExecutionRegistrar(
-      getExecution,
-      createSourceProjectTestSuiteExecutor(graph),
-      runnerOptions,
-    ),
+    runTestsWithExecutionRegistrar(getExecution, suite.execute, {
+      ...runnerOptions,
+      sourceLocationResolver: suite.resolveSourceLocation,
+    }),
   );
 }
 
-/** Creates the shared module initializer used by host and Worker test runners. */
-export function createSourceProjectTestSuiteExecutor(
+export interface SourceProjectTestSuite {
+  readonly execute: DirectPlanTestSuiteExecutor;
+  readonly resolveSourceLocation: DirectPlanTestSourceLocationResolver;
+}
+
+const projectModuleExecutionWrapperLines = 3;
+const projectTestFrame = /(?:^|[\s(@])comblang-test:\/\/\/module\/(\d+):(\d+):(\d+)\)?\s*$/;
+
+/** Creates the shared module initializer and generated-position lookup for host and Worker. */
+export function createSourceProjectTestSuite(
   graph: LinkedSourceModuleGraph,
-): DirectPlanTestSuiteExecutor {
-  return (register, signal) => {
+): SourceProjectTestSuite {
+  const programs = graph.modules.map((module) => transformProjectTestModule(module.file, module));
+  const registrationLocations = new WeakMap<Function, DirectPlanTestSourceLocation>();
+  const resolveExactSourceLocation = (error: unknown): DirectPlanTestSourceLocation | undefined => {
+    if (!(error instanceof Error) || error.stack === undefined) return undefined;
+    for (const frame of error.stack.split('\n')) {
+      const match = projectTestFrame.exec(frame);
+      if (match === null) continue;
+      const program = programs[Number(match[1])];
+      if (program === undefined) continue;
+      const span = program.mapGeneratedPosition(
+        Number(match[2]) - projectModuleExecutionWrapperLines,
+        Number(match[3]),
+      );
+      if (span !== undefined) return { path: program.path, span, kind: 'exact' };
+    }
+    return undefined;
+  };
+  const resolveSourceLocation: DirectPlanTestSourceLocationResolver = (error, testBody) =>
+    resolveExactSourceLocation(error) ??
+    (testBody === undefined ? undefined : registrationLocations.get(testBody));
+  const execute: DirectPlanTestSuiteExecutor = (register, signal) => {
     const exportsByPath = new Map<string, object>();
-    for (const module of graph.modules) {
-      const program = transformProjectTestModule(module.file, module);
+    for (const [index, program] of programs.entries()) {
       const imports = Object.create(null) as Record<string, object>;
       for (const dependency of program.dependencies) {
         const dependencyExports = exportsByPath.get(dependency);
@@ -65,16 +95,36 @@ export function createSourceProjectTestSuiteExecutor(
         imports[dependency] = dependencyExports;
       }
       const moduleExports = Object.create(null) as object;
+      const registerModule: typeof register = function (name, body, options) {
+        const registration = resolveExactSourceLocation(new Error());
+        let registeredBody = body;
+        if (registration !== undefined && typeof body === 'function') {
+          registeredBody = function (this: unknown, api: DirectPlanTestApi) {
+            return Reflect.apply(body, this, [api]);
+          };
+          registrationLocations.set(registeredBody, { ...registration, kind: 'registration' });
+        }
+        if (arguments.length >= 3) register(name, registeredBody, options);
+        else register(name, registeredBody);
+      };
       Function(
         'test',
         'Signal',
         program.importsParameter,
         program.exportsParameter,
-        `"use strict";\n${program.code}\n//# sourceURL=${program.path}`,
-      )(register, signal, imports, moduleExports);
+        `"use strict";\n${program.code}\n//# sourceURL=comblang-test:///module/${index}`,
+      )(registerModule, signal, imports, moduleExports);
       exportsByPath.set(program.path, moduleExports);
     }
   };
+  return { execute, resolveSourceLocation };
+}
+
+/** Creates only the shared module initializer for callers without result mapping. */
+export function createSourceProjectTestSuiteExecutor(
+  graph: LinkedSourceModuleGraph,
+): DirectPlanTestSuiteExecutor {
+  return createSourceProjectTestSuite(graph).execute;
 }
 
 function runSourceCompilationTestsInternal(

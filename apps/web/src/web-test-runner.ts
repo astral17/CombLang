@@ -1,7 +1,7 @@
 import type { DirectElaborationPlan } from '@comblang/compiler/direct-plan-schema';
 import type { ResolvedCircuit } from '@comblang/compiler/resolved-circuit';
 import {
-  createSourceProjectTestSuiteExecutor,
+  createSourceProjectTestSuite,
   executeResolvedDirectPlan,
   runDirectPlanTests,
   runResolvedDirectPlanTests,
@@ -100,9 +100,8 @@ export function runWebProjectTestsWithExecutionResolver(
   if (errors.length > 0) {
     return Promise.resolve(projectFailure(errors.map(({ message }) => message)));
   }
-  const executeSuite: DirectPlanTestSuiteExecutor = createSourceProjectTestSuiteExecutor(
-    linked.test,
-  );
+  const suite = createSourceProjectTestSuite(linked.test);
+  const executeSuite: DirectPlanTestSuiteExecutor = suite.execute;
   return runTestsWithSuiteExecutionResolver(
     async (parameters) => {
       let pair: WebTestCircuitPair;
@@ -115,7 +114,11 @@ export function runWebProjectTestsWithExecutionResolver(
       return executeResolvedDirectPlan(pair.plan, pair.resolvedCircuit);
     },
     executeSuite,
-    { sourceName: linked.test.entryPath, stackLineOffset: 0 },
+    {
+      sourceName: linked.test.entryPath,
+      stackLineOffset: 0,
+      sourceLocationResolver: suite.resolveSourceLocation,
+    },
   );
 }
 

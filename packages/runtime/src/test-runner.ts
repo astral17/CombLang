@@ -1,5 +1,6 @@
 import type { DirectElaborationPlan } from '@comblang/compiler/direct-plan-schema';
 import { Signal, type SignalId } from '@comblang/factorio';
+import type { SourceSpan } from '@comblang/shared';
 import {
   TestAssertionError,
   type NetworkExpectation,
@@ -29,6 +30,17 @@ import { BlueprintParameterError } from '../../compiler/src/blueprint-parameters
 
 export type DirectPlanTestFailureKind = 'assertion' | 'debug-query' | 'structure' | 'runtime';
 
+export interface DirectPlanTestSourceLocation {
+  readonly path: string;
+  readonly span: SourceSpan;
+  readonly kind: 'exact' | 'registration';
+}
+
+export type DirectPlanTestSourceLocationResolver = (
+  error: unknown,
+  testBody?: Function,
+) => DirectPlanTestSourceLocation | undefined;
+
 export interface DirectPlanTestCaseResult {
   readonly name: string;
   readonly status: 'passed' | 'failed';
@@ -39,6 +51,7 @@ export interface DirectPlanTestCaseResult {
   readonly candidates?: readonly string[];
   readonly line?: number;
   readonly column?: number;
+  readonly sourceLocation?: DirectPlanTestSourceLocation;
   readonly trace?: TraceDocument;
   /** Display names from this execution, never inferred by matching another circuit's IDs. */
   readonly traceNetworkNames?: Readonly<Record<string, string>>;
@@ -69,6 +82,7 @@ export interface DirectPlanTestApi {
 export interface DirectPlanTestRunnerOptions {
   readonly sourceName?: string;
   readonly stackLineOffset?: number;
+  readonly sourceLocationResolver?: DirectPlanTestSourceLocationResolver;
 }
 
 type TestBody = (api: DirectPlanTestApi) => unknown;
@@ -224,14 +238,19 @@ function failure(
   sourceName: string,
   stackLineOffset: number,
   trace?: TraceDocument,
+  sourceLocationResolver?: DirectPlanTestSourceLocationResolver,
+  testBody?: Function,
 ): DirectPlanTestCaseResult {
-  const location = errorLocation(error, sourceName, stackLineOffset);
+  const sourceLocation = sourceLocationResolver?.(error, testBody);
+  const location =
+    sourceLocation === undefined ? errorLocation(error, sourceName, stackLineOffset) : {};
   const parameterError = isBlueprintParameterFailure(error) ? error : undefined;
   const common = {
     name,
     status: 'failed' as const,
     message: error instanceof Error ? error.message : String(error),
     ...location,
+    ...(sourceLocation === undefined ? {} : { sourceLocation }),
     ...(trace === undefined ? {} : { trace }),
   };
   if (error instanceof TestAssertionError) {
@@ -344,6 +363,9 @@ export function runTestsWithExecutionRegistrar(
         registeredTest.metadataError,
         setup.sourceName,
         setup.stackLineOffset,
+        undefined,
+        options.sourceLocationResolver,
+        registeredTest.body,
       );
     }
     let execution: ExecutedDirectPlan;
@@ -352,9 +374,23 @@ export function runTestsWithExecutionRegistrar(
         registeredTest.hasParameters ? registeredTest.parameters : undefined,
       );
     } catch (error) {
-      return failure(registeredTest.name, error, setup.sourceName, setup.stackLineOffset);
+      return failure(
+        registeredTest.name,
+        error,
+        setup.sourceName,
+        setup.stackLineOffset,
+        undefined,
+        options.sourceLocationResolver,
+        registeredTest.body,
+      );
     }
-    return runRegisteredTest(registeredTest, execution, setup.sourceName, setup.stackLineOffset);
+    return runRegisteredTest(
+      registeredTest,
+      execution,
+      setup.sourceName,
+      setup.stackLineOffset,
+      options.sourceLocationResolver,
+    );
   });
   return aggregateTestResults(results);
 }
@@ -397,6 +433,9 @@ export async function runTestsWithSuiteExecutionResolver(
           registeredTest.metadataError,
           setup.sourceName,
           setup.stackLineOffset,
+          undefined,
+          options.sourceLocationResolver,
+          registeredTest.body,
         ),
       );
       continue;
@@ -407,11 +446,27 @@ export async function runTestsWithSuiteExecutionResolver(
         registeredTest.hasParameters ? registeredTest.parameters : undefined,
       );
     } catch (error) {
-      results.push(failure(registeredTest.name, error, setup.sourceName, setup.stackLineOffset));
+      results.push(
+        failure(
+          registeredTest.name,
+          error,
+          setup.sourceName,
+          setup.stackLineOffset,
+          undefined,
+          options.sourceLocationResolver,
+          registeredTest.body,
+        ),
+      );
       continue;
     }
     results.push(
-      runRegisteredTest(registeredTest, execution, setup.sourceName, setup.stackLineOffset),
+      runRegisteredTest(
+        registeredTest,
+        execution,
+        setup.sourceName,
+        setup.stackLineOffset,
+        options.sourceLocationResolver,
+      ),
     );
   }
   return aggregateTestResults(results);
@@ -483,7 +538,16 @@ function registerTestsWithExecutor(
   } catch (error) {
     return {
       failure: {
-        results: [failure('Test file', error, sourceName, stackLineOffset)],
+        results: [
+          failure(
+            'Test file',
+            error,
+            sourceName,
+            stackLineOffset,
+            undefined,
+            options.sourceLocationResolver,
+          ),
+        ],
         passed: 0,
         failed: 1,
       },
@@ -497,6 +561,7 @@ function runRegisteredTest(
   execution: ExecutedDirectPlan,
   sourceName: string,
   stackLineOffset: number,
+  sourceLocationResolver?: DirectPlanTestSourceLocationResolver,
 ): DirectPlanTestCaseResult {
   const session = execution.createTestSession();
   const debug = createDebugDocument(execution.debug, execution.circuit.graph);
@@ -548,7 +613,15 @@ function runRegisteredTest(
     };
   } catch (error) {
     return {
-      ...failure(registeredTest.name, error, sourceName, stackLineOffset, session.traces.toJSON()),
+      ...failure(
+        registeredTest.name,
+        error,
+        sourceName,
+        stackLineOffset,
+        session.traces.toJSON(),
+        sourceLocationResolver,
+        registeredTest.body,
+      ),
       traceNetworkNames,
       debug,
     };

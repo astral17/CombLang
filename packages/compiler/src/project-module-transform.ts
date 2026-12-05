@@ -1,8 +1,7 @@
 import ts from 'typescript';
 
+import { sourceSpan, type SourceSpan } from '@comblang/shared';
 import type { LinkedSourceModule, ParsedSourceFile } from '@comblang/language';
-
-import { printErasedTypeScript } from './typescript-erase.js';
 
 export interface ProjectModuleJavaScript {
   readonly path: string;
@@ -11,6 +10,70 @@ export interface ProjectModuleJavaScript {
   readonly importsParameter: string;
   readonly exportsParameter: string;
   readonly dependencies: readonly string[];
+  readonly mapGeneratedPosition: (line: number, column: number) => SourceSpan | undefined;
+}
+
+interface SourceMapSegment {
+  readonly generatedColumn: number;
+  readonly originalLine?: number;
+  readonly originalColumn?: number;
+}
+
+const base64Digits = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/';
+
+function decodeVlqSegment(segment: string): number[] {
+  const values: number[] = [];
+  let value = 0;
+  let shift = 0;
+  for (const character of segment) {
+    const digit = base64Digits.indexOf(character);
+    if (digit < 0) throw new TypeError('Invalid Base64 VLQ source map segment.');
+    value += (digit & 31) * 2 ** shift;
+    if ((digit & 32) !== 0) {
+      shift += 5;
+      continue;
+    }
+    const negative = (value & 1) !== 0;
+    values.push((negative ? -1 : 1) * Math.floor(value / 2));
+    value = 0;
+    shift = 0;
+  }
+  if (shift !== 0) throw new TypeError('Incomplete Base64 VLQ source map segment.');
+  return values;
+}
+
+function decodeSourceMapMappings(
+  mappings: string,
+): ReadonlyMap<number, readonly SourceMapSegment[]> {
+  const byLine = new Map<number, SourceMapSegment[]>();
+  let sourceIndex = 0;
+  let originalLine = 0;
+  let originalColumn = 0;
+  const lines = mappings.split(';');
+  for (let generatedLine = 0; generatedLine < lines.length; generatedLine += 1) {
+    let generatedColumn = 0;
+    const line = lines[generatedLine]!;
+    if (line.length === 0) continue;
+    for (const encoded of line.split(',')) {
+      const values = decodeVlqSegment(encoded);
+      if (values.length === 0) continue;
+      generatedColumn += values[0]!;
+      const segments = byLine.get(generatedLine) ?? [];
+      if (values.length < 4) {
+        segments.push({ generatedColumn });
+        byLine.set(generatedLine, segments);
+        continue;
+      }
+      sourceIndex += values[1]!;
+      originalLine += values[2]!;
+      originalColumn += values[3]!;
+      segments.push(
+        sourceIndex === 0 ? { generatedColumn, originalLine, originalColumn } : { generatedColumn },
+      );
+      byLine.set(generatedLine, segments);
+    }
+  }
+  return byLine;
 }
 
 export interface ProjectModuleSyntaxTransform {
@@ -155,19 +218,55 @@ export function transformProjectTestModule(
   const syntax = createProjectModuleSyntaxTransform(file, module);
   const compilerOptions: ts.CompilerOptions = {
     target: ts.ScriptTarget.ES2022,
-    module: ts.ModuleKind.None,
+    module: ts.ModuleKind.ESNext,
+    sourceMap: true,
   };
-  const transformed = ts.transform(file.ast, [syntax.transformer], compilerOptions);
-  try {
-    return {
-      path: file.path,
-      fileId: file.id,
-      code: printErasedTypeScript(transformed.transformed[0]!, compilerOptions),
-      importsParameter: syntax.importsParameter,
-      exportsParameter: syntax.exportsParameter,
-      dependencies: module.imports.map(({ targetPath }) => targetPath),
-    };
-  } finally {
-    transformed.dispose();
+  const emitted = ts.transpileModule(file.text, {
+    fileName: file.path,
+    compilerOptions,
+    transformers: { before: [syntax.transformer] },
+  });
+  if (emitted.sourceMapText === undefined) {
+    throw new Error(`TypeScript did not emit a source map for project test module ${file.path}.`);
   }
+  const sourceMap = JSON.parse(emitted.sourceMapText) as { readonly mappings?: unknown };
+  if (typeof sourceMap.mappings !== 'string') {
+    throw new TypeError(
+      `TypeScript emitted an invalid source map for project test module ${file.path}.`,
+    );
+  }
+  const mappings = decodeSourceMapMappings(sourceMap.mappings);
+  const mapGeneratedPosition = (line: number, column: number): SourceSpan | undefined => {
+    if (!Number.isSafeInteger(line) || line < 1 || !Number.isSafeInteger(column) || column < 1)
+      return undefined;
+    const segments = mappings.get(line - 1);
+    if (segments === undefined) return undefined;
+    const generatedColumn = column - 1;
+    let mapped: SourceMapSegment | undefined;
+    for (const segment of segments) {
+      if (segment.generatedColumn > generatedColumn) break;
+      mapped = segment;
+    }
+    if (mapped?.originalLine === undefined || mapped.originalColumn === undefined) return undefined;
+    let start: number;
+    try {
+      start = file.ast.getPositionOfLineAndCharacter(mapped.originalLine, mapped.originalColumn);
+    } catch {
+      return undefined;
+    }
+    const lineStart = file.ast.getPositionOfLineAndCharacter(mapped.originalLine, 0);
+    const lineEnd = file.ast.getLineEndOfPosition(start);
+    return sourceSpan(file.id, lineStart, Math.max(lineStart, lineEnd));
+  };
+  return {
+    path: file.path,
+    fileId: file.id,
+    code: emitted.outputText
+      .replace(/\r?\n\/\/# sourceMappingURL=[^\r\n]*\s*$/, '')
+      .replace(/\r?\nexport\s*\{\s*\};?\s*$/, ''),
+    importsParameter: syntax.importsParameter,
+    exportsParameter: syntax.exportsParameter,
+    dependencies: module.imports.map(({ targetPath }) => targetPath),
+    mapGeneratedPosition,
+  };
 }

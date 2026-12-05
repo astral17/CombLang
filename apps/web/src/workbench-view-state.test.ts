@@ -236,6 +236,15 @@ describe('workbench view state', () => {
   test('accepts a run only while both source and test snapshots still match', () => {
     const snapshot = {
       runRevision: 6,
+      project: {
+        circuitEntry: 'src/main.ts',
+        testEntry: 'tests/main.test.ts',
+        files: [
+          { path: 'src/main.ts', text: 'const output = new Network();' },
+          { path: 'lib/helper.ts', text: 'export const value = 1;' },
+          { path: 'tests/main.test.ts', text: 'test("case", () => {});' },
+        ],
+      },
       source: { document: 'source' as const, revision: 3, text: 'const output = new Network();' },
       tests: { document: 'tests' as const, revision: 8, text: 'test("case", () => {});' },
     };
@@ -250,6 +259,28 @@ describe('workbench view state', () => {
       isWorkbenchTestRunSnapshotCurrent(snapshot, {
         ...snapshot,
         source: { ...snapshot.source, revision: 4 },
+      }),
+    ).toBe(false);
+    expect(
+      isWorkbenchTestRunSnapshotCurrent(snapshot, {
+        ...snapshot,
+        project: {
+          ...snapshot.project,
+          files: snapshot.project.files.map((file) =>
+            file.path === 'lib/helper.ts' ? { ...file, text: 'export const value = 2;' } : file,
+          ),
+        },
+      }),
+    ).toBe(false);
+    expect(
+      isWorkbenchTestRunSnapshotCurrent(snapshot, {
+        ...snapshot,
+        project: {
+          ...snapshot.project,
+          files: snapshot.project.files.map((file) =>
+            file.path === 'lib/helper.ts' ? { ...file, path: 'lib/renamed.ts' } : file,
+          ),
+        },
       }),
     ).toBe(false);
   });

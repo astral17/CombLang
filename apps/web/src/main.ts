@@ -94,6 +94,7 @@ import {
   type SourceCircuitArtifact,
 } from './source-circuit-artifact.js';
 import { sampleSource } from './sample-source.js';
+import { sampleTests } from './sample-tests.js';
 import { createPhysicalBlueprintSchematicView } from './physical-blueprint-schematic-view.js';
 import { createCircuitSchematicLiveView } from './circuit-schematic-live-view.js';
 import { createSourceSchematicChooserView } from './source-schematic-chooser-view.js';
@@ -173,7 +174,6 @@ import {
   applyWorkbenchSchematicSelection,
   clearWorkbenchTestSelection,
   initialWorkbenchViewState,
-  isEditableDocumentSnapshotCurrent,
   isWorkbenchTestRunSnapshotCurrent,
   reconcileWorkbenchTestRun,
   selectedWorkbenchDockView,
@@ -245,23 +245,6 @@ import type {
 } from './worker-protocol.js';
 import './styles.css';
 import './desktop-workbench.css';
-
-const sampleTests = `const SIGNAL_A = Signal("virtual", "signal-A");
-
-test("gate opens above the threshold", ({ network, drive, tick, expectSignal, session }) => {
-  session.trace(network("input"), network("output"));
-  drive(network("input"), [[SIGNAL_A, 7]]);
-  tick(5);
-  expectSignal(network("output"), SIGNAL_A).toBe(41);
-});
-
-test("gate stays closed below the threshold", ({ network, drive, tick, expectSignal, session }) => {
-  session.trace(network("input"), network("output"));
-  drive(network("input"), [[SIGNAL_A, 2]]);
-  tick(5);
-  expectSignal(network("output"), SIGNAL_A).toBe(0);
-});
-`;
 
 function tabDraftStorage(): SourceDraftStorage | undefined {
   try {
@@ -1079,6 +1062,7 @@ function snapshot(document: EditableDocumentSnapshot['document']): EditableDocum
 function currentTestSnapshot(runRevision: number): WorkbenchTestRunSnapshot {
   return {
     runRevision,
+    project: workbenchProject.snapshot,
     source: snapshot('source'),
     tests: snapshot('tests'),
   };
@@ -1990,13 +1974,7 @@ function selectTestResult(index: number): void {
 }
 
 function revealCurrentSourceSpan(span: Parameters<typeof sourceNavigationRange>[2]): void {
-  const sourceSnapshot = currentTestRunSnapshot?.source;
-  if (
-    sourceSnapshot === undefined ||
-    !isEditableDocumentSnapshotCurrent(sourceSnapshot, snapshot('source'))
-  ) {
-    return;
-  }
+  if (!testRunSnapshotIsCurrent()) return;
   revealWorkbenchSourceSpan(span);
 }
 
@@ -2215,6 +2193,8 @@ function clearTestExplorer(message: string, state: 'pending' | 'invalid' = 'pend
   testTracePanel.clear(message);
   workbenchViewState = clearWorkbenchTestSelection(workbenchViewState);
   testExplorerList.replaceChildren();
+  currentTestFailureDiagnostics = [];
+  applyCurrentProjectDiagnostics();
   testExplorerEmpty.hidden = false;
   testExplorerEmpty.textContent = message;
   setTestSummary(state === 'pending' ? 'Pending' : 'Unavailable', state);
@@ -2450,6 +2430,7 @@ let testEditor = createSourceEditor(
   testProjectCompletionSource,
 );
 let currentProjectDiagnostics: readonly Diagnostic[] = [];
+let currentTestFailureDiagnostics: readonly Diagnostic[] = [];
 
 function persistWorkbenchProject(): void {
   if (workbenchProjectWritable && !saveWorkbenchProject(workbenchStorage, workbenchProject)) {
@@ -2486,19 +2467,25 @@ function formatProjectDiagnostic(diagnostic: Diagnostic): string {
 }
 
 function applyCurrentProjectDiagnostics(): void {
-  sourceEditor.setDiagnostics(
-    currentProjectDiagnostics.filter(
+  sourceEditor.setDiagnostics([
+    ...currentProjectDiagnostics.filter(
       (diagnostic) =>
         diagnostic.span === undefined || diagnostic.span.fileId === sourceFileId(sourceEditorPath),
     ),
-  );
+    ...currentTestFailureDiagnostics.filter(
+      (diagnostic) => diagnostic.span?.fileId === sourceFileId(sourceEditorPath),
+    ),
+  ]);
   if (testEditorPath !== undefined) {
-    testEditor.setDiagnostics(
-      currentProjectDiagnostics.filter(
+    testEditor.setDiagnostics([
+      ...currentProjectDiagnostics.filter(
         (diagnostic) =>
           diagnostic.span !== undefined && diagnostic.span.fileId === sourceFileId(testEditorPath!),
       ),
-    );
+      ...currentTestFailureDiagnostics.filter(
+        (diagnostic) => diagnostic.span?.fileId === sourceFileId(testEditorPath!),
+      ),
+    ]);
   } else {
     testEditor.setDiagnostics([]);
   }
@@ -5259,7 +5246,6 @@ function setTestsWaiting(message: string): void {
 
 function renderTestsBlocked(message: string): void {
   clearTestExplorer(message, 'invalid');
-  testEditor.setDiagnostics([]);
   testStatus.textContent = 'Tests not run';
   testStatus.dataset.state = 'invalid';
   const empty = document.createElement('p');
@@ -5287,7 +5273,7 @@ function renderTestRun(run: TestWorkerTestedResponse['run']): void {
   testStatus.textContent = `${run.passed} passed · ${run.failed} failed`;
   testStatus.dataset.state = run.failed === 0 ? 'valid' : 'invalid';
   const source = runSnapshot.tests.text;
-  const testPath = workbenchProject.snapshot.testEntry ?? DEFAULT_TEST_PATH;
+  const testPath = runSnapshot.project.testEntry ?? DEFAULT_TEST_PATH;
   const fileId = sourceFileId(testPath);
   const diagnostics: Diagnostic[] = [];
   const items = run.results.map((testResult, index) => {
@@ -5314,7 +5300,43 @@ function renderTestRun(run: TestWorkerTestedResponse['run']): void {
       code.textContent = testResult.code;
       heading.append(code);
     }
-    if (testResult.line !== undefined) {
+    if (testResult.sourceLocation !== undefined) {
+      const { sourceLocation } = testResult;
+      const mappedFile = runSnapshot.project.files.find(({ path }) => path === sourceLocation.path);
+      const selection =
+        mappedFile === undefined
+          ? undefined
+          : sourceNavigationRange(
+              mappedFile.text,
+              sourceFileId(mappedFile.path),
+              sourceLocation.span,
+            );
+      if (mappedFile !== undefined && selection !== undefined) {
+        const position = offsetToPosition(mappedFile.text, selection.start);
+        const target = `${mappedFile.path}:${position.line + 1}:${position.column + 1}`;
+        const location = document.createElement('button');
+        location.type = 'button';
+        location.textContent =
+          sourceLocation.kind === 'registration' ? `registered at ${target}` : target;
+        location.title =
+          sourceLocation.kind === 'registration'
+            ? `Test registration in ${mappedFile.path}`
+            : `Failure location in ${mappedFile.path}`;
+        location.addEventListener('click', () => {
+          if (!testRunSnapshotIsCurrent(runSnapshot)) return;
+          revealWorkbenchSourceSpan(sourceLocation.span);
+        });
+        heading.append(location);
+        if (sourceLocation.kind === 'exact') {
+          diagnostics.push({
+            code: 'WT1001',
+            severity: 'error',
+            message: testResult.message ?? 'Test failed.',
+            span: sourceLocation.span,
+          });
+        }
+      }
+    } else if (testResult.line !== undefined) {
       const location = document.createElement('button');
       location.type = 'button';
       location.textContent = `line ${testResult.line}${testResult.column === undefined ? '' : `:${testResult.column}`}`;
@@ -5350,7 +5372,8 @@ function renderTestRun(run: TestWorkerTestedResponse['run']): void {
     }
     return item;
   });
-  testEditor.setDiagnostics(diagnostics);
+  currentTestFailureDiagnostics = diagnostics;
+  applyCurrentProjectDiagnostics();
   if (items.length === 0) {
     const empty = document.createElement('p');
     empty.className = 'test-empty';
@@ -5461,7 +5484,7 @@ function runTests(): void {
     kind: 'test-project-source',
     revision,
     sourceRevision: currentRevision,
-    project: workbenchProject.snapshot,
+    project: currentTestRunSnapshot.project,
     ...(needsPerCaseBinding
       ? {}
       : { plan: currentPlan!, resolvedCircuit: currentResolvedCircuit! }),

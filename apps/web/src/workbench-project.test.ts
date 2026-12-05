@@ -5,7 +5,10 @@ import {
   sourceProjectLimits,
   sourceProjectModuleReferences,
 } from '@comblang/language';
+import { offsetToPosition } from '@comblang/shared';
 import { CompilerWorkerRuntime } from './compiler-worker-request.js';
+import { sampleSource } from './sample-source.js';
+import { sampleTests } from './sample-tests.js';
 import { runWebProjectTestsWithExecutionResolver } from './web-test-runner.js';
 
 import { SOURCE_DRAFT_KEY } from './source-draft.js';
@@ -596,6 +599,104 @@ describe('multi-file workbench project state', () => {
     );
 
     expect(run).toMatchObject({ passed: 1, failed: 0 });
+  });
+
+  it('maps linked test failures to helper frames and labelled registration fallbacks', async () => {
+    const project = createWorkbenchProject({
+      files: [
+        { path: 'src/circuit.ts', text: 'const output = new Network();' },
+        {
+          path: 'lib/fail.ts',
+          text: `export function fail(): never {
+  throw new Error('helper failed');
+}`,
+        },
+        {
+          path: 'tests/circuit.test.ts',
+          text: `import { fail } from '../lib/fail.ts';
+test('helper failure', () => fail());
+test('opaque failure', () => {
+  throw 'opaque';
+});`,
+        },
+      ],
+      circuitEntry: 'src/circuit.ts',
+      testEntry: 'tests/circuit.test.ts',
+    });
+    expect(project.ok).toBe(true);
+    if (!project.ok) return;
+
+    const compiled = await new CompilerWorkerRuntime().handleProject({
+      kind: 'project',
+      revision: 1,
+      project: project.project.snapshot,
+    });
+    expect(compiled.result.compilerDiagnostics).toEqual([]);
+    expect(compiled.result.pipelineDiagnostics).toEqual([]);
+    if (compiled.result.plan === undefined || compiled.result.resolvedCircuit === undefined)
+      throw new Error('Expected the project to produce a concrete circuit pair.');
+
+    const run = await runWebProjectTestsWithExecutionResolver(
+      async () => ({
+        plan: compiled.result.plan!,
+        resolvedCircuit: compiled.result.resolvedCircuit!,
+      }),
+      project.project.snapshot,
+    );
+
+    expect(run).toMatchObject({ passed: 0, failed: 2 });
+    expect(run.results[0]?.sourceLocation).toMatchObject({
+      path: 'lib/fail.ts',
+      kind: 'exact',
+    });
+    expect(run.results[1]?.sourceLocation).toMatchObject({
+      path: 'tests/circuit.test.ts',
+      kind: 'registration',
+    });
+  });
+
+  it('maps the built-in Gate failure to the original TypeScript assertion on line 14', async () => {
+    const failingTests = sampleTests.replace('.toBe(0);', '.toBe(12345);');
+    expect(failingTests).not.toBe(sampleTests);
+    const project = createWorkbenchProject({
+      files: [
+        { path: 'src/circuit.ts', text: sampleSource },
+        { path: 'tests/circuit.test.ts', text: failingTests },
+      ],
+      circuitEntry: 'src/circuit.ts',
+      testEntry: 'tests/circuit.test.ts',
+    });
+    expect(project.ok).toBe(true);
+    if (!project.ok) return;
+
+    const compiled = await new CompilerWorkerRuntime().handleProject({
+      kind: 'project',
+      revision: 1,
+      project: project.project.snapshot,
+    });
+    expect(compiled.result.compilerDiagnostics).toEqual([]);
+    expect(compiled.result.pipelineDiagnostics).toEqual([]);
+    if (compiled.result.plan === undefined || compiled.result.resolvedCircuit === undefined)
+      throw new Error('Expected the built-in Gate project to produce a concrete circuit pair.');
+
+    const run = await runWebProjectTestsWithExecutionResolver(
+      async () => ({
+        plan: compiled.result.plan!,
+        resolvedCircuit: compiled.result.resolvedCircuit!,
+      }),
+      project.project.snapshot,
+    );
+
+    expect(run).toMatchObject({ passed: 1, failed: 1 });
+    const failure = run.results[1]!;
+    expect(failure).toMatchObject({
+      name: 'gate stays closed below the threshold',
+      status: 'failed',
+      sourceLocation: { path: 'tests/circuit.test.ts', kind: 'exact' },
+    });
+    const span = failure.sourceLocation!.span;
+    expect(offsetToPosition(failingTests, span.start).line + 1).toBe(14);
+    expect(failingTests.slice(span.start, span.end)).toContain('.toBe(12345)');
   });
 
   it('rejects invalid formats, invalid active paths, malformed JSON and oversized documents', () => {

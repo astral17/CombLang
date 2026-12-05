@@ -1,6 +1,7 @@
 import { describe, expect, test } from 'vitest';
 
 import { Signal } from '@comblang/factorio';
+import { offsetToPosition, sourceFileId } from '@comblang/shared';
 
 import { compileSourceProjectProgram } from './source-compilation.js';
 import { runSourceCompilationProjectTests } from './source-compilation-test-runner.js';
@@ -96,6 +97,129 @@ import { expected } from './expected.ts';`,
       failed: 0,
       results: [{ name: 'linked helper output 2', status: 'passed' }],
     });
+  });
+
+  test('maps a type-erased test assertion back to its original module span', () => {
+    const testText = `type ExpectedValue = number;
+
+const expected: ExpectedValue = 12345;
+
+test('mapped failure', ({ network, tick, expectSignal }) => {
+  tick(1);
+  expectSignal(network('output'), Signal('virtual', 'signal-A')).toBe(expected);
+});`;
+    const result = compileSourceProjectProgram(
+      {
+        circuitEntry: 'main.ts',
+        testEntry: 'tests/circuit.test.ts',
+        files: [
+          { path: 'main.ts', text: 'const output = new Network();' },
+          { path: 'tests/circuit.test.ts', text: testText },
+        ],
+      },
+      {},
+      { validateTestGraph: true },
+    );
+
+    expect(result.diagnostics).toEqual([]);
+    const testGraph = result.linked?.test;
+    if (result.compilation === undefined || testGraph === undefined)
+      throw new Error('Expected the project test graph and circuit compilation.');
+
+    const run = runSourceCompilationProjectTests(result.compilation, testGraph);
+    const failure = run.results[0]!;
+    expect(run).toMatchObject({ passed: 0, failed: 1 });
+    expect(failure).toMatchObject({
+      status: 'failed',
+      sourceLocation: {
+        path: 'tests/circuit.test.ts',
+        kind: 'exact',
+        span: { fileId: sourceFileId('tests/circuit.test.ts') },
+      },
+    });
+    const span = failure.sourceLocation!.span;
+    const position = offsetToPosition(testText, span.start);
+    expect(position.line + 1).toBe(7);
+    expect(testText.slice(span.start, span.end)).toContain('expectSignal');
+  });
+
+  test.each(['lib/fail.ts', 'lib/fail here.ts'])(
+    'maps the first failing frame in %s',
+    (helperPath) => {
+      const helperText = `export function fail(): never {
+  throw new Error('helper failed');
+}`;
+      const result = compileSourceProjectProgram(
+        {
+          circuitEntry: 'main.ts',
+          testEntry: 'tests/circuit.test.ts',
+          files: [
+            { path: 'main.ts', text: 'const output = new Network();' },
+            { path: helperPath, text: helperText },
+            {
+              path: 'tests/circuit.test.ts',
+              text: `import { fail } from '../${helperPath}';
+test('imported helper', () => {
+  fail();
+});`,
+            },
+          ],
+        },
+        {},
+        { validateTestGraph: true },
+      );
+
+      expect(result.diagnostics).toEqual([]);
+      const testGraph = result.linked?.test;
+      if (result.compilation === undefined || testGraph === undefined)
+        throw new Error('Expected the project test graph and circuit compilation.');
+      const run = runSourceCompilationProjectTests(result.compilation, testGraph);
+      const failure = run.results[0]!;
+
+      expect(run).toMatchObject({ passed: 0, failed: 1 });
+      expect(failure.sourceLocation).toMatchObject({ path: helperPath, kind: 'exact' });
+      const position = offsetToPosition(helperText, failure.sourceLocation!.span.start);
+      expect(position.line + 1).toBe(2);
+      expect(
+        helperText.slice(failure.sourceLocation!.span.start, failure.sourceLocation!.span.end),
+      ).toContain("throw new Error('helper failed')");
+    },
+  );
+
+  test('maps each registration of a shared callback when the failure has no stack frame', () => {
+    const testText = `const fail = () => {
+  throw 'opaque';
+};
+test('opaque failure', fail);
+test('another opaque failure', fail);`;
+    const result = compileSourceProjectProgram(
+      {
+        circuitEntry: 'main.ts',
+        testEntry: 'tests/circuit.test.ts',
+        files: [
+          { path: 'main.ts', text: 'const output = new Network();' },
+          { path: 'tests/circuit.test.ts', text: testText },
+        ],
+      },
+      {},
+      { validateTestGraph: true },
+    );
+
+    expect(result.diagnostics).toEqual([]);
+    const testGraph = result.linked?.test;
+    if (result.compilation === undefined || testGraph === undefined)
+      throw new Error('Expected the project test graph and circuit compilation.');
+    const run = runSourceCompilationProjectTests(result.compilation, testGraph);
+    expect(run).toMatchObject({ passed: 0, failed: 2 });
+    expect(
+      run.results.map(({ sourceLocation }) => {
+        expect(sourceLocation).toMatchObject({
+          path: 'tests/circuit.test.ts',
+          kind: 'registration',
+        });
+        return offsetToPosition(testText, sourceLocation!.span.start).line + 1;
+      }),
+    ).toEqual([4, 5]);
   });
 
   test.each([

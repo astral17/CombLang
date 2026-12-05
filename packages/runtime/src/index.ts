@@ -38,11 +38,14 @@ export type {
   DirectPlanTestApi,
   DirectPlanTestRunnerOptions,
   DirectPlanTestRegistrar,
+  DirectPlanTestSourceLocation,
   DirectPlanTestSuiteExecutor,
 } from './test-runner.js';
 export {
   runSourceCompilationTests,
   runSourceCompilationProjectTests,
+  createSourceProjectTestSuite,
   createSourceProjectTestSuiteExecutor,
 } from './source-compilation-test-runner.js';
+export type { SourceProjectTestSuite } from './source-compilation-test-runner.js';
 export type { SourceCompilationTestRunnerOptions } from './source-compilation-test-runner.js';

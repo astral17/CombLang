@@ -320,7 +320,23 @@ async function executeLinkedProject(
     if (tests !== undefined) {
       for (const result of tests.results) {
         const label = result.status === 'passed' ? 'PASS' : 'FAIL';
-        const location = result.line === undefined ? '' : `:${result.line}:${result.column ?? 1}`;
+        const sourceLocation = result.sourceLocation;
+        const sourceModule =
+          sourceLocation === undefined
+            ? undefined
+            : testGraph?.modules.find(({ file }) => file.path === sourceLocation.path);
+        const sourcePosition =
+          sourceLocation === undefined || sourceModule === undefined
+            ? undefined
+            : offsetToPosition(sourceModule.file.text, sourceLocation.span.start);
+        const location =
+          sourceLocation !== undefined && sourceModule !== undefined && sourcePosition !== undefined
+            ? sourceLocation.kind === 'registration'
+              ? ` ${sourceModule.file.path}: registered at ${sourcePosition.line + 1}:${sourcePosition.column + 1}`
+              : ` ${sourceModule.file.path}:${sourcePosition.line + 1}:${sourcePosition.column + 1}`
+            : result.line === undefined
+              ? ''
+              : `:${result.line}:${result.column ?? 1}`;
         const code = result.code === undefined ? '' : ` ${result.code}`;
         const message = result.message === undefined ? '' : ` - ${result.message}`;
         console[result.status === 'passed' ? 'log' : 'error'](

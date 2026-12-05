@@ -1077,6 +1077,45 @@ test('linked CLI constant starts from tick zero', ({ network, tick, expectSignal
     });
   });
 
+  test('prints mapped helper failures and labelled registration fallbacks for linked tests', async () => {
+    const path = await projectFile({
+      schemaVersion: 1,
+      source: 'src/main.ts',
+      tests: 'tests/main.test.ts',
+      files: ['lib/fail.ts'],
+      prototypes: { path: 'data/profile.json' },
+    });
+    const root = dirname(path);
+    await Promise.all(
+      ['src', 'lib', 'tests', 'data'].map((directory) =>
+        mkdir(join(root, directory), { recursive: true }),
+      ),
+    );
+    await writeFile(join(root, 'data/profile.json'), JSON.stringify(syntheticPrototypeDatabase()));
+    await writeFile(join(root, 'src/main.ts'), 'const output = new Network();');
+    await writeFile(
+      join(root, 'lib/fail.ts'),
+      `export function fail(): never {
+  throw new Error('helper failed');
+}`,
+    );
+    await writeFile(
+      join(root, 'tests/main.test.ts'),
+      `import { fail } from '../lib/fail.ts';
+test('helper failure', () => fail());
+test('opaque failure', () => {
+  throw 'opaque';
+});`,
+    );
+    const error = vi.spyOn(console, 'error').mockImplementation(() => undefined);
+    vi.spyOn(console, 'log').mockImplementation(() => undefined);
+
+    expect(await run(['test', '--project', path])).toBe(1);
+    const output = error.mock.calls.flat().join('\n');
+    expect(output).toContain('FAIL helper failure lib/fail.ts:2:1');
+    expect(output).toContain('FAIL opaque failure tests/main.test.ts: registered at 3:1');
+  });
+
   test('prints a linked module runtime error with its path and without a fabricated line', async () => {
     const path = await projectFile({
       schemaVersion: 1,

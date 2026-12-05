@@ -1,3 +1,5 @@
+import type { SourceProjectSnapshot } from '@comblang/language';
+
 export type WorkbenchDocumentId = 'source' | 'tests' | 'schematic';
 export type WorkbenchOutputPanelId = 'tests';
 export type WorkbenchBlueprintToolId = 'closed' | 'import' | 'export';
@@ -33,6 +35,7 @@ export interface EditableDocumentSnapshot {
 
 export interface WorkbenchTestRunSnapshot {
   readonly runRevision: number;
+  readonly project: SourceProjectSnapshot;
   readonly source: EditableDocumentSnapshot;
   readonly tests: EditableDocumentSnapshot;
 }
@@ -220,8 +223,24 @@ export function isWorkbenchTestRunSnapshotCurrent(
 ): boolean {
   return (
     snapshot.runRevision === current.runRevision &&
+    isSourceProjectSnapshotCurrent(snapshot.project, current.project) &&
     isEditableDocumentSnapshotCurrent(snapshot.source, current.source) &&
     isEditableDocumentSnapshotCurrent(snapshot.tests, current.tests)
+  );
+}
+
+function isSourceProjectSnapshotCurrent(
+  snapshot: SourceProjectSnapshot,
+  current: SourceProjectSnapshot,
+): boolean {
+  return (
+    snapshot.circuitEntry === current.circuitEntry &&
+    snapshot.testEntry === current.testEntry &&
+    snapshot.files.length === current.files.length &&
+    snapshot.files.every(
+      (file, index) =>
+        file.path === current.files[index]?.path && file.text === current.files[index]?.text,
+    )
   );
 }
 
