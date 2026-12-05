@@ -1,0 +1,250 @@
+import { describe, expect, test } from 'vitest';
+
+import {
+  createWorkbenchEditorGroups,
+  requestWorkbenchEditorFile,
+} from './workbench-editor-groups.js';
+import { createWorkbenchProject, type WorkbenchProjectState } from './workbench-project.js';
+import {
+  createWorkbenchEditorApplicationFile,
+  replaceWorkbenchEditorApplicationFile,
+  serializeWorkbenchEditorApplication,
+  type WorkbenchEditorApplicationState,
+  type WorkbenchEditorMountDraft,
+} from './workbench-editor-application.js';
+
+const circuitPath = 'src/main.ts';
+const helperPath = 'src/helper.ts';
+const testPath = 'tests/circuit.test.ts';
+const generatedCircuit = 'const generated = true;\nexport { generated };';
+
+function makeProject(activeFile = circuitPath): WorkbenchProjectState {
+  const result = createWorkbenchProject(
+    {
+      files: [
+        { path: circuitPath, text: 'const circuit = 1;' },
+        { path: helperPath, text: 'export const helper = 1;' },
+        { path: testPath, text: 'test("kept", () => {});' },
+      ],
+      circuitEntry: circuitPath,
+      testEntry: testPath,
+    },
+    activeFile,
+  );
+  if (!result.ok) throw new Error(result.message);
+  return result.project;
+}
+
+function makeState(
+  activeFile: string,
+  secondaryPath: string | undefined,
+  drafts: Readonly<Record<string, { text: string; anchor: number; head: number }>>,
+): WorkbenchEditorApplicationState {
+  let groups = createWorkbenchEditorGroups(activeFile);
+  if (secondaryPath !== undefined)
+    groups = requestWorkbenchEditorFile(groups, secondaryPath, 'secondary');
+  const sourcePath = activeFile === testPath ? circuitPath : activeFile;
+  const draftFor = (path: string) =>
+    drafts[path] ?? { text: `snapshot:${path}`, anchor: 0, head: 0 };
+  const sourceDraft = draftFor(sourcePath);
+  const testDraft = draftFor(testPath);
+  const mounts: WorkbenchEditorMountDraft[] = [
+    {
+      kind: 'source',
+      path: sourcePath,
+      text: sourceDraft.text,
+      selection: { anchor: sourceDraft.anchor, head: sourceDraft.head },
+    },
+    {
+      kind: 'tests',
+      path: testPath,
+      text: testDraft.text,
+      selection: { anchor: testDraft.anchor, head: testDraft.head },
+    },
+  ];
+  if (secondaryPath !== undefined && secondaryPath !== sourcePath && secondaryPath !== testPath) {
+    const secondaryDraft = draftFor(secondaryPath);
+    mounts.push({
+      kind: 'secondary',
+      path: secondaryPath,
+      text: secondaryDraft.text,
+      selection: { anchor: secondaryDraft.anchor, head: secondaryDraft.head },
+    });
+  }
+  return { project: makeProject(activeFile), groups, mounts };
+}
+
+function fileText(project: WorkbenchProjectState, path: string): string | undefined {
+  return project.snapshot.files.find((file) => file.path === path)?.text;
+}
+
+function exportedFiles(state: WorkbenchEditorApplicationState): Record<string, string> {
+  const serialized = serializeWorkbenchEditorApplication(state);
+  if (!serialized.ok) throw new Error(serialized.message);
+  const document = JSON.parse(serialized.text) as {
+    snapshot: { files: { path: string; text: string }[] };
+  };
+  return Object.fromEntries(document.snapshot.files.map(({ path, text }) => [path, text]));
+}
+
+describe('workbench editor application transitions', () => {
+  test('blueprint replacement updates a circuit file in the primary source editor and export', () => {
+    const state = makeState(circuitPath, testPath, {
+      [circuitPath]: { text: 'const oldDraft = true;', anchor: 5, head: 8 },
+      [testPath]: { text: 'test("unsaved", () => {});', anchor: 7, head: 12 },
+    });
+
+    const result = replaceWorkbenchEditorApplicationFile(state, circuitPath, generatedCircuit);
+
+    expect(result.ok).toBe(true);
+    if (!result.ok) return;
+    expect(fileText(result.state.project, circuitPath)).toBe(generatedCircuit);
+    expect(result.owner).toMatchObject({
+      kind: 'source',
+      path: circuitPath,
+      text: generatedCircuit,
+      selection: { anchor: 5, head: 8 },
+    });
+    expect(result.state.mounts.find((mount) => mount.path === testPath)).toMatchObject({
+      text: 'test("unsaved", () => {});',
+      selection: { anchor: 7, head: 12 },
+    });
+    expect(exportedFiles(result.state)).toMatchObject({
+      [circuitPath]: generatedCircuit,
+      [testPath]: 'test("unsaved", () => {});',
+    });
+  });
+
+  test('blueprint replacement updates a circuit file shown in the reused source host beside Tests', () => {
+    const state = makeState(testPath, circuitPath, {
+      [circuitPath]: { text: 'const visibleCircuitDraft = true;', anchor: 4, head: 11 },
+      [testPath]: { text: 'test("visible tests", () => {});', anchor: 3, head: 9 },
+    });
+
+    const result = replaceWorkbenchEditorApplicationFile(state, circuitPath, generatedCircuit);
+
+    expect(result.ok).toBe(true);
+    if (!result.ok) return;
+    expect(result.state.groups).toMatchObject({
+      primaryFile: testPath,
+      secondaryFile: circuitPath,
+    });
+    expect(fileText(result.state.project, circuitPath)).toBe(generatedCircuit);
+    expect(result.owner).toMatchObject({
+      kind: 'source',
+      path: circuitPath,
+      text: generatedCircuit,
+      selection: { anchor: 4, head: 11 },
+    });
+    expect(result.state.mounts.find((mount) => mount.path === testPath)).toMatchObject({
+      kind: 'tests',
+      text: 'test("visible tests", () => {});',
+      selection: { anchor: 3, head: 9 },
+    });
+    expect(exportedFiles(result.state)).toMatchObject({
+      [circuitPath]: generatedCircuit,
+      [testPath]: 'test("visible tests", () => {});',
+    });
+  });
+
+  test('blueprint replacement updates a generic secondary editor and export', () => {
+    const state = makeState(helperPath, circuitPath, {
+      [helperPath]: { text: 'export const helper = 2;', anchor: 3, head: 8 },
+      [circuitPath]: { text: 'const genericSecondaryDraft = true;', anchor: 6, head: 10 },
+      [testPath]: { text: 'test("stable", () => {});', anchor: 2, head: 6 },
+    });
+
+    const result = replaceWorkbenchEditorApplicationFile(state, circuitPath, generatedCircuit);
+
+    expect(result.ok).toBe(true);
+    if (!result.ok) return;
+    expect(result.owner).toMatchObject({
+      kind: 'secondary',
+      path: circuitPath,
+      text: generatedCircuit,
+      selection: { anchor: 6, head: 10 },
+    });
+    expect(result.state.mounts.find((mount) => mount.path === helperPath)).toMatchObject({
+      text: 'export const helper = 2;',
+      selection: { anchor: 3, head: 8 },
+    });
+    expect(exportedFiles(result.state)).toMatchObject({
+      [circuitPath]: generatedCircuit,
+      [helperPath]: 'export const helper = 2;',
+      [testPath]: 'test("stable", () => {});',
+    });
+  });
+
+  test('creating a file beside a plain primary keeps the secondary owner and exports all drafts', () => {
+    const state = makeState(circuitPath, helperPath, {
+      [circuitPath]: { text: 'const unsavedCircuit = 2;', anchor: 5, head: 9 },
+      [helperPath]: { text: 'export const unsavedHelper = 3;', anchor: 4, head: 10 },
+      [testPath]: { text: 'test("unsaved", () => {});', anchor: 3, head: 7 },
+    });
+
+    const result = createWorkbenchEditorApplicationFile(state, 'src/new-file.ts');
+
+    expect(result.ok).toBe(true);
+    if (!result.ok) return;
+    expect(result.state.project.activeFile).toBe('src/new-file.ts');
+    expect(result.state.groups).toMatchObject({
+      primaryFile: 'src/new-file.ts',
+      secondaryFile: helperPath,
+      focusedGroup: 'primary',
+    });
+    expect(result.state.mounts).toMatchObject([
+      { kind: 'source', path: 'src/new-file.ts', text: '', selection: { anchor: 0, head: 0 } },
+      { kind: 'tests', path: testPath, text: 'test("unsaved", () => {});' },
+      {
+        kind: 'secondary',
+        path: helperPath,
+        text: 'export const unsavedHelper = 3;',
+        selection: { anchor: 4, head: 10 },
+      },
+    ]);
+    expect(exportedFiles(result.state)).toMatchObject({
+      [circuitPath]: 'const unsavedCircuit = 2;',
+      [helperPath]: 'export const unsavedHelper = 3;',
+      [testPath]: 'test("unsaved", () => {});',
+      'src/new-file.ts': '',
+    });
+  });
+
+  test('creating a file with Tests primary moves the circuit draft into the surviving secondary owner', () => {
+    const state = makeState(testPath, circuitPath, {
+      [circuitPath]: { text: 'const circuitDraft = 4;', anchor: 6, head: 10 },
+      [testPath]: { text: 'test("primary", () => {});', anchor: 4, head: 13 },
+    });
+
+    const result = createWorkbenchEditorApplicationFile(state, 'src/new-file.ts');
+
+    expect(result.ok).toBe(true);
+    if (!result.ok) return;
+    expect(result.state.project.activeFile).toBe('src/new-file.ts');
+    expect(result.state.groups).toMatchObject({
+      primaryFile: 'src/new-file.ts',
+      secondaryFile: circuitPath,
+      focusedGroup: 'primary',
+    });
+    expect(result.state.mounts).toMatchObject([
+      { kind: 'source', path: 'src/new-file.ts', text: '' },
+      {
+        kind: 'tests',
+        path: testPath,
+        text: 'test("primary", () => {});',
+        selection: { anchor: 4, head: 13 },
+      },
+      {
+        kind: 'secondary',
+        path: circuitPath,
+        text: 'const circuitDraft = 4;',
+        selection: { anchor: 6, head: 10 },
+      },
+    ]);
+    expect(exportedFiles(result.state)).toMatchObject({
+      [circuitPath]: 'const circuitDraft = 4;',
+      [testPath]: 'test("primary", () => {});',
+      'src/new-file.ts': '',
+    });
+  });
+});

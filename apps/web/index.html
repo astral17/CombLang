@@ -603,20 +603,38 @@
           <section
             id="schematic-sidecar"
             class="schematic-sidecar"
-            aria-label="Schematic beside the editor"
+            aria-label="Side-by-side workspace pane"
             hidden
           >
             <header class="schematic-sidecar-header">
-              <strong>Schematic</strong>
+              <strong id="schematic-sidecar-title">Schematic</strong>
+              <button
+                id="schematic-sidecar-go-to-definition"
+                type="button"
+                aria-label="Go to definition in side-by-side file"
+                title="Go to definition"
+                hidden
+              >
+                Definition
+              </button>
               <button
                 id="desktop-schematic-close"
                 type="button"
-                aria-label="Close side-by-side Schematic"
-                title="Close Schematic"
+                aria-label="Close side-by-side pane"
+                title="Close pane"
               >
                 ×
               </button>
             </header>
+          </section>
+          <section
+            id="secondary-editor-document"
+            class="document-view secondary-editor-document"
+            role="tabpanel"
+            aria-label="Secondary project file editor"
+            hidden
+          >
+            <div id="secondary-editor" class="source-editor"></div>
           </section>
         </section>
 

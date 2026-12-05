@@ -158,6 +158,7 @@ export interface SourceEditor {
   readonly kind: SourceEditorKind;
   getValue(): string;
   getSelection(): SourceEditorSelection;
+  setSelection(anchor: number, head: number): void;
   requestMeasure(): void;
   insertText(text: string): void;
   replaceRanges(ranges: readonly SourceEditorRangeEdit[]): void;
@@ -187,6 +188,10 @@ export interface SourceEditorSelection {
 
 function normalizedSelection(anchor: number, head: number): SourceEditorSelection {
   return { anchor, head, start: Math.min(anchor, head), end: Math.max(anchor, head) };
+}
+
+function clampEditorOffset(offset: number, length: number): number {
+  return Math.max(0, Math.min(length, Math.trunc(offset)));
 }
 
 function validatedRanges(
@@ -317,6 +322,15 @@ export function createSourceEditor(
           textarea.selectionEnd,
           textarea.selectionDirection,
         ),
+      setSelection: (anchor, head) => {
+        const from = clampEditorOffset(anchor, textarea.value.length);
+        const to = clampEditorOffset(head, textarea.value.length);
+        textarea.setSelectionRange(
+          Math.min(from, to),
+          Math.max(from, to),
+          from > to ? 'backward' : 'forward',
+        );
+      },
       requestMeasure: () => undefined,
       revealRange: (start, end) => {
         textarea.focus();
@@ -487,6 +501,13 @@ export function createSourceEditor(
         view.state.selection.main.anchor,
         view.state.selection.main.head,
       ),
+    setSelection: (anchor, head) =>
+      view.dispatch({
+        selection: {
+          anchor: clampEditorOffset(anchor, view.state.doc.length),
+          head: clampEditorOffset(head, view.state.doc.length),
+        },
+      }),
     requestMeasure: () => view.requestMeasure(),
     revealRange: (start, end) => {
       const effects: ReturnType<typeof unfoldEffect.of>[] = [];

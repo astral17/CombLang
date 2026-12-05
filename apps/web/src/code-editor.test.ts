@@ -46,6 +46,15 @@ class FakeTextarea extends EventTarget {
   readonly rangeCalls: { replacement: string; start: number; end: number; mode: string }[] = [];
 
   setAttribute(): void {}
+  setSelectionRange(
+    start: number,
+    end: number,
+    direction: 'forward' | 'backward' | 'none' = 'none',
+  ): void {
+    this.selectionStart = start;
+    this.selectionEnd = end;
+    this.selectionDirection = direction;
+  }
   setRangeText(replacement: string, start: number, end: number, mode = 'preserve'): void {
     this.rangeCalls.push({ replacement, start, end, mode });
     this.value = `${this.value.slice(0, start)}${replacement}${this.value.slice(end)}`;
@@ -242,6 +251,20 @@ describe('CodeMirror diagnostic adapter', () => {
 
     expect(navigate).toHaveBeenCalledWith('/* 🛰️ */ '.length);
     expect(key.defaultPrevented).toBe(true);
+    editor.destroy();
+  });
+
+  test('native editor restores a clamped selection without losing backward orientation', () => {
+    vi.stubGlobal('window', { matchMedia: () => ({ matches: true }) });
+    vi.stubGlobal('document', { createElement: () => new FakeTextarea() });
+    const host = new FakeEditorHost();
+    const editor = createSourceEditor(host as unknown as HTMLElement, 'abcdef', vi.fn(), 'native');
+
+    editor.setSelection(5, 2);
+    expect(editor.getSelection()).toEqual({ anchor: 5, head: 2, start: 2, end: 5 });
+    editor.setSelection(20, -4);
+    expect(editor.getSelection()).toEqual({ anchor: 6, head: 0, start: 0, end: 6 });
+
     editor.destroy();
   });
 

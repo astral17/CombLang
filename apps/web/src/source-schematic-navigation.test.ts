@@ -137,7 +137,7 @@ describe('source selection to schematic origin lookup', () => {
 
   test('connects silent invalidation to real source edit and accepted build handlers', () => {
     const sourceChanged = mainSource.match(
-      /function onSourceChanged\(\): void \{([\s\S]*?)\n\}/,
+      /function onSourceChanged\([^)]*\): void \{([\s\S]*?)\n\}/,
     )?.[1];
     const acceptedBuild = mainSource.match(
       /function renderSourceProof\([\s\S]*?\): FactorioBlueprintJson \{([\s\S]*?)\n\}/,

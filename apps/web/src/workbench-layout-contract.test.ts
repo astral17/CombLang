@@ -18,6 +18,9 @@ describe('wide debugging workspace structure', () => {
     expect(html).toContain('id="desktop-schematic-close"');
     expect(html).toContain('class="document-views"');
     expect(html).toContain('id="schematic-sidecar"');
+    expect(html).toContain('id="secondary-editor-document"');
+    expect(html).toContain('id="secondary-editor"');
+    expect(html).toContain('id="schematic-sidecar-go-to-definition"');
     expect(html.match(/id="schematic-document"/g)).toHaveLength(1);
     const documentViewsStart = html.indexOf('<section class="document-views"');
     const outputDockStart = html.indexOf('<section class="output-dock"');
@@ -26,12 +29,20 @@ describe('wide debugging workspace structure', () => {
     expect(html.slice(documentViewsStart, outputDockStart)).toMatch(
       /id="schematic-sidecar"[\s\S]*id="desktop-schematic-close"[\s\S]*<\/section>\s*<\/section>\s*$/,
     );
-    expect(main).toContain('schematicSidecar.append(schematicDocument)');
-    expect(main).toContain('schematicDocumentPosition.after(schematicDocument)');
+    expect(main).toContain('schematicSidecar.append(visibleDocument)');
+    expect(main).toContain('schematicDocumentPosition.after(panel)');
+    expect(main).toContain('sourceDocumentPosition.after(panel)');
+    expect(main).toContain('testsDocumentPosition.after(panel)');
     expect(main).toContain('const remainsVisibleBesideEditor =');
-    expect(main).toContain('if (!desktopLayout.matches) desktopSchematicSplit = false;');
+    expect(main).toContain('collapseWorkbenchEditorGroupsToFile(workbenchEditorGroups)');
+    expect(main).toContain('requestProjectDefinition(path, editor, editor.getSelection().head)');
+    expect(main).toContain("openBeside.setAttribute('aria-label', `Open ${file.path} beside`)");
+    expect(main).toContain("secondaryEditorDocument.addEventListener('focusin'");
     expect(css).toContain(".document-views[data-schematic-split='true']");
     expect(css).toContain('.schematic-sidecar-header');
+    expect(css).toContain(
+      ".document-views > .document-view[data-editor-group='primary'][data-focused='true']",
+    );
   });
 
   test('provides every required bootstrap ID exactly once before creating the editors', () => {
@@ -551,6 +562,39 @@ describe('multi-file workbench write ownership', () => {
     expect(main).not.toContain('saveTestDraft(');
   });
 
+  test('binds every editor edit to its current path and resets the sidecar on replacement', () => {
+    const sourceChange = main.slice(
+      main.indexOf('function onSourceChanged('),
+      main.indexOf('function onTestChanged('),
+    );
+    const testChange = main.slice(
+      main.indexOf('function onTestChanged('),
+      main.indexOf('function onSecondaryEditorChanged('),
+    );
+    const secondaryChange = main.slice(
+      main.indexOf('function onSecondaryEditorChanged('),
+      main.indexOf('function clearSecondaryEditorState('),
+    );
+    const replacement = main.slice(
+      main.indexOf('function applyWorkbenchProjectImport('),
+      main.indexOf('function openWorkbenchProjectFile('),
+    );
+
+    for (const change of [sourceChange, testChange, secondaryChange]) {
+      expect(change).toContain('workbenchEditorBindingOwnsFile(');
+      expect(change).toContain('editWorkbenchProjectFile(workbenchProject');
+      expect(change).toContain('scheduleRender(false)');
+    }
+    expect(replacement).toContain('clearSecondaryEditorState()');
+    expect(replacement).toContain('createWorkbenchEditorGroups(workbenchProject.activeFile)');
+    expect(replacement).toContain('desktopSidecarKind = undefined');
+    expect(main).toContain('refreshSecondaryEditorForCurrentPath(true)');
+    expect(main).toContain('if (path === sourceEditorPath) return sourceDocument');
+    expect(main).toContain('if (path === testEditorPath) return testsDocument');
+    expect(main).toContain('createBoundSourceEditor(path, projectFileText(path), kind)');
+    expect(main).toContain('createBoundTestEditor(path, projectFileText(path), kind)');
+  });
+
   test('routes linked placement edits to their owner and preserves previews when files open', () => {
     const context = main.slice(
       main.indexOf('function currentPlacementEditContext()'),
@@ -576,7 +620,7 @@ describe('multi-file workbench write ownership', () => {
     expect(activate).not.toContain('placementEditController?.sourceChanged();');
     expect(editorAdapter).toContain('projectPathForFileId(context.sourceFileId)');
     expect(editorAdapter).toContain('revealWorkbenchSourceSpan(ownerSpan)');
-    expect(editorAdapter).toContain('sourceEditor.replaceRanges(ranges)');
+    expect(editorAdapter).toContain('editor.replaceRanges(ranges)');
     expect(placementEdit).toContain('current.sourceFileId === captured.sourceFileId');
     expect(placementEdit).toContain('current.sourceFileId !== undo.sourceFileId');
     expect(placementEdit).toContain(

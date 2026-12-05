@@ -465,7 +465,7 @@ describe('multi-file workbench project state', () => {
     expect(persistTabs).toContain('workbenchProjectSaved,');
     expect(closeTab).toContain("workbenchViewState.activeDocument === 'schematic'");
     expect(closeTab).toContain('transitionWorkbenchProjectActiveFile(');
-    expect(closeTab).toContain('mountWorkbenchProjectFile(closed.activeFile, false);');
+    expect(closeTab).toContain('mountWorkbenchProjectFile(nextPrimary, false);');
   });
 
   it('ignores an older delayed import after the newer selection resolves first', async () => {
