@@ -5175,7 +5175,9 @@ dialog#simulation-confirmation::backdrop {
     width: auto;
     max-height: min(34%, 260px);
     min-height: 0;
-    overflow: hidden;
+    overflow-x: hidden;
+    overflow-y: auto;
+    overscroll-behavior: contain;
     border: 1px solid #45584e;
     border-radius: 6px;
     background: #17211def;
@@ -5198,7 +5200,7 @@ dialog#simulation-confirmation::backdrop {
     display: block;
     max-height: 100%;
     padding: 0 8px 8px;
-    overflow: auto;
+    overflow: visible;
   }
 
   .properties-panel .schematic-inspector {

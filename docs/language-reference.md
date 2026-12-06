@@ -614,6 +614,7 @@ condition uses native `Each`:
 
 ```ts
 const result: Network = when(input != 0).then(input[A]);
+const explicit: Network = when(input != 0).then(input.into(A));
 ```
 
 This does not read `A` once. For every signal that passes the `Each` condition,
@@ -621,9 +622,19 @@ the decider copies that candidate's input count into output Signal `A`. Thus
 `B=10, C=20, D=-5` produces `A=25`. Adding a second row `1 * A` produces
 `A=28`, because the constant row also contributes once per matching candidate.
 The operation is native per-Each redirection, not a precomputed sum or reduce.
-An explicit ergonomic spelling such as the provisional `input.into(A)` remains
-unimplemented until Factorio conformance tests settle non-Each and red/green
-pair behavior; raw `input[A]` remains legal.
+`input.into(A)` is an explicit output descriptor with the same copy count,
+source selection, input wire masks, and row multiplicity as `input[A]` in a
+final Each-mode condition. It also works on a read-only pair. The descriptor
+can appear in `then`/`else`, `IF`, or exact `Decider` output rows, including
+arrays assembled at runtime; it cannot be used as an arithmetic or condition
+value. Its final Decider condition must use Each, even when the condition and
+output rows were assembled dynamically. Raw `input[A]` remains legal with
+non-Each conditions and retains its scalar behavior there.
+
+The optional `decider.each-concrete-copy` hint points at an implicit
+`input[A]` output row when its final condition uses Each. Hints are hidden by
+default; enable the `hint` level to see them. The explicit `input.into(A)` form
+does not receive the hint.
 
 Conditions support finite safe-integer constants on either side; each is canonicalized to signed int32 when it enters the circuit configuration. They also support concrete signal-to-signal comparisons and Each comparisons on either side. Each operand keeps its own selected input mask:
 

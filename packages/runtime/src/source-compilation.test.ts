@@ -7,6 +7,7 @@ import {
   type TrustedEntityReplayContext,
 } from '@comblang/compiler/entity-replay-context';
 import { syntheticZeroPortEntityProfile } from '@comblang/compiler/entity-fixtures';
+import { signal } from '@comblang/factorio';
 import { loadPrototypeDatabase, syntheticPrototypeDatabase } from '@comblang/prototypes';
 import { validateCanonicalDirectPlan } from './direct-plan.js';
 import {
@@ -467,6 +468,118 @@ for (let i = 0; i < 3; i++) { input + 1; }`,
         instancePaths: [['for i=0'], ['for i=1'], ['for i=2']],
       }),
     ]);
+  });
+
+  test('offers the Each-to-concrete hint only for legal implicit rows and groups loop instances by policy', () => {
+    const source = {
+      path: 'each-concrete-copy-hints.factorio.ts',
+      text: `const A = Signal('virtual', 'signal-A');
+const B = Signal('virtual', 'signal-B');
+const input = CC(5 * A, 7 * B);
+const implicit = new Network();
+implicit += when(input[EACH] > 0).then(input[A]);
+const explicit = new Network();
+explicit += when(input[EACH] > 0).then(input.into(A));
+const exact = Decider({ condition: Each(input) > 0, outputs: [input[A]] });
+const exactOutput = new Network();
+exactOutput += exact;
+const scalar = new Network();
+scalar += when(input[A] > 0).then(input[A]);`,
+    };
+    const host = canonicalHost();
+    const defaults = compileSourceProgram(source, host);
+    expect(
+      defaults.compilerDiagnostics.filter(({ ruleId }) => ruleId === 'decider.each-concrete-copy'),
+    ).toEqual([]);
+
+    const visible = compileSourceProgram(source, {
+      ...host,
+      diagnosticPolicy: parseDiagnosticPolicy({ levels: { hint: true } }),
+    });
+    const hints = visible.compilerDiagnostics.filter(
+      ({ ruleId }) => ruleId === 'decider.each-concrete-copy',
+    );
+    expect(hints).toHaveLength(1);
+    expect(hints[0]).toMatchObject({
+      code: 'CL2003',
+      severity: 'hint',
+      category: 'style',
+      ruleId: 'decider.each-concrete-copy',
+      message: expect.stringContaining('input.into(SIGNAL)'),
+    });
+    expect(source.text.slice(hints[0]!.span!.start, hints[0]!.span!.end)).toBe('input[A]');
+
+    const repeated = compileSourceProgram(
+      {
+        path: 'each-concrete-copy-hint-loop.factorio.ts',
+        text: `const A = Signal('virtual', 'signal-A');
+const input = CC(5 * A);
+function Build(input: Readonly<Network>): Network {
+  const output = new Network();
+  for (let i = 0; i < 3; i++) output += when(input[EACH] > 0).then(input[A]);
+  return output;
+}
+const output = Build(input);`,
+      },
+      {
+        diagnosticPolicy: parseDiagnosticPolicy({
+          levels: { hint: true },
+          rules: { 'decider.each-concrete-copy': { group: true } },
+        }),
+      },
+    );
+    const grouped = repeated.compilerDiagnostics.filter(
+      ({ ruleId }) => ruleId === 'decider.each-concrete-copy',
+    );
+    expect(grouped).toHaveLength(1);
+    expect(grouped[0]).toMatchObject({
+      code: 'CL2003',
+      occurrences: 3,
+      instancePaths: expect.arrayContaining([expect.any(Array)]),
+    });
+    expect(grouped[0]?.instancePaths).toHaveLength(3);
+  });
+
+  test('validates explicit Each-copy output after exact Decider normalization', () => {
+    const host = canonicalHost();
+    const source = {
+      path: 'exact-each-concrete-copy.factorio.ts',
+      text: `const A = Signal('virtual', 'signal-A');
+const B = Signal('virtual', 'signal-B');
+const input = CC(10 * B, 20 * A);
+const conditionParts = [input[EACH] > 0];
+const outputRows = [];
+outputRows.push(input.into(A));
+const output = new Network();
+const decider = Decider({ condition: conditionParts[0], outputs: outputRows });
+output += decider;`,
+    };
+    const valid = compileSourceProgram(source, host);
+    const decider = valid.plan?.producers.find(({ kind }) => kind === 'decider');
+
+    expect(valid.pipelineDiagnostics.filter(({ severity }) => severity === 'error')).toEqual([]);
+    expect(decider?.kind === 'decider' ? decider.outputOrigins?.[0] : undefined).toMatchObject({
+      syntaxIntent: 'explicit-concrete-copy',
+    });
+    const simulation = valid.execution!.circuit.createSimulation();
+    simulation.step();
+    expect(
+      simulation
+        .step()
+        .read(valid.execution!.network('output').id)
+        .get(signal('virtual', 'signal-A')),
+    ).toBe(30);
+
+    const invalidSource = {
+      ...source,
+      text: source.text.replace('input[EACH] > 0', 'input[A] > 0'),
+    };
+    const invalid = compileSourceProgram(invalidSource, host);
+    const failure = invalid.pipelineDiagnostics.find(({ code }) => code === 'RT2027');
+    expect(failure).toMatchObject({ severity: 'error' });
+    expect(invalidSource.text.slice(failure!.span!.start, failure!.span!.end)).toBe(
+      'input.into(A)',
+    );
   });
 
   test('keeps the host-local execution out of the cloneable canonical artifact', () => {

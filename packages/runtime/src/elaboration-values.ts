@@ -181,6 +181,18 @@ export interface PairValue {
   readonly source: SourceSpan;
 }
 
+/** Output-only source intent for copying Each candidates into one concrete Signal. */
+export interface DeciderOutputIntentValue {
+  readonly kind: 'decider-output-intent';
+}
+
+export interface DeciderOutputIntentState {
+  readonly input: NetworkValue | PairValue;
+  readonly signal: SignalHandle;
+  readonly source: SourceSpan;
+  readonly instancePath: readonly string[];
+}
+
 export interface WildcardTokenValue {
   readonly kind: 'wildcard-token';
   readonly value: WildcardName;
@@ -410,6 +422,7 @@ export type DslValue =
   | EntityValue
   | NetworkValue
   | PairValue
+  | DeciderOutputIntentValue
   | SelectedValue
   | DestinationValue
   | SignalValue
@@ -432,6 +445,10 @@ export class RuntimeValueRegistry {
   readonly #networks = new WeakMap<NetworkValue, NetworkRuntimeState>();
   readonly #signals = new WeakSet<object>();
   readonly #selected = new WeakMap<SelectedValue, SelectedRuntimeState>();
+  readonly #deciderOutputIntents = new WeakMap<
+    DeciderOutputIntentValue,
+    DeciderOutputIntentState
+  >();
   readonly #recipeIngredientSignalCountValues = new WeakMap<
     RecipeIngredientSignalCountValue,
     RecipeIngredientSignalCountState
@@ -498,6 +515,21 @@ export class RuntimeValueRegistry {
 
   selectedState(value: SelectedValue): SelectedRuntimeState | undefined {
     return this.#selected.get(value);
+  }
+
+  brandDeciderOutputIntent<T extends DeciderOutputIntentValue>(
+    value: T,
+    state: DeciderOutputIntentState,
+  ): T {
+    this.#kinds.set(value, 'decider-output-intent');
+    this.#deciderOutputIntents.set(value, state);
+    return Object.freeze(value);
+  }
+
+  deciderOutputIntentState(value: unknown): DeciderOutputIntentState | undefined {
+    return this.hasKind(value, 'decider-output-intent')
+      ? this.#deciderOutputIntents.get(value)
+      : undefined;
   }
 
   hasKind<K extends RuntimeObjectKind>(

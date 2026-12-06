@@ -576,6 +576,12 @@ describe('wide debugging workspace structure', () => {
       ".workbench-shell[data-mobile-page='schematic'][data-schematic-selection='selected']",
     );
     expect(mobileCss).toContain('> .inspector-panel');
+    expect(mobileCss).toMatch(
+      /> \.inspector-panel\s*\{[^}]*max-height:\s*min\(34%,\s*260px\);[^}]*overflow-y:\s*auto;[^}]*overscroll-behavior:\s*contain;/s,
+    );
+    expect(mobileCss).toMatch(
+      /> \.inspector-panel\s*>\s*\.properties-panel\s*\{[^}]*overflow:\s*visible;/s,
+    );
     expect(mobileCss).toContain('#schematic-source-jump');
     expect(mobileCss).toContain('#schematic-placement-jump');
     expect(html).toContain('aria-label="Close object properties"');

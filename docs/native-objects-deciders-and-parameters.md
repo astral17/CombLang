@@ -104,11 +104,17 @@ matching candidate. This must never be represented as `sum`, `reduce`, row
 fusion, or another algebraic simplification, because those abstractions lose
 native row multiplicity.
 
-The current raw source spelling `input[A]` remains valid. `input.into(A)` is the
-leading candidate for a future explicit-intent spelling, but it is not frozen or
-implemented. If adopted, it is a Decider output descriptor only—not a generic
-topology method—and must first be defined for non-Each conditions and verified
-for `pair(red, green)` against Factorio fixtures.
+A Factorio 2.1.25 Space Age circuit produced 16 for a single copy row and 32
+for a copy with a constant row on a separate input. It produced 84 for two
+identical copy rows, 42 for a filtered subset, and 56 for a combined red/green
+input whose individual wire totals were 20 and 36. All five results matched
+the simulator for that circuit.
+
+The source spelling `input[A]` remains valid. `input.into(A)` is implemented as
+explicit intent for a concrete copy-count output in a Decider whose final
+condition uses `Each`; without final Each it reports a located error. Both forms
+retain the source selection, wire masks, and row multiplicity. The explicit form
+accepts a Network or read-only pair and cannot be used as an ordinary value.
 
 Conditions and output arrays may be assembled by arbitrary elaboration-time
 JavaScript. Consequently native validity and any clarity detection must run on

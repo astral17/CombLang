@@ -45,6 +45,7 @@ The current advisory registry is:
 | ----------------------------------------- | -------- | ----------- | ------- | ---------------- |
 | `producer.unused-output`                  | `CL2001` | correctness | warning | source site      |
 | `function.unrestricted-network-parameter` | `CL2002` | ownership   | warning | none             |
+| `decider.each-concrete-copy`              | `CL2003` | style       | hint    | source site      |
 
 Project JSON may contain an optional, exact `diagnostics` object. It is
 cloneable data; accessors, symbols, arrays, unknown fields, invalid rule IDs,
@@ -85,10 +86,12 @@ browser receive the same resolved `pipelineDiagnostics` and
 `compilerDiagnostics`; parser diagnostics remain in the pipeline view and are
 not filtered by advisory policy.
 
-The planned `decider.each-concrete-copy` advisory is intentionally not emitted
-yet. Its legal native behavior and explicit-intent spelling remain gated by
-exported Factorio fixtures; this configurable foundation does not claim that
-native semantics.
+`decider.each-concrete-copy` points to an implicit concrete-copy row such as
+`input[A]` when the final Decider condition uses Each. Factorio 2.1.25 confirmed
+that behavior. Tests verify that the explicit `input.into(A)` form emits the
+same blueprint rows. The hint is disabled by default; enable `hint` in `levels`
+to show it. Group repeated generated rows by source site with
+`rules["decider.each-concrete-copy"].group: true`.
 
 The production CLI and browser use the same conservative semantic pass and executed-source pipeline. Definite source errors are reported before execution; runtime topology and ownership failures retain structured `RT` codes, primary spans, and related declaration/move spans. General JavaScript failures discovered during execution use `EX1001`. There is no separate static source compiler whose diagnostics can diverge from CLI or browser behavior.
 

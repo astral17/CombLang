@@ -26,6 +26,13 @@ export const diagnosticRuleRegistry = Object.freeze({
     defaultSeverity: 'warning',
     grouping: 'none',
   }),
+  'decider.each-concrete-copy': Object.freeze({
+    ruleId: 'decider.each-concrete-copy',
+    code: 'CL2003',
+    category: 'style',
+    defaultSeverity: 'hint',
+    grouping: 'source-site',
+  }),
 } as const satisfies Readonly<Record<string, DiagnosticRuleDefinition>>);
 
 export type DiagnosticRuleId = keyof typeof diagnosticRuleRegistry;

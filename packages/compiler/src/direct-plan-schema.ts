@@ -198,6 +198,7 @@ export interface DirectPlanDecider {
 /** Internal row identity retained through canonical computation transport. */
 export type DeciderOutputSyntaxIntent =
   | 'implicit-concrete-copy'
+  | 'explicit-concrete-copy'
   | 'implicit-each-copy'
   | 'explicit-wildcard-copy'
   | 'explicit-constant'

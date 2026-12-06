@@ -100,6 +100,8 @@ import {
   type CombinatorValue,
   type ConditionValue,
   type DestinationValue,
+  type DeciderOutputIntentState,
+  type DeciderOutputIntentValue,
   type DeciderOutputOrigin,
   type DeciderOutputSyntaxIntent,
   type DslValue,
@@ -902,6 +904,9 @@ class ElaborationRecorder {
   readonly #capabilityUses: NonNullable<DirectElaborationPlan['capabilityUses']>[number][] = [];
   readonly #debugInstances: (DirectPlanDebugInstance | EntityPlanDebugInstance)[] = [];
   readonly #diagnostics: Diagnostic[] = [];
+  readonly #deciderOutputIntents = new Set<DeciderOutputIntentValue>();
+  readonly #consumedDeciderOutputIntents = new WeakSet<DeciderOutputIntentValue>();
+  readonly #emittedEachConcreteCopyHints = new Set<string>();
   readonly #implicitBorrowWarnings = new Set<string>();
   readonly #combinators = new CombinatorRegistry();
   readonly #arithmeticTemplates: PendingArithmeticConfigurationTemplateCapture[] = [];
@@ -1103,6 +1108,9 @@ class ElaborationRecorder {
           then: (...values) => this.api.appendDecider(receiver, 'then', values, rawSpan),
           else: (...values) => this.api.appendDecider(receiver, 'else', values, rawSpan),
         };
+        if (this.#isNetwork(receiver) || this.#isPair(receiver) || this.#isCombinator(receiver)) {
+          operations.into = (...values) => this.api.deciderOutputIntent(receiver, values, rawSpan);
+        }
         if (this.#isEntity(receiver) || this.#isCombinator(receiver)) {
           operations.port = (...values) => {
             if (values.length !== 1) {
@@ -3104,7 +3112,57 @@ class ElaborationRecorder {
       this.#recordDslCall();
       return this.#select(value, signal, rawSpan);
     },
+    deciderOutputIntent: (
+      receiver: unknown,
+      arguments_: readonly unknown[],
+      rawSpan: RawSpan,
+    ): DeciderOutputIntentValue =>
+      this.#withTopologyTransaction(rawSpan, () => {
+        if (!isRawSpan(rawSpan)) throw new Error('Network.into(Signal) is missing provenance.');
+        if (arguments_.length !== 1) {
+          throw new ElaborationExecutionError(
+            'Network.into(Signal) requires exactly one concrete Signal target.',
+            this.#span(rawSpan),
+            'RT2027',
+          );
+        }
+        const input =
+          this.#isNetwork(receiver) || this.#isPair(receiver)
+            ? receiver
+            : this.#isCombinator(receiver)
+              ? this.#resolveNetworkFacet(receiver, rawSpan, 'Decider output input')
+              : undefined;
+        if (input === undefined) {
+          throw new ElaborationExecutionError(
+            'Network.into(Signal) requires a Network or read-only pair input.',
+            this.#span(rawSpan),
+            'RT2027',
+          );
+        }
+        const signal = arguments_[0];
+        if (!this.#isSignal(signal)) {
+          throw new ElaborationExecutionError(
+            'Network.into(Signal) requires one concrete Signal target.',
+            this.#span(rawSpan),
+            'RT2027',
+          );
+        }
+        this.#recordDslCall();
+        this.#assertReadableValue(input, rawSpan);
+        const intent = this.#runtimeValues.brandDeciderOutputIntent(
+          { kind: 'decider-output-intent' as const },
+          {
+            input,
+            signal,
+            source: this.#span(rawSpan),
+            instancePath: Object.freeze([...this.#path()]),
+          },
+        );
+        this.#deciderOutputIntents.add(intent);
+        return intent;
+      }),
     element: (value: unknown, key: unknown, rawSpan: RawSpan): unknown => {
+      if (this.#isDeciderOutputIntent(value)) this.#rejectDeciderOutputIntentValue(value, rawSpan);
       if (key === 'withQuality') {
         const callable = this.#signalParameterQualityMethod(value);
         if (callable !== undefined) return callable;
@@ -3165,6 +3223,7 @@ class ElaborationRecorder {
       return (value as Record<PropertyKey, unknown>)[key as PropertyKey];
     },
     property: (value: unknown, key: PropertyKey, rawSpan: RawSpan): unknown => {
+      if (this.#isDeciderOutputIntent(value)) this.#rejectDeciderOutputIntentValue(value, rawSpan);
       if (key === 'withQuality') {
         const callable = this.#signalParameterQualityMethod(value);
         if (callable !== undefined) return callable;
@@ -6005,6 +6064,16 @@ class ElaborationRecorder {
           : { instancePath: state.descriptor.instancePath }),
       });
     }
+    for (const intent of this.#deciderOutputIntents) {
+      if (this.#consumedDeciderOutputIntents.has(intent)) continue;
+      const state = this.#runtimeValues.deciderOutputIntentState(intent);
+      if (state === undefined) throw new Error('Decider output intent state is missing.');
+      throw new ElaborationExecutionError(
+        'input.into(Signal) is a Decider output descriptor and cannot be used as a value.',
+        state.source,
+        'RT2027',
+      );
+    }
   }
 
   #validateFinalDeciderModes(): void {
@@ -6059,6 +6128,44 @@ class ElaborationRecorder {
               'RT2027',
               related,
             );
+          }
+          if (origin?.syntaxIntent === 'explicit-concrete-copy' && !usesEach) {
+            throw new ElaborationExecutionError(
+              'A Decider input.into(Signal) output requires a final condition set that uses Each.',
+              diagnosticSource,
+              'RT2027',
+              related,
+            );
+          }
+          if (
+            usesEach &&
+            output.kind === 'signal' &&
+            origin?.syntaxIntent === 'implicit-concrete-copy'
+          ) {
+            const hintKey = [
+              descriptor.source.fileId,
+              descriptor.source.start,
+              descriptor.source.end,
+              origin.source.fileId,
+              origin.source.start,
+              origin.source.end,
+              origin.instancePath.join('/'),
+              origin.branch,
+              origin.ordinal,
+            ].join(':');
+            if (!this.#emittedEachConcreteCopyHints.has(hintKey)) {
+              this.#emittedEachConcreteCopyHints.add(hintKey);
+              this.#diagnostics.push({
+                code: diagnosticRuleRegistry['decider.each-concrete-copy'].code,
+                severity: diagnosticRuleRegistry['decider.each-concrete-copy'].defaultSeverity,
+                message:
+                  'This concrete copy row runs once for each Each candidate. Use input.into(SIGNAL) to make that intent explicit.',
+                span: diagnosticSource,
+                ruleId: diagnosticRuleRegistry['decider.each-concrete-copy'].ruleId,
+                category: diagnosticRuleRegistry['decider.each-concrete-copy'].category,
+                ...(origin.instancePath.length === 0 ? {} : { instancePath: origin.instancePath }),
+              });
+            }
           }
           if (everythingOutput && usesEach) {
             throw new ElaborationExecutionError(
@@ -7289,7 +7396,8 @@ class ElaborationRecorder {
     const source = this.#span(rawSpan);
     const frame = this.#currentFunctionFrame();
     return returnOwnedValue(value, source, {
-      isOpaqueReturnValue: (item) => findSourceNumericExpressionView(item) !== undefined,
+      isOpaqueReturnValue: (item) =>
+        findSourceNumericExpressionView(item) !== undefined || this.#isDeciderOutputIntent(item),
       isEntity: (item): item is EntityValue => this.#isEntity(item),
       entityNetworks: (entity) => {
         const authority = this.#entityAuthority(entity, source);
@@ -8947,7 +9055,8 @@ class ElaborationRecorder {
     try {
       return this.#deciderOutputs(value, source, source, this.#path()).map((row) => ({
         ...row,
-        syntaxIntent: 'exact' as const,
+        syntaxIntent:
+          row.syntaxIntent === 'explicit-concrete-copy' ? row.syntaxIntent : ('exact' as const),
       }));
     } catch (error) {
       if (error instanceof ElaborationExecutionError) throw error;
@@ -8963,6 +9072,7 @@ class ElaborationRecorder {
 
   #assertDeciderOutputContainer(value: unknown, seen: Set<object>, source: RawSpan): void {
     if (
+      this.#isDeciderOutputIntent(value) ||
       this.#isSignalValue(value) ||
       this.#isParameterSignalValue(value) ||
       this.#isRecipeIngredientSignalCountValue(value) ||
@@ -10745,6 +10855,7 @@ class ElaborationRecorder {
   }
 
   #arithmeticOperand(value: DslValue, rawSpan: RawSpan): PlanArithmeticOperand {
+    if (this.#isDeciderOutputIntent(value)) this.#rejectDeciderOutputIntentValue(value, rawSpan);
     if (typeof value === 'number') return { kind: 'constant', value: circuitConstant(value) };
     if (this.#isEntity(value)) {
       const network = this.#readableNetworkFacet(value, rawSpan);
@@ -10883,6 +10994,21 @@ class ElaborationRecorder {
 
   #isCondition(value: unknown): value is ConditionValue {
     return this.#hasRuntimeKind(value, 'condition');
+  }
+
+  #isDeciderOutputIntent(value: unknown): value is DeciderOutputIntentValue {
+    return this.#runtimeValues.hasKind(value, 'decider-output-intent');
+  }
+
+  #rejectDeciderOutputIntentValue(value: DeciderOutputIntentValue, rawSpan: RawSpan): never {
+    if (this.#runtimeValues.deciderOutputIntentState(value) === undefined) {
+      throw new Error('Decider output intent state is missing.');
+    }
+    throw new ElaborationExecutionError(
+      'input.into(Signal) is a Decider output descriptor and cannot be used as a value.',
+      this.#span(rawSpan),
+      'RT2027',
+    );
   }
 
   #conditionHasNumberParameter(condition: RuntimeDeciderCondition): boolean {
@@ -11131,6 +11257,16 @@ class ElaborationRecorder {
     source: RawSpan,
     instancePath: readonly string[] = this.#path(),
   ): DeciderOutputCandidate {
+    if (this.#isDeciderOutputIntent(output)) {
+      const state = this.#runtimeValues.deciderOutputIntentState(output);
+      if (state === undefined) throw new Error('Decider output intent state is missing.');
+      return {
+        output: this.#deciderOutput(output, source),
+        source: state.source,
+        instancePath: state.instancePath,
+        syntaxIntent: 'explicit-concrete-copy',
+      };
+    }
     return {
       output: this.#deciderOutput(output, source),
       source: this.#span(source),
@@ -11140,6 +11276,7 @@ class ElaborationRecorder {
   }
 
   #deciderOutputSyntaxIntent(output: unknown): DeciderOutputSyntaxIntent {
+    if (this.#isDeciderOutputIntent(output)) return 'explicit-concrete-copy';
     if (
       this.#isSignalValue(output) ||
       this.#isParameterSignalValue(output) ||
@@ -11165,6 +11302,17 @@ class ElaborationRecorder {
   }
 
   #deciderOutput(output: unknown, rawSpan: RawSpan): RuntimeDeciderOutput {
+    if (this.#isDeciderOutputIntent(output)) {
+      const state = this.#runtimeValues.deciderOutputIntentState(output);
+      if (state === undefined) throw new Error('Decider output intent state is missing.');
+      this.#assertReadableValue(state.input, rawSpan);
+      this.#consumedDeciderOutputIntents.add(output);
+      return {
+        kind: 'signal',
+        ...this.#planNetworkRef(state.input),
+        signal: this.#signalSnapshot(state.signal),
+      };
+    }
     if (this.#isRecipeIngredientSignalCountValue(output)) {
       const count = this.#normalizeRecipeIngredientSignalCountValue(output, '$.deciderOutput');
       if (isSignalId(count.signal)) {
@@ -11251,6 +11399,7 @@ class ElaborationRecorder {
     const visit = (candidate: unknown, seen: Set<object>): readonly DeciderOutputCandidate[] => {
       if (candidate === undefined) return [];
       if (
+        this.#isDeciderOutputIntent(candidate) ||
         this.#isSignalValue(candidate) ||
         this.#isParameterSignalValue(candidate) ||
         this.#isRecipeIngredientSignalCountValue(candidate) ||
@@ -11288,6 +11437,7 @@ class ElaborationRecorder {
       this.#isSignal(value) ||
       this.#isNetwork(value) ||
       this.#isPair(value) ||
+      this.#isDeciderOutputIntent(value) ||
       this.#isSelected(value) ||
       this.#isDestination(value) ||
       this.#isSignalValue(value) ||
@@ -11302,6 +11452,7 @@ class ElaborationRecorder {
   }
 
   #assertReadableValue(value: unknown, rawSpan: RawSpan): void {
+    if (this.#isDeciderOutputIntent(value)) this.#rejectDeciderOutputIntentValue(value, rawSpan);
     const network = this.#readableNetworkFacet(value, rawSpan);
     if (network !== undefined && !this.#isSelected(value)) {
       this.#assertReadableNetwork(network, rawSpan);

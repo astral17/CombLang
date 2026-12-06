@@ -4331,6 +4331,130 @@ output += Decider({ condition: red[A] < Each(green), outputs: [red[A]] });`,
     });
   });
 
+  test('matches implicit Each-copy rows across native export and host simulation', async () => {
+    const { prototypes } = await loadBundledPrototypes();
+    const matrixSource = (explicit: boolean): string => {
+      const copy = (network: string, output: string): string =>
+        explicit ? `${network}.into(${output})` : `${network}[${output}]`;
+      return `const outputA = Signal('virtual', 'signal-A');
+const outputB = Signal('virtual', 'signal-B');
+const outputC = Signal('virtual', 'signal-C');
+const outputD = Signal('virtual', 'signal-D');
+const outputE = Signal('virtual', 'signal-E');
+const sentinel = Signal('virtual', 'signal-X');
+const F = Signal('virtual', 'signal-F');
+const G = Signal('virtual', 'signal-G');
+const H = Signal('virtual', 'signal-H');
+const I = Signal('virtual', 'signal-I');
+const J = Signal('virtual', 'signal-J');
+const K = Signal('virtual', 'signal-K');
+const L = Signal('virtual', 'signal-L');
+const M = Signal('virtual', 'signal-M');
+const N = Signal('virtual', 'signal-N');
+const O = Signal('virtual', 'signal-O');
+const P = Signal('virtual', 'signal-P');
+const Q = Signal('virtual', 'signal-Q');
+const copyInput = new Network<R>();
+copyInput += CC(5 * F, 11 * G);
+const copyPlusConstantInput = new Network<R>();
+copyPlusConstantInput += CC(7 * H, 19 * I);
+const duplicateInput = new Network<R>();
+duplicateInput += CC(13 * J, 29 * K);
+const subsetInput = new Network<R>();
+subsetInput += CC(4 * L, 15 * M, 27 * N);
+const pairRed = new Network<R>();
+pairRed += CC(13 * O, 7 * P);
+const pairGreen = new Network<G>();
+pairGreen += CC(17 * O, 19 * Q);
+const pairInput = pair(pairRed, pairGreen);
+const readout: Network<G> = new Network<G>();
+readout += when(copyInput[EACH] > 0).then(${copy('copyInput', 'outputA')});
+readout += when(copyPlusConstantInput[EACH] > 0).then(${copy('copyPlusConstantInput', 'outputB')}, 3 * outputB);
+readout += when(duplicateInput[EACH] > 0).then(${copy('duplicateInput', 'outputC')}, ${copy('duplicateInput', 'outputC')});
+readout += when(subsetInput[EACH] > 10).then(${copy('subsetInput', 'outputD')});
+readout += when(pairInput[EACH] > 0).then(${copy('pairInput', 'outputE')});
+readout += CC(12345 * sentinel);`;
+    };
+    const tests = `test('native Each-to-concrete matrix host outputs', ({ network, tick, expectSignal }) => {
+  tick();
+  tick();
+  const readout = network('readout');
+  expectSignal(readout, Signal('virtual', 'signal-A')).toBe(16);
+  expectSignal(readout, Signal('virtual', 'signal-B')).toBe(32);
+  expectSignal(readout, Signal('virtual', 'signal-C')).toBe(84);
+  expectSignal(readout, Signal('virtual', 'signal-D')).toBe(42);
+  expectSignal(readout, Signal('virtual', 'signal-E')).toBe(56);
+  expectSignal(readout, Signal('virtual', 'signal-X')).toBe(12345);
+});`;
+    const implicit = compileWithProvider(matrixSource(false), prototypes);
+    const explicit = compileWithProvider(matrixSource(true), prototypes);
+    const implicitBlueprint = generateBlueprintJson(
+      implicit.resolvedCircuit!.ir,
+      options,
+    ).blueprint;
+    const explicitBlueprint = generateBlueprintJson(
+      explicit.resolvedCircuit!.ir,
+      options,
+    ).blueprint;
+    const explicitPlanDeciders = explicit.plan!.producers.filter(
+      (producer) => producer.kind === 'decider',
+    );
+
+    expect(explicitBlueprint).toEqual(implicitBlueprint);
+    expect(explicitPlanDeciders).toHaveLength(5);
+    expect(
+      explicitPlanDeciders.map((producer) =>
+        producer.kind === 'decider' ? producer.outputs?.map((row) => row.kind) : [],
+      ),
+    ).toEqual([
+      ['signal'],
+      ['signal', 'signal-constant'],
+      ['signal', 'signal'],
+      ['signal'],
+      ['signal'],
+    ]);
+    expect(
+      explicitPlanDeciders.map((producer) =>
+        producer.kind === 'decider'
+          ? producer.outputOrigins?.map((origin) => origin.syntaxIntent)
+          : [],
+      ),
+    ).toEqual([
+      ['explicit-concrete-copy'],
+      ['explicit-concrete-copy', 'explicit-constant'],
+      ['explicit-concrete-copy', 'explicit-concrete-copy'],
+      ['explicit-concrete-copy'],
+      ['explicit-concrete-copy'],
+    ]);
+    expect(
+      explicitPlanDeciders[0]?.kind === 'decider'
+        ? matrixSource(true).slice(
+            explicitPlanDeciders[0].outputOrigins?.[0]?.source.start,
+            explicitPlanDeciders[0].outputOrigins?.[0]?.source.end,
+          )
+        : undefined,
+    ).toBe('copyInput.into(outputA)');
+    const resolvedOrigins = explicit
+      .execution!.circuit.ir.producers.filter((producer) => producer.kind === 'decider')
+      .map((producer) => (producer.kind === 'decider' ? producer.outputOrigins : undefined));
+    expect(resolvedOrigins?.flat()?.map((origin) => origin?.syntaxIntent)).toEqual([
+      'explicit-concrete-copy',
+      'explicit-concrete-copy',
+      'explicit-constant',
+      'explicit-concrete-copy',
+      'explicit-concrete-copy',
+      'explicit-concrete-copy',
+      'explicit-concrete-copy',
+    ]);
+    const implicitRun = runSourceCompilationTests(implicit, tests);
+    const explicitRun = runSourceCompilationTests(explicit, tests);
+    expect(implicitRun).toMatchObject({ passed: 1, failed: 0 });
+    expect(explicitRun).toMatchObject({ passed: 1, failed: 0 });
+    expect(explicitRun.results.map(({ status }) => status)).toEqual(
+      implicitRun.results.map(({ status }) => status),
+    );
+  });
+
   test.each([
     { source: '>', native: '<', sourceComparator: '>', quality: 'rare' },
     { source: '<', native: '>', sourceComparator: '<', quality: 'uncommon' },

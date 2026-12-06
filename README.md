@@ -49,9 +49,8 @@ and native game acceptance remain separate from this support. See the
   - [x] Persist, import, and export complete projects offline, migrating existing per-tab source/test drafts without overwriting them. Keep the module graph compatible with static GitHub Pages hosting and reserve an explicit, versioned import surface for a future bundled standard library.
   - [x] Open two editable files side by side on desktop, move files between groups, and restore the groups after reload.
   - [x] Bound Live simulation history, display the available tick range, and use indexed tick lookup for navigation and inspection.
-  - [ ] Verify Each-to-concrete copy-count behavior, constant-row interaction, duplicate multiplicity, conditional subsets, and `pair(red, green)` selections against exported Factorio fixtures; never lower these rows as a sum/reduce.
-  - [ ] Decide whether the provisional `input.into(A)` spelling is valid only in final Each-mode after conformance evidence; keep it Decider-output-specific and leave raw `input[A]` legal.
-  - [ ] Enable `decider.each-concrete-copy` as a note/hint only after its legal native behavior, explicit-intent spelling, and fixture evidence are complete.
+  - [x] Verify Each-to-concrete copy-count behavior, constant-row interaction, duplicate multiplicity, conditional subsets, and red/green input selections in Factorio 2.1.25.
+  - [x] Add `input.into(A)` as an explicit Decider output for final Each-mode; keep `input[A]` legal and emit the opt-in `decider.each-concrete-copy` hint for implicit Each-to-concrete copy rows.
 
 Remaining work covers additional reviewed prototype capabilities, fixture-backed native parameter/formula semantics, broader interactive schematic editing and safe write-back, physical placement validation, cross-file language services, reproducible builds, and a fully hardened sandbox.
 

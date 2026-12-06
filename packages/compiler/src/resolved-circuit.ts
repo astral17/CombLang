@@ -1301,6 +1301,7 @@ function mandatoryCircuitWires(
 
 const deciderSyntaxIntents = new Set<DeciderOutputSyntaxIntent>([
   'implicit-concrete-copy',
+  'explicit-concrete-copy',
   'implicit-each-copy',
   'explicit-wildcard-copy',
   'explicit-constant',

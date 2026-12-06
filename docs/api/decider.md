@@ -64,16 +64,17 @@ the two masks. A candidate present on only one side compares against zero on the
 other. `Anything(input) >= input[A]` and `Everything(input) >= input[A]` retain
 their special exclusion of concrete Signal A from the left candidate set.
 
-| Output specification              | Effect                                                                         |
-| --------------------------------- | ------------------------------------------------------------------------------ |
-| `input[A]`                        | Copy count to concrete Signal A.                                               |
-| `2 * A`                           | Emit constant count 2 to A when that branch applies; no multiplication device. |
-| `input` or `Each(input)`          | Each output in supported condition contexts.                                   |
-| `2 * EACH`                        | Constant count per active Each candidate.                                      |
-| `7 * ANYTHING`                    | Constant count for the selected Anything candidate on the default input wires. |
-| `7 * EVERYTHING`                  | Constant count for each candidate on the default red + green input wires.      |
-| `Any(input)` / `All(input)`       | Anything/Everything output, subject to condition compatibility.                |
-| Nested arrays or ordinary objects | Flatten values in iteration order; keys are not output Signals.                |
+| Output specification              | Effect                                                                                |
+| --------------------------------- | ------------------------------------------------------------------------------------- |
+| `input[A]`                        | Copy count to concrete Signal A.                                                      |
+| `input.into(A)`                   | Explicit Each-to-concrete copy output; valid only when the final condition uses Each. |
+| `2 * A`                           | Emit constant count 2 to A when that branch applies; no multiplication device.        |
+| `input` or `Each(input)`          | Each output in supported condition contexts.                                          |
+| `2 * EACH`                        | Constant count per active Each candidate.                                             |
+| `7 * ANYTHING`                    | Constant count for the selected Anything candidate on the default input wires.        |
+| `7 * EVERYTHING`                  | Constant count for each candidate on the default red + green input wires.             |
+| `Any(input)` / `All(input)`       | Anything/Everything output, subject to condition compatibility.                       |
+| Nested arrays or ordinary objects | Flatten values in iteration order; keys are not output Signals.                       |
 
 Both branches keep ordered rows, including duplicates; repeated concrete Signal
 rows contribute additively. All condition and copy-output sources must fit the
@@ -91,6 +92,12 @@ on the default red + green input wires; `Anything(input)` and
 Anything output remains available with an Each condition; an Everything output
 remains invalid with an Each condition. See the
 [selection compatibility reference](../language-reference.md#network-selections).
+
+`input.into(A)` and `input[A]` produce the same native row when the final
+condition uses Each. The explicit form also accepts `pair(red, green)` and
+keeps both input masks. It is an output descriptor, so use it only in a Decider
+output position; a final condition without Each is a located error. Raw
+`input[A]` remains valid with non-Each conditions.
 
 ## Exact configuration and hardware
 

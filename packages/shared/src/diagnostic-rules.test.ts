@@ -19,8 +19,16 @@ describe('diagnostic rule registry', () => {
         defaultSeverity: 'warning',
         grouping: 'none',
       },
+      'decider.each-concrete-copy': {
+        ruleId: 'decider.each-concrete-copy',
+        code: 'CL2003',
+        category: 'style',
+        defaultSeverity: 'hint',
+        grouping: 'source-site',
+      },
     });
     expect(Object.isFrozen(diagnosticRuleRegistry)).toBe(true);
     expect(Object.isFrozen(diagnosticRuleRegistry['producer.unused-output'])).toBe(true);
+    expect(Object.isFrozen(diagnosticRuleRegistry['decider.each-concrete-copy'])).toBe(true);
   });
 });

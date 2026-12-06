@@ -4560,6 +4560,77 @@ const output: Network = when(input != 0).then(input[A], 1 * A);`,
     expect(simulation.step().read(output.id).get(signal('virtual', 'signal-A'))).toBe(28);
   });
 
+  test('lowers input.into(Signal) as an explicit Each-only copy row with exact provenance', () => {
+    const explicitOutput = 'input.into(A)';
+    const parsed = parseFile({
+      path: 'each-explicit-concrete-copy.factorio.ts',
+      text: `const A = Signal("virtual", "signal-A");
+const B = Signal("virtual", "signal-B");
+const C = Signal("virtual", "signal-C");
+const D = Signal("virtual", "signal-D");
+const input = CC(10 * B, 20 * C, -5 * D);
+const output: Network = when(input != 0).then(${explicitOutput}, 1 * A);`,
+    });
+    const plan = executeElaborationProgram(transformElaborationModule(parsed));
+    const producer = plan.producers.find(({ kind }) => kind === 'decider');
+    if (producer?.kind !== 'decider') throw new Error('Expected one Decider producer.');
+
+    expect(producer.outputs).toMatchObject([
+      {
+        kind: 'signal',
+        signal: signal('virtual', 'signal-A'),
+        refKind: 'single',
+      },
+      { kind: 'signal-constant', signal: signal('virtual', 'signal-A'), value: 1 },
+    ]);
+
+    const execution = elaborateDirectPlan(plan);
+    const simulation = execution.circuit.createSimulation();
+    simulation.step();
+    expect(
+      simulation.step().read(execution.network('output').id).get(signal('virtual', 'signal-A')),
+    ).toBe(28);
+  });
+
+  test.each([
+    {
+      label: 'a final non-Each condition',
+      source: `const A = Signal("virtual", "signal-A");
+const input = CC(5 * A);
+const output: Network = when(input[A] > 0).then(input.into(A));`,
+      failureText: 'input.into(A)',
+      message: 'A Decider input.into(Signal) output requires a final condition set that uses Each.',
+    },
+    {
+      label: 'a descriptor used in arithmetic',
+      source: `const A = Signal("virtual", "signal-A");
+const input = new Network();
+const value = input.into(A) + 1;`,
+      failureText: 'input.into(A) + 1',
+      message: 'input.into(Signal) is a Decider output descriptor and cannot be used as a value.',
+    },
+    {
+      label: 'a descriptor never used as an output',
+      source: `const A = Signal("virtual", "signal-A");
+const input = new Network();
+input.into(A);`,
+      failureText: 'input.into(A)',
+      message: 'input.into(Signal) is a Decider output descriptor and cannot be used as a value.',
+    },
+  ])('rejects $label at its source', ({ source, failureText, message }) => {
+    const parsed = parseFile({ path: 'invalid-explicit-concrete-copy.factorio.ts', text: source });
+    try {
+      executeElaborationProgram(transformElaborationModule(parsed));
+      expect.fail('Expected explicit Decider output intent to be rejected.');
+    } catch (error) {
+      expect(error).toBeInstanceOf(ElaborationExecutionError);
+      const failure = error as ElaborationExecutionError;
+      expect(failure.code).toBe('RT2027');
+      expect(failure.message).toContain(message);
+      expect(parsed.text.slice(failure.span.start, failure.span.end)).toContain(failureText);
+    }
+  });
+
   test('retains Each concrete-copy semantics for generated conditions and outputs', () => {
     const parsed = parseFile({
       path: 'generated-each-concrete-copy.factorio.ts',
