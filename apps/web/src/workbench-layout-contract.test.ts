@@ -21,6 +21,7 @@ describe('wide debugging workspace structure', () => {
   test('renders independent, keyboard-scoped file tab strips for both editor groups', () => {
     expect(html).toContain('id="project-editor-tabs"');
     expect(html).toContain('id="secondary-project-editor-tabs"');
+    expect(html).toContain('id="desktop-secondary-project-group"');
     expect(html).toContain('id="editor-secondary-drop-target"');
     expect(html).toContain('class="editor-secondary-drop-target"');
     expect(html).toContain('aria-label="Open project files"');
@@ -39,15 +40,26 @@ describe('wide debugging workspace structure', () => {
     expect(main).toContain('if (next.isConnected) next.focus();');
     expect(css).toContain('.project-file-tab');
     expect(css).toContain(".project-editor-tabs button[aria-selected='true']");
-    expect(css).toContain('.secondary-project-editor-tabs[data-focused=');
-    expect(css).toContain('.mobile-document-slot .project-file-tab-actions');
-    expect(css).toContain('@media (min-width: 861px) and (max-width: 1100px)');
     expect(css).toContain(
-      ".schematic-sidecar-header .secondary-project-editor-tabs .project-file-tab > [role='tab']",
+      ".secondary-project-group:has(.secondary-project-editor-tabs[data-focused='true'])",
     );
-    expect(css).toMatch(
-      /\.schematic-sidecar-header \.secondary-project-editor-tabs \.project-file-tab > \[role='tab'\] \{[^}]*white-space: nowrap;/,
+    expect(css).toContain('.mobile-document-slot .project-file-tab-actions');
+    expect(css).toContain('.project-document-group > .project-editor-tabs');
+    expect(css).toContain(".secondary-project-group .project-file-tab > [role='tab']");
+    expect(desktopCss).toContain(
+      '.project-document-strip:not(:has(.secondary-project-group:not([hidden])))',
     );
+    const header = html.slice(
+      html.indexOf('<div class="project-document-strip">'),
+      html.indexOf('<section class="document-views"'),
+    );
+    expect(header.indexOf('id="project-editor-tabs"')).toBeLessThan(
+      header.indexOf('id="secondary-project-editor-tabs"'),
+    );
+    expect(header).not.toContain('schematic-sidecar-title');
+    expect(header).toContain('id="desktop-schematic-close"');
+    expect(header).toContain('id="schematic-sidecar-go-to-definition"');
+    expect(css).toMatch(/\.secondary-project-group\s*\{[^}]*justify-content:\s*flex-end;/);
   });
 
   test('limits editor tab drag and drop to current desktop groups and reuses the Move transition', () => {
@@ -93,7 +105,7 @@ describe('wide debugging workspace structure', () => {
     expect(documentViewsStart).toBeGreaterThanOrEqual(0);
     expect(outputDockStart).toBeGreaterThan(documentViewsStart);
     expect(html.slice(documentViewsStart, outputDockStart)).toMatch(
-      /id="schematic-sidecar"[\s\S]*id="desktop-schematic-close"[\s\S]*<\/section>[\s\S]*id="secondary-editor-document"[\s\S]*id="editor-secondary-drop-target"[\s\S]*<\/section>\s*$/,
+      /id="schematic-sidecar"[\s\S]*<\/section>[\s\S]*id="secondary-editor-document"[\s\S]*id="editor-secondary-drop-target"[\s\S]*<\/section>\s*$/,
     );
     expect(main).toContain('schematicSidecar.append(visibleDocument)');
     expect(main).toContain('schematicDocumentPosition.after(panel)');
@@ -105,7 +117,7 @@ describe('wide debugging workspace structure', () => {
     expect(main).toContain("openBeside.setAttribute('aria-label', `Open ${file.path} beside`)");
     expect(main).toContain("secondaryEditorDocument.addEventListener('focusin'");
     expect(css).toContain(".document-views[data-schematic-split='true']");
-    expect(css).toContain('.schematic-sidecar-header');
+    expect(css).toContain('.project-document-strip');
     expect(css).toContain(
       ".document-views > .document-view[data-editor-group='primary'][data-focused='true']",
     );
@@ -401,6 +413,15 @@ describe('wide debugging workspace structure', () => {
       /id="waveform"\s+class="waveform debug-data-viewport"\s+role="region"\s+aria-label="Current circuit timeline"\s+tabindex="0"/,
     );
     expect(html).not.toContain('schematic-selection-config');
+    expect(html).not.toContain('Simulation details');
+    expect(html).not.toContain('live-circuit-details');
+    expect(main).not.toContain("'#proof-description'");
+    expect(main).not.toContain("'#network-colors'");
+    expect(main).toContain('graphMetrics: currentDemo?.graphMetrics');
+    expect(html).toContain('id="schematic-technical-details"');
+    expect(html).toContain('Source &amp; technical details');
+    expect(html).toContain('aria-describedby="schematic-source-reason"');
+    expect(html).toContain('aria-describedby="schematic-placement-reason"');
     expect(main).toContain("appendSchematicDetail('Configuration', node.configuration, true)");
     expect(main).toContain("term.className = 'schematic-field-wide'");
     const normalizedCss = css.replace(/\s+/g, ' ');

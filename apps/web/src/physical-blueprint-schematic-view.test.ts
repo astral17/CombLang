@@ -1989,7 +1989,7 @@ const output = (input + 1).at(-2.5, -1.25, 4);`;
     );
   });
 
-  test('masks only the selected same-color underpass across multiple crossings', async () => {
+  test('keeps same-color crossing paths continuous and marks only connected junctions', async () => {
     vi.stubGlobal('document', new FakeDocument());
     vi.useFakeTimers();
     const host = new FakeElement('div');
@@ -2018,6 +2018,8 @@ const output = (input + 1).at(-2.5, -1.25, 4);`;
     ).toBe(4);
     expect(junctionEdgeA.electricalGroupId).toBe(junctionEdgeB.electricalGroupId);
     let firstCrossing: { readonly x: number; readonly y: number } | undefined;
+    let secondCrossing: { readonly x: number; readonly y: number } | undefined;
+    let connectedJunction: { readonly x: number; readonly y: number } | undefined;
     const expectedPaths = new Map<string, string>();
     const routeJobFactory: PhysicalBlueprintRouteJobFactory = (scene) => {
       const job = createPhysicalBlueprintRouteJob(scene);
@@ -2042,6 +2044,7 @@ const output = (input + 1).at(-2.5, -1.25, 4);`;
           const x1 = startX + (endX - startX) * 0.4;
           const x2 = startX + (endX - startX) * 0.6;
           firstCrossing = { x: x1, y: underY };
+          secondCrossing = { x: x2, y: underY };
           const routePoints = new Map<
             string,
             readonly { readonly x: number; readonly y: number }[]
@@ -2093,6 +2096,7 @@ const output = (input + 1).at(-2.5, -1.25, 4);`;
             x: junctionSource.escape.x + 1,
             y: junctionSource.escape.y + 1,
           };
+          connectedJunction = junctionPoint;
           const branchPoints = (target: typeof junctionTargetA, branchX: number) => [
             junctionSource.anchor,
             junctionSource.escape,
@@ -2170,7 +2174,7 @@ const output = (input + 1).at(-2.5, -1.25, 4);`;
     const view = createView(host, () => {}, routeJobFactory);
     view.setArtifact(artifact, {
       sourceRevision: 11,
-      sourceText: 'edge-scoped crossing mask fixture',
+      sourceText: 'continuous crossing wire fixture',
       profileSelectionRevision: 1,
       buildIdentity: 22,
     });
@@ -2178,51 +2182,45 @@ const output = (input + 1).at(-2.5, -1.25, 4);`;
 
     const viewport = find(host, (element) => element.className === 'physical-schematic-viewport');
     const canvas = find(host, (element) => element.getAttribute('role') === 'group');
-    let underPath = find(host, (element) => element.dataset.edgeId === underEdge.id);
-    let neighborPath = find(host, (element) => element.dataset.edgeId === neighborEdge.id);
-    let firstMask = find(
-      host,
-      (element) =>
-        element.className === 'physical-wire-crossing-mask' &&
-        element.dataset.crossingUnderEdgeId === underEdge.id,
-    );
     if (
       viewport === undefined ||
       canvas === undefined ||
-      underPath === undefined ||
-      neighborPath === undefined ||
-      firstMask === undefined ||
-      firstCrossing === undefined
+      firstCrossing === undefined ||
+      secondCrossing === undefined ||
+      connectedJunction === undefined
     )
-      throw new Error('Expected edge-scoped masks and continuous route geometry.');
-    expect(firstMask.getAttribute('mask-type')).toBe('luminance');
-    expect(
-      firstMask.children.filter((child) => child.className === 'physical-wire-crossing-mask-gap'),
-    ).toHaveLength(2);
-    expect(underPath.getAttribute('mask')).toBe(`url(#${firstMask.getAttribute('id')})`);
-    expect(neighborPath.getAttribute('mask')).toBeNull();
-    expect(
-      find(host, (element) => element.dataset.edgeId === firstOverEdge.id)?.getAttribute('mask'),
-    ).toBeNull();
-    expect(
-      find(host, (element) => element.dataset.edgeId === secondOverEdge.id)?.getAttribute('mask'),
-    ).toBeNull();
-    expect(expectedPaths.get(underEdge.id)).toBe(underPath.getAttribute('d'));
-    expect(expectedPaths.get(neighborEdge.id)).toBe(neighborPath.getAttribute('d'));
-    expect(
-      find(host, (element) => element.dataset.edgeId === firstOverEdge.id)?.getAttribute('d'),
-    ).toBe(expectedPaths.get(firstOverEdge.id));
-    expect(
-      find(host, (element) => element.dataset.edgeId === secondOverEdge.id)?.getAttribute('d'),
-    ).toBe(expectedPaths.get(secondOverEdge.id));
+      throw new Error('Expected continuous route geometry and the connected junction.');
+    const expectContinuousColoredPaths = () => {
+      for (const edge of [underEdge, neighborEdge, firstOverEdge, secondOverEdge]) {
+        const path = find(host, (element) => element.dataset.edgeId === edge.id);
+        expect(path?.getAttribute('d')).toBe(expectedPaths.get(edge.id));
+        expect(path?.className.split(/\s+/)).toContain('physical-wire-red');
+        expect(path?.getAttribute('mask')).toBeNull();
+      }
+      expect(
+        host.descendants().some((element) => element.className.includes('crossing-mask')),
+      ).toBe(false);
+    };
+    expectContinuousColoredPaths();
     expect(
       host
         .descendants()
         .some((element) => element.className.includes('physical-wire-crossing-overpass')),
     ).toBe(false);
-    expect(
-      find(host, (element) => element.className.includes('physical-wire-junction-red')),
-    ).toBeDefined();
+    const junctions = host
+      .descendants()
+      .filter((element) => element.className.includes('physical-wire-junction-red'));
+    expect(junctions).toHaveLength(1);
+    expect(junctions[0]?.getAttribute('cx')).toBe(String(connectedJunction.x));
+    expect(junctions[0]?.getAttribute('cy')).toBe(String(connectedJunction.y));
+    for (const crossing of [firstCrossing, secondCrossing])
+      expect(
+        junctions.some(
+          (junction) =>
+            junction.getAttribute('cx') === String(crossing.x) &&
+            junction.getAttribute('cy') === String(crossing.y),
+        ),
+      ).toBe(false);
     expect(host.descendants().some((element) => element.className === 'physical-tile-cross')).toBe(
       true,
     );
@@ -2250,24 +2248,9 @@ const output = (input + 1).at(-2.5, -1.25, 4);`;
       pointerId: 51,
     });
     viewport.dispatch('pointerup', { pointerId: 51 });
-    underPath = find(host, (element) => element.dataset.edgeId === underEdge.id);
-    neighborPath = find(host, (element) => element.dataset.edgeId === neighborEdge.id);
-    firstMask = find(
-      host,
-      (element) =>
-        element.className === 'physical-wire-crossing-mask' &&
-        element.dataset.crossingUnderEdgeId === underEdge.id,
-    );
-    expect(firstMask).toBeDefined();
-    expect(
-      firstMask?.children.filter((child) => child.className === 'physical-wire-crossing-mask-gap'),
-    ).toHaveLength(2);
-    expect(underPath?.getAttribute('mask')).toBe(`url(#${firstMask?.getAttribute('id')})`);
-    expect(neighborPath?.getAttribute('mask')).toBeNull();
     expect(pixelX()).toBeGreaterThan(0);
     expect(pixelX()).toBeLessThan(5);
-    expect(expectedPaths.get(underEdge.id)).toBe(underPath?.getAttribute('d'));
-    expect(expectedPaths.get(neighborEdge.id)).toBe(neighborPath?.getAttribute('d'));
+    expectContinuousColoredPaths();
 
     const pixelY = () => {
       const viewBox = canvas.getAttribute('viewBox')?.split(' ').map(Number);
@@ -2283,18 +2266,7 @@ const output = (input + 1).at(-2.5, -1.25, 4);`;
         clientY: pixelY(),
         deltaY: -120,
       });
-    underPath = find(host, (element) => element.dataset.edgeId === underEdge.id);
-    firstMask = find(
-      host,
-      (element) =>
-        element.className === 'physical-wire-crossing-mask' &&
-        element.dataset.crossingUnderEdgeId === underEdge.id,
-    );
-    expect(underPath?.getAttribute('mask')).toBe(`url(#${firstMask?.getAttribute('id')})`);
-    expect(
-      firstMask?.children.filter((child) => child.className === 'physical-wire-crossing-mask-gap'),
-    ).toHaveLength(2);
-    expect(expectedPaths.get(underEdge.id)).toBe(underPath?.getAttribute('d'));
+    expectContinuousColoredPaths();
   });
 
   test('scales junction dots for screen readability within the neighboring track gap', async () => {

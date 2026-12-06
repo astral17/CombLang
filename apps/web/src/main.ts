@@ -100,7 +100,10 @@ import { createPhysicalBlueprintSchematicView } from './physical-blueprint-schem
 import { createCircuitSchematicLiveView } from './circuit-schematic-live-view.js';
 import { createSourceSchematicChooserView } from './source-schematic-chooser-view.js';
 import { SourceOriginQueryState } from './source-schematic-navigation.js';
-import { renderSchematicPortWindow } from './circuit-schematic-inspector.js';
+import {
+  renderSchematicPortWindow,
+  schematicDirectionLabel,
+} from './circuit-schematic-inspector.js';
 import {
   sourceCommentPreviewByOwner,
   sourceCommentPreviewForSelection,
@@ -457,7 +460,9 @@ const desktopSchematicClose = requiredElement<HTMLButtonElement>('#desktop-schem
 const documentViews = requiredElement<HTMLElement>('.document-views');
 const editorSecondaryDropTarget = requiredElement<HTMLElement>('#editor-secondary-drop-target');
 const schematicSidecar = requiredElement<HTMLElement>('#schematic-sidecar');
-const schematicSidecarTitle = requiredElement<HTMLElement>('#schematic-sidecar-title');
+const desktopSecondaryProjectGroup = requiredElement<HTMLElement>(
+  '#desktop-secondary-project-group',
+);
 const schematicSidecarDefinition = requiredElement<HTMLButtonElement>(
   '#schematic-sidecar-go-to-definition',
 );
@@ -577,13 +582,6 @@ function placeWorkspaceStatus(): void {
 placeWorkspaceStatus();
 const proof = requiredElement<HTMLElement>('.proof');
 const proofTitle = requiredElement<HTMLHeadingElement>('#proof-title');
-const proofDescription = requiredElement<HTMLParagraphElement>('#proof-description');
-const proofCombinators = requiredElement<HTMLElement>('#proof-combinators');
-const proofAttachments = requiredElement<HTMLElement>('#proof-attachments');
-const proofStages = requiredElement<HTMLElement>('#proof-stages');
-const proofFeedback = requiredElement<HTMLElement>('#proof-feedback');
-const proofLatency = requiredElement<HTMLElement>('#proof-latency');
-const proofFolds = requiredElement<HTMLElement>('#proof-folds');
 const waveform = requiredElement<HTMLElement>('#waveform');
 const waveformNetwork = requiredElement<HTMLSelectElement>('#waveform-network');
 const waveformViewLabel = requiredElement<HTMLElement>('#waveform-view-label');
@@ -664,8 +662,6 @@ const stateNetworkTargets = new SimulationNetworkSelectController(
   simulationNetworkSelectPort(stateNetwork),
   { defaultToFirst: true },
 );
-const instancePaths = requiredElement<HTMLElement>('#instance-paths');
-const networkColors = requiredElement<HTMLElement>('#network-colors');
 const blueprintStatus = requiredElement<HTMLOutputElement>('#blueprint-status');
 const blueprintAdvisories = requiredElement<HTMLElement>('#blueprint-advisories');
 const blueprintResult = requiredElement<HTMLPreElement>('#blueprint-result');
@@ -676,8 +672,13 @@ const copyBlueprintButtons = [
 const includeNumericParameters = requiredElement<HTMLInputElement>('#blueprint-parameters');
 const includeSourceComments = requiredElement<HTMLInputElement>('#blueprint-source-comments');
 const schematicSelectionPanel = requiredElement<HTMLElement>('#schematic-selection-details');
+const schematicSelectionContext = requiredElement<HTMLElement>('#schematic-selection-context');
 const schematicSelectionTitle = requiredElement<HTMLHeadingElement>('#schematic-selection-title');
 const schematicSelectionFields = requiredElement<HTMLElement>('#schematic-selection-fields');
+const schematicTechnicalFields = requiredElement<HTMLElement>('#schematic-technical-fields');
+const schematicTechnicalDetails = requiredElement<HTMLDetailsElement>(
+  '#schematic-technical-details',
+);
 const schematicNetworkParticipants = requiredElement<HTMLElement>(
   '#schematic-network-participants',
 );
@@ -700,7 +701,9 @@ const schematicSourceJump = requiredElement<HTMLButtonElement>('#schematic-sourc
 const schematicSourceReason = requiredElement<HTMLOutputElement>('#schematic-source-reason');
 const schematicPlacementJump = requiredElement<HTMLButtonElement>('#schematic-placement-jump');
 const schematicPlacementReason = requiredElement<HTMLOutputElement>('#schematic-placement-reason');
-const placementEditControlsSection = requiredElement<HTMLElement>('#placement-edit-controls');
+const placementEditControlsSection = requiredElement<HTMLDetailsElement>(
+  '#placement-edit-controls',
+);
 const placementEditX = requiredElement<HTMLInputElement>('#placement-edit-x');
 const placementEditY = requiredElement<HTMLInputElement>('#placement-edit-y');
 const placementEditPreviewButton = requiredElement<HTMLButtonElement>('#placement-edit-preview');
@@ -903,7 +906,6 @@ const mobileTransportControls = [
   [timelineWindow.parentElement!, mobileTickControls],
   [simulationStop, mobileTickControls],
   [requiredElement<HTMLElement>('#state-editor-details'), mobileTickControls],
-  [requiredElement<HTMLElement>('.live-circuit-details'), mobileTickControls],
   [requiredElement<HTMLElement>('.parameter-panel-details'), mobileTickControls],
   [requiredElement<HTMLInputElement>('#trace-start').parentElement!, mobileTraceRangeControls],
   [requiredElement<HTMLInputElement>('#trace-window').parentElement!, mobileTraceRangeControls],
@@ -996,7 +998,6 @@ let pendingParameterOverrides: readonly SourceParameterOverride[] | undefined;
 let acceptedSourceArtifact: SourceCircuitArtifact | undefined;
 let placementCandidateWorkerRevision = 0;
 let sourcePipelineDiagnostics: readonly Diagnostic[] = [];
-let currentFoldedOperations = 0;
 let renderTimer: ReturnType<typeof setTimeout> | undefined;
 let copyResetTimer: ReturnType<typeof setTimeout> | undefined;
 let currentBlueprintJson: string | undefined;
@@ -1289,15 +1290,11 @@ function renderDesktopSidecar(): boolean {
     schematicSidecar.append(visibleDocument);
   if (visibleDocument === secondaryEditorDocument) secondaryEditorDocument.hidden = false;
   schematicSidecar.hidden = !isOpen;
+  desktopSecondaryProjectGroup.hidden = !isOpen;
   schematicSidecar.dataset.editorGroup = 'secondary';
   schematicSidecar.dataset.focused = String(
     isOpen && desktopSidecarKind === 'editor' && workbenchEditorGroups.focusedGroup === 'secondary',
   );
-  schematicSidecarTitle.textContent =
-    desktopSidecarKind === 'schematic'
-      ? 'Schematic'
-      : (workbenchEditorGroups.secondaryFile ?? 'Secondary file');
-  schematicSidecarTitle.hidden = desktopSidecarKind === 'editor';
   schematicSidecarDefinition.hidden = desktopSidecarKind !== 'editor';
   documentViews.dataset.schematicSplit = String(isOpen);
   workbenchShell.dataset.schematicSplit = String(isOpen);
@@ -1467,6 +1464,19 @@ function currentSchematicIdentity(): CircuitSchematicIdentity {
 }
 
 function appendSchematicDetail(label: string, value: string, wide = false): void {
+  appendSchematicDetailTo(schematicSelectionFields, label, value, wide);
+}
+
+function appendSchematicTechnicalDetail(label: string, value: string, wide = false): void {
+  appendSchematicDetailTo(schematicTechnicalFields, label, value, wide);
+}
+
+function appendSchematicDetailTo(
+  target: HTMLElement,
+  label: string,
+  value: string,
+  wide: boolean,
+): void {
   const term = document.createElement('dt');
   term.textContent = label;
   const description = document.createElement('dd');
@@ -1475,7 +1485,7 @@ function appendSchematicDetail(label: string, value: string, wide = false): void
     term.className = 'schematic-field-wide';
     description.className = 'schematic-field-wide';
   }
-  schematicSelectionFields.append(term, description);
+  target.append(term, description);
 }
 
 function appendSchematicDescription(value: string): void {
@@ -1484,7 +1494,7 @@ function appendSchematicDescription(value: string): void {
   const description = document.createElement('dd');
   description.className = 'schematic-field-wide schematic-source-description';
   description.textContent = value;
-  schematicSelectionFields.append(term, description);
+  schematicTechnicalFields.append(term, description);
 }
 
 function placementNumberText(value: number): string {
@@ -1517,6 +1527,7 @@ function currentPlacementEditContext(): PlacementEditContext {
 }
 
 function renderPlacementEditState(state: PlacementEditControllerState): void {
+  if (state.proposal !== undefined) placementEditControlsSection.open = true;
   placementEditStatus.textContent = state.status;
   placementEditGlobalStatus.textContent = state.undoAvailable ? state.status : '';
   placementEditUndoButton.hidden = !state.undoAvailable;
@@ -1771,16 +1782,22 @@ function renderSchematicSelection(): void {
   renderSchematicNetworkParticipants(node);
   schematicSelectionPanel.hidden = node === undefined;
   schematicSelectionFields.replaceChildren();
+  schematicTechnicalFields.replaceChildren();
+  schematicTechnicalDetails.hidden = true;
   schematicSourceJump.disabled = true;
   schematicSourceReason.textContent = '';
   schematicPlacementJump.disabled = true;
   schematicPlacementReason.textContent = '';
   if (node === undefined) {
+    schematicSelectionContext.textContent = 'Schematic selection';
+    schematicSourceJump.hidden = false;
+    schematicPlacementJump.hidden = false;
     selectedDeciderInspectorKey = '';
     selectedDeciderInspectorState = { section: 'conditions', page: 0 };
     circuitSchematic.setPlacementDragTarget(undefined);
     armDisplayedPlacementCandidateDragTarget();
     placementEditControlsSection.hidden = true;
+    placementEditControlsSection.open = false;
     placementEditX.disabled = true;
     placementEditY.disabled = true;
     placementEditPreviewButton.disabled = true;
@@ -1790,11 +1807,29 @@ function renderSchematicSelection(): void {
     return;
   }
 
-  schematicSelectionTitle.textContent = node.label;
-  appendSchematicDetail('Kind', node.subtitle);
-  if (node.networkColor !== undefined) appendSchematicDetail('Resolved color', node.networkColor);
+  schematicSelectionContext.textContent =
+    workbenchViewState.inspectionContext.kind === 'test' ? 'Recorded Test' : 'Schematic selection';
+  schematicSourceJump.hidden = node.kind === 'network';
+  schematicPlacementJump.hidden = node.kind === 'network';
+  schematicSelectionTitle.textContent =
+    node.kind === 'entity'
+      ? node.label
+          .split(/[-_\s]+/)
+          .filter(Boolean)
+          .map((part) => `${part[0]!.toLocaleUpperCase()}${part.slice(1)}`)
+          .join(' ')
+      : node.label;
+  appendSchematicDetail(
+    'Kind',
+    node.kind === 'entity'
+      ? 'Physical device'
+      : node.kind === 'network'
+        ? 'Network'
+        : node.subtitle,
+  );
+  if (node.networkColor !== undefined) appendSchematicDetail('Color', node.networkColor);
   if (node.aliasCount !== undefined) {
-    appendSchematicDetail(
+    appendSchematicTechnicalDetail(
       'Aliases',
       displaySchematicValue(
         node.facets.filter((facet) => facet.startsWith('Alias:')).join(', '),
@@ -1802,27 +1837,31 @@ function renderSchematicSelection(): void {
       ) || 'No readable aliases on this page',
     );
     if ((node.omittedAliases ?? 0) > 0)
-      appendSchematicDetail('Additional aliases', String(node.omittedAliases));
+      appendSchematicTechnicalDetail('Additional aliases', String(node.omittedAliases));
   }
   if (node.facets.length > 0 && node.kind !== 'network') {
-    appendSchematicDetail('Producer', displaySchematicValue(node.facets.join(' · '), 2000), true);
+    appendSchematicTechnicalDetail(
+      'Producer facets',
+      displaySchematicValue(node.facets.join(' · '), 2000),
+      true,
+    );
   }
   if (node.omittedFacets > 0)
-    appendSchematicDetail('Additional producer facets', String(node.omittedFacets));
+    appendSchematicTechnicalDetail('Additional producer facets', String(node.omittedFacets));
   if (node.instancePath.length > 0)
-    appendSchematicDetail(
+    appendSchematicTechnicalDetail(
       'Instance path',
       displaySchematicValue(node.instancePath.join(' → '), 512),
       true,
     );
   if (node.source !== undefined) {
-    appendSchematicDetail(
+    appendSchematicTechnicalDetail(
       'Source origin',
       `${displaySchematicValue(node.source.fileId)} · offsets ${node.source.start}–${node.source.end}`,
       true,
     );
-  } else {
-    appendSchematicDetail('Source origin', 'Not recorded', true);
+  } else if (node.kind !== 'network') {
+    appendSchematicTechnicalDetail('Source origin', 'Not recorded', true);
   }
   if (
     workbenchViewState.inspectionContext.kind === 'test' &&
@@ -1838,6 +1877,8 @@ function renderSchematicSelection(): void {
   const placement = node.placement;
   const liveWorkspace = workbenchViewState.inspectionContext.kind === 'workspace';
   placementEditControlsSection.hidden = node.kind === 'network';
+  if (placementEditController?.state().proposal !== undefined)
+    placementEditControlsSection.open = true;
   const placementContext = currentPlacementEditContext();
   const placementCapability = inspectPlacementEditCapability(placementContext);
   const parameterBindingPending = pendingParameterOverrides !== undefined;
@@ -1907,23 +1948,24 @@ function renderSchematicSelection(): void {
         ? placementCapability.reason
         : 'Drag the selected device in the schematic, or enter X/Y here, then Preview.';
   if (placement !== undefined) {
-    appendSchematicDetail(
-      'Effective physical placement',
-      `x ${placement.x}, y ${placement.y}, direction ${placement.direction ?? 'not explicitly specified'}`,
-    );
+    appendSchematicDetail('Position', `x ${placement.x}, y ${placement.y}`);
+    appendSchematicDetail('Direction', schematicDirectionLabel(placement.direction));
   }
   if (node.placementOrigin !== undefined) {
     const origin = node.placementOrigin;
     if (origin.source !== undefined) {
-      appendSchematicDetail(
+      appendSchematicTechnicalDetail(
         'Placement origin',
         `${origin.kind} · ${displaySchematicValue(origin.source.fileId)} · offsets ${origin.source.start}–${origin.source.end}`,
       );
     } else {
-      appendSchematicDetail('Placement origin', `${origin.kind} · source span not recorded`);
+      appendSchematicTechnicalDetail(
+        'Placement origin',
+        `${origin.kind} · source span not recorded`,
+      );
     }
     if ((node.placementOriginInstanceCount ?? 0) > 1)
-      appendSchematicDetail(
+      appendSchematicTechnicalDetail(
         'Instances at this placement site',
         String(node.placementOriginInstanceCount),
       );
@@ -1943,35 +1985,33 @@ function renderSchematicSelection(): void {
       schematicPlacementJump.disabled = false;
     }
   } else if (placement !== undefined) {
-    appendSchematicDetail(
+    appendSchematicTechnicalDetail(
       'Placement origin',
       'Not recorded; constructor placement is not inferred.',
     );
     schematicPlacementReason.textContent =
       'This position is automatic. A unique source-backed creation expression can receive explicit coordinates.';
-  } else if (node.kind === 'network') {
-    schematicPlacementReason.textContent = 'Networks have no physical body to move.';
-  } else {
+  } else if (node.kind !== 'network') {
     schematicPlacementReason.textContent =
       'No native physical coordinates are available for this object.';
   }
 
   const hasPortDetails =
-    node.kind === 'network' ||
-    node.ports.length > 0 ||
-    (node.portCount ?? 0) > 0 ||
-    node.omittedPorts > 0 ||
-    node.omittedRoleAnnotations > 0;
+    node.kind !== 'network' &&
+    (node.ports.length > 0 ||
+      (node.portCount ?? 0) > 0 ||
+      node.omittedPorts > 0 ||
+      node.omittedRoleAnnotations > 0);
   if (hasPortDetails) {
     const term = document.createElement('dt');
-    term.textContent = node.kind === 'network' ? 'Recorded participants' : 'Port entries';
+    term.textContent = 'Port entries';
     const description = document.createElement('dd');
     renderSchematicPortWindow(description, node, circuitSchematic.currentPage(), (nodeId) =>
       circuitSchematic.revealNode(nodeId),
     );
-    schematicSelectionFields.append(term, description);
+    schematicTechnicalFields.append(term, description);
   } else if (node.kind === 'entity') {
-    appendSchematicDetail('Recorded ports', 'No port bindings were recorded for this Entity.');
+    appendSchematicTechnicalDetail('Recorded ports', 'No port bindings were recorded.');
   }
   if (node.configuration !== undefined) {
     appendSchematicDetail('Configuration', node.configuration, true);
@@ -2013,6 +2053,8 @@ function renderSchematicSelection(): void {
     selectedDeciderInspectorState = { section: 'conditions', page: 0 };
   }
 
+  schematicTechnicalDetails.hidden = schematicTechnicalFields.childElementCount === 0;
+  if (node.kind === 'network') return;
   if (!fresh) {
     schematicSourceReason.textContent =
       'This schematic is stale; navigation is disabled until the current workspace finishes compiling.';
@@ -5132,10 +5174,6 @@ function refreshSimulationSummary(): void {
               ? 'Worker error'
               : `T${selectedSimulationTick} paused`;
   proofTitle.textContent = `T${selectedSimulationTick} selected`;
-  proofDescription.textContent =
-    selectedSimulationTick === 0
-      ? 'Simulation starts paused at T0 with every Network empty; every absent signal reads as zero. Edit this snapshot or advance time.'
-      : 'Select any captured row to inspect it. A confirmed edit or run from an older tick starts a new branch and discards later ticks.';
   refreshMobileDebugSummary();
 }
 
@@ -5225,16 +5263,6 @@ function updateTimelineTargets(page: SimulationNetworkPage): void {
   networkOptionsPaging.hidden = page.total <= page.networks.length;
   networkOptionsPrevious.disabled = page.offset <= 0;
   networkOptionsNext.disabled = end >= page.total;
-  networkColors.replaceChildren(
-    ...page.networks.map((network) => {
-      const item = document.createElement('span');
-      item.dataset.color = network.color;
-      const displayName = displayNetworkName(network.displayName ?? network.name);
-      item.textContent = `${displayName} · ${network.color}`;
-      item.title = network.name;
-      return item;
-    }),
-  );
   requestedTimelineViewKey = '';
   renderTimeline();
   renderLiveValuesSnapshot();
@@ -6144,13 +6172,6 @@ function renderProofError(
     compiledPlan === undefined
       ? 'Current source is not simulatable yet'
       : 'Circuit compiled; preview failed';
-  proofDescription.textContent = message;
-  proofCombinators.textContent = '—';
-  proofAttachments.textContent = '—';
-  proofStages.textContent = '—';
-  proofFeedback.textContent = '—';
-  proofLatency.textContent = '—';
-  proofFolds.textContent = '—';
   const empty = document.createElement('p');
   empty.className = 'proof-empty';
   empty.textContent =
@@ -6162,8 +6183,6 @@ function renderProofError(
     Object.assign(document.createElement('option'), { value: '', textContent: 'All Networks' }),
   );
   waveformViewLabel.textContent = 'Networks overview';
-  instancePaths.replaceChildren();
-  networkColors.replaceChildren();
   renderBlueprintPanel(
     selectBlueprintPanel({
       parameters: includeNumericParameters.checked,
@@ -6186,14 +6205,6 @@ function renderSymbolicProofWaiting(): void {
   proof.dataset.state = 'valid';
   proof.setAttribute('aria-busy', 'false');
   proofTitle.textContent = 'Concrete preview is waiting for parameter values';
-  proofDescription.textContent =
-    'The source is valid, but it has no single public circuit plan. Test cases can bind their own values.';
-  proofCombinators.textContent = '—';
-  proofAttachments.textContent = '—';
-  proofStages.textContent = '—';
-  proofFeedback.textContent = '—';
-  proofLatency.textContent = '—';
-  proofFolds.textContent = String(currentFoldedOperations);
   const empty = document.createElement('p');
   empty.className = 'proof-empty';
   empty.textContent = 'Add { parameters: [...] } to test cases that need explicit values.';
@@ -6202,13 +6213,10 @@ function renderSymbolicProofWaiting(): void {
     Object.assign(document.createElement('option'), { value: '', textContent: 'All Networks' }),
   );
   waveformViewLabel.textContent = 'Networks overview';
-  instancePaths.replaceChildren();
-  networkColors.replaceChildren();
 }
 
 function renderSourceProof(
   plan: DirectElaborationPlan,
-  foldedOperations: number,
   resolvedCircuit?: ResolvedCircuit,
   bound = false,
   blueprintAdvisories?: readonly BlueprintExportAdvisory[],
@@ -6249,31 +6257,6 @@ function renderSourceProof(
   proof.dataset.state = 'valid';
   proof.setAttribute('aria-busy', 'false');
   stateStatus.textContent = '';
-  proofCombinators.textContent = String(demo.combinators);
-  proofAttachments.textContent = String(demo.attachments);
-  proofStages.textContent = demo.graphMetrics.depth?.toString() ?? 'unknown';
-  proofFeedback.textContent = String(demo.graphMetrics.feedbackComponents.length);
-  proofLatency.textContent = demo.graphMetrics.unknownLatency ? 'unknown' : 'known';
-  proofFolds.textContent = String(foldedOperations);
-  const callPaths = new Map<string, Set<string>>();
-  for (const producer of plan.producers) {
-    for (const path of producer.instancePath) {
-      const kinds = callPaths.get(path) ?? new Set<string>();
-      kinds.add(producer.kind);
-      callPaths.set(path, kinds);
-    }
-  }
-  instancePaths.replaceChildren(
-    ...[...callPaths].map(([path, kinds], index) => {
-      const item = document.createElement('span');
-      item.dataset.step = String(index + 1);
-      const name = document.createTextNode(path);
-      const kind = document.createElement('b');
-      kind.textContent = [...kinds].join('+');
-      item.replaceChildren(name, kind);
-      return item;
-    }),
-  );
   refreshSimulationSummary();
   const blueprint = blueprintJsonForArtifact(artifact);
   currentConcreteBlueprintExport = {
@@ -7308,7 +7291,6 @@ function handleWorkerMessage(
       try {
         const concrete = renderSourceProof(
           bound.plan,
-          currentFoldedOperations,
           bound.resolvedCircuit,
           true,
           bound.blueprintAdvisories,
@@ -7460,7 +7442,6 @@ function handleWorkerMessage(
     (summary) => summary.operatorDomain === 'compile-time',
   ).length;
   const sourceFunctions = parsed.semantics.filter((summary) => summary.kind === 'function').length;
-  currentFoldedOperations = foldedOperations;
   const syntaxErrors = syntaxDiagnostics.filter((diagnostic) => diagnostic.severity === 'error');
   const compilerErrors = diagnostics.filter((diagnostic) => diagnostic.severity === 'error');
   const warnings = diagnostics.filter((diagnostic) => diagnostic.severity === 'warning');
@@ -7556,7 +7537,6 @@ function handleWorkerMessage(
       currentResolvedCircuit = previewResolvedCircuit;
       concrete = renderSourceProof(
         previewPlan,
-        foldedOperations,
         previewResolvedCircuit,
         false,
         parsed.blueprintAdvisories,

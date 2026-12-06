@@ -848,9 +848,7 @@ describe('parameter controls browser wiring contract', () => {
       main.indexOf('if (event.data.revision !== currentRevision)'),
     );
     expect(branch).toContain('event.data.sourceRevision !== currentRevision');
-    expect(branch.replace(/\s+/g, ' ')).toContain(
-      'bound.plan, currentFoldedOperations, bound.resolvedCircuit',
-    );
+    expect(branch.replace(/\s+/g, ' ')).toContain('bound.plan, bound.resolvedCircuit');
     expect(branch.indexOf('renderSourceProof(')).toBeLessThan(
       branch.indexOf('currentPlan = bound.plan'),
     );

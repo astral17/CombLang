@@ -5,6 +5,18 @@ import {
   type SchematicPort,
 } from './circuit-schematic-data.js';
 
+const cardinalDirectionLabels = new Map([
+  [0, 'North'],
+  [4, 'East'],
+  [8, 'South'],
+  [12, 'West'],
+]);
+
+export function schematicDirectionLabel(direction: number | undefined): string {
+  if (direction === undefined) return 'Not specified';
+  return cardinalDirectionLabels.get(direction) ?? `Direction ${direction}`;
+}
+
 export interface SchematicPortWindow {
   readonly ports: readonly SchematicPort[];
   readonly totalPortCount: number;

@@ -2,7 +2,19 @@ import { describe, expect, test } from 'vitest';
 import type { PlacementOrigin } from '@comblang/compiler/ir';
 import { sourceFileId } from '@comblang/shared';
 
+import { schematicDirectionLabel } from './circuit-schematic-inspector.js';
 import { inspectPlacementOrigin } from './circuit-schematic-placement.js';
+
+test('labels physical placement directions using Factorio cardinal values', () => {
+  expect([0, 4, 8, 12, 2, undefined].map(schematicDirectionLabel)).toEqual([
+    'North',
+    'East',
+    'South',
+    'West',
+    'Direction 2',
+    'Not specified',
+  ]);
+});
 
 const fileId = sourceFileId('main.factorio.ts');
 

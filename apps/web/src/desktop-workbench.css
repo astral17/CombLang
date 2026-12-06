@@ -8,16 +8,31 @@
 }
 
 .project-document-strip {
-  display: flex;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+  column-gap: 8px;
+  align-items: stretch;
   grid-row: 1;
   min-width: 0;
 }
 
-.project-document-strip:has(.project-editor-tabs[hidden]) {
-  display: none;
+.project-document-group {
+  min-width: 0;
 }
 
-.project-document-strip > .project-editor-tabs {
+.primary-project-group {
+  grid-column: 1;
+}
+
+.secondary-project-group {
+  grid-column: 2;
+}
+
+.project-document-strip:not(:has(.secondary-project-group:not([hidden]))) .primary-project-group {
+  grid-column: 1 / -1;
+}
+
+.project-document-group > .project-editor-tabs {
   flex: 1 1 0;
 }
 
@@ -375,9 +390,25 @@
 
   .project-document-strip {
     --project-tab-height: 38px;
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
     min-height: var(--project-tab-height);
     background: var(--desktop-chrome);
     box-shadow: inset 0 -1px var(--desktop-edge);
+  }
+
+  .project-document-group {
+    min-height: var(--project-tab-height);
+    align-items: stretch;
+  }
+
+  .project-document-group > :is(button, strong) {
+    min-height: var(--project-tab-height);
+    font-size: var(--ui-font-size);
+  }
+
+  .project-document-group > .project-editor-tabs {
+    min-height: var(--project-tab-height);
   }
 
   .workbench-shell :is(.project-editor-tabs, .inspector-tabs, .live-view-tabs) button[role='tab'],
@@ -391,15 +422,22 @@
     padding-inline: 8px;
   }
 
-  .project-document-strip > .project-editor-tabs {
+  .project-document-group > .project-editor-tabs {
     gap: 0;
     padding: 0;
     border: 0;
   }
 
   .project-file-tab {
+    flex: 0 0 auto;
+    min-width: 0;
     max-width: 15rem;
     border-right: 1px solid var(--desktop-edge);
+  }
+
+  .project-file-tab > [role='tab'] {
+    min-width: 0;
+    flex: 1 1 auto;
   }
 
   .project-document-strip .project-file-tab:has([aria-selected='true']),

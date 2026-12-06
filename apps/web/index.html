@@ -400,31 +400,63 @@
 
       <section id="editor-column" class="editor-column" aria-label="Editor and output">
         <div class="project-document-strip">
-          <nav
-            id="project-editor-tabs"
-            class="project-editor-tabs"
-            role="tablist"
-            aria-label="Open project files"
-          ></nav>
-          <button
-            id="desktop-schematic-open-beside"
-            class="desktop-workbench-only"
-            type="button"
-            aria-controls="schematic-document"
-            aria-pressed="false"
-            title="Open Schematic beside the current document"
+          <div class="project-document-group primary-project-group">
+            <nav
+              id="project-editor-tabs"
+              class="project-editor-tabs"
+              role="tablist"
+              aria-label="Open project files"
+            ></nav>
+            <button
+              id="desktop-schematic-open-beside"
+              class="desktop-workbench-only"
+              type="button"
+              aria-controls="schematic-document"
+              aria-pressed="false"
+              title="Open Schematic beside the current document"
+            >
+              Open beside
+            </button>
+            <button
+              id="desktop-schematic-view"
+              class="desktop-workbench-only"
+              type="button"
+              aria-controls="schematic-document"
+              aria-pressed="false"
+            >
+              Schematic
+            </button>
+          </div>
+          <div
+            id="desktop-secondary-project-group"
+            class="project-document-group secondary-project-group"
+            hidden
           >
-            Open beside
-          </button>
-          <button
-            id="desktop-schematic-view"
-            class="desktop-workbench-only"
-            type="button"
-            aria-controls="schematic-document"
-            aria-pressed="false"
-          >
-            Schematic
-          </button>
+            <nav
+              id="secondary-project-editor-tabs"
+              class="project-editor-tabs secondary-project-editor-tabs"
+              role="tablist"
+              aria-label="Sidecar editor files"
+              hidden
+            ></nav>
+            <button
+              id="schematic-sidecar-go-to-definition"
+              type="button"
+              aria-label="Go to definition in side-by-side file"
+              title="Go to definition"
+              hidden
+            >
+              Definition
+            </button>
+            <button
+              id="desktop-schematic-close"
+              type="button"
+              aria-label="Close side-by-side pane"
+              title="Close pane"
+            >
+              ×
+            </button>
+          </div>
         </div>
         <section class="document-views" aria-label="Active document">
           <section
@@ -605,35 +637,7 @@
             class="schematic-sidecar"
             aria-label="Side-by-side workspace pane"
             hidden
-          >
-            <header class="schematic-sidecar-header">
-              <strong id="schematic-sidecar-title">Schematic</strong>
-              <nav
-                id="secondary-project-editor-tabs"
-                class="project-editor-tabs secondary-project-editor-tabs"
-                role="tablist"
-                aria-label="Sidecar editor files"
-                hidden
-              ></nav>
-              <button
-                id="schematic-sidecar-go-to-definition"
-                type="button"
-                aria-label="Go to definition in side-by-side file"
-                title="Go to definition"
-                hidden
-              >
-                Definition
-              </button>
-              <button
-                id="desktop-schematic-close"
-                type="button"
-                aria-label="Close side-by-side pane"
-                title="Close pane"
-              >
-                ×
-              </button>
-            </header>
-          </section>
+          ></section>
           <section
             id="secondary-editor-document"
             class="document-view secondary-editor-document"
@@ -783,11 +787,23 @@
             <section id="schematic-selection-details" class="schematic-inspector" hidden>
               <div class="schematic-inspector-heading">
                 <div>
-                  <p class="section-kicker">Live workspace</p>
+                  <p id="schematic-selection-context" class="section-kicker">Schematic selection</p>
                   <h3 id="schematic-selection-title">Selected schematic object</h3>
                 </div>
-                <button id="schematic-source-jump" type="button" disabled>Go to source</button>
-                <button id="schematic-placement-jump" type="button" disabled>
+                <button
+                  id="schematic-source-jump"
+                  type="button"
+                  aria-describedby="schematic-source-reason"
+                  disabled
+                >
+                  Go to source
+                </button>
+                <button
+                  id="schematic-placement-jump"
+                  type="button"
+                  aria-describedby="schematic-placement-reason"
+                  disabled
+                >
                   Go to placement
                 </button>
                 <button
@@ -800,9 +816,12 @@
                 </button>
               </div>
               <dl id="schematic-selection-fields" class="schematic-selection-fields"></dl>
+              <details id="schematic-technical-details" class="schematic-technical-details">
+                <summary>Source &amp; technical details</summary>
+                <dl id="schematic-technical-fields" class="schematic-selection-fields"></dl>
+              </details>
               <section id="schematic-network-participants" hidden>
                 <h4>Network participants</h4>
-                <p>Matched from Entity bindings and Producer input/output references.</p>
                 <output id="schematic-network-participant-count" aria-live="polite"></output>
                 <ul id="schematic-network-participant-list"></ul>
                 <div class="schematic-catalog-paging">
@@ -817,8 +836,8 @@
               </section>
               <output id="schematic-source-reason" aria-live="polite"></output>
               <output id="schematic-placement-reason" aria-live="polite"></output>
-              <section id="placement-edit-controls" class="placement-edit-controls" hidden>
-                <h4>Move object</h4>
+              <details id="placement-edit-controls" class="placement-edit-controls" hidden>
+                <summary>Move object</summary>
                 <div class="placement-edit-inputs">
                   <label for="placement-edit-x"
                     >x <input id="placement-edit-x" type="number" step="any"
@@ -848,7 +867,7 @@
                     <pre id="placement-edit-after"></pre>
                   </div>
                 </section>
-              </section>
+              </details>
             </section>
             <section class="proof" aria-labelledby="proof-title">
               <h2 id="proof-title" class="visually-hidden">Live circuit simulation</h2>
@@ -1099,48 +1118,6 @@
                       </div>
                       <output id="state-status"></output>
                     </form>
-                  </details>
-                  <details class="live-circuit-details">
-                    <summary>Simulation details</summary>
-                    <p id="proof-description">
-                      A valid direct plan from the editor is elaborated and simulated here.
-                    </p>
-                    <dl class="proof-stats">
-                      <div>
-                        <dt id="proof-combinators">—</dt>
-                        <dd>combinators</dd>
-                      </div>
-                      <div>
-                        <dt id="proof-attachments">—</dt>
-                        <dd>attachments</dd>
-                      </div>
-                      <div>
-                        <dt id="proof-stages">—</dt>
-                        <dd>graph depth</dd>
-                      </div>
-                      <div>
-                        <dt id="proof-feedback">—</dt>
-                        <dd>feedback SCCs</dd>
-                      </div>
-                      <div>
-                        <dt id="proof-latency">—</dt>
-                        <dd>device latency</dd>
-                      </div>
-                      <div>
-                        <dt id="proof-folds">—</dt>
-                        <dd>folded ops</dd>
-                      </div>
-                    </dl>
-                    <div
-                      id="instance-paths"
-                      class="instance-paths"
-                      aria-label="Lowered call paths"
-                    ></div>
-                    <div
-                      id="network-colors"
-                      class="network-colors"
-                      aria-label="Resolved network colors"
-                    ></div>
                   </details>
                   <details class="parameter-panel-details">
                     <summary>Circuit parameters</summary>

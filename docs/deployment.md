@@ -31,12 +31,17 @@ running its previous build until it is closed.
 
 ## After the first deployment
 
-Use one grouped check in a fresh browser profile:
+Use one grouped check in an isolated browser profile:
 
-- Load the page and compiler Worker; compile a circuit and run its tests.
-- Import and export a blueprint, then check copy/clipboard behavior.
-- Edit a draft, reload the page, and confirm the draft remains available.
-- After a later deployment, load the update, then check the app's offline behavior.
+- Load the page, wait for the Service Worker to finish installing, and confirm
+  that it controls the page.
+- Emulate offline mode for that tab or browser context and reload. Edit a helper,
+  compile the linked circuit, run its tests, and step the Live simulator. Check the
+  bundled prototype profile and blueprint export when available.
+- Reload once more and confirm the source and tab layout are still available.
+- After a later deployment, leave an old tab open while the update waits. Close
+  that tab, load the activated build, then repeat the offline reload and workflow
+  checks.
 
 These checks establish browser behavior for the tested profile and deployment;
 they do not establish native Factorio acceptance.
