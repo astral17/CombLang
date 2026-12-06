@@ -245,6 +245,9 @@ describe('wide debugging workspace structure', () => {
     expect(header).toContain('<details class="technical-settings">');
     expect(header).toContain('<details class="advanced-settings">');
     expect(header).toContain('id="editor-input-diagnostics"');
+    expect(header).toContain('id="each-concrete-copy-hint"');
+    expect(header).toContain('Show the Each-to-concrete copy hint');
+    expect(header).toContain('Shows only this hint. Other diagnostics are unchanged;');
     expect(main).toContain('function setPrototypeProfileStatus(');
     expect(main).toContain(
       "prototypeProfileLoadMore.addEventListener('click', () => prototypeProfileFile.click())",
@@ -255,6 +258,30 @@ describe('wide debugging workspace structure', () => {
       'grid-template-columns: var(--workspace-explorer-width) minmax(0, 1fr) auto',
     );
     expect(css).toContain('--explorer-width: var(--workspace-explorer-width)');
+  });
+
+  test('toggles only the Each hint from current diagnostics without recompiling the workbench', () => {
+    expect(main).toContain('loadEachConcreteCopyHintPreference(workbenchStorage)');
+    expect(main).toContain('bindEachConcreteCopyHintPreference(');
+    const preferenceBinding = main.slice(
+      main.indexOf('bindEachConcreteCopyHintPreference('),
+      main.indexOf('bindEachConcreteCopyHintPreference(') + 620,
+    );
+    expect(preferenceBinding).toContain('applyCurrentProjectDiagnostics(visibleDiagnostics)');
+    expect(preferenceBinding).not.toContain('scheduleRender');
+    expect(preferenceBinding).not.toContain('currentRevision');
+    expect(preferenceBinding).not.toContain('persistWorkbenchProject');
+    expect(preferenceBinding).not.toContain('mountWorkbenchProjectFile');
+
+    const applyDiagnostics = main.slice(
+      main.indexOf('function applyCurrentProjectDiagnostics('),
+      main.indexOf('function setCurrentProjectDiagnostics('),
+    );
+    expect(applyDiagnostics).toContain('visibleWorkbenchDiagnostics(');
+    expect(applyDiagnostics).toContain('currentProjectDiagnostics');
+    expect(main).toContain('workbenchDiagnosticPolicy()');
+    expect(main).toContain('sourcePipelineDiagnostics = parsed.pipelineDiagnostics');
+    expect(main).toContain('if (event.data.revision !== currentRevision)');
   });
 
   test('moves the rarely used prototype loader into More on narrow screens', () => {

@@ -24,6 +24,10 @@ import { CompilerWorkerRuntime, handleCompilerWorkerRequest } from './compiler-w
 import { sourceFileId } from '@comblang/shared';
 import { inspectProjectDefinition } from './project-definition.js';
 import { inspectProjectOperatorExplanation } from './project-definition.js';
+import {
+  visibleWorkbenchDiagnostics,
+  workbenchDiagnosticPolicy,
+} from './diagnostic-preferences.js';
 import type {
   CompilerWorkerProgressStage,
   CompilerWorkerProjectRequest,
@@ -332,6 +336,49 @@ output += CC(amount * Signal('virtual', 'signal-A'));`,
         (diagnostic) => diagnostic.span?.fileId === sourceFileId('shared/value.ts'),
       ),
     ).toBe(true);
+  });
+
+  test('the normal project Worker response retains the hidden-by-default Each hint in its helper source', async () => {
+    const project = {
+      circuitEntry: 'app/circuit.ts',
+      files: [
+        {
+          path: 'app/circuit.ts',
+          text: `import { build } from '../shared/build.ts';
+const A = Signal('virtual', 'signal-A');
+const input = CC(5 * A);
+const output = build(input);`,
+        },
+        {
+          path: 'shared/build.ts',
+          text: `export function build(input: Readonly<Network>): Network {
+  const A = Signal('virtual', 'signal-A');
+  const output = new Network();
+  output += when(input[EACH] > 0).then(input[A]);
+  return output;
+}`,
+        },
+      ],
+    };
+    const response = await new CompilerWorkerRuntime().handleProject({
+      kind: 'project',
+      revision: 261,
+      project,
+      diagnosticPolicy: workbenchDiagnosticPolicy(),
+    });
+
+    const hint = response.result.compilerDiagnostics.find(
+      ({ ruleId }) => ruleId === 'decider.each-concrete-copy',
+    );
+    expect(hint).toMatchObject({
+      code: 'CL2003',
+      severity: 'hint',
+      span: { fileId: sourceFileId('shared/build.ts') },
+    });
+    expect(visibleWorkbenchDiagnostics(response.result.pipelineDiagnostics, false)).not.toContain(
+      hint,
+    );
+    expect(visibleWorkbenchDiagnostics(response.result.pipelineDiagnostics, true)).toContain(hint);
   });
 
   test('compiles a linked circuit and helper when the project has no test entry', async () => {

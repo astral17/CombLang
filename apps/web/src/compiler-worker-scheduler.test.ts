@@ -10,6 +10,7 @@ import type {
   CompilerWorkerBlueprintExportResponse,
   CompilerWorkerImportedResponse,
   CompilerWorkerParsedResponse,
+  CompilerWorkerProjectRequest,
   CompilerWorkerRequest,
 } from './worker-protocol.js';
 
@@ -335,6 +336,24 @@ describe('compiler Worker readiness scheduler', () => {
     const replacement = scheduler.createWorker();
     scheduler.markReady(replacement);
     expect(scheduler.takeForDispatch()?.request.revision).toBe(3);
+  });
+
+  test('does not accept compile diagnostics from an older source revision', () => {
+    const scheduler = new CompilerWorkerScheduler();
+    const workerId = scheduler.createWorker();
+    const project: CompilerWorkerProjectRequest['project'] = {
+      circuitEntry: 'main.factorio.ts',
+      files: [{ path: 'main.factorio.ts', text: 'const output = new Network();' }],
+    };
+    scheduler.enqueue({ kind: 'project', revision: 20, project });
+    expect(scheduler.markReady(workerId)).toBe(true);
+    expect(scheduler.takeForDispatch()?.request).toMatchObject({ revision: 20 });
+
+    const latestRequest: CompilerWorkerProjectRequest = { kind: 'project', revision: 21, project };
+    scheduler.enqueue(latestRequest);
+    expect(scheduler.complete(workerId, parsed(20))).toBe('stale');
+    expect(scheduler.takeForDispatch()?.request).toEqual(latestRequest);
+    expect(scheduler.complete(workerId, parsed(21))).toBe('accepted');
   });
 
   test('keeps the same Worker and latest request alive past the slow-start notice', () => {

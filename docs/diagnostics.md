@@ -93,6 +93,12 @@ same blueprint rows. The hint is disabled by default; enable `hint` in `levels`
 to show it. Group repeated generated rows by source site with
 `rules["decider.each-concrete-copy"].group: true`.
 
+In the web editor, **More → Advanced settings → Show the Each-to-concrete copy
+hint** controls only this rule's editor decoration. The web Worker retains the
+located hint with the current source diagnostics; the browser-local preference
+shows or hides it without recompiling. It is independent of project source and
+exported project JSON. Other diagnostics and runtime state are unaffected.
+
 The production CLI and browser use the same conservative semantic pass and executed-source pipeline. Definite source errors are reported before execution; runtime topology and ownership failures retain structured `RT` codes, primary spans, and related declaration/move spans. General JavaScript failures discovered during execution use `EX1001`. There is no separate static source compiler whose diagnostics can diverge from CLI or browser behavior.
 
 Source attribution follows the boundary that can actually correct the error:

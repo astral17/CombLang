@@ -574,7 +574,10 @@ output += decider;`,
       ...source,
       text: source.text.replace('input[EACH] > 0', 'input[A] > 0'),
     };
-    const invalid = compileSourceProgram(invalidSource, host);
+    const invalid = compileSourceProgram(invalidSource, {
+      ...host,
+      diagnosticPolicy: parseDiagnosticPolicy({ levels: { hint: true } }),
+    });
     const failure = invalid.pipelineDiagnostics.find(({ code }) => code === 'RT2027');
     expect(failure).toMatchObject({ severity: 'error' });
     expect(invalidSource.text.slice(failure!.span!.start, failure!.span!.end)).toBe(

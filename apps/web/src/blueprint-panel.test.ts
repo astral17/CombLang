@@ -773,7 +773,7 @@ describe('blueprint panel browser wiring contract', () => {
     expect(main).toContain(
       'setCurrentProjectDiagnostics([...parsed.diagnostics, ...parsed.pipelineDiagnostics], true)',
     );
-    expect(main).toContain('function applyCurrentProjectDiagnostics()');
+    expect(main).toContain('function applyCurrentProjectDiagnostics(');
     expect(main).toContain('diagnostic.span.fileId === sourceFileId(sourceEditorPath)');
     expect(main).toContain('diagnostic.span.fileId === sourceFileId(testEditorPath!)');
     expect(main).not.toContain('setDiagnostics(parsed.blueprintExport');

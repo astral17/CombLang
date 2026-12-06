@@ -70,6 +70,12 @@ import {
 } from './prototype-profile-selection.js';
 import type { SourceDraftStorage } from './source-draft.js';
 import { formatSourceDiagnostic, sourcePreviewDiagnostic } from './source-diagnostics.js';
+import {
+  bindEachConcreteCopyHintPreference,
+  loadEachConcreteCopyHintPreference,
+  visibleWorkbenchDiagnostics,
+  workbenchDiagnosticPolicy,
+} from './diagnostic-preferences.js';
 import { sourceNavigationRange, testFailureRange } from './source-navigation.js';
 import {
   renderNativeDeciderInspector,
@@ -323,6 +329,7 @@ function localWorkbenchStorage(): WorkbenchProjectStorage | undefined {
 }
 
 const workbenchStorage = localWorkbenchStorage();
+let showEachConcreteCopyHint = loadEachConcreteCopyHintPreference(workbenchStorage);
 const loadedWorkbenchProject = loadWorkbenchProject(
   workbenchStorage,
   draftStorage,
@@ -548,6 +555,7 @@ const editorLabel = requiredElement<HTMLElement>('#editor-label');
 const editorInputDiagnosticsToggle = requiredElement<HTMLButtonElement>(
   '#editor-input-diagnostics-toggle',
 );
+const eachConcreteCopyHint = requiredElement<HTMLInputElement>('#each-concrete-copy-hint');
 const editorInputDiagnosticsClear = requiredElement<HTMLButtonElement>(
   '#editor-input-diagnostics-clear',
 );
@@ -3047,9 +3055,14 @@ function formatProjectDiagnostic(diagnostic: Diagnostic): string {
   return formatSourceDiagnostic(diagnostic, projectTextForFileId(diagnostic.span?.fileId));
 }
 
-function applyCurrentProjectDiagnostics(): void {
+function applyCurrentProjectDiagnostics(
+  visibleProjectDiagnostics = visibleWorkbenchDiagnostics(
+    currentProjectDiagnostics,
+    showEachConcreteCopyHint,
+  ),
+): void {
   sourceEditor.setDiagnostics([
-    ...currentProjectDiagnostics.filter(
+    ...visibleProjectDiagnostics.filter(
       (diagnostic) =>
         diagnostic.span === undefined || diagnostic.span.fileId === sourceFileId(sourceEditorPath),
     ),
@@ -3059,7 +3072,7 @@ function applyCurrentProjectDiagnostics(): void {
   ]);
   if (testEditorPath !== undefined) {
     testEditor.setDiagnostics([
-      ...currentProjectDiagnostics.filter(
+      ...visibleProjectDiagnostics.filter(
         (diagnostic) =>
           diagnostic.span !== undefined && diagnostic.span.fileId === sourceFileId(testEditorPath!),
       ),
@@ -3073,7 +3086,7 @@ function applyCurrentProjectDiagnostics(): void {
   if (secondaryEditor !== undefined && secondaryEditorPath !== undefined) {
     const fileId = sourceFileId(secondaryEditorPath);
     secondaryEditor.setDiagnostics([
-      ...currentProjectDiagnostics.filter((diagnostic) => diagnostic.span?.fileId === fileId),
+      ...visibleProjectDiagnostics.filter((diagnostic) => diagnostic.span?.fileId === fileId),
       ...currentTestFailureDiagnostics.filter((diagnostic) => diagnostic.span?.fileId === fileId),
     ]);
   }
@@ -4505,6 +4518,17 @@ function refreshEditorInputDiagnosticsStatus(message?: string): void {
       ? 'Capture is on and remains local. Stop or copy to review record and drop counts.'
       : `Capture off · ${snapshot.records.length} records · ${snapshot.droppedRecordCount} dropped`);
 }
+
+bindEachConcreteCopyHintPreference(
+  eachConcreteCopyHint,
+  workbenchStorage,
+  showEachConcreteCopyHint,
+  () => currentProjectDiagnostics,
+  (visibleDiagnostics, enabled) => {
+    showEachConcreteCopyHint = enabled;
+    applyCurrentProjectDiagnostics(visibleDiagnostics);
+  },
+);
 
 editorInputDiagnosticsToggle.addEventListener('click', () => {
   if (editorInputDiagnosticRecorder.isRecording) editorInputDiagnosticRecorder.stop();
@@ -6650,11 +6674,13 @@ function render(): void {
   parameterPanel.setParameters(undefined);
   parameterPanel.setAvailability(false, 'Waiting for source compilation.', 'pending');
   const prototypeProfile = selectedPrototypeProfileRequest();
+  const diagnosticPolicy = workbenchDiagnosticPolicy();
   const request: CompilerWorkerProjectRequest = {
     kind: 'project',
     revision: currentRevision,
     project: workbenchProject.snapshot,
     parameterBinding: true,
+    ...(diagnosticPolicy === undefined ? {} : { diagnosticPolicy }),
     ...(prototypeProfile === undefined ? {} : { prototypeProfile }),
   };
   status.textContent = 'Parsing…';
@@ -7423,7 +7449,10 @@ function handleWorkerMessage(
     };
   });
 
-  const diagnostics = parsed.pipelineDiagnostics.map((diagnostic) => {
+  const diagnostics = visibleWorkbenchDiagnostics(
+    parsed.pipelineDiagnostics,
+    showEachConcreteCopyHint,
+  ).map((diagnostic) => {
     const position =
       diagnostic.span === undefined
         ? undefined
@@ -7446,12 +7475,10 @@ function handleWorkerMessage(
   const compilerErrors = diagnostics.filter((diagnostic) => diagnostic.severity === 'error');
   const warnings = diagnostics.filter((diagnostic) => diagnostic.severity === 'warning');
   const notes = diagnostics.filter((diagnostic) => diagnostic.severity === 'note');
-  const hints = diagnostics.filter((diagnostic) => diagnostic.severity === 'hint');
-  const advisories = warnings.length + notes.length + hints.length;
+  const advisories = warnings.length + notes.length;
   const advisorySummary = [
     warnings.length === 0 ? '' : `${warnings.length} warning(s)`,
     notes.length === 0 ? '' : `${notes.length} note(s)`,
-    hints.length === 0 ? '' : `${hints.length} hint(s)`,
   ]
     .filter(Boolean)
     .join(' · ');

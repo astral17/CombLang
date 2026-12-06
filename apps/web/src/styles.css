@@ -1653,6 +1653,25 @@ body {
   background: #141b16;
 }
 
+.workspace-header .diagnostic-hint-setting {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  color: #d3ddd6;
+}
+
+.workspace-header .diagnostic-hint-setting input {
+  width: auto;
+  margin: 3px 0 0;
+}
+
+.workspace-header .diagnostic-hint-description {
+  margin: -2px 0 4px 24px;
+  color: #aab8af;
+  font-size: var(--ui-font-size);
+  line-height: 1.4;
+}
+
 .technical-settings output {
   display: block;
   padding: 8px;
