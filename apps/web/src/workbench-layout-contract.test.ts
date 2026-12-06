@@ -4,8 +4,13 @@ import ts from 'typescript';
 
 const html = readFileSync(new URL('../index.html', import.meta.url), 'utf8');
 const main = readFileSync(new URL('./main.ts', import.meta.url), 'utf8');
+const editorTabDrag = readFileSync(
+  new URL('./workbench-editor-tab-drag.ts', import.meta.url),
+  'utf8',
+);
 const codeEditor = readFileSync(new URL('./code-editor.ts', import.meta.url), 'utf8');
 const css = readFileSync(new URL('./styles.css', import.meta.url), 'utf8');
+const desktopCss = readFileSync(new URL('./desktop-workbench.css', import.meta.url), 'utf8');
 const placementEdit = readFileSync(new URL('./placement-edit.ts', import.meta.url), 'utf8');
 const schematicView = readFileSync(
   new URL('./physical-blueprint-schematic-view.ts', import.meta.url),
@@ -16,6 +21,8 @@ describe('wide debugging workspace structure', () => {
   test('renders independent, keyboard-scoped file tab strips for both editor groups', () => {
     expect(html).toContain('id="project-editor-tabs"');
     expect(html).toContain('id="secondary-project-editor-tabs"');
+    expect(html).toContain('id="editor-secondary-drop-target"');
+    expect(html).toContain('class="editor-secondary-drop-target"');
     expect(html).toContain('aria-label="Open project files"');
     expect(html).toContain('aria-label="Sidecar editor files"');
     expect(main).toMatch(/renderTabStrip\(\s*projectEditorTabs,\s*'primary'/);
@@ -43,6 +50,35 @@ describe('wide debugging workspace structure', () => {
     );
   });
 
+  test('limits editor tab drag and drop to current desktop groups and reuses the Move transition', () => {
+    expect(editorTabDrag).toContain("'application/x-comblang-editor-tab'");
+    expect(editorTabDrag).toContain('canShowWorkbenchEditorSecondaryDropTarget');
+    expect(main).toContain('button.draggable = desktopLayout.matches');
+    expect(main).toContain('encodeWorkbenchEditorTabDrag(drag)');
+    expect(main).toContain('decodeWorkbenchEditorTabDrag(');
+    expect(main).toContain('canDropWorkbenchEditorTab(');
+    expect(main).toContain(
+      'editorSecondaryDropTarget.hidden = !canShowWorkbenchEditorSecondaryDropTarget(',
+    );
+    expect(main).toContain('editorSecondaryDropTarget.hidden = true;');
+    expect(main).toContain('event.clientX >= bounds.left');
+    expect(main).toContain('event.clientY <= bounds.bottom');
+    expect(main).toContain('event.dataTransfer?.types.includes(WORKBENCH_EDITOR_TAB_DRAG_TYPE)');
+    expect(main).toContain('moveWorkbenchProjectFile(drag.path, surface.group)');
+    expect(main).toContain(
+      "move.addEventListener('click', () => moveWorkbenchProjectFile(path, targetGroup))",
+    );
+    expect(main).toContain("surface.element.dataset.editorTabDropTarget = ''");
+    expect(main).toContain("button.addEventListener('dragend', clearWorkbenchEditorTabDrag)");
+    expect(main).toContain("window.addEventListener('blur', clearWorkbenchEditorTabDrag)");
+    expect(main).toContain('clearWorkbenchEditorTabDrag();\n  workbenchProjectGeneration += 1;');
+    expect(main).toContain('if (!desktopLayout.matches) {\n    clearWorkbenchEditorTabDrag();');
+    expect(main).toContain("schematicSidecar.dataset.editorGroup = 'secondary'");
+    expect(desktopCss).toContain('.project-editor-tabs[data-editor-tab-drop-target]');
+    expect(desktopCss).toContain('.document-view[data-editor-tab-drop-target]');
+    expect(desktopCss).toContain('.editor-secondary-drop-target[data-editor-tab-drop-target]');
+  });
+
   test('keeps one schematic instance beside editable documents and restores the central/mobile flow', () => {
     expect(html).toContain('id="desktop-schematic-open-beside"');
     expect(html).toContain('id="desktop-schematic-close"');
@@ -57,7 +93,7 @@ describe('wide debugging workspace structure', () => {
     expect(documentViewsStart).toBeGreaterThanOrEqual(0);
     expect(outputDockStart).toBeGreaterThan(documentViewsStart);
     expect(html.slice(documentViewsStart, outputDockStart)).toMatch(
-      /id="schematic-sidecar"[\s\S]*id="desktop-schematic-close"[\s\S]*<\/section>\s*<\/section>\s*$/,
+      /id="schematic-sidecar"[\s\S]*id="desktop-schematic-close"[\s\S]*<\/section>[\s\S]*id="secondary-editor-document"[\s\S]*id="editor-secondary-drop-target"[\s\S]*<\/section>\s*$/,
     );
     expect(main).toContain('schematicSidecar.append(visibleDocument)');
     expect(main).toContain('schematicDocumentPosition.after(panel)');

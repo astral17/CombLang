@@ -275,6 +275,14 @@ import {
   type WorkbenchEditorMountDraft,
 } from './workbench-editor-application.js';
 import {
+  canDropWorkbenchEditorTab,
+  canShowWorkbenchEditorSecondaryDropTarget,
+  decodeWorkbenchEditorTabDrag,
+  encodeWorkbenchEditorTabDrag,
+  WORKBENCH_EDITOR_TAB_DRAG_TYPE,
+  type WorkbenchEditorTabDrag,
+} from './workbench-editor-tab-drag.js';
+import {
   sameWorkbenchEditorVisibilityIdentity,
   visibleWorkbenchEditorIdentity,
   workbenchEditorVisibilityKey,
@@ -420,6 +428,10 @@ let draggedProjectFile:
 let projectDragTarget: HTMLElement | undefined;
 let projectDragExpandTimer: number | undefined;
 const PROJECT_FILE_DRAG_TYPE = 'application/x-comblang-project-file';
+let draggedWorkbenchEditorTab: WorkbenchEditorTabDrag | undefined;
+let workbenchProjectGeneration = 0;
+let workbenchEditorTabDragSequence = 0;
+let workbenchEditorTabDropTarget: HTMLElement | undefined;
 let selectedProjectFolder = '';
 const projectStorageStatus = requiredElement<HTMLOutputElement>('#project-storage-status');
 const projectExportButton = requiredElement<HTMLButtonElement>('#project-export');
@@ -443,6 +455,7 @@ const desktopSchematicOpenBeside = requiredElement<HTMLButtonElement>(
 const desktopSchematicView = requiredElement<HTMLButtonElement>('#desktop-schematic-view');
 const desktopSchematicClose = requiredElement<HTMLButtonElement>('#desktop-schematic-close');
 const documentViews = requiredElement<HTMLElement>('.document-views');
+const editorSecondaryDropTarget = requiredElement<HTMLElement>('#editor-secondary-drop-target');
 const schematicSidecar = requiredElement<HTMLElement>('#schematic-sidecar');
 const schematicSidecarTitle = requiredElement<HTMLElement>('#schematic-sidecar-title');
 const schematicSidecarDefinition = requiredElement<HTMLButtonElement>(
@@ -1276,6 +1289,7 @@ function renderDesktopSidecar(): boolean {
     schematicSidecar.append(visibleDocument);
   if (visibleDocument === secondaryEditorDocument) secondaryEditorDocument.hidden = false;
   schematicSidecar.hidden = !isOpen;
+  schematicSidecar.dataset.editorGroup = 'secondary';
   schematicSidecar.dataset.focused = String(
     isOpen && desktopSidecarKind === 'editor' && workbenchEditorGroups.focusedGroup === 'secondary',
   );
@@ -3123,12 +3137,21 @@ function renderProjectFileTabs(): void {
     workbenchProject.activeFile,
   );
   syncDesktopOpenFilesFromGroups();
+  if (
+    draggedWorkbenchEditorTab !== undefined &&
+    (draggedWorkbenchEditorTab.projectGeneration !== workbenchProjectGeneration ||
+      !paths.includes(draggedWorkbenchEditorTab.path) ||
+      workbenchEditorGroupForPath(workbenchEditorGroups, draggedWorkbenchEditorTab.path) !==
+        draggedWorkbenchEditorTab.sourceGroup)
+  )
+    clearWorkbenchEditorTabDrag();
 
   const renderTabStrip = (
     strip: HTMLElement,
     group: WorkbenchEditorGroupId,
     visiblePaths: readonly string[],
   ): void => {
+    strip.dataset.editorGroup = group;
     const existing = strip.querySelectorAll<HTMLButtonElement>('[role="tab"]');
     if (
       existing.length !== visiblePaths.length ||
@@ -3142,6 +3165,39 @@ function renderProjectFileTabs(): void {
         button.setAttribute('role', 'tab');
         button.textContent = path.slice(path.lastIndexOf('/') + 1);
         button.dataset.projectFile = path;
+        button.draggable = desktopLayout.matches;
+        button.addEventListener('dragstart', (event) => {
+          if (!desktopLayout.matches || event.dataTransfer === null) {
+            event.preventDefault();
+            return;
+          }
+          const currentGroup = workbenchEditorGroupForPath(workbenchEditorGroups, path);
+          if (currentGroup !== group) {
+            event.preventDefault();
+            return;
+          }
+          const drag: WorkbenchEditorTabDrag = {
+            token: `editor-tab-${++workbenchEditorTabDragSequence}-${Math.random().toString(36).slice(2)}`,
+            path,
+            sourceGroup: group,
+            projectGeneration: workbenchProjectGeneration,
+          };
+          draggedWorkbenchEditorTab = drag;
+          editorSecondaryDropTarget.hidden = !canShowWorkbenchEditorSecondaryDropTarget(
+            drag,
+            workbenchEditorGroups,
+            workbenchProject.snapshot.files.map(({ path }) => path),
+            workbenchProjectGeneration,
+            desktopLayout.matches,
+            desktopSidecarKind !== undefined,
+          );
+          event.dataTransfer.effectAllowed = 'move';
+          event.dataTransfer.setData(
+            WORKBENCH_EDITOR_TAB_DRAG_TYPE,
+            encodeWorkbenchEditorTabDrag(drag),
+          );
+        });
+        button.addEventListener('dragend', clearWorkbenchEditorTabDrag);
 
         const actions = document.createElement('span');
         actions.className = 'project-file-tab-actions';
@@ -3182,6 +3238,7 @@ function renderProjectFileTabs(): void {
       group === 'primary' ? workbenchEditorGroups.primaryTabs : workbenchEditorGroups.secondaryTabs;
     for (const tab of strip.querySelectorAll<HTMLButtonElement>('[role="tab"]')) {
       const path = tab.dataset.projectFile!;
+      tab.draggable = desktopLayout.matches;
       const container = tab.parentElement;
       const move = container?.querySelector<HTMLButtonElement>('.project-file-tab-move');
       const close = container?.querySelector<HTMLButtonElement>('.project-file-tab-close');
@@ -3753,6 +3810,8 @@ function applyWorkbenchProjectImport(): void {
     renderProjectFiles();
     return;
   }
+  clearWorkbenchEditorTabDrag();
+  workbenchProjectGeneration += 1;
   workbenchProject = result.project;
   workbenchProjectSaved = result.saved;
   clearSecondaryEditorState();
@@ -4086,6 +4145,113 @@ function clearProjectDragTarget(): void {
   window.clearTimeout(projectDragExpandTimer);
   projectDragExpandTimer = undefined;
 }
+
+function clearWorkbenchEditorTabDropTarget(): void {
+  workbenchEditorTabDropTarget?.removeAttribute('data-editor-tab-drop-target');
+  workbenchEditorTabDropTarget = undefined;
+}
+
+function clearWorkbenchEditorTabDrag(): void {
+  draggedWorkbenchEditorTab = undefined;
+  clearWorkbenchEditorTabDropTarget();
+  editorSecondaryDropTarget.hidden = true;
+}
+
+function workbenchEditorTabDropSurface(
+  event: DragEvent,
+): { readonly element: HTMLElement; readonly group: WorkbenchEditorGroupId } | undefined {
+  if (!desktopLayout.matches) return undefined;
+  const path = event.composedPath();
+  if (
+    !editorSecondaryDropTarget.hidden &&
+    path.some((target) => target instanceof Node && documentViews.contains(target))
+  ) {
+    const bounds = editorSecondaryDropTarget.getBoundingClientRect();
+    if (
+      event.clientX >= bounds.left &&
+      event.clientX <= bounds.right &&
+      event.clientY >= bounds.top &&
+      event.clientY <= bounds.bottom
+    )
+      return { element: editorSecondaryDropTarget, group: 'secondary' };
+  }
+  const selector =
+    '.project-editor-tabs[data-editor-group], .document-view[data-editor-group], #schematic-sidecar[data-editor-group], .editor-secondary-drop-target[data-editor-group]';
+  const element = path.find(
+    (target): target is HTMLElement => target instanceof HTMLElement && target.matches(selector),
+  );
+  if (element === undefined || element.closest('[hidden]') !== null) return undefined;
+  const group = element.dataset.editorGroup;
+  return group === 'primary' || group === 'secondary' ? { element, group } : undefined;
+}
+
+document.addEventListener(
+  'dragover',
+  (event) => {
+    const transfer = event.dataTransfer;
+    if (transfer === null || !transfer.types.includes(WORKBENCH_EDITOR_TAB_DRAG_TYPE)) return;
+    event.preventDefault();
+    const surface = workbenchEditorTabDropSurface(event);
+    const drag = draggedWorkbenchEditorTab;
+    const canDrop =
+      surface !== undefined &&
+      canDropWorkbenchEditorTab(
+        drag,
+        drag,
+        workbenchEditorGroups,
+        workbenchProject.snapshot.files.map(({ path }) => path),
+        workbenchProjectGeneration,
+        surface.group,
+        desktopLayout.matches,
+      );
+    clearWorkbenchEditorTabDropTarget();
+    if (canDrop && surface !== undefined) {
+      workbenchEditorTabDropTarget = surface.element;
+      surface.element.dataset.editorTabDropTarget = '';
+    }
+    transfer.dropEffect = canDrop ? 'move' : 'none';
+  },
+  true,
+);
+document.addEventListener(
+  'dragleave',
+  (event) => {
+    if (!event.dataTransfer?.types.includes(WORKBENCH_EDITOR_TAB_DRAG_TYPE)) return;
+    const target = workbenchEditorTabDropTarget;
+    if (target === undefined) return;
+    if (event.relatedTarget instanceof Node && target.contains(event.relatedTarget)) return;
+    clearWorkbenchEditorTabDropTarget();
+  },
+  true,
+);
+document.addEventListener(
+  'drop',
+  (event) => {
+    const transfer = event.dataTransfer;
+    if (transfer === null || !transfer.types.includes(WORKBENCH_EDITOR_TAB_DRAG_TYPE)) return;
+    event.preventDefault();
+    event.stopPropagation();
+    const drag = draggedWorkbenchEditorTab;
+    const payload = decodeWorkbenchEditorTabDrag(transfer.getData(WORKBENCH_EDITOR_TAB_DRAG_TYPE));
+    const surface = workbenchEditorTabDropSurface(event);
+    const canDrop =
+      surface !== undefined &&
+      canDropWorkbenchEditorTab(
+        drag,
+        payload,
+        workbenchEditorGroups,
+        workbenchProject.snapshot.files.map(({ path }) => path),
+        workbenchProjectGeneration,
+        surface.group,
+        desktopLayout.matches,
+      );
+    clearWorkbenchEditorTabDrag();
+    if (canDrop && drag !== undefined && surface !== undefined)
+      moveWorkbenchProjectFile(drag.path, surface.group);
+  },
+  true,
+);
+window.addEventListener('blur', clearWorkbenchEditorTabDrag);
 
 function projectDropTarget(event: DragEvent) {
   const drag = draggedProjectFile;
@@ -4431,6 +4597,7 @@ updateTestEditorModeUi();
 
 desktopLayout.addEventListener('change', () => {
   if (!desktopLayout.matches) {
+    clearWorkbenchEditorTabDrag();
     const collapsed = collapseWorkbenchEditorGroupsToFile(workbenchEditorGroups);
     const update =
       collapsed.activeFile === workbenchProject.activeFile

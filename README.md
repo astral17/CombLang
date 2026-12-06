@@ -47,6 +47,8 @@ and native game acceptance remain separate from this support. See the
   - [ ] Continue workbench and mobile interaction improvements. Verify cached offline reload on the production workbench and confirm editing and simulation controls on a physical phone.
   - [x] Edit named TypeScript files in a browser-local project with selectable circuit and test entrypoints. Link relative modules across CLI and web builds with file-scoped diagnostics and independent test sessions.
   - [x] Persist, import, and export complete projects offline, migrating existing per-tab source/test drafts without overwriting them. Keep the module graph compatible with static GitHub Pages hosting and reserve an explicit, versioned import surface for a future bundled standard library.
+  - [x] Open two editable files side by side on desktop, move files between groups, and restore the groups after reload.
+  - [x] Bound Live simulation history, display the available tick range, and use indexed tick lookup for navigation and inspection.
   - [ ] Verify Each-to-concrete copy-count behavior, constant-row interaction, duplicate multiplicity, conditional subsets, and `pair(red, green)` selections against exported Factorio fixtures; never lower these rows as a sum/reduce.
   - [ ] Decide whether the provisional `input.into(A)` spelling is valid only in final Each-mode after conformance evidence; keep it Decider-output-specific and leave raw `input[A]` legal.
   - [ ] Enable `decider.each-concrete-copy` as a note/hint only after its legal native behavior, explicit-intent spelling, and fixture evidence are complete.
