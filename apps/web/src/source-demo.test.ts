@@ -376,8 +376,12 @@ output += input + 1;`,
     );
     expect(controller.currentTick).toBe(5);
 
+    const [third, fourth, fifth] = controller.timeline;
+    const retainedBeforeEdit = structuredClone([third, fourth, fifth]);
     controller.setSignalAt(4, input.id, A, 7);
     expect(controller.timeline.map(({ tick }) => tick)).toEqual([3, 4]);
+    expect(controller.timeline[0]).toEqual(retainedBeforeEdit[0]);
+    expect(controller.signalValueAt(4, input.name, A)).toBe(7);
     expect(controller.retainedRecordCount).toBe(
       controller.timeline.reduce(
         (total, sample) =>
@@ -394,5 +398,6 @@ output += input + 1;`,
     expect(controller.timeline.map(({ tick }) => tick)).toEqual([0]);
     expect(controller.oldestTick).toBe(0);
     expect(controller.retainedRecordCount).toBe(artifact.execution.circuit.ir.networks.length);
+    expect([third, fourth, fifth]).toEqual(retainedBeforeEdit);
   });
 });

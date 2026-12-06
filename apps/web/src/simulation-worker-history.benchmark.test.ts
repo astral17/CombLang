@@ -4,7 +4,8 @@ import { describe, expect, test } from 'vitest';
 
 import { compileSource } from './compile-source.js';
 import { createSourceCircuitSimulationSource } from './source-circuit-artifact.js';
-import { SourceSimulationController } from './source-demo.js';
+import { captureTimeline, SourceSimulationController } from './source-demo.js';
+import { sourceFacingNetworkNames } from './source-facing-network-names.js';
 import { SimulationWorkerHost } from './simulation-worker-host.js';
 import { DEFAULT_SIMULATION_HISTORY_RETENTION_BUDGET } from './simulation-history-buffer.js';
 import type {
@@ -13,7 +14,7 @@ import type {
 } from './simulation-worker-protocol.js';
 
 interface BenchmarkFixture {
-  readonly name: 'sparse' | 'dense';
+  readonly name: 'sparse' | 'dense' | 'wide-sparse';
   readonly networkCount: number;
   readonly signalRecordsPerTick: number;
   readonly plan: NonNullable<ReturnType<typeof compileSource>['plan']>;
@@ -48,6 +49,7 @@ function makeFixture(
     const networkName = 'net' + network;
     lines.push('const ' + networkName + ' = new Network();');
     const outputCount = sparse ? (network === 0 ? 1 : 0) : signalCount;
+    if (name === 'wide-sparse' && outputCount === 0) continue;
     const outputs = Array.from({ length: outputCount }, (_, index) => '1 * S' + index);
     lines.push(networkName + ' += CC(' + outputs.join(', ') + ');');
     signalRecordsPerTick += outputCount;
@@ -83,6 +85,38 @@ function median(values: readonly number[]): number {
   return ordered.length % 2 === 0
     ? (ordered[middle - 1]! + ordered[middle]!) / 2
     : ordered[middle]!;
+}
+
+function measureKernel(fixture: BenchmarkFixture, ticks: number) {
+  const { plan, resolvedCircuit } = structuredClone(fixture);
+  const source = createSourceCircuitSimulationSource(plan, resolvedCircuit);
+  const kernel = source.execution.circuit.createSimulation();
+  globalGc?.();
+  const startHeapBytes = process.memoryUsage().heapUsed;
+  const started = performance.now();
+  for (let tick = 0; tick < ticks; tick += 1) kernel.step();
+  const stepMs = performance.now() - started;
+  globalGc?.();
+  const endHeapBytes = process.memoryUsage().heapUsed;
+  expect(kernel.snapshot.tick).toBe(ticks);
+
+  const networks = source.execution.circuit.ir.networks;
+  const names = sourceFacingNetworkNames(source.plan, source.execution);
+  const sample = captureTimeline(kernel.snapshot, networks, ticks, names);
+  expect(sample.networks.map(({ signals }) => signals)).toEqual(
+    networks.map(({ id }) => kernel.snapshot.read(id).toJSON()),
+  );
+  // The fixtures have identical signal contents after T1. Isolate projection from stepping and
+  // history retention by capturing the same stable state with a different tick on each iteration.
+  globalGc?.();
+  const projectionIterations = Math.min(ticks, 10_000);
+  const projectionStarted = performance.now();
+  let projectedNetworks = 0;
+  for (let tick = 0; tick < projectionIterations; tick += 1)
+    projectedNetworks += captureTimeline(kernel.snapshot, networks, tick, names).networks.length;
+  const projectionMs = performance.now() - projectionStarted;
+  expect(projectedNetworks).toBe(projectionIterations * fixture.networkCount);
+  return { stepMs, startHeapBytes, endHeapBytes, sample, projectionMs, projectionIterations };
 }
 
 function makeHost(
@@ -139,6 +173,8 @@ async function benchmarkCase(fixture: BenchmarkFixture, ticks: number, trial: nu
   host.receive({ kind: 'run', generation: 1, requestId: 2, mode: 'finite', tick: 0, count: ticks });
   await completed;
   const stepCaptureMs = performance.now() - runStart;
+  globalGc?.();
+  const endHeapBytes = process.memoryUsage().heapUsed;
 
   const timeline = controller.timelineView;
   const networkId = timeline[0]?.networks[0]?.id;
@@ -217,6 +253,7 @@ async function benchmarkCase(fixture: BenchmarkFixture, ticks: number, trial: nu
     retainedTicks: timeline.length,
     oldestTick,
     latestTick,
+    latestSample: timeline.at(-1),
     networkCountPerTick: timeline[0]?.networks.length ?? 0,
     networkRecordCount,
     signalRecordsPerTickAtLatest: timeline
@@ -225,7 +262,7 @@ async function benchmarkCase(fixture: BenchmarkFixture, ticks: number, trial: nu
     signalRecordCount,
     retainedRecordCount: controller.retainedRecordCount,
     startHeapBytes,
-    endHeapBytes: process.memoryUsage().heapUsed,
+    endHeapBytes,
     timings,
     transport: {
       nodeStructuredClone:
@@ -248,33 +285,51 @@ async function benchmarkCase(fixture: BenchmarkFixture, ticks: number, trial: nu
   expect(result.retainedRecordCount).toBeLessThanOrEqual(
     DEFAULT_SIMULATION_HISTORY_RETENTION_BUDGET.maxRecords,
   );
+  expect(result.retainedRecordCount).toBe(result.networkRecordCount + result.signalRecordCount);
   return result;
 }
 
 describe.skipIf(!enabled)('opt-in live history host benchmark', () => {
-  test('measures bounded sparse and dense histories at 1k, 10k, and 100k ticks', async () => {
-    const fixtures = [makeFixture('sparse', 8, 4, true), makeFixture('dense', 4, 4, false)];
-    const results: Awaited<ReturnType<typeof benchmarkCase>>[] = [];
-    for (const fixture of fixtures)
-      for (const ticks of tickSizes)
-        for (let trial = 1; trial <= trialCount; trial += 1)
-          results.push(await benchmarkCase(fixture, ticks, trial));
-    const summary = fixtures.flatMap((fixture) =>
-      tickSizes.map((ticks) => {
-        const trials = results.filter(
-          (result) => result.fixture === fixture.name && result.requestedTicks === ticks,
-        );
+  test('compares bare stepping, Live capture, and isolated projection at 1k, 10k, and 100k ticks', async () => {
+    const fixtures = [
+      makeFixture('sparse', 8, 4, true),
+      makeFixture('dense', 4, 4, false),
+      makeFixture('wide-sparse', 64, 1, true),
+    ];
+    const summary = [];
+    for (const fixture of fixtures) {
+      for (const ticks of tickSizes) {
+        const kernels: ReturnType<typeof measureKernel>[] = [];
+        const trials: Awaited<ReturnType<typeof benchmarkCase>>[] = [];
+        for (let trial = 1; trial <= trialCount; trial += 1) {
+          // Reverse the order across trials to reduce systematic warm-up effects.
+          const firstKernel = trial % 2 === 1 ? measureKernel(fixture, ticks) : undefined;
+          const live = await benchmarkCase(fixture, ticks, trial);
+          const bare = firstKernel ?? measureKernel(fixture, ticks);
+          expect(live.latestSample).toEqual(bare.sample);
+          kernels.push(bare);
+          trials.push(live);
+        }
         const first = trials[0]!;
-        return {
+        summary.push({
           fixture: fixture.name,
           requestedTicks: ticks,
+          kernelStepMedianMs: median(kernels.map(({ stepMs }) => stepMs)),
           stepCaptureMedianMs: median(trials.map(({ stepCaptureMs }) => stepCaptureMs)),
+          projectionIterations: kernels[0]!.projectionIterations,
+          projectionMedianMs: median(kernels.map(({ projectionMs }) => projectionMs)),
           retainedTicks: first.retainedTicks,
+          retainedRecordCount: first.retainedRecordCount,
           networkCountPerTick: first.networkCountPerTick,
           networkRecordCount: first.networkRecordCount,
           signalRecordsPerTickAtLatest: first.signalRecordsPerTickAtLatest,
           signalRecordCount: first.signalRecordCount,
-          heapUsedMedianBytes: median(trials.map(({ endHeapBytes }) => endHeapBytes)),
+          kernelHeapDeltaMedianBytes: median(
+            kernels.map(({ startHeapBytes, endHeapBytes }) => endHeapBytes - startHeapBytes),
+          ),
+          liveHeapDeltaMedianBytes: median(
+            trials.map(({ startHeapBytes, endHeapBytes }) => endHeapBytes - startHeapBytes),
+          ),
           queries: first.timings.map(({ tick, selectedTick }) => ({
             tick,
             selectedTick,
@@ -290,21 +345,19 @@ describe.skipIf(!enabled)('opt-in live history host benchmark', () => {
               ),
             ),
           })),
-        };
-      }),
-    );
+        });
+      }
+    }
     console.log(
       'COMBLANG_HISTORY_BENCHMARK_RESULTS=' +
         JSON.stringify({
           node: process.version,
           trials: trialCount,
-          heapGcAvailable: globalGc !== undefined,
+          heapMeasuredAfterForcedGc: globalGc !== undefined,
           retentionBudget: DEFAULT_SIMULATION_HISTORY_RETENTION_BUDGET,
-          deterministicWorkBound:
-            '100000 ticks, 8 Networks x 1 sparse signal or 4 Networks x 4 dense signals',
           transport: {
             nodeStructuredClone:
-              'query requests and posted responses included; init request included; run request excluded',
+              'query requests and posted responses timed; init cloned before timing; run request not cloned; bare step and projection exclude clone',
             workerScheduling:
               'real Worker scheduling excluded; resolved-Promise chunk yields included',
             browserStructuredClone: 'not included',

@@ -62,10 +62,7 @@ export function captureTimeline(
         ? {}
         : { displayName: displayNames.get(network.id)! }),
       color: network.color,
-      signals: snapshot
-        .read(network.id)
-        .entries()
-        .map(([signal, value]) => ({ signal, value })),
+      signals: snapshot.readSignals(network.id),
     })),
   };
 }

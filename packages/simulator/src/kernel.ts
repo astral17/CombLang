@@ -1,4 +1,4 @@
-import { aggregateBuses, SparseBus } from '@comblang/factorio';
+import { aggregateBuses, SparseBus, type CircuitValue, type SignalId } from '@comblang/factorio';
 import type { DeviceId, NetworkId } from '@comblang/shared';
 
 export interface NetworkOutput {
@@ -18,6 +18,11 @@ export interface SynchronousDevice {
 
 export interface SimulationSnapshot extends SimulationReader {
   readonly networkIds: readonly NetworkId[];
+  /** Returns detached signal records in the same order as read(networkId).entries(). */
+  readSignals(networkId: NetworkId): readonly {
+    readonly signal: SignalId;
+    readonly value: CircuitValue;
+  }[];
 }
 
 function makeSnapshot(
@@ -33,6 +38,14 @@ function makeSnapshot(
     networkIds: Object.freeze([...values.keys()]),
     read(networkId: NetworkId) {
       return values.get(networkId)?.clone() ?? new SparseBus();
+    },
+    readSignals(networkId: NetworkId) {
+      const bus = values.get(networkId);
+      if (bus === undefined || bus.size === 0) return [];
+      return bus.entries().map(([{ type, name, quality }, value]) => ({
+        signal: quality === undefined ? { type, name } : { type, name, quality },
+        value,
+      }));
     },
   });
 }
