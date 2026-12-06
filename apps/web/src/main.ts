@@ -210,6 +210,11 @@ import { displayNetworkName, signalLabel } from './timeline-view.js';
 import { SimulationWorkerClient } from './simulation-worker-client.js';
 import type { SimulationWorkerResponse } from './simulation-worker-protocol.js';
 import {
+  availableTickRangeLabel,
+  evictedTickMessage,
+  simulationTickRequestError,
+} from './simulation-tick-range.js';
+import {
   SimulationNetworkSelectController,
   type SimulationNetworkOption,
   type SimulationNetworkSelectPort,
@@ -1011,6 +1016,7 @@ let simulationReady = false;
 let simulationRunState: SimulationRunState = 'unavailable';
 let selectedSimulationTick = 0;
 let currentSimulationTick = 0;
+let oldestSimulationTick = 0;
 let simulationRunId: number | undefined;
 let pendingAfterSimulationPause: (() => void) | undefined;
 let simulationNetworkPage: SimulationNetworkPage | undefined;
@@ -4919,13 +4925,19 @@ function refreshSimulationSummary(): void {
     `Run ${boundedInputValue(simulationStepCount, 10, 10_000)} ticks`,
   );
   if (!hasArtifact) {
+    simulationTick.min = String(oldestSimulationTick);
+    simulationTick.max = String(currentSimulationTick);
+    simulationTick.value = String(selectedSimulationTick);
+    simulationTick.title = `Available ticks: ${availableTickRangeLabel(oldestSimulationTick, currentSimulationTick)}`;
     simulationStatus.textContent = '';
     proofTitle.textContent = 'Live circuit simulation';
     refreshMobileDebugSummary();
     return;
   }
+  simulationTick.min = String(oldestSimulationTick);
   simulationTick.max = String(currentSimulationTick);
   simulationTick.value = String(selectedSimulationTick);
+  simulationTick.title = `Available ticks: ${availableTickRangeLabel(oldestSimulationTick, currentSimulationTick)}`;
   simulationStatus.textContent =
     simulationRunState === 'starting'
       ? 'Starting…'
@@ -4986,6 +4998,7 @@ function invalidateSimulationWorker(): void {
   simulationReady = false;
   simulationRunState = 'unavailable';
   currentSimulationTick = 0;
+  oldestSimulationTick = 0;
   selectedSimulationTick = 0;
   simulationInputs = undefined;
   invalidateSimulationViews();
@@ -4999,6 +5012,7 @@ function startSimulationWorker(
   simulationReady = false;
   simulationRunState = 'starting';
   currentSimulationTick = 0;
+  oldestSimulationTick = 0;
   selectedSimulationTick = 0;
   networkOptionsOffset = 0;
   overviewNetworkOffset = 0;
@@ -5118,7 +5132,16 @@ function selectHistoryTick(tick: number): void {
 }
 
 function startSimulationRun(count: number | 'continuous', tick = selectedSimulationTick): void {
-  if (!simulationReady || simulationRunState !== 'ready' || tick > currentSimulationTick) return;
+  if (!simulationReady || simulationRunState !== 'ready') return;
+  const tickError = simulationTickRequestError(tick, oldestSimulationTick, currentSimulationTick);
+  if (tickError !== undefined) {
+    stateStatus.textContent = tickError;
+    if (selectedSimulationTick < oldestSimulationTick) {
+      selectedSimulationTick = currentSimulationTick;
+      renderSimulation();
+    }
+    return;
+  }
   const runId = simulationWorkerClient.run(tick, count);
   if (runId === undefined) return;
   historyRevealTick = undefined;
@@ -5141,6 +5164,7 @@ function resetSimulationWorkerNow(): void {
   if (simulationInputs === undefined) return;
   selectedSimulationTick = 0;
   currentSimulationTick = 0;
+  oldestSimulationTick = 0;
   stateStatus.textContent = 'Resetting to all-zero T0…';
   invalidateSimulationViews();
   if (simulationReady && simulationWorkerClient.reset()) {
@@ -5173,7 +5197,8 @@ function handleSimulationWorkerResponse(response: SimulationWorkerResponse): voi
       simulationReady = true;
       simulationRunState = 'ready';
       currentSimulationTick = response.currentTick;
-      selectedSimulationTick = 0;
+      oldestSimulationTick = response.oldestTick;
+      selectedSimulationTick = response.oldestTick;
       simulationRunId = undefined;
       stateStatus.textContent = response.kind === 'reset' ? 'Reset to all-zero T0.' : '';
       requestNetworkOptionsPage(0);
@@ -5183,11 +5208,13 @@ function handleSimulationWorkerResponse(response: SimulationWorkerResponse): voi
       simulationRunId = response.runId;
       simulationRunState = 'running';
       currentSimulationTick = response.currentTick;
+      oldestSimulationTick = response.oldestTick;
       refreshSimulationSummary();
       return;
     case 'run-progress':
       if (response.runId !== simulationRunId) return;
       currentSimulationTick = response.currentTick;
+      oldestSimulationTick = response.oldestTick;
       selectedSimulationTick = response.currentTick;
       renderSimulation();
       return;
@@ -5197,6 +5224,7 @@ function handleSimulationWorkerResponse(response: SimulationWorkerResponse): voi
       simulationRunId = undefined;
       simulationRunState = 'ready';
       currentSimulationTick = response.currentTick;
+      oldestSimulationTick = response.oldestTick;
       if (pendingAfterSimulationPause !== undefined) {
         const pending = pendingAfterSimulationPause;
         pendingAfterSimulationPause = undefined;
@@ -5211,13 +5239,17 @@ function handleSimulationWorkerResponse(response: SimulationWorkerResponse): voi
       if (pendingTickSelectionRequestId !== response.requestId) return;
       pendingTickSelectionRequestId = undefined;
       pendingSelectedSimulationTick = undefined;
+      currentSimulationTick = response.currentTick;
+      oldestSimulationTick = response.oldestTick;
       if (!response.accepted) {
         pendingAfterTickSelection = undefined;
+        if (selectedSimulationTick < oldestSimulationTick)
+          selectedSimulationTick = currentSimulationTick;
         stateStatus.textContent = response.reason ?? `Tick T${response.tick} is unavailable.`;
+        renderSimulation();
         return;
       }
       selectedSimulationTick = response.tick;
-      currentSimulationTick = response.currentTick;
       stateStatus.textContent = '';
       {
         const pending = pendingAfterTickSelection;
@@ -5230,6 +5262,7 @@ function handleSimulationWorkerResponse(response: SimulationWorkerResponse): voi
       if (response.requestId !== latestSimulationEditRequestId) return;
       latestSimulationEditRequestId = undefined;
       currentSimulationTick = response.currentTick;
+      oldestSimulationTick = response.oldestTick;
       selectedSimulationTick = response.tick;
       stateStatus.textContent = '';
       invalidateSimulationProjectionCache();
@@ -5268,6 +5301,50 @@ function handleSimulationWorkerResponse(response: SimulationWorkerResponse): voi
       return;
     case 'error':
       if (response.currentTick !== undefined) currentSimulationTick = response.currentTick;
+      if (response.oldestTick !== undefined) oldestSimulationTick = response.oldestTick;
+      if (
+        response.currentTick !== undefined &&
+        response.oldestTick !== undefined &&
+        (response.operation === 'select-tick' ||
+          response.operation === 'set-signal' ||
+          response.operation === 'clear-network' ||
+          (response.operation === 'run' &&
+            response.runId === undefined &&
+            response.tick !== undefined &&
+            (response.tick < oldestSimulationTick || response.tick > currentSimulationTick)))
+      ) {
+        simulationReady = true;
+        simulationRunState = 'ready';
+        if (response.operation === 'run') {
+          simulationRunId = undefined;
+          selectedSimulationTick = currentSimulationTick;
+        }
+        if (response.operation === 'select-tick') {
+          pendingTickSelectionRequestId = undefined;
+          pendingSelectedSimulationTick = undefined;
+          pendingAfterTickSelection = undefined;
+        }
+        if (selectedSimulationTick < oldestSimulationTick)
+          selectedSimulationTick = currentSimulationTick;
+        if (
+          (response.operation === 'set-signal' || response.operation === 'clear-network') &&
+          latestSimulationEditRequestId === response.requestId
+        )
+          latestSimulationEditRequestId = undefined;
+        if (
+          response.operation === 'run' &&
+          response.tick !== undefined &&
+          response.tick < oldestSimulationTick
+        )
+          stateStatus.textContent = evictedTickMessage(
+            response.tick,
+            oldestSimulationTick,
+            currentSimulationTick,
+          );
+        else stateStatus.textContent = response.message;
+        renderSimulation();
+        return;
+      }
       renderSimulationError(response.message);
       return;
   }
@@ -5649,8 +5726,13 @@ simulationStep.addEventListener('click', () => {
 });
 simulationSelectTick.addEventListener('click', () => {
   const tick = Number(simulationTick.value);
-  if (!Number.isSafeInteger(tick) || tick < 0 || tick > currentSimulationTick) {
-    stateStatus.textContent = `Tick must be an integer from 0 to ${currentSimulationTick}.`;
+  const tickError = simulationTickRequestError(tick, oldestSimulationTick, currentSimulationTick);
+  if (tickError !== undefined) {
+    stateStatus.textContent = tickError;
+    if (selectedSimulationTick < oldestSimulationTick) {
+      selectedSimulationTick = currentSimulationTick;
+      renderSimulation();
+    }
     return;
   }
   selectHistoryTick(tick);

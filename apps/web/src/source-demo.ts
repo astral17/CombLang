@@ -17,6 +17,10 @@ import {
   sourceFacingNetworkNames,
 } from './source-facing-network-names.js';
 import { timelineIndexOfTick } from './simulation-timeline-index.js';
+import {
+  RetainedTimeline,
+  type SimulationHistoryRetentionBudget,
+} from './simulation-history-buffer.js';
 
 export interface NetworkTimelineSample {
   readonly id: NetworkId;
@@ -69,6 +73,10 @@ export function captureTimeline(
 type DirectExecution = SourceCircuitArtifact['execution'];
 type ConcreteSimulation = ReturnType<DirectExecution['circuit']['createSimulation']>;
 
+export interface SourceSimulationControllerOptions {
+  readonly historyRetentionBudget?: Partial<SimulationHistoryRetentionBudget>;
+}
+
 function sourceFacingColors(
   plan: DirectElaborationPlan,
   executed: DirectExecution,
@@ -97,12 +105,13 @@ export function sourceCircuitSummary(artifact: SourceCircuitArtifact): SourceCir
 export class SourceSimulationController {
   readonly #execution: DirectExecution;
   readonly #displayNames: ReadonlyMap<NetworkId, string>;
+  readonly #history: RetainedTimeline<CircuitTimelineSample>;
   #simulation!: ConcreteSimulation;
   #tickOffset = 0;
-  #timeline: CircuitTimelineSample[] = [];
 
   constructor(
     source: DirectElaborationPlan | SourceCircuitArtifact | SourceCircuitSimulationSource,
+    options: SourceSimulationControllerOptions = {},
   ) {
     const executionSource = isSourceCircuitSimulationSource(source)
       ? source
@@ -110,28 +119,46 @@ export class SourceSimulationController {
     const plan = executionSource.plan;
     this.#execution = executionSource.execution;
     this.#displayNames = sourceFacingNetworkNames(plan, this.#execution);
+    this.#history = new RetainedTimeline(options.historyRetentionBudget);
     this.reset();
   }
 
   get timeline(): readonly CircuitTimelineSample[] {
-    return this.#timeline;
+    return this.#history.toArray();
+  }
+
+  /** Zero-copy ordered view for Worker-local history queries. */
+  get timelineView(): readonly CircuitTimelineSample[] {
+    return this.#history.samples;
   }
 
   get currentTick(): number {
-    return this.#timeline.at(-1)?.tick ?? 0;
+    return this.#history.currentTick;
+  }
+
+  get oldestTick(): number {
+    return this.#history.oldestTick;
+  }
+
+  get retainedTickCount(): number {
+    return this.#history.retainedTicks;
+  }
+
+  get retainedRecordCount(): number {
+    return this.#history.retainedRecordCount;
   }
 
   reset(): void {
     this.#simulation = this.#execution.circuit.createSimulation();
     this.#tickOffset = 0;
-    this.#timeline = [
+    this.#history.reset(
       captureTimeline(
         this.#simulation.snapshot,
         this.#execution.circuit.ir.networks,
         0,
         this.#displayNames,
       ),
-    ];
+    );
   }
 
   stepFrom(tick: number, count = 1): void {
@@ -141,7 +168,7 @@ export class SourceSimulationController {
     if (tick !== this.currentTick) this.#rebase(tick);
     for (let index = 0; index < count; index += 1) {
       const snapshot = this.#simulation.step();
-      this.#timeline.push(
+      this.#history.append(
         captureTimeline(
           snapshot,
           this.#execution.circuit.ir.networks,
@@ -175,8 +202,8 @@ export class SourceSimulationController {
   }
 
   #sample(tick: number): CircuitTimelineSample {
-    const index = timelineIndexOfTick(this.#timeline, tick);
-    const sample = index < 0 ? undefined : this.#timeline[index];
+    const index = timelineIndexOfTick(this.timelineView, tick);
+    const sample = this.#history.at(index);
     if (sample === undefined) throw new RangeError(`Tick ${tick} is not present in the timeline.`);
     return sample;
   }
@@ -186,8 +213,8 @@ export class SourceSimulationController {
     edit?: (buses: Map<string, SparseBus>, networkName: string) => void,
     editedNetworkId?: NetworkId,
   ): void {
-    const sampleIndex = timelineIndexOfTick(this.#timeline, tick);
-    const sample = sampleIndex < 0 ? undefined : this.#timeline[sampleIndex];
+    const sampleIndex = timelineIndexOfTick(this.timelineView, tick);
+    const sample = this.#history.at(sampleIndex);
     if (sample === undefined) throw new RangeError(`Tick ${tick} is not present in the timeline.`);
     const buses = new Map(
       sample.networks.map(
@@ -214,16 +241,16 @@ export class SourceSimulationController {
     });
     this.#simulation = this.#execution.circuit.createSimulation(initial);
     this.#tickOffset = tick;
-    const retained = this.#timeline.slice(0, sampleIndex);
-    this.#timeline = [
-      ...retained,
+    this.#history.truncateAfter(sampleIndex);
+    this.#history.replaceAt(
+      sampleIndex,
       captureTimeline(
         this.#simulation.snapshot,
         this.#execution.circuit.ir.networks,
         tick,
         this.#displayNames,
       ),
-    ];
+    );
   }
 }
 

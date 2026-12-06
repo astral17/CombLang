@@ -67,12 +67,14 @@ describe('simulation Worker client transport', () => {
       generation: firstGeneration,
       requestId: firstInit.requestId,
       currentTick: 0,
+      oldestTick: 0,
     });
     workers[1]!.respond({
       kind: 'ready',
       generation: secondGeneration,
       requestId: secondInit.requestId,
       currentTick: 0,
+      oldestTick: 0,
     });
 
     expect(responses.map(({ kind }) => kind)).toEqual(['ready']);
@@ -90,7 +92,13 @@ describe('simulation Worker client transport', () => {
     const generation = client.start(input.plan, input.resolvedCircuit);
     const init = worker.posted[0]!;
     if (init.kind !== 'init') throw new Error('Expected an init request.');
-    worker.respond({ kind: 'ready', generation, requestId: init.requestId, currentTick: 0 });
+    worker.respond({
+      kind: 'ready',
+      generation,
+      requestId: init.requestId,
+      currentTick: 0,
+      oldestTick: 0,
+    });
 
     const oldViewId = client.query({
       kind: 'values',
@@ -116,12 +124,20 @@ describe('simulation Worker client transport', () => {
     const networkId = 'input' as NetworkId;
     const oldEditId = client.setSignal(0, networkId, signal('virtual', 'signal-A'), 1)!;
     const latestEditId = client.setSignal(0, networkId, signal('virtual', 'signal-A'), 2)!;
-    worker.respond({ kind: 'edited', generation, requestId: oldEditId, currentTick: 0, tick: 0 });
+    worker.respond({
+      kind: 'edited',
+      generation,
+      requestId: oldEditId,
+      currentTick: 0,
+      oldestTick: 0,
+      tick: 0,
+    });
     worker.respond({
       kind: 'edited',
       generation,
       requestId: latestEditId,
       currentTick: 0,
+      oldestTick: 0,
       tick: 0,
     });
 
@@ -130,13 +146,20 @@ describe('simulation Worker client transport', () => {
     const reset = worker.posted.at(-1)!;
     if (reset.kind !== 'reset') throw new Error('Expected a reset request.');
     expect(reset.generation).toBeGreaterThan(generation);
-    worker.respond({ kind: 'reset', generation, requestId: reset.requestId, currentTick: 9 });
+    worker.respond({
+      kind: 'reset',
+      generation,
+      requestId: reset.requestId,
+      currentTick: 9,
+      oldestTick: 0,
+    });
     expect(responses.at(-1)?.kind).toBe('edited');
     worker.respond({
       kind: 'reset',
       generation: reset.generation,
       requestId: reset.requestId,
       currentTick: 0,
+      oldestTick: 0,
     });
     expect(responses.at(-1)).toMatchObject({
       kind: 'reset',

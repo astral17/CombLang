@@ -16,6 +16,8 @@ import {
   simulationValuesMatrix,
 } from './simulation-worker-views.js';
 import { timelineIndexOfTick } from './simulation-timeline-index.js';
+import type { SimulationHistoryRetentionBudget } from './simulation-history-buffer.js';
+import { availableTickRangeLabel, evictedTickMessage } from './simulation-tick-range.js';
 
 type SimulationControllerFactory = (
   plan: DirectElaborationPlan,
@@ -33,6 +35,7 @@ interface ActiveSimulationRun {
 
 export interface SimulationWorkerHostOptions {
   readonly createController?: SimulationControllerFactory;
+  readonly historyRetentionBudget?: Partial<SimulationHistoryRetentionBudget>;
   readonly yieldToMessages?: () => Promise<void>;
   readonly now?: () => number;
 }
@@ -58,7 +61,12 @@ export class SimulationWorkerHost {
     this.#createController =
       options.createController ??
       ((plan, resolvedCircuit) =>
-        new SourceSimulationController(createSourceCircuitSimulationSource(plan, resolvedCircuit)));
+        new SourceSimulationController(
+          createSourceCircuitSimulationSource(plan, resolvedCircuit),
+          options.historyRetentionBudget === undefined
+            ? {}
+            : { historyRetentionBudget: options.historyRetentionBudget },
+        ));
     this.#yieldToMessages =
       options.yieldToMessages ?? (() => new Promise((resolve) => setTimeout(resolve, 0)));
     this.#now = options.now ?? Date.now;
@@ -102,6 +110,7 @@ export class SimulationWorkerHost {
             generation: request.generation,
             requestId: request.requestId,
             currentTick: this.#requireController().currentTick,
+            oldestTick: this.#requireController().oldestTick,
             tick: request.tick,
           });
           return;
@@ -112,6 +121,7 @@ export class SimulationWorkerHost {
             generation: request.generation,
             requestId: request.requestId,
             currentTick: this.#requireController().currentTick,
+            oldestTick: this.#requireController().oldestTick,
             tick: request.tick,
           });
           return;
@@ -136,6 +146,7 @@ export class SimulationWorkerHost {
         generation: request.generation,
         requestId: request.requestId,
         currentTick: this.#controller.currentTick,
+        oldestTick: this.#controller.oldestTick,
       });
     } catch (error) {
       this.#postError(request, error);
@@ -153,6 +164,7 @@ export class SimulationWorkerHost {
       generation: request.generation,
       requestId: request.requestId,
       currentTick: controller.currentTick,
+      oldestTick: controller.oldestTick,
     });
   }
 
@@ -164,6 +176,15 @@ export class SimulationWorkerHost {
     }
     if (request.mode === 'finite' && (!Number.isSafeInteger(request.count) || request.count < 1)) {
       throw new RangeError('Simulation step count must be a positive safe integer.');
+    }
+    if (timelineIndexOfTick(controller.timelineView, request.tick) < 0) {
+      this.#postError(
+        request,
+        new RangeError(
+          `Tick T${request.tick} is not captured. Available ticks: ${availableTickRangeLabel(controller.oldestTick, controller.currentTick)}.`,
+        ),
+      );
+      return;
     }
     const active: ActiveSimulationRun = {
       generation: request.generation,
@@ -180,6 +201,7 @@ export class SimulationWorkerHost {
       requestId: request.requestId,
       runId: request.requestId,
       currentTick: controller.currentTick,
+      oldestTick: controller.oldestTick,
     });
     void this.#run(active, controller);
   }
@@ -212,6 +234,7 @@ export class SimulationWorkerHost {
           message: error instanceof Error ? error.message : String(error),
           runId: active.requestId,
           currentTick: controller.currentTick,
+          oldestTick: controller.oldestTick,
         });
         return;
       }
@@ -228,6 +251,7 @@ export class SimulationWorkerHost {
           requestId: active.requestId,
           runId: active.requestId,
           currentTick: controller.currentTick,
+          oldestTick: controller.oldestTick,
           completed: active.completed,
         });
         active.lastProgressAt = progressAt;
@@ -253,6 +277,7 @@ export class SimulationWorkerHost {
       requestId: active.requestId,
       runId: active.requestId,
       currentTick: controller.currentTick,
+      oldestTick: controller.oldestTick,
       completed: active.completed,
     });
   }
@@ -267,6 +292,7 @@ export class SimulationWorkerHost {
         requestId: request.requestId,
         runId: request.runId,
         currentTick: controller.currentTick,
+        oldestTick: controller.oldestTick,
         completed: 0,
       });
       return;
@@ -276,7 +302,7 @@ export class SimulationWorkerHost {
 
   #selectTick(request: Extract<SimulationWorkerRequest, { kind: 'select-tick' }>): void {
     const controller = this.#requireController();
-    const accepted = timelineIndexOfTick(controller.timeline, request.tick) >= 0;
+    const accepted = timelineIndexOfTick(controller.timelineView, request.tick) >= 0;
     this.#post({
       kind: 'selected',
       generation: request.generation,
@@ -284,15 +310,21 @@ export class SimulationWorkerHost {
       accepted,
       tick: request.tick,
       currentTick: controller.currentTick,
+      oldestTick: controller.oldestTick,
       ...(accepted
         ? {}
-        : { reason: `Tick ${request.tick} is not present in the captured history.` }),
+        : {
+            reason:
+              request.tick < controller.oldestTick
+                ? evictedTickMessage(request.tick, controller.oldestTick, controller.currentTick)
+                : `Tick T${request.tick} is not present. Available ticks: ${availableTickRangeLabel(controller.oldestTick, controller.currentTick)}.`,
+          }),
     });
   }
 
   #query(request: Extract<SimulationWorkerRequest, { kind: 'query' }>): void {
     const controller = this.#requireController();
-    const timeline = controller.timeline;
+    const timeline = controller.timelineView;
     let view: SimulationWorkerView;
     switch (request.query.kind) {
       case 'networks':
@@ -375,13 +407,26 @@ export class SimulationWorkerHost {
   }
 
   #postError(request: SimulationWorkerRequest, error: unknown): void {
+    const controller = this.#controller;
+    const oldTick =
+      request.kind === 'run' || request.kind === 'set-signal' || request.kind === 'clear-network'
+        ? request.tick
+        : undefined;
     this.#post({
       kind: 'error',
       generation: request.generation,
       requestId: request.requestId,
       operation: request.kind,
-      message: error instanceof Error ? error.message : String(error),
-      ...(this.#controller === undefined ? {} : { currentTick: this.#controller.currentTick }),
+      message:
+        controller !== undefined && oldTick !== undefined && oldTick < controller.oldestTick
+          ? evictedTickMessage(oldTick, controller.oldestTick, controller.currentTick)
+          : error instanceof Error
+            ? error.message
+            : String(error),
+      ...(controller === undefined
+        ? {}
+        : { currentTick: controller.currentTick, oldestTick: controller.oldestTick }),
+      ...(oldTick === undefined ? {} : { tick: oldTick }),
     });
   }
 }

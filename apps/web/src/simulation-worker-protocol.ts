@@ -132,22 +132,26 @@ export type SimulationWorkerResponse =
   | (SimulationWorkerResponseBase & {
       readonly kind: 'ready' | 'reset';
       readonly currentTick: number;
+      readonly oldestTick: number;
     })
   | (SimulationWorkerResponseBase & {
       readonly kind: 'run-started';
       readonly runId: number;
       readonly currentTick: number;
+      readonly oldestTick: number;
     })
   | (SimulationWorkerResponseBase & {
       readonly kind: 'run-progress';
       readonly runId: number;
       readonly currentTick: number;
+      readonly oldestTick: number;
       readonly completed: number;
     })
   | (SimulationWorkerResponseBase & {
       readonly kind: 'run-complete' | 'paused';
       readonly runId: number;
       readonly currentTick: number;
+      readonly oldestTick: number;
       readonly completed: number;
     })
   | (SimulationWorkerResponseBase & {
@@ -155,11 +159,13 @@ export type SimulationWorkerResponse =
       readonly accepted: boolean;
       readonly tick: number;
       readonly currentTick: number;
+      readonly oldestTick: number;
       readonly reason?: string;
     })
   | (SimulationWorkerResponseBase & {
       readonly kind: 'edited';
       readonly currentTick: number;
+      readonly oldestTick: number;
       readonly tick: number;
     })
   | (SimulationWorkerResponseBase & {
@@ -172,4 +178,6 @@ export type SimulationWorkerResponse =
       readonly message: string;
       readonly runId?: number;
       readonly currentTick?: number;
+      readonly oldestTick?: number;
+      readonly tick?: number;
     });

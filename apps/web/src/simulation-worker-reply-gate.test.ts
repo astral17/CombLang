@@ -13,6 +13,7 @@ describe('simulation Worker reply freshness', () => {
       generation: oldGeneration,
       requestId,
       currentTick: 0,
+      oldestTick: 0,
     };
     gate.trackCommandRequest('init', requestId);
 
@@ -93,6 +94,7 @@ describe('simulation Worker reply freshness', () => {
         accepted: true,
         tick: 2,
         currentTick: 5,
+        oldestTick: 0,
       }),
     ).toBe(false);
 
@@ -106,6 +108,7 @@ describe('simulation Worker reply freshness', () => {
         requestId: oldEdit,
         tick: 2,
         currentTick: 5,
+        oldestTick: 0,
       }),
     ).toBe(false);
     expect(

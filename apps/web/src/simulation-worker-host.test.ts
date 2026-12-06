@@ -3,6 +3,7 @@ import { compileSource } from './compile-source.js';
 import { describe, expect, test } from 'vitest';
 
 import { SimulationWorkerHost } from './simulation-worker-host.js';
+import type { SimulationHistoryRetentionBudget } from './simulation-history-buffer.js';
 import type {
   SimulationWorkerRequest,
   SimulationWorkerResponse,
@@ -22,15 +23,20 @@ output += input + 1;`,
   return { plan: compiled.plan, resolvedCircuit: compiled.resolvedCircuit };
 }
 
-function makeHost(yieldToMessages = () => Promise.resolve(), sourceText?: string) {
+function makeHost(
+  yieldToMessages = () => Promise.resolve(),
+  sourceText?: string,
+  historyRetentionBudget?: Partial<SimulationHistoryRetentionBudget>,
+) {
   const responses: SimulationWorkerResponse[] = [];
   const host = new SimulationWorkerHost((response) => responses.push(response), {
     yieldToMessages,
+    ...(historyRetentionBudget === undefined ? {} : { historyRetentionBudget }),
   });
   const input = fixture(sourceText);
   const send = (request: SimulationWorkerRequest) => host.receive(request);
   send({ kind: 'init', generation: 1, requestId: 1, ...structuredClone(input) });
-  expect(responses.at(-1)).toMatchObject({ kind: 'ready', currentTick: 0 });
+  expect(responses.at(-1)).toMatchObject({ kind: 'ready', currentTick: 0, oldestTick: 0 });
   return { host, responses, send, input };
 }
 
@@ -381,6 +387,145 @@ cell += cell + 1;`,
     expect(responses).toHaveLength(19);
   });
 
+  test('evicts old ticks, rejects stale commands without mutation, and reports the retained range', () => {
+    const { responses, send } = makeHost(undefined, undefined, { maxTicks: 3, maxRecords: 100 });
+    send({
+      kind: 'query',
+      generation: 1,
+      requestId: 2,
+      query: { kind: 'networks', offset: 0, limit: 50 },
+    });
+    const page = responses.at(-1);
+    if (page?.kind !== 'view' || page.view.kind !== 'networks')
+      throw new Error('Expected the bounded Network page.');
+    const input = page.view.page.networks.find(({ displayName }) => displayName === 'input');
+    const output = page.view.page.networks.find(({ displayName }) => displayName === 'output');
+    if (input === undefined || output === undefined) throw new Error('Expected source Networks.');
+
+    const A = signal('virtual', 'signal-A');
+    send({
+      kind: 'set-signal',
+      generation: 1,
+      requestId: 3,
+      tick: 0,
+      networkId: input.id,
+      signal: A,
+      value: 6,
+    });
+    send({ kind: 'run', generation: 1, requestId: 4, mode: 'finite', tick: 0, count: 5 });
+    expect(responses.at(-1)).toMatchObject({
+      kind: 'run-complete',
+      currentTick: 5,
+      oldestTick: 3,
+      completed: 5,
+    });
+
+    send({
+      kind: 'query',
+      generation: 1,
+      requestId: 5,
+      query: {
+        kind: 'values',
+        tick: 5,
+        networkId: output.id,
+        networkOffset: 0,
+        signalOffset: 0,
+      },
+    });
+    const beforeRejectedCommands = responses.at(-1);
+    if (beforeRejectedCommands?.kind !== 'view' || beforeRejectedCommands.view.kind !== 'values')
+      throw new Error('Expected latest Values before stale commands.');
+    const beforeRejectedValues = beforeRejectedCommands.view.view;
+
+    send({ kind: 'select-tick', generation: 1, requestId: 6, tick: 2 });
+    expect(responses.at(-1)).toMatchObject({
+      kind: 'selected',
+      accepted: false,
+      tick: 2,
+      currentTick: 5,
+      oldestTick: 3,
+      reason: 'Tick T2 is no longer retained. Available ticks: T3–T5.',
+    });
+    send({ kind: 'run', generation: 1, requestId: 7, mode: 'finite', tick: 2, count: 1 });
+    expect(responses.at(-1)).toMatchObject({
+      kind: 'error',
+      operation: 'run',
+      currentTick: 5,
+      oldestTick: 3,
+      tick: 2,
+      message: 'Tick T2 is no longer retained. Available ticks: T3–T5.',
+    });
+    send({
+      kind: 'set-signal',
+      generation: 1,
+      requestId: 8,
+      tick: 2,
+      networkId: input.id,
+      signal: A,
+      value: 99,
+    });
+    expect(responses.at(-1)).toMatchObject({
+      kind: 'error',
+      operation: 'set-signal',
+      currentTick: 5,
+      oldestTick: 3,
+      tick: 2,
+    });
+    send({
+      kind: 'clear-network',
+      generation: 1,
+      requestId: 9,
+      tick: 2,
+      networkId: input.id,
+    });
+    expect(responses.at(-1)).toMatchObject({
+      kind: 'error',
+      operation: 'clear-network',
+      currentTick: 5,
+      oldestTick: 3,
+      tick: 2,
+    });
+    send({
+      kind: 'query',
+      generation: 1,
+      requestId: 10,
+      query: {
+        kind: 'values',
+        tick: 2,
+        networkId: output.id,
+        networkOffset: 0,
+        signalOffset: 0,
+      },
+    });
+    expect(responses.at(-1)).toMatchObject({
+      kind: 'view',
+      view: { kind: 'values', view: { state: 'unavailable', unavailableReason: 'tick' } },
+    });
+    send({
+      kind: 'query',
+      generation: 1,
+      requestId: 11,
+      query: {
+        kind: 'values',
+        tick: 5,
+        networkId: output.id,
+        networkOffset: 0,
+        signalOffset: 0,
+      },
+    });
+    const afterRejectedCommands = responses.at(-1);
+    if (afterRejectedCommands?.kind !== 'view' || afterRejectedCommands.view.kind !== 'values')
+      throw new Error('Expected latest Values after stale commands.');
+    expect(afterRejectedCommands.view.view).toEqual(beforeRejectedValues);
+
+    send({ kind: 'select-tick', generation: 1, requestId: 12, tick: 5 });
+    expect(responses.at(-1)).toMatchObject({ kind: 'selected', accepted: true, oldestTick: 3 });
+    send({ kind: 'run', generation: 1, requestId: 13, mode: 'finite', tick: 5, count: 1 });
+    expect(responses.at(-1)).toMatchObject({ kind: 'run-complete', currentTick: 6, oldestTick: 4 });
+    send({ kind: 'reset', generation: 2, requestId: 14 });
+    expect(responses.at(-1)).toMatchObject({ kind: 'reset', currentTick: 0, oldestTick: 0 });
+  });
+
   test('yields between bounded run chunks so Pause acknowledges a completed tick boundary', async () => {
     const yields: (() => void)[] = [];
     const { responses, send } = makeHost(
@@ -394,6 +539,40 @@ cell += cell + 1;`,
     yields.shift()?.();
     await Promise.resolve();
     expect(responses.at(-1)).toMatchObject({ kind: 'paused', runId, currentTick: 8, completed: 8 });
+  });
+
+  test('continues a paused run after old snapshots have been evicted', async () => {
+    const yields: (() => void)[] = [];
+    const { responses, send } = makeHost(
+      () => new Promise<void>((resolve) => yields.push(resolve)),
+      undefined,
+      { maxTicks: 3, maxRecords: 100 },
+    );
+    send({ kind: 'run', generation: 1, requestId: 2, mode: 'continuous', tick: 0 });
+    expect(responses.at(-1)).toMatchObject({
+      kind: 'run-progress',
+      currentTick: 8,
+      oldestTick: 6,
+      completed: 8,
+    });
+
+    send({ kind: 'pause', generation: 1, requestId: 3, runId: 2 });
+    yields.shift()?.();
+    await Promise.resolve();
+    expect(responses.at(-1)).toMatchObject({
+      kind: 'paused',
+      currentTick: 8,
+      oldestTick: 6,
+      completed: 8,
+    });
+
+    send({ kind: 'run', generation: 1, requestId: 4, mode: 'finite', tick: 8, count: 3 });
+    expect(responses.at(-1)).toMatchObject({
+      kind: 'run-complete',
+      currentTick: 11,
+      oldestTick: 9,
+      completed: 3,
+    });
   });
 
   test('does not queue a second run and rejects late session output after replacement', async () => {

@@ -6,6 +6,23 @@ import { createSourceCircuitArtifact } from './source-circuit-artifact.js';
 import { SourceSimulationController } from './source-demo.js';
 
 describe('source-driven live preview controller', () => {
+  test('keeps the public timeline cloneable while retaining a zero-copy Worker view', () => {
+    const compiled = compileSource({
+      path: 'cloneable-timeline.factorio.ts',
+      text: `const input = new Network();
+const output = new Network();
+output += input + 0;`,
+    });
+    const artifact = createSourceCircuitArtifact(compiled.plan!, compiled.resolvedCircuit);
+    const controller = new SourceSimulationController(artifact);
+    controller.stepFrom(0, 2);
+
+    const snapshot = structuredClone(controller.timeline);
+    expect(Array.isArray(controller.timeline)).toBe(true);
+    expect(snapshot.map(({ tick }) => tick)).toEqual([0, 1, 2]);
+    expect(controller.timelineView).toHaveLength(3);
+  });
+
   test('keeps source-facing Network names available for display', () => {
     const compiled = compileSource({
       path: 'network-labels.factorio.ts',
@@ -331,5 +348,51 @@ output += input * 2;`,
     controller.setSignalAt(0, input.id, legendaryA, 9);
     expect(controller.signalValueAt(0, 'input', legendaryA)).toBe(9);
     expect(controller.signalValueAt(0, 'input', A)).toBe(0);
+  });
+
+  test('retains the configured recent range and rebases only from retained ticks', () => {
+    const compiled = compileSource({
+      path: 'bounded-history.factorio.ts',
+      text: `const input = new Network();
+const output = new Network();
+output += input + 1;`,
+    });
+    expect(compiled.compilerDiagnostics).toEqual([]);
+    const artifact = createSourceCircuitArtifact(compiled.plan!, compiled.resolvedCircuit);
+    const controller = new SourceSimulationController(artifact, {
+      historyRetentionBudget: { maxTicks: 3, maxRecords: 100 },
+    });
+    const input = controller.timeline[0]!.networks.find(({ name }) => name === 'input')!;
+    const A = signal('virtual', 'signal-A');
+
+    controller.setSignalAt(0, input.id, A, 3);
+    controller.stepFrom(0, 5);
+    expect(controller.timeline.map(({ tick }) => tick)).toEqual([3, 4, 5]);
+    expect(controller.oldestTick).toBe(3);
+    expect(controller.currentTick).toBe(5);
+    expect(() => controller.stepFrom(2)).toThrow('Tick 2 is not present in the timeline.');
+    expect(() => controller.setSignalAt(2, input.id, A, 9)).toThrow(
+      'Tick 2 is not present in the timeline.',
+    );
+    expect(controller.currentTick).toBe(5);
+
+    controller.setSignalAt(4, input.id, A, 7);
+    expect(controller.timeline.map(({ tick }) => tick)).toEqual([3, 4]);
+    expect(controller.retainedRecordCount).toBe(
+      controller.timeline.reduce(
+        (total, sample) =>
+          total +
+          sample.networks.length +
+          sample.networks.reduce((sum, network) => sum + network.signals.length, 0),
+        0,
+      ),
+    );
+    controller.stepFrom(4, 2);
+    expect(controller.timeline.map(({ tick }) => tick)).toEqual([4, 5, 6]);
+    expect(controller.oldestTick).toBe(4);
+    controller.reset();
+    expect(controller.timeline.map(({ tick }) => tick)).toEqual([0]);
+    expect(controller.oldestTick).toBe(0);
+    expect(controller.retainedRecordCount).toBe(artifact.execution.circuit.ir.networks.length);
   });
 });

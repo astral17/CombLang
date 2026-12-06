@@ -6,6 +6,7 @@ import { compileSource } from './compile-source.js';
 import { createSourceCircuitSimulationSource } from './source-circuit-artifact.js';
 import { SourceSimulationController } from './source-demo.js';
 import { SimulationWorkerHost } from './simulation-worker-host.js';
+import { DEFAULT_SIMULATION_HISTORY_RETENTION_BUDGET } from './simulation-history-buffer.js';
 import type {
   SimulationWorkerRequest,
   SimulationWorkerResponse,
@@ -20,7 +21,7 @@ interface BenchmarkFixture {
 }
 
 interface QueryTimings {
-  readonly tick: 'old' | 'middle' | 'latest';
+  readonly tick: 'oldest' | 'middle' | 'latest';
   readonly selectedTick: number;
   readonly selectMs: number;
   readonly valuesMs: number;
@@ -139,13 +140,15 @@ async function benchmarkCase(fixture: BenchmarkFixture, ticks: number, trial: nu
   await completed;
   const stepCaptureMs = performance.now() - runStart;
 
-  const timeline = controller.timeline;
+  const timeline = controller.timelineView;
   const networkId = timeline[0]?.networks[0]?.id;
   if (networkId === undefined) throw new Error('The benchmark fixture has no captured Network.');
+  const oldestTick = controller.oldestTick;
+  const latestTick = controller.currentTick;
   const selectedTicks = [
-    { tick: 'old' as const, selectedTick: 0 },
-    { tick: 'middle' as const, selectedTick: Math.floor(ticks / 2) },
-    { tick: 'latest' as const, selectedTick: ticks },
+    { tick: 'oldest' as const, selectedTick: oldestTick },
+    { tick: 'middle' as const, selectedTick: Math.floor((oldestTick + latestTick) / 2) },
+    { tick: 'latest' as const, selectedTick: latestTick },
   ];
   let nextRequestId = 10;
   const timings: QueryTimings[] = selectedTicks.map(({ tick, selectedTick }) => {
@@ -212,12 +215,15 @@ async function benchmarkCase(fixture: BenchmarkFixture, ticks: number, trial: nu
     requestedTicks: ticks,
     stepCaptureMs,
     retainedTicks: timeline.length,
+    oldestTick,
+    latestTick,
     networkCountPerTick: timeline[0]?.networks.length ?? 0,
     networkRecordCount,
     signalRecordsPerTickAtLatest: timeline
       .at(-1)
       ?.networks.reduce((count, network) => count + network.signals.length, 0),
     signalRecordCount,
+    retainedRecordCount: controller.retainedRecordCount,
     startHeapBytes,
     endHeapBytes: process.memoryUsage().heapUsed,
     timings,
@@ -228,11 +234,20 @@ async function benchmarkCase(fixture: BenchmarkFixture, ticks: number, trial: nu
       browserStructuredClone: 'not included',
     },
   };
-  expect(result.retainedTicks).toBe(ticks + 1);
+  expect(result.retainedTicks).toBeLessThanOrEqual(
+    Math.min(ticks + 1, DEFAULT_SIMULATION_HISTORY_RETENTION_BUDGET.maxTicks),
+  );
+  expect(result.oldestTick).toBe(ticks - result.retainedTicks + 1);
+  expect(result.latestTick).toBe(ticks);
   expect(result.networkCountPerTick).toBe(fixture.networkCount);
   expect(result.signalRecordsPerTickAtLatest).toBe(fixture.signalRecordsPerTick);
-  expect(result.networkRecordCount).toBe((ticks + 1) * fixture.networkCount);
-  expect(result.signalRecordCount).toBe(ticks * fixture.signalRecordsPerTick);
+  expect(result.networkRecordCount).toBe(result.retainedTicks * fixture.networkCount);
+  expect(result.signalRecordCount).toBe(
+    (result.latestTick - Math.max(result.oldestTick, 1) + 1) * fixture.signalRecordsPerTick,
+  );
+  expect(result.retainedRecordCount).toBeLessThanOrEqual(
+    DEFAULT_SIMULATION_HISTORY_RETENTION_BUDGET.maxRecords,
+  );
   return result;
 }
 
@@ -284,6 +299,7 @@ describe.skipIf(!enabled)('opt-in live history host benchmark', () => {
           node: process.version,
           trials: trialCount,
           heapGcAvailable: globalGc !== undefined,
+          retentionBudget: DEFAULT_SIMULATION_HISTORY_RETENTION_BUDGET,
           deterministicWorkBound:
             '100000 ticks, 8 Networks x 1 sparse signal or 4 Networks x 4 dense signals',
           transport: {
