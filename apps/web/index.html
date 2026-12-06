@@ -215,6 +215,16 @@
           </h2>
           <div class="mobile-file-actions">
             <button
+              class="mobile-blueprint-export"
+              type="button"
+              data-blueprint-tool="export"
+              aria-pressed="false"
+              aria-label="Export blueprint"
+              title="Export blueprint"
+            >
+              Export
+            </button>
+            <button
               id="mobile-file-search-toggle"
               type="button"
               aria-label="Search project files"
@@ -334,32 +344,6 @@
               <span
                 ><strong>Circuit schematic</strong><small>Live workspace · read only</small></span
               >
-            </button>
-          </div>
-        </section>
-        <section
-          class="explorer-section explorer-blueprint-shortcuts"
-          aria-labelledby="blueprint-tools-heading"
-        >
-          <h3 id="blueprint-tools-heading">Blueprint tools</h3>
-          <div class="explorer-items">
-            <button
-              class="explorer-item"
-              type="button"
-              data-blueprint-tool="import"
-              aria-pressed="false"
-            >
-              <span class="file-glyph output-glyph" aria-hidden="true">IN</span>
-              <span><strong>Import blueprint</strong><small>Convert to source</small></span>
-            </button>
-            <button
-              class="explorer-item"
-              type="button"
-              data-blueprint-tool="export"
-              aria-pressed="false"
-            >
-              <span class="file-glyph output-glyph" aria-hidden="true">JSON</span>
-              <span><strong>Export blueprint</strong><small>Copy or inspect</small></span>
             </button>
           </div>
         </section>

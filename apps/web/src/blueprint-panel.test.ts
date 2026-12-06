@@ -1,5 +1,7 @@
 import { readFileSync } from 'node:fs';
 import { describe, expect, test } from 'vitest';
+import { BLUEPRINT_EXCHANGE_MARKER, decodeBlueprintExchange } from '@comblang/blueprint';
+import { stringifyLosslessJson } from '@comblang/blueprint/document';
 import { sourceFileId, sourceSpan, type NetworkId } from '@comblang/shared';
 import { formatSourceDiagnostic } from './source-diagnostics.js';
 import { signal } from '@comblang/factorio';
@@ -14,6 +16,7 @@ import {
   blueprintExportWorkerFailureIsCurrent,
   selectBlueprintPanel,
   blueprintCopyIsCurrent,
+  encodeBlueprintPanelExchangeString,
 } from './blueprint-panel.js';
 
 const document = {
@@ -54,6 +57,23 @@ describe('blueprint panel selection', () => {
     expect(panel.state).toBe('valid');
     expect(panel.copyPayload).toBe(JSON.stringify(document, null, 2));
     expect(panel.text).toBe(panel.copyPayload);
+  });
+
+  test('encodes the displayed native JSON as a Factorio exchange string for copying', async () => {
+    const panel = selectBlueprintPanel({ parameters: false, concrete: document });
+    if (panel.copyPayload === undefined) throw new Error('Expected a copyable document.');
+
+    const exchange = await encodeBlueprintPanelExchangeString(panel.copyPayload);
+    expect(exchange.startsWith(BLUEPRINT_EXCHANGE_MARKER)).toBe(true);
+    const decoded = await decodeBlueprintExchange(exchange);
+    expect(decoded).toBeDefined();
+    expect(JSON.parse(stringifyLosslessJson(decoded!))).toEqual(document);
+  });
+
+  test('reports JSON parsing failure through the asynchronous copy error path', async () => {
+    await expect(encodeBlueprintPanelExchangeString('{')).rejects.toMatchObject({
+      code: 'BPD1001',
+    });
   });
 
   test('ON selects exact Worker document and never replaces failed or missing export with concrete JSON', () => {
@@ -281,6 +301,9 @@ describe('blueprint panel selection', () => {
     expect(blueprintCopyIsCurrent(captured, { ...captured, parameters: false })).toBe(false);
     expect(blueprintCopyIsCurrent(captured, { ...captured, json: undefined })).toBe(false);
     expect(blueprintCopyIsCurrent(captured, { ...captured, json: 'new document' })).toBe(false);
+    expect(
+      blueprintCopyIsCurrent({ ...captured, exchange: '0old' }, { ...captured, exchange: '0new' }),
+    ).toBe(false);
     expect(blueprintCopyIsCurrent(captured, { ...captured, includeSourceComments: true })).toBe(
       false,
     );
@@ -777,13 +800,22 @@ describe('blueprint panel browser wiring contract', () => {
     expect(main).toContain('diagnostic.span.fileId === sourceFileId(sourceEditorPath)');
     expect(main).toContain('diagnostic.span.fileId === sourceFileId(testEditorPath!)');
     expect(main).not.toContain('setDiagnostics(parsed.blueprintExport');
+    const renderPanel = main.slice(
+      main.indexOf('function renderBlueprintPanel('),
+      main.indexOf('function clearCurrentBlueprintExports('),
+    );
+    expect(renderPanel).toContain('if (view.copyPayload === undefined)');
+    expect(renderPanel).toContain('currentBlueprintExchange = undefined');
+    expect(renderPanel).toContain('blueprintExchangeEncodingRevision += 1');
+    expect(renderPanel).toContain('currentBlueprintJson !== view.copyPayload');
     const copy = main.slice(
       main.indexOf('function copyCurrentBlueprint('),
       main.indexOf('function setTestsWaiting('),
     );
     expect(copy).toContain('blueprintCopyIsCurrent');
     expect(copy.match(/if \(!isCurrentCopy\(\)\) return;/g)).toHaveLength(3);
-    expect(copy).toContain('copyText(captured.json)');
+    expect(copy).toContain('copyText(captured.exchange)');
+    expect(main).toContain('encodeBlueprintPanelExchangeString(view.copyPayload)');
     expect(main).toContain("requiredElement<HTMLButtonElement>('#desktop-copy-blueprint')");
     expect(copy).toContain("button.addEventListener('click', copyCurrentBlueprint)");
   });

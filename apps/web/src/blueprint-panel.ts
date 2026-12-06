@@ -1,3 +1,5 @@
+import { encodeBlueprintExchange } from '@comblang/blueprint';
+import { parseLosslessJson } from '@comblang/blueprint/document';
 import type {
   BlueprintExportAdvisory,
   FactorioBlueprintJson,
@@ -5,6 +7,11 @@ import type {
 import type { Diagnostic } from '@comblang/shared';
 import type { BlueprintExportOptions, BlueprintExportResult } from './blueprint-export.js';
 import type { CompilerWorkerMessageRequest } from './worker-protocol.js';
+
+/** Encodes the panel's current native JSON document as a Factorio exchange string. */
+export async function encodeBlueprintPanelExchangeString(json: string): Promise<string> {
+  return encodeBlueprintExchange(parseLosslessJson(json));
+}
 
 export function blueprintExportRequest(
   parameters: boolean,
@@ -145,6 +152,7 @@ interface BlueprintCopySnapshot {
   readonly parameters: boolean;
   readonly includeSourceComments?: boolean;
   readonly json: string | undefined;
+  readonly exchange?: string | undefined;
 }
 
 /** An asynchronous clipboard result belongs only to the document that initiated it. */
@@ -157,6 +165,7 @@ export function blueprintCopyIsCurrent(
     captured.revision === current.revision &&
     captured.parameters === current.parameters &&
     captured.includeSourceComments === current.includeSourceComments &&
-    captured.json === current.json
+    captured.json === current.json &&
+    captured.exchange === current.exchange
   );
 }

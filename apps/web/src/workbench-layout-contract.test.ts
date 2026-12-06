@@ -215,10 +215,28 @@ describe('wide debugging workspace structure', () => {
     const tabs = html.match(/<nav class="document-tabs"[^>]*>([\s\S]*?)<\/nav>/)?.[1];
     expect(tabs).toBeDefined();
     expect(tabs).not.toContain('blueprint');
-    expect(html).toContain('data-blueprint-tool="export"');
+    const mobileFileActions = html.match(/<div class="mobile-file-actions">([\s\S]*?)<\/div>/)?.[1];
+    expect(mobileFileActions).toContain('class="mobile-blueprint-export"');
+    expect(mobileFileActions).toContain('data-blueprint-tool="export"');
+    expect(html.match(/data-blueprint-tool="export"/g) ?? []).toHaveLength(2);
+    const projectActions = html.match(
+      /<details class="project-explorer-actions">([\s\S]*?)<\/details>/,
+    )?.[1];
+    expect(projectActions).toContain('data-blueprint-tool="export"');
     expect(html).toContain('data-blueprint-tool="import"');
     expect(main).toContain('outputDock.replaceChildren(...Object.values(outputPanels))');
     expect(main).toContain('blueprintToolHost.append(...Object.values(blueprintToolPanels))');
+    expect(main).toContain(
+      "requestAnimationFrame(() => blueprintToolHost.scrollIntoView({ block: 'start' }))",
+    );
+    const mobileCss = css.slice(css.lastIndexOf('/* Mobile workbench:'));
+    expect(mobileCss).toMatch(
+      /\.mobile-file-panel-heading\s*\{[^}]*position:\s*sticky;[^}]*top:\s*0;/s,
+    );
+    expect(mobileCss).toMatch(
+      /\.mobile-file-actions \.mobile-blueprint-export\s*\{[^}]*min-width:\s*68px;/s,
+    );
+    expect(mobileCss).toContain('scroll-margin-top: 68px;');
     for (const panel of ['explorer', 'properties', 'debug']) {
       expect(html).toContain(`data-panel-toggle="${panel}"`);
       expect(css).toContain(`[data-${panel}-visible='false']`);

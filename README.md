@@ -10,7 +10,7 @@ The current repository implements the completed Phase 0–8 foundation, from the
 - a CLI that checks syntax, DSL semantics, executed elaboration, topology, and wire colors;
 - a responsive source editor with CodeMirror 6 by default on desktop and mobile, plus an optional native textarea mode;
 - a reload-safe draft isolated per browser tab, a persistent compiler Worker, and production offline asset caching;
-- a responsive browser workbench with a compact simulation timeline, a waveform, and copyable blueprint JSON;
+- a responsive browser workbench with a simulation timeline, a blueprint JSON preview, and copyable Factorio exchange strings;
 - initial `SignalId`, Factorio `int32`, `SparseBus`, network aggregation, and synchronous tick-kernel primitives;
 - arithmetic and decider combinator evaluation, including wildcard and one-tick device adapters;
 - a direct elaboration runtime that builds EG/NCIR, solves red/green constraints, and materializes a synchronous simulation;

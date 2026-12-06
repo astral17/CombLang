@@ -77,8 +77,8 @@ output[A] += input[A] * 2 + 1;
 
 You should get three combinators: one Constant and two arithmetic stages. Source
 changes trigger compilation automatically. Diagnostics link back to the source,
-and the blueprint panel shows the exported document. **Copy blueprint** copies the
-current readable JSON, not a compressed Factorio exchange string.
+and the blueprint panel shows readable JSON. **Copy blueprint** copies a
+Factorio exchange string ready to import into the game.
 
 On a cold load, the compiler Worker may need time to download its module before
 the first compilation can run. CombLang keeps that request pending while the same

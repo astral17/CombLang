@@ -489,9 +489,11 @@ browser-local binding behavior does not establish native Factorio acceptance.
 The labelled **Include parameters** checkbox is off by default and is
 not saved across reloads. Turning it on recompiles the current source through
 the existing Worker and displays its exact native export document. **Copy
-blueprint** copies that displayed readable JSON, not an exchange string or an
-export-result envelope. With no declarations, the result is ordinary concrete
-JSON in either mode. Turning the checkbox off restores concrete artifact export.
+blueprint** encodes the displayed document as a Factorio exchange string for
+direct import; the panel itself continues to show readable JSON, not an
+export-result envelope. With no declarations, the copied string encodes the
+ordinary concrete document. Turning the checkbox off restores concrete artifact
+export.
 
 Only the supported native numeric slots and bounded Constant/Arithmetic/Selector
 Signal parameter slots described in the Param API are captured. Matching
@@ -512,6 +514,11 @@ preserved as metadata and are not evaluated locally; template-mode simulation us
 the declared defaults.
 Showing or copying a document is not evidence of native placement or formula
 validity.
+
+On a phone, open **Files** from the bottom navigation and use **Export** in the
+drawer header. The header stays visible while browsing a long file list. The export
+panel opens in the visible area and can be closed there; open **Files** and tap
+**Export** again to reopen it.
 
 ## Export limits and evidence
 

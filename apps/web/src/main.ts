@@ -36,6 +36,7 @@ import {
   blueprintExportWorkerFailureIsCurrent,
   selectBlueprintPanel,
   blueprintCopyIsCurrent,
+  encodeBlueprintPanelExchangeString,
   type BlueprintPanelView,
 } from './blueprint-panel.js';
 import './blueprint-schema-catalog.js';
@@ -1014,6 +1015,9 @@ let sourcePipelineDiagnostics: readonly Diagnostic[] = [];
 let renderTimer: ReturnType<typeof setTimeout> | undefined;
 let copyResetTimer: ReturnType<typeof setTimeout> | undefined;
 let currentBlueprintJson: string | undefined;
+let currentBlueprintExchangePayload: string | undefined;
+let currentBlueprintExchange: string | undefined;
+let blueprintExchangeEncodingRevision = 0;
 let currentParsedBlueprintExport: BlueprintExportResult | undefined;
 let currentParsedBlueprintExportRevision: number | undefined;
 let currentConcreteBlueprintExport:
@@ -4799,7 +4803,11 @@ for (const button of document.querySelectorAll<HTMLButtonElement>('[data-bluepri
       menu.open = false;
       menu.querySelector('summary')?.focus();
     }
-    activateBlueprintTool(workbenchViewState.activeBlueprintTool === tool ? 'closed' : tool);
+    const nextTool = workbenchViewState.activeBlueprintTool === tool ? 'closed' : tool;
+    activateBlueprintTool(nextTool);
+    if (nextTool !== 'closed' && matchMedia('(max-width: 860px)').matches) {
+      requestAnimationFrame(() => blueprintToolHost.scrollIntoView({ block: 'start' }));
+    }
   });
 }
 blueprintToolClose.addEventListener('click', () => activateBlueprintTool('closed'));
@@ -6065,8 +6073,50 @@ function renderBlueprintPanel(view: BlueprintPanelView): void {
   blueprintAdvisories.hidden = advisories.length === 0;
   blueprintResult.textContent = view.text;
   currentBlueprintJson = view.copyPayload;
-  for (const button of copyBlueprintButtons) button.disabled = view.copyPayload === undefined;
   resetCopyButton();
+  if (view.copyPayload === undefined) {
+    currentBlueprintExchangePayload = undefined;
+    currentBlueprintExchange = undefined;
+    blueprintExchangeEncodingRevision += 1;
+    for (const button of copyBlueprintButtons) button.disabled = true;
+    return;
+  }
+  if (currentBlueprintExchangePayload === view.copyPayload) {
+    for (const button of copyBlueprintButtons)
+      button.disabled = currentBlueprintExchange === undefined;
+    return;
+  }
+  currentBlueprintExchangePayload = view.copyPayload;
+  currentBlueprintExchange = undefined;
+  const encodingRevision = ++blueprintExchangeEncodingRevision;
+  for (const button of copyBlueprintButtons) button.disabled = true;
+  void encodeBlueprintPanelExchangeString(view.copyPayload)
+    .then((exchange) => {
+      if (
+        encodingRevision !== blueprintExchangeEncodingRevision ||
+        currentBlueprintJson !== view.copyPayload ||
+        currentBlueprintExchangePayload !== view.copyPayload
+      ) {
+        return;
+      }
+      currentBlueprintExchange = exchange;
+      for (const button of copyBlueprintButtons) button.disabled = false;
+    })
+    .catch((error: unknown) => {
+      if (
+        encodingRevision !== blueprintExchangeEncodingRevision ||
+        currentBlueprintJson !== view.copyPayload ||
+        currentBlueprintExchangePayload !== view.copyPayload
+      ) {
+        return;
+      }
+      currentBlueprintExchangePayload = undefined;
+      currentBlueprintExchange = undefined;
+      blueprintStatus.textContent = `Factorio exchange string unavailable: ${
+        error instanceof Error ? error.message : String(error)
+      }`;
+      blueprintStatus.dataset.state = 'invalid';
+    });
 }
 
 function clearCurrentBlueprintExports(): void {
@@ -6344,13 +6394,14 @@ function renderSourceProof(
 }
 
 function copyCurrentBlueprint(): void {
-  if (currentBlueprintJson === undefined) return;
+  if (currentBlueprintJson === undefined || currentBlueprintExchange === undefined) return;
   const capturedOperation = operationCounter;
   const captured = {
     revision: currentRevision,
     parameters: includeNumericParameters.checked,
     includeSourceComments: includeSourceComments.checked,
     json: currentBlueprintJson,
+    exchange: currentBlueprintExchange,
   };
   const isCurrentCopy = () =>
     capturedOperation === operationCounter &&
@@ -6359,9 +6410,10 @@ function copyCurrentBlueprint(): void {
       parameters: includeNumericParameters.checked,
       includeSourceComments: includeSourceComments.checked,
       json: currentBlueprintJson,
+      exchange: currentBlueprintExchange,
     });
   resetCopyButton();
-  void copyText(captured.json)
+  void copyText(captured.exchange)
     .then(() => {
       if (!isCurrentCopy()) return;
       for (const button of copyBlueprintButtons) {

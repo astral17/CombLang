@@ -5305,6 +5305,19 @@ dialog#simulation-confirmation::backdrop {
     font-size: 20px;
   }
 
+  .mobile-file-actions .mobile-blueprint-export {
+    width: auto;
+    min-width: 68px;
+    padding-inline: 7px;
+    font-size: 12px;
+    font-weight: 650;
+    white-space: nowrap;
+  }
+
+  .blueprint-tool-host {
+    scroll-margin-top: 68px;
+  }
+
   .mobile-file-search {
     display: block;
     grid-column: 1 / -1;
@@ -5358,12 +5371,17 @@ dialog#simulation-confirmation::backdrop {
   }
 
   .mobile-file-panel-heading {
+    position: sticky;
+    z-index: 6;
+    top: 0;
     display: grid;
     flex: 0 0 auto;
     grid-template-columns: minmax(0, 1fr) auto;
     gap: 2px 8px;
     min-height: 58px;
     padding: 6px 8px;
+    border-bottom: 1px solid #34443a;
+    background: #18211b;
   }
 
   .mobile-file-panel-heading h2 {
