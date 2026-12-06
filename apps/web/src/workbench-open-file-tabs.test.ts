@@ -9,14 +9,23 @@ import {
 } from './workbench-project.js';
 import {
   closeWorkbenchOpenFileTab,
+  loadWorkbenchOpenFileState,
   loadWorkbenchOpenFiles,
+  persistWorkbenchOpenFileStateForSavedProject,
   persistWorkbenchOpenFilesForSavedProject,
   renameWorkbenchOpenFileTab,
   resetWorkbenchOpenFiles,
+  saveWorkbenchOpenFileState,
   saveWorkbenchOpenFiles,
   workbenchOpenFilesScope,
   WORKBENCH_OPEN_FILES_KEY,
 } from './workbench-open-file-tabs.js';
+import {
+  createWorkbenchEditorGroups,
+  reconcileWorkbenchEditorGroups,
+  renameWorkbenchEditorGroupFile,
+  requestWorkbenchEditorFile,
+} from './workbench-editor-groups.js';
 
 function project(
   activeFile: string,
@@ -51,6 +60,186 @@ function memoryStorage(seed: Record<string, string> = {}) {
 }
 
 describe('persisted workbench open file tabs', () => {
+  test('restores both ordered desktop groups and their selections from the bounded tab record', () => {
+    const workspace = project('lib/helper.ts');
+    const storage = memoryStorage();
+    let groups = createWorkbenchEditorGroups('lib/helper.ts');
+    groups = requestWorkbenchEditorFile(groups, 'main.ts', 'secondary');
+    groups = requestWorkbenchEditorFile(groups, 'circuit.test.ts', 'secondary');
+    groups = requestWorkbenchEditorFile(groups, 'circuit.test.ts', 'secondary');
+
+    expect(saveWorkbenchOpenFileState(storage, workspace, groups)).toBe(true);
+    const stored = JSON.parse(storage.values.get(WORKBENCH_OPEN_FILES_KEY)!);
+    expect(stored.version).toBe(2);
+    expect(stored.editorGroups).toMatchObject({
+      primaryTabs: ['lib/helper.ts'],
+      primaryFile: 'lib/helper.ts',
+      secondaryTabs: ['main.ts', 'circuit.test.ts'],
+      secondaryFile: 'circuit.test.ts',
+    });
+    expect(loadWorkbenchOpenFileState(storage, workspace)).toEqual({
+      openFiles: ['lib/helper.ts', 'main.ts', 'circuit.test.ts'],
+      editorGroups: {
+        primaryTabs: ['lib/helper.ts'],
+        primaryFile: 'lib/helper.ts',
+        secondaryTabs: ['main.ts', 'circuit.test.ts'],
+        secondaryFile: 'circuit.test.ts',
+      },
+    });
+  });
+
+  test('uses the flat version-one record when group metadata is absent or malformed', () => {
+    const workspace = project('lib/helper.ts');
+    const storage = memoryStorage({
+      [WORKBENCH_OPEN_FILES_KEY]: JSON.stringify({
+        version: 1,
+        scope: workbenchOpenFilesScope(workspace),
+        openFiles: ['main.ts', 'circuit.test.ts'],
+      }),
+    });
+    expect(loadWorkbenchOpenFileState(storage, workspace)).toEqual({
+      openFiles: ['main.ts', 'circuit.test.ts', 'lib/helper.ts'],
+      editorGroups: undefined,
+    });
+
+    storage.values.set(
+      WORKBENCH_OPEN_FILES_KEY,
+      JSON.stringify({
+        version: 2,
+        scope: workbenchOpenFilesScope(workspace),
+        openFiles: ['main.ts', 'circuit.test.ts'],
+        editorGroups: { primaryTabs: 'not-an-array', secondaryTabs: [] },
+      }),
+    );
+    expect(loadWorkbenchOpenFileState(storage, workspace)).toEqual({
+      openFiles: ['main.ts', 'circuit.test.ts', 'lib/helper.ts'],
+      editorGroups: undefined,
+    });
+  });
+
+  test('drops deleted paths, resolves duplicate ownership to primary, and repairs a missing selection', () => {
+    const workspace = project('main.ts');
+    const storage = memoryStorage({
+      [WORKBENCH_OPEN_FILES_KEY]: JSON.stringify({
+        version: 2,
+        scope: workbenchOpenFilesScope(workspace),
+        openFiles: ['main.ts', 'lib/helper.ts', 'circuit.test.ts'],
+        editorGroups: {
+          primaryTabs: ['main.ts', 'missing.ts'],
+          primaryFile: 'main.ts',
+          secondaryTabs: [
+            'missing-1.ts',
+            'lib/helper.ts',
+            'missing-2.ts',
+            'deleted.ts',
+            'main.ts',
+            'circuit.test.ts',
+          ],
+          secondaryFile: 'deleted.ts',
+        },
+      }),
+    });
+
+    expect(loadWorkbenchOpenFileState(storage, workspace)).toEqual({
+      openFiles: ['main.ts', 'lib/helper.ts', 'circuit.test.ts'],
+      editorGroups: {
+        primaryTabs: ['main.ts'],
+        primaryFile: 'main.ts',
+        secondaryTabs: ['lib/helper.ts', 'circuit.test.ts'],
+        secondaryFile: 'circuit.test.ts',
+      },
+    });
+  });
+
+  test('round-trips the maximum number of tabs with long file paths', () => {
+    const files = [
+      { path: 'main.ts', text: '' },
+      { path: 'circuit.test.ts', text: '' },
+      ...Array.from({ length: 254 }, (_, index) => ({
+        path: `${'nested/'.repeat(70)}${String(index).padStart(3, '0')}.ts`,
+        text: '',
+      })),
+    ];
+    const workspace = project('main.ts', '', files);
+    const paths = files.map(({ path }) => path);
+    const storage = memoryStorage();
+    expect(saveWorkbenchOpenFiles(storage, workspace, paths)).toBe(true);
+    expect(loadWorkbenchOpenFiles(storage, workspace)).toEqual(paths);
+
+    const primaryTabs = paths.slice(0, 128);
+    const secondaryTabs = paths.slice(128);
+    const groups = {
+      ...createWorkbenchEditorGroups('main.ts', primaryTabs),
+      secondaryTabs,
+      secondaryFile: secondaryTabs.at(-1),
+    };
+    expect(saveWorkbenchOpenFileState(storage, workspace, groups)).toBe(true);
+    expect(loadWorkbenchOpenFileState(storage, workspace)).toMatchObject({
+      openFiles: paths,
+      editorGroups: { primaryTabs, secondaryTabs, secondaryFile: groups.secondaryFile },
+    });
+  });
+
+  test('persists renamed and deleted group members, while replacement resets groups even with identical paths', () => {
+    const original = project('lib/helper.ts');
+    const storage = memoryStorage();
+    let groups = requestWorkbenchEditorFile(
+      createWorkbenchEditorGroups('lib/helper.ts', ['main.ts', 'lib/helper.ts']),
+      'circuit.test.ts',
+      'secondary',
+    );
+    expect(saveWorkbenchOpenFileState(storage, original, groups)).toBe(true);
+
+    const renamed = renameWorkbenchProjectFile(original, 'lib/helper.ts', 'src/helper.ts');
+    expect(renamed.ok).toBe(true);
+    if (!renamed.ok) return;
+    groups = renameWorkbenchEditorGroupFile(groups, 'lib/helper.ts', 'src/helper.ts');
+    expect(saveWorkbenchOpenFileState(storage, renamed.project, groups)).toBe(true);
+    expect(loadWorkbenchOpenFileState(storage, renamed.project).editorGroups).toMatchObject({
+      primaryTabs: ['main.ts', 'src/helper.ts'],
+      primaryFile: 'src/helper.ts',
+      secondaryTabs: ['circuit.test.ts'],
+    });
+
+    const removed = removeWorkbenchProjectFile(renamed.project, 'circuit.test.ts');
+    expect(removed.ok).toBe(true);
+    if (!removed.ok) return;
+    groups = reconcileWorkbenchEditorGroups(
+      groups,
+      removed.project.snapshot.files.map(({ path }) => path),
+      removed.project.activeFile,
+    );
+    expect(saveWorkbenchOpenFileState(storage, removed.project, groups)).toBe(true);
+    expect(loadWorkbenchOpenFileState(storage, removed.project).editorGroups).toMatchObject({
+      secondaryTabs: [],
+      secondaryFile: undefined,
+    });
+
+    const replacement = project('main.ts', 'const replacement = true;');
+    expect(workbenchOpenFilesScope(original)).toBe(workbenchOpenFilesScope(replacement));
+    expect(resetWorkbenchOpenFiles(storage, replacement)).toEqual(['main.ts']);
+    expect(loadWorkbenchOpenFileState(storage, replacement)).toEqual({
+      openFiles: ['main.ts'],
+      editorGroups: undefined,
+    });
+  });
+
+  test('keeps unsaved project state from overwriting the group record', () => {
+    const workspace = project('main.ts');
+    const storage = memoryStorage();
+    const groups = requestWorkbenchEditorFile(
+      createWorkbenchEditorGroups('main.ts'),
+      'lib/helper.ts',
+      'secondary',
+    );
+    saveWorkbenchOpenFileState(storage, workspace, groups);
+    const before = storage.values.get(WORKBENCH_OPEN_FILES_KEY);
+    expect(persistWorkbenchOpenFileStateForSavedProject(storage, workspace, groups, false)).toBe(
+      false,
+    );
+    expect(storage.values.get(WORKBENCH_OPEN_FILES_KEY)).toBe(before);
+  });
+
   test('restores validated paths in saved order and keeps the active file visible', () => {
     const workspace = project('lib/helper.ts');
     const storage = memoryStorage();
@@ -98,7 +287,7 @@ describe('persisted workbench open file tabs', () => {
     const storage = memoryStorage({ [WORKBENCH_OPEN_FILES_KEY]: '{bad json' });
     expect(loadWorkbenchOpenFiles(storage, workspace)).toEqual(['lib/helper.ts']);
 
-    storage.values.set(WORKBENCH_OPEN_FILES_KEY, 'x'.repeat(140_001));
+    storage.values.set(WORKBENCH_OPEN_FILES_KEY, 'x'.repeat(2_000_000));
     expect(loadWorkbenchOpenFiles(storage, workspace)).toEqual(['lib/helper.ts']);
 
     storage.values.set(

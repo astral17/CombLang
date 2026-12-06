@@ -56,6 +56,37 @@ describe('workbench editor groups', () => {
     );
   });
 
+  test('restores ordered groups but keeps the project active file primary and avoids duplicate owners', () => {
+    expect(
+      restoreWorkbenchEditorGroups(
+        createWorkbenchEditorGroups('main.ts'),
+        ['helper.ts', 'main.ts', 'test.ts', 'other.ts'],
+        {
+          primaryTabs: ['helper.ts'],
+          primaryFile: 'helper.ts',
+          secondaryTabs: ['test.ts', 'other.ts', 'main.ts'],
+          secondaryFile: 'other.ts',
+        },
+      ),
+    ).toEqual({
+      primaryTabs: ['helper.ts', 'main.ts'],
+      primaryFile: 'main.ts',
+      secondaryTabs: ['test.ts', 'other.ts'],
+      secondaryFile: 'other.ts',
+      focusedGroup: 'primary',
+    });
+  });
+
+  test('presents all files in one group on an initial mobile load', () => {
+    expect(
+      restoreWorkbenchEditorGroups(createWorkbenchEditorGroups('test.ts'), [
+        'main.ts',
+        'helper.ts',
+        'test.ts',
+      ]),
+    ).toEqual(createWorkbenchEditorGroups('test.ts', ['main.ts', 'helper.ts', 'test.ts']));
+  });
+
   test('routes edits in both panes into the one current project snapshot by file path', () => {
     const created = createWorkbenchProject({
       files: [

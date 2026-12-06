@@ -8,6 +8,13 @@ export interface WorkbenchEditorGroupsState {
   readonly focusedGroup: WorkbenchEditorGroupId;
 }
 
+export interface WorkbenchEditorGroupLayout {
+  readonly primaryTabs: readonly string[];
+  readonly primaryFile: string;
+  readonly secondaryTabs: readonly string[];
+  readonly secondaryFile: string | undefined;
+}
+
 export interface WorkbenchEditorBinding {
   readonly filePath: string | undefined;
   readonly generation: number;
@@ -78,8 +85,36 @@ export function createWorkbenchEditorGroups(
 export function restoreWorkbenchEditorGroups(
   state: WorkbenchEditorGroupsState,
   openFiles: readonly string[],
+  layout?: WorkbenchEditorGroupLayout,
 ): WorkbenchEditorGroupsState {
-  return createWorkbenchEditorGroups(state.primaryFile, openFiles);
+  if (layout === undefined) return createWorkbenchEditorGroups(state.primaryFile, openFiles);
+
+  const available = new Set(openFiles);
+  const primaryTabs = unique(layout.primaryTabs.filter((path) => available.has(path)));
+  const secondaryTabs = unique(
+    layout.secondaryTabs.filter((path) => available.has(path) && !primaryTabs.includes(path)),
+  );
+  for (const path of openFiles)
+    if (!primaryTabs.includes(path) && !secondaryTabs.includes(path)) primaryTabs.push(path);
+
+  const activeFile = state.primaryFile;
+  if (!primaryTabs.includes(activeFile)) {
+    const secondaryIndex = secondaryTabs.indexOf(activeFile);
+    if (secondaryIndex >= 0) secondaryTabs.splice(secondaryIndex, 1);
+    primaryTabs.push(activeFile);
+  }
+
+  const secondaryFile =
+    layout.secondaryFile !== undefined && secondaryTabs.includes(layout.secondaryFile)
+      ? layout.secondaryFile
+      : (secondaryTabs.at(-1) ?? undefined);
+  return {
+    primaryTabs,
+    primaryFile: activeFile,
+    secondaryTabs,
+    secondaryFile,
+    focusedGroup: 'primary',
+  };
 }
 
 export function requestWorkbenchEditorFile(

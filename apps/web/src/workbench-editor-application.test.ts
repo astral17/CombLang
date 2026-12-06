@@ -2,6 +2,7 @@ import { describe, expect, test } from 'vitest';
 
 import {
   createWorkbenchEditorGroups,
+  restoreWorkbenchEditorGroups,
   requestWorkbenchEditorFile,
 } from './workbench-editor-groups.js';
 import { createWorkbenchProject, type WorkbenchProjectState } from './workbench-project.js';
@@ -93,6 +94,51 @@ function exportedFiles(state: WorkbenchEditorApplicationState): Record<string, s
 }
 
 describe('workbench editor application transitions', () => {
+  test('restored secondary selection remains the editor owner for edits and export', () => {
+    const base = makeState(helperPath, undefined, {
+      [helperPath]: { text: 'export const primaryDraft = 2;', anchor: 4, head: 12 },
+      [testPath]: { text: 'test("restored", () => {});', anchor: 3, head: 11 },
+    });
+    const groups = restoreWorkbenchEditorGroups(
+      base.groups,
+      [helperPath, circuitPath, otherPath, testPath],
+      {
+        primaryTabs: [helperPath],
+        primaryFile: helperPath,
+        secondaryTabs: [circuitPath, otherPath],
+        secondaryFile: otherPath,
+      },
+    );
+    const restored = { ...base, groups };
+
+    const selected = selectWorkbenchEditorApplicationFile(restored, otherPath, 'secondary');
+    expect(selected.ok).toBe(true);
+    if (!selected.ok) return;
+    expect(selected.state.mounts).toMatchObject([
+      { kind: 'source', path: helperPath, text: 'export const primaryDraft = 2;' },
+      { kind: 'tests', path: testPath, text: 'test("restored", () => {});' },
+      { kind: 'secondary', path: otherPath, text: 'export const other = 1;' },
+    ]);
+
+    const edited = replaceWorkbenchEditorApplicationFile(
+      selected.state,
+      otherPath,
+      'export const restoredSecondary = true;',
+    );
+    expect(edited.ok).toBe(true);
+    if (!edited.ok) return;
+    expect(edited.owner).toMatchObject({
+      kind: 'secondary',
+      path: otherPath,
+      text: 'export const restoredSecondary = true;',
+    });
+    expect(exportedFiles(edited.state)).toMatchObject({
+      [helperPath]: 'export const primaryDraft = 2;',
+      [otherPath]: 'export const restoredSecondary = true;',
+      [testPath]: 'test("restored", () => {});',
+    });
+  });
+
   test('moves an edited file between groups with its text and caret and keeps one exported snapshot', () => {
     let state = makeState(helperPath, circuitPath, {
       [helperPath]: { text: 'export const helperDraft = 2;', anchor: 8, head: 13 },

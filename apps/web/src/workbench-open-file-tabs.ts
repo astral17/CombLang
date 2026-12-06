@@ -1,20 +1,42 @@
 import type { WorkbenchProjectState } from './workbench-project.js';
+import type {
+  WorkbenchEditorGroupLayout,
+  WorkbenchEditorGroupsState,
+} from './workbench-editor-groups.js';
 
 export const WORKBENCH_OPEN_FILES_KEY = 'comblang.workbench-open-files.v1';
 
-const MAX_STORED_CHARS = 140_000;
 const MAX_OPEN_FILES = 256;
 const MAX_PROJECT_PATH_LENGTH = 512;
+// The record can contain two copies of every path and two selected paths.
+const MAX_STORED_CHARS = (2 * MAX_OPEN_FILES + 2) * (6 * MAX_PROJECT_PATH_LENGTH + 3) + 1_024;
 
 export interface WorkbenchOpenFilesStorage {
   getItem(key: string): string | null;
   setItem(key: string, value: string): void;
 }
 
-interface StoredWorkbenchOpenFiles {
+interface StoredWorkbenchOpenFilesV1 {
   readonly version: 1;
   readonly scope: string;
+  readonly openFiles: readonly unknown[];
+}
+
+interface StoredWorkbenchOpenFilesV2 {
+  readonly version: 2;
+  readonly scope: string;
+  readonly openFiles: readonly unknown[];
+  readonly editorGroups: {
+    readonly primaryTabs: readonly unknown[];
+    readonly primaryFile: unknown;
+    readonly secondaryTabs: readonly unknown[];
+    readonly secondaryFile: unknown;
+  };
+}
+
+export interface WorkbenchOpenFileState {
   readonly openFiles: readonly string[];
+  readonly editorGroups: WorkbenchEditorGroupLayout | undefined;
 }
 
 export function workbenchOpenFilesScope(project: WorkbenchProjectState): string {
@@ -30,12 +52,9 @@ export function workbenchOpenFilesScope(project: WorkbenchProjectState): string 
   return hash.toString(16).padStart(16, '0');
 }
 
-function normalizedOpenFiles(
-  project: WorkbenchProjectState,
-  candidates: readonly unknown[],
-): string[] {
+function normalizedPaths(project: WorkbenchProjectState, candidates: readonly unknown[]): string[] {
   const knownPaths = new Set(project.snapshot.files.map(({ path }) => path));
-  const openFiles: string[] = [];
+  const paths: string[] = [];
   const seen = new Set<string>();
   for (const candidate of candidates) {
     if (
@@ -48,60 +67,106 @@ function normalizedOpenFiles(
       continue;
     }
     seen.add(candidate);
-    openFiles.push(candidate);
-    if (openFiles.length === MAX_OPEN_FILES) break;
+    paths.push(candidate);
+    if (paths.length === MAX_OPEN_FILES) break;
   }
-  if (knownPaths.has(project.activeFile) && !seen.has(project.activeFile)) {
+  return paths;
+}
+
+function normalizedOpenFiles(
+  project: WorkbenchProjectState,
+  candidates: readonly unknown[],
+): string[] {
+  const openFiles = normalizedPaths(project, candidates);
+  if (!openFiles.includes(project.activeFile)) {
+    if (openFiles.length === MAX_OPEN_FILES) openFiles.pop();
     openFiles.push(project.activeFile);
   }
-  return openFiles.length === 0 ? [project.snapshot.circuitEntry] : openFiles;
+  return openFiles;
 }
 
-export function loadWorkbenchOpenFiles(
-  storage: WorkbenchOpenFilesStorage | undefined,
+function asRecord(value: unknown): Record<string, unknown> | undefined {
+  return typeof value === 'object' && value !== null && !Array.isArray(value)
+    ? (value as Record<string, unknown>)
+    : undefined;
+}
+
+function normalizedEditorGroups(
   project: WorkbenchProjectState,
-): readonly string[] {
-  if (storage === undefined) return [project.activeFile];
-
-  let serialized: string | null;
-  try {
-    serialized = storage.getItem(WORKBENCH_OPEN_FILES_KEY);
-  } catch {
-    return [project.activeFile];
+  value: unknown,
+  fallbackOpenFiles: readonly string[],
+): WorkbenchEditorGroupLayout | undefined {
+  const record = asRecord(value);
+  if (record === undefined) return undefined;
+  const { primaryTabs, primaryFile, secondaryTabs, secondaryFile } = record;
+  if (
+    !Array.isArray(primaryTabs) ||
+    !Array.isArray(secondaryTabs) ||
+    primaryTabs.length + secondaryTabs.length > MAX_OPEN_FILES ||
+    typeof primaryFile !== 'string' ||
+    (secondaryFile !== undefined && typeof secondaryFile !== 'string')
+  ) {
+    return undefined;
   }
-  if (serialized === null || serialized.length > MAX_STORED_CHARS) return [project.activeFile];
 
-  try {
-    const stored: unknown = JSON.parse(serialized);
+  let normalizedPrimaryTabs = normalizedPaths(project, primaryTabs);
+  const normalizedSecondaryTabs = normalizedPaths(project, secondaryTabs).filter(
+    (path) => !normalizedPrimaryTabs.includes(path),
+  );
+  for (const path of fallbackOpenFiles) {
     if (
-      typeof stored !== 'object' ||
-      stored === null ||
-      Array.isArray(stored) ||
-      (stored as Partial<StoredWorkbenchOpenFiles>).version !== 1 ||
-      (stored as Partial<StoredWorkbenchOpenFiles>).scope !== workbenchOpenFilesScope(project) ||
-      !Array.isArray((stored as Partial<StoredWorkbenchOpenFiles>).openFiles) ||
-      (stored as Partial<StoredWorkbenchOpenFiles>).openFiles!.length > MAX_OPEN_FILES
+      normalizedPrimaryTabs.length + normalizedSecondaryTabs.length < MAX_OPEN_FILES &&
+      !normalizedPrimaryTabs.includes(path) &&
+      !normalizedSecondaryTabs.includes(path)
     ) {
-      return [project.activeFile];
+      normalizedPrimaryTabs.push(path);
     }
-    return normalizedOpenFiles(project, (stored as StoredWorkbenchOpenFiles).openFiles);
-  } catch {
-    return [project.activeFile];
   }
+
+  const activeFile = project.activeFile;
+  if (!normalizedPrimaryTabs.includes(activeFile)) {
+    const activeIndex = normalizedSecondaryTabs.indexOf(activeFile);
+    if (activeIndex >= 0) normalizedSecondaryTabs.splice(activeIndex, 1);
+    else if (normalizedPrimaryTabs.length + normalizedSecondaryTabs.length >= MAX_OPEN_FILES) {
+      if (normalizedSecondaryTabs.length > 0) normalizedSecondaryTabs.pop();
+      else normalizedPrimaryTabs.pop();
+    }
+    normalizedPrimaryTabs.push(activeFile);
+  }
+  if (normalizedPrimaryTabs.length === 0) normalizedPrimaryTabs = [activeFile];
+
+  let selectedSecondary: string | undefined;
+  if (normalizedSecondaryTabs.length > 0) {
+    if (typeof secondaryFile !== 'string') {
+      selectedSecondary = normalizedSecondaryTabs.at(-1);
+    } else if (normalizedSecondaryTabs.includes(secondaryFile)) {
+      selectedSecondary = secondaryFile;
+    } else {
+      const previousIndex = secondaryTabs.indexOf(secondaryFile);
+      const survivors = new Set(normalizedSecondaryTabs);
+      const survives = (path: unknown): path is string =>
+        typeof path === 'string' && survivors.has(path);
+      selectedSecondary =
+        secondaryTabs.slice(previousIndex + 1).find(survives) ??
+        secondaryTabs.slice(0, Math.max(0, previousIndex)).findLast(survives) ??
+        normalizedSecondaryTabs[0];
+    }
+  }
+
+  return {
+    primaryTabs: normalizedPrimaryTabs,
+    primaryFile: activeFile,
+    secondaryTabs: normalizedSecondaryTabs,
+    secondaryFile: selectedSecondary,
+  };
 }
 
-export function saveWorkbenchOpenFiles(
-  storage: WorkbenchOpenFilesStorage | undefined,
-  project: WorkbenchProjectState,
-  openFiles: readonly string[],
-): boolean {
-  if (storage === undefined || openFiles.length > MAX_OPEN_FILES) return false;
-  const stored: StoredWorkbenchOpenFiles = {
-    version: 1,
-    scope: workbenchOpenFilesScope(project),
-    openFiles: normalizedOpenFiles(project, openFiles),
-  };
-  const serialized = JSON.stringify(stored);
+function openFilesFromGroups(layout: WorkbenchEditorGroupLayout): string[] {
+  return [...layout.primaryTabs, ...layout.secondaryTabs];
+}
+
+function writeRecord(storage: WorkbenchOpenFilesStorage, value: object): boolean {
+  const serialized = JSON.stringify(value);
   if (serialized.length > MAX_STORED_CHARS) return false;
   try {
     if (storage.getItem(WORKBENCH_OPEN_FILES_KEY) === serialized) return true;
@@ -112,6 +177,106 @@ export function saveWorkbenchOpenFiles(
   }
 }
 
+export function loadWorkbenchOpenFileState(
+  storage: WorkbenchOpenFilesStorage | undefined,
+  project: WorkbenchProjectState,
+): WorkbenchOpenFileState {
+  const fallback = (): WorkbenchOpenFileState => ({
+    openFiles: [project.activeFile],
+    editorGroups: undefined,
+  });
+  if (storage === undefined) return fallback();
+
+  let serialized: string | null;
+  try {
+    serialized = storage.getItem(WORKBENCH_OPEN_FILES_KEY);
+  } catch {
+    return fallback();
+  }
+  if (serialized === null || serialized.length > MAX_STORED_CHARS) return fallback();
+
+  try {
+    const parsed: unknown = JSON.parse(serialized);
+    const record = asRecord(parsed);
+    if (
+      record === undefined ||
+      record.scope !== workbenchOpenFilesScope(project) ||
+      !Array.isArray(record.openFiles) ||
+      record.openFiles.length > MAX_OPEN_FILES
+    ) {
+      return fallback();
+    }
+
+    const openFiles = normalizedOpenFiles(project, record.openFiles);
+    if (record.version === 1) return { openFiles, editorGroups: undefined };
+    if (record.version !== 2) return fallback();
+
+    const editorGroups = normalizedEditorGroups(project, record.editorGroups, openFiles);
+    return editorGroups === undefined
+      ? { openFiles, editorGroups: undefined }
+      : { openFiles: openFilesFromGroups(editorGroups), editorGroups };
+  } catch {
+    return fallback();
+  }
+}
+
+export function loadWorkbenchOpenFiles(
+  storage: WorkbenchOpenFilesStorage | undefined,
+  project: WorkbenchProjectState,
+): readonly string[] {
+  return loadWorkbenchOpenFileState(storage, project).openFiles;
+}
+
+export function saveWorkbenchOpenFiles(
+  storage: WorkbenchOpenFilesStorage | undefined,
+  project: WorkbenchProjectState,
+  openFiles: readonly string[],
+): boolean {
+  if (storage === undefined || openFiles.length > MAX_OPEN_FILES) return false;
+  const stored: StoredWorkbenchOpenFilesV1 = {
+    version: 1,
+    scope: workbenchOpenFilesScope(project),
+    openFiles: normalizedOpenFiles(project, openFiles),
+  };
+  return writeRecord(storage, stored);
+}
+
+export function saveWorkbenchOpenFileState(
+  storage: WorkbenchOpenFilesStorage | undefined,
+  project: WorkbenchProjectState,
+  groups: WorkbenchEditorGroupsState,
+): boolean {
+  if (
+    storage === undefined ||
+    groups.primaryTabs.length + groups.secondaryTabs.length > MAX_OPEN_FILES
+  ) {
+    return false;
+  }
+  const layout = normalizedEditorGroups(
+    project,
+    {
+      primaryTabs: groups.primaryTabs,
+      primaryFile: project.activeFile,
+      secondaryTabs: groups.secondaryTabs,
+      secondaryFile: groups.secondaryFile,
+    },
+    [],
+  );
+  if (layout === undefined) return false;
+  const stored: StoredWorkbenchOpenFilesV2 = {
+    version: 2,
+    scope: workbenchOpenFilesScope(project),
+    openFiles: openFilesFromGroups(layout),
+    editorGroups: {
+      primaryTabs: layout.primaryTabs,
+      primaryFile: project.activeFile,
+      secondaryTabs: layout.secondaryTabs,
+      secondaryFile: layout.secondaryFile,
+    },
+  };
+  return writeRecord(storage, stored);
+}
+
 export function persistWorkbenchOpenFilesForSavedProject(
   storage: WorkbenchOpenFilesStorage | undefined,
   project: WorkbenchProjectState,
@@ -120,6 +285,16 @@ export function persistWorkbenchOpenFilesForSavedProject(
 ): boolean {
   if (!projectSaved) return false;
   return saveWorkbenchOpenFiles(storage, project, openFiles);
+}
+
+export function persistWorkbenchOpenFileStateForSavedProject(
+  storage: WorkbenchOpenFilesStorage | undefined,
+  project: WorkbenchProjectState,
+  groups: WorkbenchEditorGroupsState,
+  projectSaved: boolean,
+): boolean {
+  if (!projectSaved) return false;
+  return saveWorkbenchOpenFileState(storage, project, groups);
 }
 
 export function resetWorkbenchOpenFiles(

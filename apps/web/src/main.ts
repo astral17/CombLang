@@ -144,8 +144,8 @@ import {
   WorkbenchProjectImportRequestGate,
 } from './workbench-project.js';
 import {
-  loadWorkbenchOpenFiles,
-  persistWorkbenchOpenFilesForSavedProject,
+  loadWorkbenchOpenFileState,
+  persistWorkbenchOpenFileStateForSavedProject,
   renameWorkbenchOpenFileTab,
   resetWorkbenchOpenFiles,
 } from './workbench-open-file-tabs.js';
@@ -464,10 +464,16 @@ const secondaryEditorDocumentPosition = document.createComment(
 secondaryEditorDocument.after(secondaryEditorDocumentPosition);
 const secondaryEditorHost = requiredElement<HTMLElement>('#secondary-editor');
 const desktopOpenTests = requiredElement<HTMLButtonElement>('#desktop-open-tests');
-const desktopOpenFiles = new Set(
-  loadWorkbenchOpenFiles(workbenchProjectSaved ? workbenchStorage : undefined, workbenchProject),
+const initialOpenFileState = loadWorkbenchOpenFileState(
+  workbenchProjectSaved ? workbenchStorage : undefined,
+  workbenchProject,
 );
-workbenchEditorGroups = restoreWorkbenchEditorGroups(workbenchEditorGroups, [...desktopOpenFiles]);
+const desktopOpenFiles = new Set(initialOpenFileState.openFiles);
+workbenchEditorGroups = restoreWorkbenchEditorGroups(
+  workbenchEditorGroups,
+  [...desktopOpenFiles],
+  initialOpenFileState.editorGroups,
+);
 const sourceGoToDefinition = requiredElement<HTMLButtonElement>('#source-go-to-definition');
 const testGoToDefinition = requiredElement<HTMLButtonElement>('#test-go-to-definition');
 const sourceExplainOperator = requiredElement<HTMLButtonElement>('#source-explain-operator');
@@ -543,6 +549,13 @@ const workspaceHeader = requiredElement<HTMLElement>('.workspace-header');
 const prototypeEnvironment = requiredElement<HTMLElement>('.prototype-environment');
 const desktopEnvironment = requiredElement<HTMLElement>('#desktop-environment');
 const desktopLayout = window.matchMedia('(min-width: 861px)');
+if (!desktopLayout.matches && workbenchEditorGroups.secondaryTabs.length > 0) {
+  workbenchEditorGroups = restoreWorkbenchEditorGroups(workbenchEditorGroups, [
+    ...desktopOpenFiles,
+  ]);
+} else if (workbenchEditorGroups.secondaryTabs.length > 0) {
+  desktopSidecarKind = 'editor';
+}
 function placeWorkspaceStatus(): void {
   const host = desktopLayout.matches ? desktopCompileStatus : explorerCompileStatus;
   host.append(compileStatusGroup);
@@ -2926,6 +2939,7 @@ let sourceEditor: SourceEditor = createBoundSourceEditor(sourceEditorPath, initi
 let testEditor: SourceEditor = createBoundTestEditor(testEditorPath, initialTests, 'auto');
 let currentProjectDiagnostics: readonly Diagnostic[] = [];
 let currentTestFailureDiagnostics: readonly Diagnostic[] = [];
+if (desktopSidecarKind === 'editor') refreshSecondaryEditorForCurrentPath(true);
 
 function persistWorkbenchProject(): void {
   const wasSaved = workbenchProjectSaved;
@@ -2950,10 +2964,10 @@ function persistWorkbenchProject(): void {
 }
 
 function persistWorkbenchOpenFiles(): void {
-  persistWorkbenchOpenFilesForSavedProject(
+  persistWorkbenchOpenFileStateForSavedProject(
     workbenchStorage,
     workbenchProject,
-    [...desktopOpenFiles],
+    workbenchEditorGroups,
     workbenchProjectSaved,
   );
 }

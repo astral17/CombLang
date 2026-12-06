@@ -393,7 +393,7 @@ describe('multi-file workbench project state', () => {
     expect(mainSource).toContain('event.data.revision !== currentRevision');
   });
 
-  it('restores desktop tabs at startup and persists them only at navigation boundaries', () => {
+  it('restores desktop editor groups at startup and persists them only at navigation boundaries', () => {
     const renderTabs = mainSource.slice(
       mainSource.indexOf('function renderProjectFileTabs('),
       mainSource.indexOf('function renderProjectFiles('),
@@ -434,7 +434,12 @@ describe('multi-file workbench project state', () => {
     );
 
     expect(mainSource).toContain(
-      'loadWorkbenchOpenFiles(workbenchProjectSaved ? workbenchStorage : undefined, workbenchProject)',
+      'loadWorkbenchOpenFileState(\n  workbenchProjectSaved ? workbenchStorage : undefined,\n  workbenchProject,\n)',
+    );
+    expect(mainSource).toContain('initialOpenFileState.editorGroups');
+    expect(mainSource).toContain("desktopSidecarKind = 'editor';");
+    expect(mainSource).toContain(
+      "if (desktopSidecarKind === 'editor') refreshSecondaryEditorForCurrentPath(true);",
     );
     expect(mainSource).toContain('transitionWorkbenchProjectActiveFile(');
     expect(mainSource).toContain(
@@ -461,7 +466,7 @@ describe('multi-file workbench project state', () => {
     expect(saveProject).toContain(
       'if (!wasSaved && workbenchProjectSaved) persistWorkbenchOpenFiles();',
     );
-    expect(persistTabs).toContain('persistWorkbenchOpenFilesForSavedProject(');
+    expect(persistTabs).toContain('persistWorkbenchOpenFileStateForSavedProject(');
     expect(persistTabs).toContain('workbenchProjectSaved,');
     expect(closeTab).toContain("workbenchViewState.activeDocument === 'schematic'");
     expect(closeTab).toContain('transitionWorkbenchProjectActiveFile(');
