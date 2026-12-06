@@ -45,6 +45,7 @@ import {
   createSourceEditor,
   type OperatorHoverProvider,
   type SourceEditor,
+  type SourceEditorDiagnosticActionProvider,
   type SourceEditorKind,
 } from './code-editor.js';
 import {
@@ -76,6 +77,10 @@ import {
   visibleWorkbenchDiagnostics,
   workbenchDiagnosticPolicy,
 } from './diagnostic-preferences.js';
+import {
+  createEachConcreteCopyCodeAction,
+  createEachConcreteCopyEditPlanner,
+} from './each-concrete-copy-code-action.js';
 import { sourceNavigationRange, testFailureRange } from './source-navigation.js';
 import {
   renderNativeDeciderInspector,
@@ -3055,21 +3060,61 @@ function formatProjectDiagnostic(diagnostic: Diagnostic): string {
   return formatSourceDiagnostic(diagnostic, projectTextForFileId(diagnostic.span?.fileId));
 }
 
+function eachConcreteCopyActionProviderForEditor(
+  path: string,
+  editor: SourceEditor,
+): SourceEditorDiagnosticActionProvider | undefined {
+  if (path === workbenchProject.snapshot.testEntry || editor.getValue() !== projectFileText(path)) {
+    return undefined;
+  }
+  const project = workbenchProject;
+  const sourceText = editor.getValue();
+  const sourceRevision = currentRevision;
+  const editIdentity = sourceEditIdentity;
+  const planEdit = createEachConcreteCopyEditPlanner(path, sourceText);
+  return (diagnostic) =>
+    createEachConcreteCopyCodeAction(
+      path,
+      sourceText,
+      diagnostic,
+      sourceRevision,
+      editIdentity,
+      () => ({
+        filePath: projectPathForFileId(diagnostic.span?.fileId) ?? '',
+        sourceText: editor.getValue(),
+        sourceRevision: currentRevision,
+        sourceEditIdentity,
+        diagnosticIsCurrent:
+          showEachConcreteCopyHint && currentProjectDiagnostics.includes(diagnostic),
+        editorIsCurrent:
+          workbenchProject === project &&
+          projectEditorForPath(path) === editor &&
+          isWorkbenchEditorVisible(path, editor),
+      }),
+      (edit) => editor.replaceRanges([{ from: edit.from, to: edit.to, insert: edit.insert }]),
+      planEdit,
+    );
+}
+
 function applyCurrentProjectDiagnostics(
   visibleProjectDiagnostics = visibleWorkbenchDiagnostics(
     currentProjectDiagnostics,
     showEachConcreteCopyHint,
   ),
 ): void {
-  sourceEditor.setDiagnostics([
-    ...visibleProjectDiagnostics.filter(
-      (diagnostic) =>
-        diagnostic.span === undefined || diagnostic.span.fileId === sourceFileId(sourceEditorPath),
-    ),
-    ...currentTestFailureDiagnostics.filter(
-      (diagnostic) => diagnostic.span?.fileId === sourceFileId(sourceEditorPath),
-    ),
-  ]);
+  sourceEditor.setDiagnostics(
+    [
+      ...visibleProjectDiagnostics.filter(
+        (diagnostic) =>
+          diagnostic.span === undefined ||
+          diagnostic.span.fileId === sourceFileId(sourceEditorPath),
+      ),
+      ...currentTestFailureDiagnostics.filter(
+        (diagnostic) => diagnostic.span?.fileId === sourceFileId(sourceEditorPath),
+      ),
+    ],
+    eachConcreteCopyActionProviderForEditor(sourceEditorPath, sourceEditor),
+  );
   if (testEditorPath !== undefined) {
     testEditor.setDiagnostics([
       ...visibleProjectDiagnostics.filter(
@@ -3085,10 +3130,13 @@ function applyCurrentProjectDiagnostics(
   }
   if (secondaryEditor !== undefined && secondaryEditorPath !== undefined) {
     const fileId = sourceFileId(secondaryEditorPath);
-    secondaryEditor.setDiagnostics([
-      ...visibleProjectDiagnostics.filter((diagnostic) => diagnostic.span?.fileId === fileId),
-      ...currentTestFailureDiagnostics.filter((diagnostic) => diagnostic.span?.fileId === fileId),
-    ]);
+    secondaryEditor.setDiagnostics(
+      [
+        ...visibleProjectDiagnostics.filter((diagnostic) => diagnostic.span?.fileId === fileId),
+        ...currentTestFailureDiagnostics.filter((diagnostic) => diagnostic.span?.fileId === fileId),
+      ],
+      eachConcreteCopyActionProviderForEditor(secondaryEditorPath, secondaryEditor),
+    );
   }
 }
 

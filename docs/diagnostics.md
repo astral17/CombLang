@@ -99,6 +99,22 @@ located hint with the current source diagnostics; the browser-local preference
 shows or hides it without recompiling. It is independent of project source and
 exported project JSON. Other diagnostics and runtime state are unaffected.
 
+For an exact hint, the CodeMirror diagnostic panel offers **Use .into(…)** only
+for a top-level `when(network[EACH] > 0).then(network[A])` output chain (also
+`output += ...`), with a unique top-level `const A = Signal(...)` and a receiver
+created directly by `new Network()`, `CC(...)`, `IF(...)`, or `pair(...)` of
+proven Networks. For example:
+
+```ts
+const A = Signal('virtual', 'signal-A');
+const input = new Network();
+const output = when(input[EACH] > 0).then(input[A]);
+```
+
+Direct `pair(red, green)[A]` output arguments also work. The action skips
+indirect conditions or outputs, callbacks, loops, function bodies, shadowed or
+dynamic bindings, and stale or unsupported source ranges.
+
 The production CLI and browser use the same conservative semantic pass and executed-source pipeline. Definite source errors are reported before execution; runtime topology and ownership failures retain structured `RT` codes, primary spans, and related declaration/move spans. General JavaScript failures discovered during execution use `EX1001`. There is no separate static source compiler whose diagnostics can diverge from CLI or browser behavior.
 
 Source attribution follows the boundary that can actually correct the error:

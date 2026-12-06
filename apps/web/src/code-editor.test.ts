@@ -362,6 +362,25 @@ describe('CodeMirror diagnostic adapter', () => {
     ]);
   });
 
+  test('exposes a diagnostic action through the current CodeMirror lint range', () => {
+    const apply = vi.fn();
+    const diagnostic: Diagnostic = {
+      code: 'CL2003',
+      severity: 'hint',
+      message: 'Prefer explicit Each-copy output.',
+      ruleId: 'decider.each-concrete-copy',
+      span: { fileId: sourceFileId('main.factorio.ts'), start: 4, end: 12 },
+    };
+    const [editorDiagnostic] = toEditorDiagnostics(20, [diagnostic], () => ({
+      name: 'Use .into(…)',
+      apply,
+    }));
+
+    expect(editorDiagnostic?.actions?.map(({ name }) => name)).toEqual(['Use .into(…)']);
+    editorDiagnostic?.actions?.[0]?.apply({} as EditorView, 5, 13);
+    expect(apply).toHaveBeenCalledWith(5, 13);
+  });
+
   test('anchors spanless diagnostics and clamps stale ranges', () => {
     const diagnostics: readonly Diagnostic[] = [
       { code: 'CL2001', severity: 'warning', message: 'Unused producer.' },

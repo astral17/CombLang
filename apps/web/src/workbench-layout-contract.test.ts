@@ -284,6 +284,34 @@ describe('wide debugging workspace structure', () => {
     expect(main).toContain('if (event.data.revision !== currentRevision)');
   });
 
+  test('routes the Each code action through the owning primary or secondary source editor', () => {
+    const applyDiagnostics = main.slice(
+      main.indexOf('function applyCurrentProjectDiagnostics('),
+      main.indexOf('function setCurrentProjectDiagnostics('),
+    );
+    expect(applyDiagnostics).toContain(
+      'eachConcreteCopyActionProviderForEditor(sourceEditorPath, sourceEditor)',
+    );
+    expect(applyDiagnostics).toContain(
+      'eachConcreteCopyActionProviderForEditor(secondaryEditorPath, secondaryEditor)',
+    );
+
+    const action = main.slice(
+      main.indexOf('function eachConcreteCopyActionProviderForEditor('),
+      main.indexOf('function applyCurrentProjectDiagnostics('),
+    );
+    expect(action).toContain('editor.getValue() !== projectFileText(path)');
+    expect(action).toContain('createEachConcreteCopyEditPlanner(path, sourceText)');
+    expect(action).toContain('currentProjectDiagnostics.includes(diagnostic)');
+    expect(action).toContain('projectEditorForPath(path) === editor');
+    expect(action).toContain('isWorkbenchEditorVisible(path, editor)');
+    expect(action).toContain(
+      'editor.replaceRanges([{ from: edit.from, to: edit.to, insert: edit.insert }])',
+    );
+    expect(action).not.toContain('editWorkbenchProjectFile(');
+    expect(action).not.toContain('persistWorkbenchProject(');
+  });
+
   test('moves the rarely used prototype loader into More on narrow screens', () => {
     expect(html).toContain(
       '<button id="prototype-profile-load-more" type="button">Load prototype JSON</button>',

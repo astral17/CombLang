@@ -134,12 +134,14 @@ function diagnosticMessage(diagnostic: Diagnostic): string {
 export function toEditorDiagnostics(
   sourceLength: number,
   diagnostics: readonly Diagnostic[],
+  actionForDiagnostic?: SourceEditorDiagnosticActionProvider,
 ): readonly EditorDiagnostic[] {
   return diagnostics.map((diagnostic) => {
     const start = diagnostic.span?.start ?? 0;
     const end = diagnostic.span?.end ?? start;
     const from = Math.min(sourceLength, Math.max(0, start));
     const to = Math.min(sourceLength, Math.max(from, end));
+    const action = actionForDiagnostic?.(diagnostic);
     return {
       from,
       to,
@@ -150,6 +152,16 @@ export function toEditorDiagnostics(
             ? 'warning'
             : 'info',
       message: diagnosticMessage(diagnostic),
+      ...(action === undefined
+        ? {}
+        : {
+            actions: [
+              {
+                name: action.name,
+                apply: (_view, actionFrom, actionTo) => action.apply(actionFrom, actionTo),
+              },
+            ],
+          }),
     };
   });
 }
@@ -163,9 +175,21 @@ export interface SourceEditor {
   insertText(text: string): void;
   replaceRanges(ranges: readonly SourceEditorRangeEdit[]): void;
   revealRange(start: number, end: number): void;
-  setDiagnostics(diagnostics: readonly Diagnostic[]): void;
+  setDiagnostics(
+    diagnostics: readonly Diagnostic[],
+    actionForDiagnostic?: SourceEditorDiagnosticActionProvider,
+  ): void;
   destroy(): void;
 }
+
+export interface SourceEditorDiagnosticAction {
+  readonly name: string;
+  readonly apply: (from: number, to: number) => void;
+}
+
+export type SourceEditorDiagnosticActionProvider = (
+  diagnostic: Diagnostic,
+) => SourceEditorDiagnosticAction | undefined;
 
 export interface SourceEditorRangeEdit {
   readonly from: number;
@@ -538,9 +562,12 @@ export function createSourceEditor(
         annotations: isolateHistory.of('full'),
       });
     },
-    setDiagnostics: (diagnostics) => {
+    setDiagnostics: (diagnostics, actionForDiagnostic) => {
       view.dispatch(
-        setDiagnostics(view.state, toEditorDiagnostics(view.state.doc.length, diagnostics)),
+        setDiagnostics(
+          view.state,
+          toEditorDiagnostics(view.state.doc.length, diagnostics, actionForDiagnostic),
+        ),
       );
     },
     destroy: () => {
